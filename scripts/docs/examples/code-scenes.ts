@@ -7,6 +7,7 @@ import { writeCourtyard } from './courtyard.ts'
 import { writeDistrict } from './district.ts'
 import { writeFlag } from './flag.ts'
 import { writeForest } from './forest.ts'
+import { writeOneTree } from './one-tree.ts'
 import { writeRing } from './ring.ts'
 import { writeSparks } from './sparks.ts'
 import { writeTerrain } from './terrain.ts'
@@ -29,6 +30,7 @@ export const codeScenes = {
   flag: inCode(writeFlag),
   chalet: inCode(writeChalet),
   'instanced-gltf': inCode(writeForest),
+  'a-forest-of-one-tree': inCode(writeOneTree),
   'cooked-blocks': inCode(writeCookedBlocks),
   'long-district': inCode(writeDistrict),
   'particles-responsive': inCode(writeSparks),

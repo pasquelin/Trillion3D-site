@@ -35,7 +35,7 @@ scene of the lessons.
 
 ## Scenes modelled in code
 
-Thirteen scenes are modelled in code for their example and released under
+Fourteen scenes are modelled in code for their example and released under
 [CC0](https://creativecommons.org/publicdomain/zero/1.0/): nothing in them was taken from another
 work. Each has a writer under `scripts/docs/examples/`, seeded so the same code writes the same
 bytes on every machine, and is rebuilt, source and cache, by
@@ -56,6 +56,7 @@ scenes above (`full`, 2 threads, 256 MB, `qem-endpoints`, the default `bc7` text
 | `flag/` | `flag.ts` | `flag.gltf`: a flag on a pole over a lawn, its node declaring a cloth pinned along the pole |
 | `chalet/` | `chalet.ts` | `chalet.gltf`: a chalet of thin closed shapes, a whitewash ground floor, walls of logs, balcony boards, a shingle roof |
 | `instanced-gltf/` | `forest.ts` | `forest.gltf`: a valley, its lake, four tree shapes and a rock placed 4,250 times by `EXT_mesh_gpu_instancing` |
+| `a-forest-of-one-tree/` | `one-tree.ts` | `spruce.gltf`: the valley's spruce alone, its foot at the origin, its bark and its needles two meshes; the page draws up to 96,000 copies of it, in two batches (`object.instances`) |
 | `cooked-blocks/` | `cooked-blocks.ts` | `blocks.gltf`: forty-eight painted blocks over a stepped plinth, each node declaring a dynamic rigid body |
 | `long-district/` | `district.ts` | `district.gltf`: a street two kilometres long in metres, a bus shelter, shop windows, cars, flats with glazed windows, glass towers and a lake, a few models placed many times, each node marked for its HLOD group (`extras.hlod`) |
 | `particles-responsive/` | `sparks.ts` | `sparks.gltf`: two swarms of 150 glowing sparks whirling over a floor, one clip; the left swarm's materials keep a responsive temporal history |

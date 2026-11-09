@@ -1,0 +1,303 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>A forest of one tree</title>
+    <meta name="thumbnail" content="9" />
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #a9c6e2;
+      }
+      canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+      }
+      p {
+        position: absolute;
+        top: 0;
+        margin: 0.5rem;
+        color: #1f2d3a;
+        font: 12px system-ui;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+    <p data-words="credit"></p>
+    <script type="module">
+      import { createWorld, geometry, light, material, math, object } from '../runtime/engine.js';
+      import { controls, ease, language, mix, onClick, opening, readout, seeded, words } from '../runtime/kit.js';
+      const say = words();
+
+      const world = createWorld('view', { controls: 'orbit' });
+      world.exposure = 1;
+      // A clear morning: a haze of the sky's colour pales the far trees into it.
+      const haze = math.color('#a9c6e2');
+      world.scene.background = haze;
+      world.scene.sky = { atmosphere: false, sun: false, skyLight: false, clouds: false, heightFog: { color: haze.toArray(), density: 0.004 } };
+      world.scene.add(
+        light.directional({ color: '#fff0d6', intensity: 3, position: [-140, 170, 100], castShadow: true }),
+        light.hemisphere({ color: '#c6dcff', groundColor: '#4d5a2e', intensity: 0.8 }),
+      );
+
+      // The land: a meadow 640 m square that rolls a few metres, one mesh. Every copy stands on
+      // it by the same formula.
+      const SIZE = 640, HALF = SIZE / 2;
+      const groundAt = (x, z) => 2.6 * Math.sin(x / 61) * Math.cos(z / 47) + 1.4 * Math.sin((x + 2 * z) / 89);
+      const land = geometry.plane(SIZE, SIZE, 160, 160).rotateX(-Math.PI / 2);
+      const ground = land.attributes.position.array;
+      for (let i = 0; i < ground.length; i += 3) ground[i + 1] = groundAt(ground[i], ground[i + 2]);
+      land.computeVertexNormals();
+      world.scene.add(object.mesh(land, material.meshStandard({ color: '#5d7334', roughness: 0.95 })));
+
+      // One compiled model, a spruce of two meshes (bark and needles), loaded once and never drawn
+      // itself: every tree of the forest is a copy of it.
+      const spruce = await world.scene.load('../assets/examples/a-forest-of-one-tree/cache/native/full/manifest.json');
+      spruce.visible = false;
+
+      // Two batches of the one model, as two instanced static mesh components: grown trees, which
+      // cast their shadows, and saplings a quarter their size, which cast none. A copy is a matrix,
+      // sixteen numbers; nothing else is made for it. Each batch holds its copies in 16 layers of
+      // one size, every layer an even scatter over the whole land, and within a layer by tile of
+      // 32 m, row after row: the first `count` copies are whole layers, so the density changes
+      // everywhere at once, and the copies of a row of tiles are one run of ranks.
+      const LAYERS = 16, TILE = 32, TILES = SIZE / TILE, CLEARING = 24, TREES = 64000, SAPLINGS = 32000;
+      function scatter(capacity, seed, [small, large], castShadow) {
+        const random = seeded(seed);
+        const cells = new Int32Array(LAYERS * TILES * TILES + 1);
+        const drawn = [];
+        while (drawn.length < capacity) {
+          const x = (random() - 0.5) * SIZE, z = (random() - 0.5) * SIZE;
+          if (Math.hypot(x, z) < CLEARING) continue;
+          const layer = Math.floor((drawn.length * LAYERS) / capacity);
+          const cell = (layer * TILES + Math.min(TILES - 1, Math.floor((z + HALF) / TILE))) * TILES + Math.min(TILES - 1, Math.floor((x + HALF) / TILE));
+          drawn.push({ x, z, cell, turn: random() * Math.PI * 2, size: small + (large - small) * random(), tall: 0.85 + 0.3 * random(), phase: random() });
+          cells[cell + 1]++;
+        }
+        for (let cell = 1; cell < cells.length; cell++) cells[cell] += cells[cell - 1];
+        // Each copy's rank: its cell's first, then the next free one in it.
+        const free = cells.slice(0, -1), stand = new Float32Array(capacity * 16), phase = new Float32Array(capacity);
+        for (const { x, z, cell, turn, size, tall, phase: own } of drawn) {
+          const rank = free[cell]++, [c, s] = [Math.cos(turn), Math.sin(turn)];
+          stand.set([c * size, 0, -s * size, 0, 0, size * tall, 0, 0, s * size, 0, c * size, 0, x, groundAt(x, z) - 0.1 * size, z, 1], rank * 16);
+          phase[rank] = own;
+        }
+        const copies = object.instances(spruce, { capacity });
+        copies.setMatrices(stand);
+        copies.castShadow = castShadow;
+        world.scene.add(copies);
+        // `rest`: each copy as it stands when no wind blows — felled or hidden once picked.
+        return { copies, cells, stand, rest: stand.slice(), phase, still: new Uint8Array(capacity), perLayer: capacity / LAYERS };
+      }
+      const trees = scatter(TREES, 7, [0.6, 1.25], true);
+      const saplings = scatter(SAPLINGS, 11, [0.16, 0.32], false);
+      const batches = [trees, saplings];
+
+      // `m`'s three columns at `o` turned by `angle` about the level unit axis (`ux`, 0, `uz`)
+      // through the copy's foot, the Rodrigues rotation; its foot stays where it stands.
+      function tilt(m, o, ux, uz, angle) {
+        const c = Math.cos(angle), s = Math.sin(angle), k = 1 - c;
+        for (let col = o; col < o + 12; col += 4) {
+          const [x, y, z] = [m[col], m[col + 1], m[col + 2]];
+          m[col] = (c + k * ux * ux) * x - s * uz * y + k * ux * uz * z;
+          m[col + 1] = s * uz * x + c * y - s * ux * z;
+          m[col + 2] = k * ux * uz * x + s * ux * y + (c + k * uz * uz) * z;
+        }
+      }
+
+      // The wind: the copies within REACH of the eye lean with it, each a little out of step
+      // with its neighbours, gusts rolling across the land; the farther ones, whose sway no one
+      // would see, are never written. Each frame writes the copies of the tiles around the eye,
+      // one run of ranks per row of tiles and layer (`setMatrices(run, start)`): a few thousand
+      // of the 96,000, the others costing nothing.
+      const REACH = 72;
+      let scratch = new Float32Array(16 * 4096);
+      const tileOf = (v) => math.clamp(Math.floor((v + HALF) / TILE), 0, TILES - 1);
+      // The rows of tiles within REACH of `eye`, each `[row, first column, last column]`: the
+      // columns its circle crosses on that row, the land taken at its highest (`groundAt` peaks
+      // at 4 m) so no copy within REACH is left out. None while the eye is higher than that.
+      function around(eye) {
+        const level = REACH ** 2 - Math.max(0, eye.y - 4) ** 2;
+        if (level <= 0) return null;
+        const spans = [];
+        for (let row = tileOf(eye.z - REACH); row <= tileOf(eye.z + REACH); row++) {
+          const top = row * TILE - HALF, across = Math.max(0, top - eye.z, eye.z - top - TILE);
+          const half = Math.sqrt(Math.max(0, level - across * across));
+          if (across * across < level) spans.push([row, tileOf(eye.x - half), tileOf(eye.x + half)]);
+        }
+        return spans.length ? spans : null;
+      }
+      const same = (a, b) => !!a && !!b && a.length === b.length && a.every((span, i) => span.every((v, k) => v === b[i][k]));
+      // Calls `run(start, end)` for each run of `batch`'s drawn copies in the rows of `spans`.
+      function eachRun(batch, spans, run) {
+        const layers = Math.ceil(batch.copies.count / batch.perLayer);
+        for (let layer = 0; layer < layers; layer++)
+          for (const [row, first, last] of spans) {
+            const cells = (layer * TILES + row) * TILES;
+            run(batch.cells[cells + first], batch.cells[cells + last + 1]);
+          }
+      }
+      // Writes copies `start` to `end` of `batch`: at rest, or leaning in the wind at `time`.
+      function write(batch, start, end, time, eye, wind) {
+        const count = end - start;
+        if (!count) return 0;
+        if (scratch.length < count * 16) scratch = new Float32Array(count * 32);
+        scratch.set(batch.rest.subarray(start * 16, end * 16));
+        if (wind > 0) {
+          const heading = 0.6 + 0.3 * Math.sin(time * 0.05), wx = Math.cos(heading), wz = Math.sin(heading);
+          for (let i = 0; i < count; i++) {
+            if (batch.still[start + i]) continue;
+            const o = i * 16, x = scratch[o + 12], z = scratch[o + 14], phase = batch.phase[start + i];
+            const near = 1 - ease.smooth((Math.hypot(x - eye.x, scratch[o + 13] - eye.y, z - eye.z) - REACH + 18) / 18);
+            if (near <= 0) continue;
+            const gust = Math.max(0, Math.sin((x * wx + z * wz) / 28 - time * 1.7)) ** 2;
+            const lean = wind * near * (0.02 + 0.014 * Math.sin(time * (1.2 + 0.6 * phase) + phase * 6.28) + 0.05 * gust);
+            tilt(scratch, o, wz, -wx, lean);
+          }
+        }
+        batch.copies.setMatrices(scratch.subarray(0, count * 16), start);
+        return count;
+      }
+      // The rows the wind last wrote (`held`), and the copies of those `spans` leave put back at
+      // rest — all of them when none are kept: done before the count drops, so no copy leaves
+      // the count leaning.
+      let held = null;
+      function settle(spans) {
+        const leaving = [];
+        for (const [row, first, last] of held ?? []) {
+          const kept = spans?.find((span) => span[0] === row);
+          if (!kept || kept[1] > last || kept[2] < first) leaving.push([row, first, last]);
+          else {
+            if (first < kept[1]) leaving.push([row, first, kept[1] - 1]);
+            if (kept[2] < last) leaving.push([row, kept[2] + 1, last]);
+          }
+        }
+        let written = 0;
+        for (const batch of batches) eachRun(batch, leaving, (start, end) => (written += write(batch, start, end, 0, null, 0)));
+        held = spans ?? null;
+        return written;
+      }
+
+      // A copy picked: hidden — shrunk to a thousandth and sunk two metres under the land, as
+      // the engine draws every copy below the count —, or felled, falling about its foot away
+      // from the eye. Its `rest` is where it ends; the wind passes it by.
+      const falling = [];
+      function pickCopy(batch, rank, how, eye) {
+        const o = rank * 16;
+        if (batch.still[rank]) return;
+        batch.still[rank] = 1;
+        if (how === 'hide') {
+          for (let k = o; k < o + 12; k++) batch.rest[k] *= 0.001;
+          batch.rest[o + 13] -= 2;
+          batch.copies.setMatrices(batch.rest.subarray(o, o + 16), rank);
+        } else {
+          const away = [batch.rest[o + 12] - eye.x, batch.rest[o + 14] - eye.z], length = Math.hypot(...away) || 1;
+          // It falls from where the wind last leaned it, from the next frame's time.
+          const from = batch.copies.instanceMatrix.array.slice(o, o + 16);
+          falling.push({ batch, rank, from, ux: away[1] / length, uz: -away[0] / length, born: null });
+        }
+        world.invalidate();
+      }
+      const FALL = 1.6, fallen = new Float32Array(16);
+      function fall(now) {
+        for (let k = falling.length - 1; k >= 0; k--) {
+          const one = falling[k];
+          one.born ??= now;
+          const { batch, rank, from, ux, uz, born } = one, t = Math.min(1, (now - born) / FALL);
+          fallen.set(from);
+          tilt(fallen, 0, ux, uz, (Math.PI / 2 - 0.05) * t * t);
+          batch.copies.setMatrices(fallen, rank);
+          if (t < 1) continue;
+          batch.rest.set(fallen, rank * 16);
+          falling.splice(k, 1);
+        }
+      }
+
+      let shown = null;
+      const ui = controls(
+        {
+          trees: [TREES / LAYERS, TREES, 24000, TREES / LAYERS],
+          distance: [80, 640, 420, 10],
+          wind: [0, 2, 1, 0.05],
+          treeShadows: true,
+          saplingShadows: false,
+          click: ['fell', 'hide'],
+          standUp: () => {
+            falling.length = 0;
+            held = null;
+            for (const batch of batches) {
+              batch.rest.set(batch.stand);
+              batch.still.fill(0);
+              batch.copies.setMatrices(batch.rest);
+            }
+            picked('—');
+            world.invalidate();
+          },
+        },
+        (values) => {
+          // Whole layers of each batch: the saplings half the trees.
+          if (values.trees !== trees.copies.count) settle();
+          trees.copies.count = values.trees;
+          saplings.copies.count = (values.trees * SAPLINGS) / TREES;
+          // Tested per copy, at its centre: past it a copy is not drawn; the saplings, smaller,
+          // go at half the trees' distance.
+          trees.copies.maxDrawDistance = values.distance;
+          saplings.copies.maxDrawDistance = values.distance / 2;
+          trees.copies.castShadow = values.treeShadows;
+          saplings.copies.castShadow = values.saplingShadows;
+          shown?.((trees.copies.count + saplings.copies.count).toLocaleString(language()));
+          world.invalidate();
+        },
+      );
+      shown = readout('copiesPlaced');
+      const rewritten = readout('copiesWritten'), picked = readout('picked');
+      readout('capacity')((TREES + SAPLINGS).toLocaleString(language()));
+      shown((trees.copies.count + saplings.copies.count).toLocaleString(language()));
+      picked('—');
+
+      // A click casts one ray at the forest: the GPU answers a frame later with the batch it met
+      // as `object` and the copy's rank in it as `instanceId`.
+      onClick(world.canvas, async (event) => {
+        const eye = world.camera.position.clone();
+        const hit = await world.raycast({ x: event.offsetX, y: event.offsetY }, { objects: [trees.copies, saplings.copies] });
+        const batch = hit && batches.find((each) => each.copies === hit.object);
+        if (!hit || !batch || hit.instanceId === undefined) return;
+        picked(say(batch === trees ? 'tree' : 'sapling', { rank: hit.instanceId.toLocaleString(language()) }));
+        pickCopy(batch, hit.instanceId, ui.click, eye);
+      });
+
+      let told = -1;
+      world.beforeFrame(({ time }) => {
+        const eye = world.camera.position, spans = ui.wind > 0 ? around(eye) : null;
+        // The tiles the wind left: their copies back at rest, once.
+        let written = same(held, spans) ? 0 : settle(spans);
+        if (spans) for (const batch of batches) eachRun(batch, spans, (start, end) => (written += write(batch, start, end, time, eye, ui.wind)));
+        fall(time);
+        if (written !== told) rewritten((told = written).toLocaleString(language()));
+      });
+      world.onFrame(() => {
+        if (held || falling.length) world.invalidate();
+      });
+
+      world.camera.near = 0.2;
+      world.camera.far = 1400;
+      world.controls.minDistance = 4;
+      world.controls.maxDistance = 520;
+      world.controls.maxPolarAngle = Math.PI / 2 - 0.04;
+      // The opening: from high over the land down into the clearing, the first trees around it.
+      const HIGH = { eye: [210, 190, 260], look: [0, 0, 0] };
+      const LOW = { eye: [10, 4.5, 18], look: [0, 4, -6] };
+      opening(world, (time) => {
+        const t = ease.inOut((time - 0.5) / 7);
+        world.camera.position.fromArray(mix({ math }, HIGH.eye, LOW.eye, t));
+        world.controls.target.fromArray(mix({ math }, HIGH.look, LOW.look, t));
+        return t < 1;
+      });
+      addEventListener('pagehide', () => world.dispose(), { once: true });
+    </script>
+  </body>
+</html>
