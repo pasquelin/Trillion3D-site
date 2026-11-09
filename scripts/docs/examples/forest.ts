@@ -46,15 +46,18 @@ function crown(seed: number, blobs: readonly (readonly number[])[]) {
   )
 }
 
-/** A spruce: a tapering trunk and six tiers of drooping branches, each a closed spinning top. */
-const spruceTiers = () =>
-  merge(
+/** A spruce, its foot at the origin: a tapering trunk 8.5 m tall, and six tiers of drooping
+ *  branches, each a closed spinning top. */
+export const spruce = () => ({
+  trunk: lathe(pairs([0.22, 0, 0.16, 2, 0.05, 8.5]), 8, { caps: false }),
+  tiers: merge(
     Array.from({ length: 6 }, (_, i) => {
       const y = 1.6 + i * 1.2,
         r = 2.3 - i * 0.34
       return lathe(pairs([0, y, r, y + 0.35, 0, y + 2.1]), 14, { caps: false })
     }),
-  )
+  ),
+})
 
 /** Writes `forest.gltf` and `forest.bin` into `directory`. */
 export async function writeForest(directory: string) {
@@ -107,10 +110,11 @@ export async function writeForest(directory: string) {
     ]),
     olive,
   )
+  const { trunk, tiers } = spruce()
   const kinds = {
     spruce: gltf.mesh('spruce', [
-      [lathe(pairs([0.22, 0, 0.16, 2, 0.05, 8.5]), 8, { caps: false }), bark],
-      [spruceTiers(), needles],
+      [trunk, bark],
+      [tiers, needles],
     ]),
     birch: gltf.mesh('birch', [
       [lathe(pairs([0.13, 0, 0.1, 4, 0.03, 8]), 8, { caps: false }), birchBark],
