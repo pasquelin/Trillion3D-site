@@ -17,7 +17,7 @@ import { perspectiveProjection } from '#engine/packages/math/src/projection/came
 import { composeMatrix4 } from '#engine/packages/math/src/matrix/matrix4Compose.ts'
 import { invertMatrix4 } from '#engine/packages/math/src/matrix/matrix4Inverse.ts'
 import { multiplyMatrix4 } from '#engine/packages/math/src/matrix/matrix4.ts'
-import { median, runExample, type ExamplePage } from './page.ts'
+import { burstsOf, median, runExample, type ExamplePage } from './page.ts'
 
 /** The ground as a camera 4 m above it, looking straight down, draws its depth: 64 texels a side,
  *  each its centre's ray's depth on the plane y = 0. */
@@ -125,18 +125,24 @@ test('a campfire of six emitters: flipbook flames, sorted smoke, bouncing sparks
   await page.frames(2)
   assert.equal(page.readout('Flame share'), '50 %')
 
-  const landed = page.emitters[5].bursts.length
+  const landed = burstsOf(page.emitters[5]).length
   page.press('Throw torch')
   await page.frames(100)
   assert.deepEqual(
-    page.emitters[5].bursts.slice(landed),
+    burstsOf(page.emitters[5]).slice(landed),
     [50],
     'the torch landed: its debris burst',
   )
-  assert.ok(page.emitters[2].bursts.includes(120), 'and its sparks')
+  assert.ok(burstsOf(page.emitters[2]).includes(120), 'and its sparks')
   // The trail and the chips drawn once they live: the programs of their ribbon and their mesh.
   const drawn = programs(page)
-  assert.ok(drawn.some((code) => /let ahead = state\.particles/.test(code)), 'the ribbon program is built')
-  assert.ok(drawn.some((code) => /fn meshTurn/.test(code)), 'the mesh program is built')
+  assert.ok(
+    drawn.some((code) => /let ahead = state\.particles/.test(code)),
+    'the ribbon program is built',
+  )
+  assert.ok(
+    drawn.some((code) => /fn meshTurn/.test(code)),
+    'the mesh program is built',
+  )
   t.diagnostic(`main thread a frame on the mock: median ${median(times).toFixed(2)} ms`)
 })
