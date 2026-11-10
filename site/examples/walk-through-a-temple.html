@@ -82,8 +82,8 @@
       const say = words();
 
       // ── The course: data, nothing of the engine inside. The temple is built at life size, in
-      // metres, for the engine's character and its human defaults: a 3.5 m/s jog, a 6.5 m/s
-      // sprint, a standing jump to 0.5 m, a 0.5 m step walked up.
+      // metres, for the engine's character and the pace this game gives it (`PACE`): a 3.5 m/s
+      // jog, a 6.5 m/s sprint, a standing jump to 0.5 m, a 0.45 m step walked up.
       const PIT = -4.5;
       // The pillars rising out of the lava, [x from, x to, z from, z to, top], in the order they
       // are crossed: steps and short hops first, running jumps after, two gaps only a sprint
@@ -174,8 +174,8 @@
       // ── The temple.
 
       // `character` is the engine's runner: a click locks the mouse to look around, the keys
-      // W A S D walk by their place on the keyboard (Z Q S D on AZERTY), Shift sprints, Space
-      // jumps, Escape frees the mouse. The body gathers speed and brakes, falls, climbs steps,
+      // W A S D walk by their place on the keyboard (Z Q S D on AZERTY), Space jumps, Escape
+      // frees the mouse. The body gathers speed and brakes, falls, climbs steps,
       // slides along walls and lands on the world's static bodies: with physics on, it is the
       // physics' own character. The page adds the arms and the legs, the sound and the game.
       const world = createWorld('view', { controls: 'character', physics: true });
@@ -188,7 +188,16 @@
       // A head turns only so far: about 60° down, where the chest and the boots come into view,
       // and 70° up.
       Object.assign(world.controls, { minPitch: -1.05, maxPitch: 1.2 });
-      const PACE = { walkSpeed: world.controls.walkSpeed, sprintSpeed: world.controls.sprintSpeed };
+      // The game's pace, as an Unreal game sets its character's: a jog for a walk, raised to a
+      // sprint while Shift is held (MaxWalkSpeed), and a jump whose apex is 0.5 m
+      // (JumpZVelocity, `sqrt(2 g h)`), the reach every gap of the course is measured against.
+      const PACE = { walk: 3.5, sprint: 6.5 };
+      world.controls.jumpSpeed = Math.sqrt(2 * -world.physics.gravity.y * 0.5);
+      let sprinting = false;
+      const shift = (event) => event.code === 'ShiftLeft' || event.code === 'ShiftRight';
+      addEventListener('keydown', (event) => shift(event) && (sprinting = true));
+      addEventListener('keyup', (event) => shift(event) && (sprinting = false));
+      addEventListener('blur', () => (sprinting = false));
 
       const matte = (color, roughness = 0.9, metalness = 0) => material.meshStandard({ color, roughness, metalness });
       // What glows only gives light: none of it casts a shadow (`put` reads this set).
@@ -473,8 +482,8 @@
         crackle: () => hiss(3500, 0.02 + Math.random() * 0.03, 0.03, { type: 'highpass' }),
       };
 
-      // ── The heads-up display and the keys. Walking, sprinting and jumping are the controller's;
-      // the page adds R and M.
+      // ── The heads-up display and the keys. Walking and jumping are the controller's; the page
+      // adds the sprint, R and M.
       const $ = (id) => document.getElementById(id);
       const [hud, orbsShown, clockShown, soundShown, veil] = ['hud', 'orbs', 'clock', 'sound', 'veil'].map($);
       const KEYS = [
@@ -539,7 +548,6 @@
         [state, checkpoint, started, finished, taken] = ['run', checkpoints[0], null, null, 0];
         checkpoints.forEach((entry, index) => lit(entry, index === 0));
         for (const { orb } of orbs) orb.visible = true;
-        Object.assign(world.controls, PACE);
         spawn(checkpoint.platform);
         veil.classList.remove('on');
         world.invalidate();
@@ -615,6 +623,9 @@
         // The game's own clock, which stands still while it is paused.
         const dt = Math.min(delta, 1 / 20);
         time += dt;
+        // The pace of this frame: a sprint while Shift is held, none once the run is over.
+        const pace = state === 'done' ? 0 : sprinting ? PACE.sprint : PACE.walk;
+        if (world.controls.walkSpeed !== pace) world.controls.walkSpeed = pace;
         if (state === 'dead') camera.position.y -= dt * 0.8;
         else world.controls.update(dt);
         locate();
@@ -623,7 +634,7 @@
         // The run: the controller's stride, a footstep at each foot strike, the arms' brace on a
         // landing (a spring), the field of view widening at a sprint, a lean into a strafe.
         const [vx, vz] = state === 'dead' ? [0, 0] : [v.x, v.z], going = Math.hypot(vx, vz);
-        ease('move', me.grounded ? Math.min(going / PACE.walkSpeed, 1.6) : eased.move, 10, dt);
+        ease('move', me.grounded ? Math.min(going / PACE.walk, 1.6) : eased.move, 10, dt);
         spring(motion.air, me.grounded ? 0 : 1, 14, dt);
         leapPose(me.grounded ? -Infinity : v.y).forEach((to, i) => spring(motion.leap[i], to, 25, dt));
         phase = world.controls.stride;
@@ -633,7 +644,7 @@
         }
         eased.dipSpeed += (-160 * eased.dip - 20 * eased.dipSpeed) * dt;
         eased.dip = Math.max(-0.35, eased.dip + eased.dipSpeed * dt);
-        eased.sprint = math.clamp((going - PACE.walkSpeed) / (PACE.sprintSpeed - PACE.walkSpeed), 0, 1);
+        eased.sprint = math.clamp((going - PACE.walk) / (PACE.sprint - PACE.walk), 0, 1);
         if (Math.abs(ease('fov', 75 + 10 * eased.sprint, 6, dt) - camera.fov) > 0.01) camera.fov = eased.fov;
         ease('tilt', math.clamp((vx * fz - vz * fx) * 0.015, -0.1, 0.1), 8, dt);
         dress();
@@ -665,7 +676,6 @@
           } else if (standsOn(FINISH)) {
             // At the idol the run is over: the runner looks, and walks no more.
             [state, finished] = ['done', time - (started ?? time)];
-            Object.assign(world.controls, { walkSpeed: 0, sprintSpeed: 0 });
             sound.win();
             announce(`${finished.toFixed(1)} s`, say('finished', { taken, orbs: orbs.length }));
           }
