@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>A texture updated in place</title>
+    <meta name="thumbnail" content="3" />
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #1d2430;
+      }
+      canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+    <script type="module">
+      import { createWorld, geometry, light, material, math, object, texture, wrap } from '../runtime/engine.js';
+      import { controls, language, readout, stage } from '../runtime/kit.js';
+
+      // A picture printed onto a board a few rows at a time, each frame's rows written into its
+      // texels in place and sent alone (`texture.writeRows(first, last)`), as Unreal's
+      // UpdateTextureRegions sends a region of a texture: a frame sends a few kilobytes where the
+      // whole picture is a megabyte.
+      const world = createWorld('view', { controls: 'orbit' });
+      world.exposure = 1;
+      stage(world, { geometry, light, material, math, object, texture, wrap }, { width: 10, depth: 6 });
+
+      // The board's picture: 512 × 512 texels of raw RGBA, blank to start.
+      const SIDE = 512;
+      const texels = new Uint8Array(SIDE * SIDE * 4).fill(235);
+      const picture = texture.data(texels, SIDE, SIDE, 'rgba');
+      picture.colorSpace = 'srgb';
+      const board = object.mesh(geometry.plane(3.6, 3.6), material.meshStandard({ map: picture, roughness: 0.85 }));
+      board.position.set(0, 2.1, -2.8);
+      const frame = object.mesh(geometry.box(3.8, 3.8, 0.08), material.meshStandard({ color: '#3a2c22', roughness: 0.7 }));
+      frame.position.set(0, 2.1, -2.86);
+      world.scene.add(frame, board);
+
+      // What is printed: a pattern of waves of colour, another at each print.
+      let seed = 0;
+      const tone = (x, y) => {
+        const a = Math.sin(x * 0.031 + seed) + Math.sin(y * 0.023 - seed * 0.7) + Math.sin((x + y) * 0.017 + seed * 1.3);
+        const r = Math.hypot(x - SIDE / 2, y - SIDE / 2);
+        return a + Math.sin(r * 0.05 - seed);
+      };
+      const printRow = (y) => {
+        for (let x = 0; x < SIDE; x++) {
+          const t = tone(x, y);
+          texels.set([128 + 120 * Math.sin(t), 128 + 120 * Math.sin(t + 2.1), 128 + 120 * Math.sin(t + 4.2), 255], (y * SIDE + x) * 4);
+        }
+      };
+
+      // Each frame, the next rows printed and sent alone; or, to compare, the whole picture sent
+      // again (`needsUpdate`).
+      let printed = 0, sent = 0;
+      const again = () => {
+        seed += 1.7;
+        printed = 0;
+        texels.fill(235);
+        picture.needsUpdate = true;
+        world.invalidate();
+      };
+      const ui = controls({ rowsPerFrame: [1, 32, 4, 1], wholePicture: false, again });
+      addEventListener('keydown', (event) => event.code === 'KeyP' && !event.repeat && again());
+      world.beforeFrame(() => {
+        sent = 0;
+        if (printed >= SIDE) return;
+        const first = printed, last = Math.min(SIDE, printed + ui.rowsPerFrame) - 1;
+        for (let y = first; y <= last; y++) printRow(y);
+        printed = last + 1;
+        if (ui.wholePicture) picture.needsUpdate = true;
+        else picture.writeRows(first, last);
+        sent = (ui.wholePicture ? SIDE : last - first + 1) * SIDE * 4;
+        world.invalidate();
+      });
+
+      const rows = readout('printed'), perFrame = readout('sent'), whole = readout('whole');
+      const kilobytes = (bytes) => `${(bytes / 1024).toLocaleString(language(), { maximumFractionDigits: 0 })} KB`;
+      whole(kilobytes(SIDE * SIDE * 4));
+      world.onFrame(() => {
+        rows(`${printed} / ${SIDE}`);
+        perFrame(kilobytes(sent));
+      });
+
+      world.camera.position.set(0, 2.2, 4.5);
+      world.controls.target.set(0, 2, -2.5);
+      world.controls.minDistance = 1.5;
+      world.controls.maxDistance = 12;
+      world.controls.maxPolarAngle = Math.PI / 2 - 0.05;
+      addEventListener('pagehide', () => world.dispose(), { once: true });
+    </script>
+  </body>
+</html>
