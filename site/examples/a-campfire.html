@@ -1,0 +1,331 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>A campfire</title>
+    <meta name="thumbnail" content="5" />
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #070a12;
+      }
+      canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+    <script type="module">
+      import { createWorld, effect, geometry, light, material, math, object } from '../runtime/engine.js';
+      import { controls, language, readout, seeded, valueNoise } from '../runtime/kit.js';
+
+      const world = createWorld('view', { controls: 'orbit' });
+      world.exposure = 1;
+      const night = math.color('#070a12');
+      world.scene.background = night;
+      world.scene.sky = { atmosphere: false, sun: false, skyLight: false, clouds: false, heightFog: { color: night.toArray(), near: 10, far: 28 } };
+      world.effects.add(effect.bloom({ intensity: 0.12 }));
+
+      // A clearing at night: the ground, a ring of stones, the logs, a seat; a blue moon and the
+      // fire's own light, which flickers.
+      const ground = object.mesh(geometry.cylinder(30, 30, 0.2, 96), material.meshStandard({ color: '#2a241e', roughness: 1 }));
+      ground.position.y = -0.1;
+      world.scene.add(ground);
+      const next = seeded(11);
+      const stone = material.meshStandard({ color: '#6b6560', roughness: 0.9 });
+      for (let k = 0; k < 14; k++) {
+        const angle = (k / 14) * Math.PI * 2 + next() * 0.2,
+          rock = object.mesh(geometry.sphere(0.2 + next() * 0.08, 16, 12), stone);
+        rock.scale.set(1.2, 0.7, 1);
+        rock.position.set(Math.cos(angle) * 0.95, 0.08, Math.sin(angle) * 0.95);
+        rock.rotation.y = next() * 3;
+        world.scene.add(rock);
+      }
+      const bark = material.meshStandard({ color: '#3b2a1c', roughness: 0.95 }),
+        charred = material.meshStandard({ color: '#1a1410', roughness: 1, emissive: '#ff4a10', emissiveIntensity: 0.35 });
+      // Five logs leant together, a tepee: each turned round the middle, its top tilted inward.
+      for (let k = 0; k < 5; k++) {
+        const turn = object.group(),
+          log = object.mesh(geometry.cylinder(0.07, 0.08, 0.9, 12), k % 2 ? bark : charred);
+        log.position.set(0.24, 0.3, 0);
+        log.rotation.z = 0.75;
+        turn.rotation.y = (k / 5) * Math.PI * 2;
+        turn.add(log);
+        world.scene.add(turn);
+      }
+      const seat = object.mesh(geometry.cylinder(0.22, 0.22, 2.2, 16), bark);
+      seat.rotation.z = Math.PI / 2;
+      seat.position.set(0, 0.22, -2.6);
+      world.scene.add(seat);
+      const moon = light.directional({ color: '#7f9cff', intensity: 0.25, castShadow: false, position: [-6, 9, -4] });
+      const fireLight = light.point({ color: '#ff8a3d', intensity: 14, intensityUnits: 'candelas', distance: 14, castShadow: true, position: [0, 0.6, 0] });
+      world.scene.add(moon, fireLight, light.hemisphere({ color: '#1d2742', groundColor: '#120c08', intensity: 0.25 }));
+
+      // The flames' picture: 8 × 8 frames of a tongue of fire, painted here pixel by pixel — narrow
+      // as it rises, swaying, torn by a little noise — a white core in an orange body, its opacity
+      // straight. Each flame plays the 64 frames over its life, blended frame into frame.
+      const noise = valueNoise({ math });
+      const FRAME = 64,
+        GRID = 8;
+      const sheet = new Uint8ClampedArray(FRAME * GRID * FRAME * GRID * 4);
+      for (let frame = 0; frame < GRID * GRID; frame++) {
+        const t = frame / (GRID * GRID);
+        for (let y = 0; y < FRAME; y++)
+          for (let x = 0; x < FRAME; x++) {
+            const u = ((x + 0.5) / FRAME) * 2 - 1,
+              v = 1 - (y + 0.5) / FRAME;
+            const sway = 0.22 * Math.sin(v * 5 - t * Math.PI * 4) * v + 0.12 * noise(v * 3 - t * 4, t * 3);
+            const width = 0.62 * (1 - v) ** 0.7 * (0.85 + 0.15 * Math.sin(t * Math.PI * 2 + v * 4));
+            const away = Math.abs(u - sway) / Math.max(width, 1e-3) + 0.35 * Math.max(0, noise(u * 4, v * 6 - t * 10, 1));
+            const body = Math.max(0, 1 - away) * Math.min(1, v * 8) * Math.min(1, (1 - v) * 3);
+            const core = Math.max(0, 1 - away * 2.2) * Math.min(1, (1 - v) * 1.6);
+            const k = ((Math.floor(frame / GRID) * FRAME + y) * FRAME * GRID + (frame % GRID) * FRAME + x) * 4;
+            sheet[k] = 255;
+            sheet[k + 1] = 120 + 135 * core;
+            sheet[k + 2] = 40 + 200 * core * core;
+            sheet[k + 3] = 255 * body ** 1.3;
+          }
+      }
+      const flamePicture = await createImageBitmap(new ImageData(sheet, FRAME * GRID, FRAME * GRID), { premultiplyAlpha: 'none', colorSpaceConversion: 'none' });
+
+      // The effects, each an emitter of the GPU's own particles, as a Niagara system's emitters:
+      // `qualityShare` is how much of each one's rate the world's effects quality spawns.
+      const FIRE = [0, 0.15, 0],
+        FLAME_SHARE = { smooth: 0.5, balanced: 0.75 };
+      const flames = world.particles.add({
+        capacity: 160,
+        origin: FIRE,
+        rate: 70,
+        lifetime: [0.45, 0.85],
+        speed: [0.3, 0.8],
+        spread: 0.25,
+        shape: { kind: 'disc', radius: 0.28 },
+        acceleration: [0, 1.6, 0],
+        blend: 'additive',
+        size: [0.22, 0.4],
+        rotation: [-0.25, 0.25],
+        flipbook: { image: flamePicture, grid: [GRID, GRID], blend: true },
+        sizeOverLife: [{ at: 0, value: 0.6 }, { at: 0.35, value: 1.15 }, { at: 1, value: 0.35 }],
+        colorOverLife: [
+          { at: 0, color: [1, 0.95, 0.75, 1] },
+          { at: 0.5, color: [1, 0.55, 0.18, 0.9] },
+          { at: 1, color: [0.55, 0.1, 0.02, 0] },
+        ],
+        sortPriority: 1,
+        qualityShare: FLAME_SHARE,
+        seed: 1,
+      });
+      // Smoke, drawn the farthest first from the eye so each puff covers the one behind it, and
+      // under the flames it rises from (a lower sort priority).
+      const smoke = world.particles.add({
+        capacity: 260,
+        origin: [0, 0.9, 0],
+        rate: 22,
+        lifetime: [3.5, 5.5],
+        speed: [0.5, 0.9],
+        spread: 0.2,
+        shape: { kind: 'disc', radius: 0.2 },
+        acceleration: [0, 0.35, 0],
+        drag: 0.25,
+        wind: { velocity: [0.7, 0, 0.25], resistance: 0.35 },
+        curlNoise: { strength: 0.5, frequency: 0.6 },
+        blend: 'premultiplied',
+        sort: 'viewDistance',
+        size: [0.25, 0.4],
+        spin: [-0.4, 0.4],
+        sizeOverLife: [{ at: 0, value: 0.8 }, { at: 1, value: 6 }],
+        colorOverLife: [
+          { at: 0, color: [0.09, 0.08, 0.08, 0] },
+          { at: 0.12, color: [0.13, 0.12, 0.12, 0.5] },
+          { at: 1, color: [0.2, 0.2, 0.22, 0] },
+        ],
+        sortPriority: 0,
+        qualityShare: { smooth: 0.3, balanced: 0.6 },
+        cull: { distance: 80, radius: 8 },
+        seed: 2,
+      });
+      // Sparks: thrown up, drawn stretched along their way, falling back and bouncing where they
+      // meet the stones and the ground the view sees — the scene's own depth.
+      const sparks = world.particles.add({
+        capacity: 400,
+        origin: [0, 0.3, 0],
+        rate: 24,
+        lifetime: [1.2, 2.6],
+        speed: [1.8, 4.2],
+        spread: 0.55,
+        shape: { kind: 'sphere', radius: 0.2 },
+        acceleration: [0, -3.5, 0],
+        drag: 0.3,
+        curlNoise: { strength: 1.2, frequency: 1.5 },
+        blend: 'additive',
+        size: [0.008, 0.016],
+        align: 'velocity',
+        stretch: 0.05,
+        color: [[1, 0.75, 0.35, 1], [1, 0.45, 0.12, 1]],
+        // Cooling as they die: redder, darker, then gone.
+        fade: [1, 0.3, 0.1, 0],
+        collision: { restitution: 0.45, friction: 0.25 },
+        qualityShare: { smooth: 0.25, balanced: 0.5 },
+        seed: 3,
+      });
+
+      // A torch thrown at the fire now and then: a stick and its burning head, a ribbon of fire
+      // trailing behind the head through the air, and a few flames of its own.
+      const torch = object.group(),
+        head = object.mesh(geometry.sphere(0.06, 16, 12), material.meshStandard({ color: '#000000', emissive: '#ff7a2a', emissiveIntensity: 6 }));
+      const stick = object.mesh(geometry.cylinder(0.025, 0.03, 0.7, 10), bark);
+      stick.position.y = -0.35;
+      torch.add(stick, head);
+      torch.visible = false;
+      world.scene.add(torch);
+      const trail = world.particles.add({
+        capacity: 90,
+        rate: 60,
+        lifetime: 0.7,
+        speed: 0,
+        acceleration: [0, 0.5, 0],
+        size: 0.07,
+        ribbon: {},
+        blend: 'additive',
+        colorOverLife: [
+          { at: 0, color: [1, 0.85, 0.5, 1] },
+          { at: 0.4, color: [1, 0.4, 0.1, 0.7] },
+          { at: 1, color: [0.5, 0.08, 0.02, 0] },
+        ],
+        active: false,
+        seed: 4,
+      });
+      const torchFlame = world.particles.add({
+        capacity: 60,
+        rate: 45,
+        lifetime: [0.25, 0.45],
+        speed: [0.2, 0.5],
+        spread: 0.5,
+        inheritVelocity: 0.3,
+        acceleration: [0, 1.5, 0],
+        blend: 'additive',
+        size: [0.06, 0.11],
+        flipbook: { image: flamePicture, grid: [GRID, GRID], blend: true },
+        colorOverLife: [{ at: 0, color: [1, 0.8, 0.5, 1] }, { at: 1, color: [0.6, 0.1, 0.02, 0] }],
+        sortPriority: 1,
+        active: false,
+        seed: 5,
+      });
+      // Debris where the torch lands: chips of charred wood, each a little mesh, tumbling as they
+      // fly and bouncing off the ground.
+      const chip = {
+        positions: [-1, -0.4, -0.6, 1, -0.4, -0.6, 0, 0.5, -0.6, 0, 0, 0.8],
+        indices: [0, 2, 1, 0, 1, 3, 1, 2, 3, 2, 0, 3],
+      };
+      const debris = world.particles.add({
+        capacity: 120,
+        rate: 0,
+        lifetime: [1.5, 2.5],
+        speed: [1.5, 3.5],
+        direction: [0, 1, 0],
+        spread: 0.8,
+        acceleration: [0, -9.8, 0],
+        size: [0.025, 0.05],
+        rotation: [0, 6.28],
+        spin: [-9, 9],
+        mesh: chip,
+        color: [[0.12, 0.08, 0.05, 1], [0.9, 0.3, 0.06, 1]],
+        fade: [0.4, 0.3, 0.3, 1],
+        collision: { restitution: 0.3, friction: 0.4 },
+        seed: 6,
+      });
+      const effects = { flames, smoke, sparks, trail, torchFlame, debris };
+
+      // The throw: a ballistic arc from the dark into the ring of stones, the torch turning end over
+      // end; where it lands, chips and sparks burst and it lies burning out.
+      const FROM = [-4.5, 1.4, 2.6],
+        TO = [0.7, 0.1, 0.5],
+        FLIGHT = 1.3;
+      let thrown = -1;
+      const throwTorch = () => {
+        thrown = 0;
+        torch.visible = true;
+        trail.restart();
+        trail.update({ active: true });
+        torchFlame.update({ active: true });
+      };
+      const tip = math.vector3();
+      const flyTorch = (delta) => {
+        if (thrown < 0) return;
+        const before = thrown;
+        thrown += delta;
+        const t = Math.min(1, thrown / FLIGHT);
+        torch.position.set(FROM[0] + (TO[0] - FROM[0]) * t, FROM[1] + (TO[1] - FROM[1]) * t + 3.2 * t * (1 - t), FROM[2] + (TO[2] - FROM[2]) * t);
+        torch.rotation.set(0, 0, t < 1 ? -thrown * 7 : 1.4);
+        head.getWorldPosition(tip);
+        trail.update({ origin: tip.toArray() });
+        torchFlame.update({ origin: tip.toArray() });
+        if (before < FLIGHT && thrown >= FLIGHT) {
+          trail.update({ active: false });
+          debris.update({ origin: TO });
+          debris.burst(50);
+          sparks.burst(120);
+        }
+        if (thrown > FLIGHT + 4) {
+          thrown = -1;
+          torch.visible = false;
+          torchFlame.update({ active: false });
+        }
+      };
+
+      // The effects quality, the finest first: a lower level spawns each emitter's share of its rate.
+      const LEVELS = ['max', 'fine', 'balanced', 'smooth'];
+      const ui = controls(
+        {
+          effectsQuality: LEVELS,
+          wind: [0, 3, 0.7, 0.1],
+          throwTorch,
+          stoke: () => {
+            sparks.burst(200);
+            flames.burst(40);
+          },
+          autoThrow: true,
+        },
+        (values) => {
+          world.quality.set('effects', values.effectsQuality);
+          smoke.update({ wind: { velocity: [values.wind, 0, values.wind * 0.35], resistance: 0.35 } });
+        },
+      );
+
+      // The fire's light, flickering by two noises.
+      let clock = 0,
+        lull = 0;
+      world.beforeFrame(({ delta }) => {
+        clock += delta;
+        fireLight.intensity = 14 * (0.82 + 0.12 * noise(clock * 7, 0, 2) + 0.06 * noise(clock * 19, 0, 3));
+        if (ui.autoThrow && thrown < 0 && (lull += delta) > 6) {
+          lull = 0;
+          throwTorch();
+        }
+        flyTorch(delta);
+        world.invalidate();
+      });
+
+      // How much of its rate the flames spawn at the level chosen, and how many particles live,
+      // counted on the GPU a few images late.
+      const share = readout('flameShare'),
+        alive = readout('alive');
+      world.onFrame(() => {
+        share(`${Math.round((FLAME_SHARE[world.quality.get('effects')] ?? 1) * 100)} %`);
+        alive(Object.values(effects).reduce((sum, each) => sum + each.alive, 0).toLocaleString(language()));
+      });
+
+      world.camera.position.set(3.2, 2.1, 4.2);
+      world.controls.target.set(0, 0.7, 0);
+      world.controls.minDistance = 1.5;
+      world.controls.maxDistance = 14;
+      world.controls.maxPolarAngle = Math.PI / 2 - 0.05;
+      addEventListener('pagehide', () => world.dispose(), { once: true });
+    </script>
+  </body>
+</html>
