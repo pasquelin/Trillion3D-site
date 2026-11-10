@@ -13,6 +13,12 @@ test('five bodies moved by a spin, a centre of mass, a force and a torque', asyn
   const page = await runExample('forces-torques-and-spin')
   t.after(() => page.close())
   await page.frames(30)
+  assert.equal(page.banner().title, 'Forces, torques and spin', 'the banner names the example')
+  assert.match(
+    page.banner().line,
+    /Space: spin the ball/,
+    'and says what to look at, with the keys',
+  )
   assert.equal(read(page, 'Ball speed'), 0)
 
   page.press('Spin the ball')
