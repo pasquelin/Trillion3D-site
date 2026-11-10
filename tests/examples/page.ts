@@ -118,9 +118,29 @@ function installPaintedPictures() {
   })
 }
 
-/** The page's Web Audio: the engine tests' context, which plays nothing and keeps every node. */
+/** The page's Web Audio: the engine tests' context, which plays nothing and keeps every node, its
+ *  clock moved by the page's frames (`contexts`); and the samples a page makes itself, as the
+ *  browser's `new AudioBuffer({ numberOfChannels, length, sampleRate })` makes them. */
 function installMockAudio() {
-  Object.assign(globalThis, { AudioContext: FakeContext, AudioBuffer: FakeBuffer })
+  const contexts: FakeContext[] = []
+  class PageContext extends FakeContext {
+    readonly created: Record<string, number> = {}
+    constructor() {
+      super()
+      contexts.push(this)
+      for (const make of ['createConvolver', 'createPanner', 'createBiquadFilter'] as const) {
+        const made = this[make].bind(this) as () => unknown
+        this[make] = (() => ((this.created[make] = (this.created[make] ?? 0) + 1), made())) as never
+      }
+    }
+  }
+  class PageBuffer extends FakeBuffer {
+    constructor({ numberOfChannels = 1, length, sampleRate }: AudioBufferOptions) {
+      super(numberOfChannels, length, sampleRate)
+    }
+  }
+  Object.assign(globalThis, { AudioContext: PageContext, AudioBuffer: PageBuffer })
+  return contexts as (FakeContext & { created: Record<string, number> })[]
 }
 
 /** The page's engine module: the site's (`site/examples/engine.ts`), its worlds made at a fixed
@@ -177,6 +197,9 @@ export interface ExamplePage {
   readonly drawn: number
   /** The time the page's clock stands at, ms. */
   readonly now: number
+  /** The page's audio contexts (the engine makes one): every source they made, every node they
+   *  connected, and how many convolvers, panners and filters (`created`). */
+  readonly audio: readonly (FakeContext & { created: Record<string, number> })[]
   /** The mock device the page's worlds draw with, and what it recorded. */
   readonly gpu: ReturnType<typeof fakeDevice>
   /** The canvas the page draws on. */
@@ -226,8 +249,13 @@ export async function runExample(name: string): Promise<ExamplePage> {
   const file = resolve(ROOT, 'site', 'examples', `${name}.html`)
   const page = readPage(file)
   const browser = installBrowser(DISPLAY, pathToFileURL(file).href, page.canvasIds, page.elementIds)
+  // The kit reads its words beside the runtime it is built into (`runtime/kit.js` reads
+  // `examples/i18n/`); run from its sources, that folder is the pages' own.
+  const fetchFile = globalThis.fetch
+  globalThis.fetch = (input, init) =>
+    fetchFile(String(input).replace('/site/examples/examples/i18n/', '/site/examples/i18n/'), init)
   const gpu = installMockGpu()
-  installMockAudio()
+  const audio = installMockAudio()
   installPaintedPictures()
   const roots = keepShadowRoots(globalThis.document)
   const errors: string[] = []
@@ -244,6 +272,7 @@ export async function runExample(name: string): Promise<ExamplePage> {
   let now = 0
   const frame = async (step: number) => {
     now += step
+    for (const context of audio) context.currentTime = now / 1000
     const started = performance.now()
     browser.frame(now)
     const spent = performance.now() - started
@@ -286,6 +315,7 @@ export async function runExample(name: string): Promise<ExamplePage> {
     document,
     canvas,
     gpu,
+    audio,
     get now() {
       return now
     },
