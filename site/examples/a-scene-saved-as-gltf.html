@@ -1,0 +1,220 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>A scene saved as glTF</title>
+    <meta name="thumbnail" content="2" />
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #1d2430;
+      }
+      canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+    <script type="module">
+      import { animation, buffer, createWorld, geometry, light, material, math, object, texture, wrap } from '../runtime/engine.js';
+      import { controls, language, readout, stage } from '../runtime/kit.js';
+
+      // A still life made in code, written as glTF 2.0, the file every 3D tool opens — what
+      // Unreal's glTF Exporter writes of the actors it is given. `scene.exportGlb(root)` writes
+      // the subtree as one binary file, `scene.exportGltf` as a document and its buffer: the
+      // nodes and their poses, each mesh's vertices, its morph targets and its skin, the
+      // materials and their pictures as PNG, the lamps and the camera.
+      const world = createWorld('view', { controls: 'orbit' });
+      world.exposure = 1;
+      stage(world, { geometry, light, material, math, object, texture, wrap }, { width: 10, depth: 7 });
+      // What is saved: the pieces on the stage, never the stage itself.
+      const still = object.group();
+      still.name = 'still life';
+      world.scene.add(still);
+      const piece = (name, shape, look, [x, y, z], parent = still) => {
+        const mesh = object.mesh(shape, look);
+        mesh.name = name;
+        mesh.position.set(x, y, z);
+        parent.add(mesh);
+        return mesh;
+      };
+
+      // A crate painted with planks, a picture of 64 × 64 texels written as a PNG in the file.
+      const PLANK = 64;
+      const planks = new Uint8Array(PLANK * PLANK * 4);
+      for (let y = 0; y < PLANK; y++)
+        for (let x = 0; x < PLANK; x++) {
+          const seam = y % 16 < 1 || (x + (y >> 4) * 23) % 64 < 1;
+          const grain = 0.85 + 0.15 * Math.sin(x * 0.35 + Math.sin(y * 0.7) * 2);
+          const tone = seam ? 0.45 : grain;
+          planks.set([182 * tone, 132 * tone, 82 * tone, 255], (y * PLANK + x) * 4);
+        }
+      const wood = texture.data(planks, PLANK, PLANK, 'rgba');
+      wood.colorSpace = 'srgb';
+      piece('crate', geometry.box(0.9, 0.9, 0.9), material.meshStandard({ map: wood, roughness: 0.8 }), [-2.6, 0.45, 0]);
+
+      // A vase turned on the lathe, glazed under a clear coat (`KHR_materials_clearcoat`).
+      const profile = [[0.001, 0], [0.26, 0], [0.38, 0.35], [0.3, 0.8], [0.16, 1.05], [0.2, 1.2], [0.17, 1.2]];
+      const glaze = material.meshPhysical({ color: '#2f6f8f', roughness: 0.4, clearcoat: 1, clearcoatRoughness: 0.05 });
+      piece('vase', geometry.lathe(profile, 64), glaze, [-1, 0, 0.2]);
+
+      // A ball on a plinth that grows spikes: one morph target, `spikes`, its weight the panel's.
+      // Each point of the sphere pushed along its normal where a pattern of bumps rises, none on
+      // its underside, so it keeps sitting on the plinth.
+      const RADIUS = 0.42;
+      const ballShape = geometry.sphere(RADIUS, 64, 32);
+      const spikyShape = geometry.sphere(RADIUS, 64, 32);
+      const at = spikyShape.getAttribute('position').array;
+      const normals = ballShape.getAttribute('normal').array;
+      for (let i = 0; i < at.length; i += 3) {
+        const [nx, ny, nz] = [normals[i], normals[i + 1], normals[i + 2]];
+        const bump = Math.abs(Math.sin(6 * Math.atan2(nz, nx)) * Math.sin(5 * Math.acos(ny))) ** 4;
+        const push = 0.32 * bump * math.clamp(ny + 0.6, 0, 1);
+        at[i] += nx * push;
+        at[i + 1] += ny * push;
+        at[i + 2] += nz * push;
+      }
+      spikyShape.computeVertexNormals();
+      const spikes = spikyShape.getAttribute('position');
+      spikes.name = 'spikes';
+      ballShape.morphAttributes.position = [spikes];
+      ballShape.morphAttributes.normal = [spikyShape.getAttribute('normal')];
+      const stone = material.meshStandard({ color: '#9a958c', roughness: 0.9 });
+      piece('plinth', geometry.box(0.7, 0.3, 0.7), stone, [0.6, 0.15, 0]);
+      const ball = piece('ball', ballShape, material.meshStandard({ color: '#d24b3e', roughness: 0.45 }), [0.6, 0.3 + RADIUS, 0]);
+
+      // A desk lamp whose arm is one skinned mesh bent by a chain of three bones (the file's
+      // `skins`: the joints and weights of each vertex, the bones' nodes, their inverse bind
+      // matrices). Its bulb and its light ride on the last bone (`KHR_lights_punctual`).
+      const LAMP = [2.6, 0, -0.2], BONES = 3, SEGMENT = 0.5, FOOT = 0.06;
+      const metal = material.meshStandard({ color: '#c9cdd2', metalness: 1, roughness: 0.3 });
+      piece('lamp foot', geometry.cylinder(0.28, 0.32, FOOT, 48), metal, [LAMP[0], FOOT / 2, LAMP[2]]);
+      const bones = [];
+      for (let i = 0; i < BONES; i++) {
+        const bone = object.group();
+        bone.name = `bone ${i}`;
+        bone.position.set(...(i ? [0, SEGMENT, 0] : [LAMP[0], FOOT, LAMP[2]]));
+        (bones[i - 1] ?? still).add(bone);
+        bones.push(bone);
+      }
+      still.updateMatrixWorld(true);
+      const skeleton = animation.skeleton(bones);
+      const armShape = geometry.cylinder(0.035, 0.05, BONES * SEGMENT, 12, 24);
+      armShape.translate(LAMP[0], FOOT + (BONES * SEGMENT) / 2, LAMP[2]);
+      const height = armShape.getAttribute('position').array;
+      const joints = [], weights = [];
+      for (let i = 1; i < height.length; i += 3) {
+        // Between the middles of the two nearest bones, the weight slides from one to the next.
+        const along = math.clamp((height[i] - FOOT) / SEGMENT - 0.5, 0, BONES - 1);
+        const bone = Math.min(Math.floor(along), BONES - 2), share = math.clamp(along - bone, 0, 1);
+        joints.push(bone, bone + 1, 0, 0);
+        weights.push(1 - share, share, 0, 0);
+      }
+      armShape.setAttribute('skinIndex', buffer.uint16(joints, 4));
+      armShape.setAttribute('skinWeight', buffer.float32(weights, 4));
+      piece('lamp arm', armShape, metal, [0, 0, 0]).skeleton = skeleton;
+      const glow = material.meshStandard({ color: '#000000', emissive: '#ffd9a0', emissiveIntensity: 4 });
+      piece('bulb', geometry.sphere(0.09, 24, 12), glow, [0, SEGMENT + 0.06, 0], bones[BONES - 1]);
+      const bulbLight = light.point({ color: '#ffd9a0', intensity: 12, intensityUnits: 'candelas', distance: 6, castShadow: true, position: [0, SEGMENT + 0.2, 0] });
+      bulbLight.name = 'bulb light';
+      bones[BONES - 1].add(bulbLight);
+
+      // The file's own words, read back from its JSON chunk: the GLB's header is 12 bytes, then
+      // the chunk's length and type, then the document.
+      const documentOf = (glb) => {
+        const length = new DataView(glb.buffer, glb.byteOffset).getUint32(12, true);
+        return JSON.parse(new TextDecoder().decode(glb.subarray(20, 20 + length)));
+      };
+      const kilobytes = (bytes) => `${(bytes / 1000).toLocaleString(language(), { maximumFractionDigits: 0 })} kB`;
+      const degrees = (radians) => `${Math.round((radians * 180) / Math.PI)}°`;
+
+      // Sends `parts` to the reader as the file `name`.
+      function download(name, parts) {
+        const link = document.createElement('a');
+        link.href = URL.createObjectURL(new Blob(parts));
+        link.download = name;
+        link.click();
+        setTimeout(() => URL.revokeObjectURL(link.href), 10_000);
+      }
+      async function saveGlb() {
+        const { glb } = await world.scene.exportGlb(still, { camera: world.camera });
+        download('still-life.glb', [glb]);
+        saved(`still-life.glb · ${kilobytes(glb.byteLength)}`);
+      }
+      async function saveGltf() {
+        const { json, buffers } = await world.scene.exportGltf(still, { camera: world.camera, bufferUri: 'still-life.bin' });
+        const text = JSON.stringify(json);
+        download('still-life.gltf', [text]);
+        download('still-life.bin', buffers);
+        saved(`still-life.gltf + .bin · ${kilobytes(text.length + buffers[0].byteLength)}`);
+      }
+
+      // The pose is the panel's: the ball's spikes and the lamp's bend, split over its bones;
+      // each change written again (`write`, below).
+      controls(
+        { spikes: [0, 1, 0.6, 0.01], bend: [-60, 60, 35, 1], saveGlb, saveGltf },
+        ({ spikes, bend }, changed) => {
+          ball.morphTargetInfluences[0] = spikes;
+          for (const bone of bones) bone.rotation.z = (-bend * Math.PI) / 180 / BONES;
+          world.invalidate();
+          if (changed) write();
+        },
+      );
+      const shown = Object.fromEntries(
+        ['size', 'nodes', 'meshes', 'materials', 'pictures', 'morphTargets', 'skins', 'lights', 'leftOut', 'spikesSaved', 'bendSaved', 'saved'].map((key) => [key, readout(key)]),
+      );
+      const saved = shown.saved;
+      saved('—');
+
+      // What the file holds, written again after each change of the pose: one export at a time,
+      // the last change written once the one running is done.
+      let writing = false, again = false;
+      async function write() {
+        if (writing) return void (again = true);
+        writing = true;
+        do {
+          again = false;
+          const { glb, skipped } = await world.scene.exportGlb(still, { camera: world.camera });
+          const file = documentOf(glb);
+          const node = (name) => file.nodes.find((each) => each.name === name);
+          const targets = file.meshes.reduce((sum, mesh) => sum + Math.max(0, ...mesh.primitives.map((p) => p.targets?.length ?? 0)), 0);
+          const ballNode = node('ball');
+          const bend = bones.reduce((sum, bone) => sum + 2 * Math.asin(node(bone.name).rotation?.[2] ?? 0), 0);
+          shown.size(kilobytes(glb.byteLength));
+          shown.nodes(String(file.nodes.length));
+          shown.meshes(String(file.meshes.length));
+          shown.materials(String(file.materials.length));
+          shown.pictures(String(file.images?.length ?? 0));
+          shown.morphTargets(String(targets));
+          shown.skins(String(file.skins?.length ?? 0));
+          shown.lights(String(file.extensions?.KHR_lights_punctual?.lights.length ?? 0));
+          shown.leftOut(skipped.length ? skipped.map(({ reason }) => reason).join(', ') : '0');
+          shown.spikesSaved((ballNode.weights ?? file.meshes[ballNode.mesh].weights)[0].toFixed(2));
+          shown.bendSaved(degrees(-bend));
+        } while (again);
+        writing = false;
+      }
+      write();
+
+      // The keys the banner names: G saves the .glb, T the .gltf and its .bin.
+      addEventListener('keydown', (event) => {
+        if (event.repeat) return;
+        if (event.code === 'KeyG') saveGlb();
+        else if (event.code === 'KeyT') saveGltf();
+      });
+
+      // The four pieces in a row before the wall, framed whole.
+      world.camera.position.set(0, 2.4, 6);
+      world.controls.target.set(0, 0.7, 0);
+      world.controls.minDistance = 2;
+      world.controls.maxDistance = 16;
+      world.controls.maxPolarAngle = Math.PI / 2 - 0.05;
+      addEventListener('pagehide', () => world.dispose(), { once: true });
+    </script>
+  </body>
+</html>
