@@ -244,11 +244,23 @@ function keepShadowRoots(document: Document) {
   return roots
 }
 
+/** How a page is run: `crossOriginIsolated`, its document isolated as the site serves its pages
+ *  (`scripts/docs/serve.ts`, checked by the deploy) — what the compiler run in the page asks, its
+ *  threads sharing one memory. Left out, a document that is not, as the other pages are proved. */
+interface ExampleOptions {
+  crossOriginIsolated?: boolean
+}
+
 /**
  * Runs `site/examples/<name>.html` on the mock device until its script has run through (its top
  * level awaited, its frames run meanwhile), then hands it to the test.
  */
-export async function runExample(name: string): Promise<ExamplePage> {
+export async function runExample(
+  name: string,
+  { crossOriginIsolated = false }: ExampleOptions = {},
+): Promise<ExamplePage> {
+  if (crossOriginIsolated)
+    Object.defineProperty(globalThis, 'crossOriginIsolated', { value: true, configurable: true })
   const file = resolve(ROOT, 'site', 'examples', `${name}.html`)
   const page = readPage(file)
   const browser = installBrowser(DISPLAY, pathToFileURL(file).href, page.canvasIds, page.elementIds)
@@ -364,6 +376,7 @@ export async function runExample(name: string): Promise<ExamplePage> {
       throw new Error(`no button labelled ${label}`)
     },
     close() {
+      if (crossOriginIsolated) Reflect.deleteProperty(globalThis, 'crossOriginIsolated')
       for (const world of [...pageWorlds()]) (world as unknown as { dispose(): void }).dispose()
       rmSync(folder, { recursive: true, force: true })
     },
