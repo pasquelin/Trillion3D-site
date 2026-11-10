@@ -1,0 +1,123 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>A road laid along a spline</title>
+    <meta name="thumbnail" content="2" />
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #1d2430;
+      }
+      canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+    <script type="module">
+      import { createWorld, geometry, light, material, math, object, texture, wrap } from '../runtime/engine.js';
+      import { controls, readout, stage, words } from '../runtime/kit.js';
+      const say = words();
+
+      // One tile of road laid along a curve, as Unreal's spline mesh lays its segment meshes:
+      // `object.splineMesh(tile, { points })` bends copies of the tile end to end through the
+      // control points, each with its width and its bank, and makes every segment a static body
+      // of its own triangles — a ball dropped on it rolls along the road. Moving a point bakes
+      // again only the segments it bends.
+      const world = createWorld('view', { controls: 'orbit', physics: true });
+      world.exposure = 1;
+      stage(world, { geometry, light, material, math, object, texture, wrap }, { width: 24, depth: 18 });
+
+      // The tile: 2 m of asphalt along x, 3 m across, its middle line dashed — one dash a tile,
+      // so every copy shows where it lies.
+      const SIDE = 64;
+      const texels = new Uint8Array(SIDE * SIDE * 4);
+      for (let v = 0; v < SIDE; v++)
+        for (let u = 0; u < SIDE; u++) {
+          const edge = v < 3 || v >= SIDE - 3, dash = Math.abs(v - SIDE / 2) < 2 && u < SIDE / 2;
+          const grey = 58 + ((u * 7 + v * 13) % 9);
+          texels.set(edge || dash ? [226, 222, 205, 255] : [grey, grey, grey + 4, 255], (v * SIDE + u) * 4);
+        }
+      const lanes = texture.data(texels, SIDE, SIDE, 'rgba');
+      lanes.colorSpace = 'srgb';
+      const tile = object.mesh(geometry.box(2, 0.12, 3), material.meshStandard({ map: lanes, roughness: 0.9, physics: 'stone' }));
+
+      // Four points: a curve from the left front to the right back, rising over a hump.
+      const points = [
+        { position: [-9, 0.06, 4], width: 3 },
+        { position: [-3, 0.06, -1], width: 3 },
+        { position: [3, 1.2, 2], width: 3, roll: 0 },
+        { position: [9, 0.06, -4], width: 3 },
+      ];
+      const road = await object.splineMesh(tile, { points });
+      world.scene.add(road);
+      // A marker on each point.
+      const pin = material.meshStandard({ color: '#e0b23a', roughness: 0.4 });
+      const markers = points.map(({ position }) => {
+        const marker = object.mesh(geometry.sphere(0.18, 16, 8), pin);
+        marker.position.set(...position);
+        marker.position.y += 0.4;
+        world.scene.add(marker);
+        return marker;
+      });
+      const place = (index, point) => {
+        points[index] = point;
+        road.setPoint(index, point);
+        markers[index].position.set(point.position[0], point.position[1] + 0.4, point.position[2]);
+      };
+
+      // A ball dropped on the hump's side rolls down the road.
+      const balls = [];
+      const dropBall = () => {
+        const ball = object.mesh(geometry.sphere(0.3, 24, 12), material.meshStandard({ color: '#d0453f', roughness: 0.5, physics: 'rubber' }));
+        // A quarter of the way down from the hump's top, over the road.
+        const [[x, y, z], [x1, , z1]] = [points[2].position, points[3].position];
+        ball.position.set(x + (x1 - x) / 4, y + 2, z + (z1 - z) / 4);
+        ball.physics = { type: 'dynamic', mass: 3 };
+        world.scene.add(ball);
+        balls.push(ball);
+        if (balls.length > 6) world.scene.remove(balls.shift());
+      };
+      // Tiled, copies end to end; stretched, one copy over each segment.
+      const stretch = () => {
+        road.tile = !road.tile;
+        world.invalidate();
+      };
+
+      // The sliders move the second point across, bank the third and widen the last; the
+      // buttons, and their keys, B drop a ball and S switch tiled and stretched.
+      controls({ bend: [-4, 4, -1, 0.1], bank: [-30, 30, 0, 1], width: [1.5, 6, 3, 0.1], dropBall, stretch }, (values, changed) => {
+        if (changed === 'bend') place(1, { ...points[1], position: [-3, 0.06, values.bend] });
+        if (changed === 'bank') place(2, { ...points[2], roll: (values.bank * Math.PI) / 180 });
+        if (changed === 'width') place(3, { ...points[3], width: values.width });
+        world.invalidate();
+      });
+      addEventListener('keydown', (event) => {
+        if (event.repeat) return;
+        if (event.code === 'KeyB') dropBall();
+        else if (event.code === 'KeyS') stretch();
+      });
+
+      const segments = readout('segments'), laid = readout('laid'), ballHeight = readout('ballHeight');
+      world.onFrame(() => {
+        segments(String(road.segments.length));
+        laid(say(road.tile ? 'tiled' : 'stretched'));
+        const last = balls.at(-1);
+        ballHeight(last ? `${last.position.y.toFixed(2)} m` : '—');
+      });
+
+      world.camera.position.set(0, 9, 14);
+      world.controls.target.set(0, 0.5, 0);
+      world.controls.minDistance = 3;
+      world.controls.maxDistance = 40;
+      world.controls.maxPolarAngle = Math.PI / 2 - 0.05;
+      addEventListener('pagehide', () => world.dispose(), { once: true });
+    </script>
+  </body>
+</html>
