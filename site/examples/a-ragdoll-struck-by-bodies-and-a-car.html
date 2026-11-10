@@ -1,0 +1,142 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>A ragdoll struck by bodies and a car</title>
+    <meta name="thumbnail" content="4" />
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #1f2733;
+      }
+      canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+    <script type="module">
+      import { animation, createWorld, geometry, light, material, math, object, vehicle } from '../runtime/engine.js';
+      import { announce, controls, language, readout, vehicles, words } from '../runtime/kit.js';
+      const say = words();
+
+      // A mannequin on its feet, an active ragdoll: nothing here pushes it by hand. What strikes it
+      // is simulated — a ball or a crate thrown at its chest, a car driven into it —, and its
+      // parts take the blow as the physics answers the contact; its reflexes keep its balance, step
+      // to catch the push, brace and guard its head as it falls, and get it up again.
+      const world = createWorld('view', { controls: 'orbit', physics: true });
+      world.exposure = 1;
+      const backdrop = math.color('#1f2733');
+      world.scene.background = backdrop;
+      world.scene.sky = { atmosphere: false, sun: false, skyLight: false, clouds: false, heightFog: { color: backdrop.toArray(), near: 14, far: 40 } };
+      const sun = light.directional({ color: '#fff0dc', intensity: 3, castShadow: true, position: [4, 9, 6] });
+      world.scene.add(sun, light.hemisphere({ color: '#c9dbff', groundColor: '#4a4038', intensity: 1.1 }));
+
+      const floor = object.mesh(geometry.box(60, 0.2, 60), material.meshStandard({ color: '#4a5566', roughness: 0.9 }));
+      floor.position.y = -0.1;
+      floor.physics = 'static';
+      // The car's lane, painted on the floor.
+      const lane = object.mesh(geometry.box(2.6, 0.01, 30), material.meshStandard({ color: '#39424f', roughness: 0.85 }));
+      lane.position.set(0, -0.004, -6);
+      world.scene.add(floor, lane);
+
+      const model = await world.scene.load('../assets/examples/mannequin/cache/native/full/manifest.json');
+      const clip = (name) => model.animations.find((each) => each.name === name);
+      animation.createMixer(model).clipAction(clip('idle')).play();
+      const ragdoll = await model.ragdoll();
+      ragdoll.mode = 'active';
+      ragdoll.getUpClips = { faceUp: clip('getUpFaceUp'), faceDown: clip('getUpFaceDown') };
+
+      const ui = controls({
+        body: ['ball', 'crate'],
+        mass: [2, 80, 30, 1],
+        speed: [4, 24, 14, 1],
+        throw: () => toss(),
+        throttle: [0.2, 1, 0.6, 0.05],
+        drive: () => drive(),
+        carBack: () => parkBack(),
+      });
+
+      // What struck it last and how hard: a contact names the model its ragdoll's part belongs to,
+      // with the impulse the physics estimates for it.
+      const struck = readout('struck');
+      const tellContact = (what) => ({ other, impulse }) => {
+        if (other === model && impulse > 1) struck(say('struckBy', { what: say(what), impulse: Math.round(impulse).toLocaleString(language()) }));
+      };
+
+      // Thrown from the eye's side at its chest: a ball or a crate of the chosen mass and speed,
+      // fast enough to fly straight; the last few kept.
+      const shapes = {
+        ball: geometry.sphere(0.16, 24, 16),
+        crate: geometry.box(0.42, 0.42, 0.42),
+      };
+      const looks = {
+        ball: material.meshStandard({ color: '#c9a227', roughness: 0.35, metalness: 0.6 }),
+        crate: material.meshStandard({ color: '#9a6b3f', roughness: 0.8 }),
+      };
+      const thrown = [];
+      const toss = () => {
+        const chest = ragdoll.part('chest').position;
+        const eye = world.camera.position;
+        const from = math.vector3(eye.x - chest.x, 0, eye.z - chest.z).normalize().multiplyScalar(6).add(chest);
+        const body = object.mesh(shapes[ui.body], looks[ui.body]);
+        body.position.copy(from);
+        body.physics = { type: 'dynamic', mass: ui.mass, ccd: true };
+        body.physics.on('contact', tellContact(ui.body));
+        world.scene.add(body);
+        body.physics.velocity.subVectors(chest, from).normalize().multiplyScalar(ui.speed);
+        thrown.push(body);
+        if (thrown.length > 6) world.scene.remove(thrown.shift());
+      };
+
+      // The car, 1,470 kg, parked 16 m behind the mannequin and facing it: driven, it takes the
+      // throttle until it has passed where the mannequin stood, then brakes to a stop.
+      const { car, park } = vehicles(world, { geometry, material, object, math, vehicle }, { above: 4 });
+      const sedan = car();
+      sedan.body.name = 'car';
+      const START = [0, -16];
+      await park(sedan, START, Math.PI, 0);
+      world.scene.add(sedan.body);
+      world.physics.add(sedan.driver);
+      sedan.body.physics.on('contact', tellContact('car'));
+      let driving = false;
+      const drive = () => (driving = true);
+      const parkBack = async () => {
+        driving = false;
+        await park(sedan, START, Math.PI, 0);
+      };
+      world.beforeFrame(() => {
+        const passed = sedan.body.position.z > 4;
+        sedan.driver.drive({ throttle: driving && !passed ? ui.throttle : 0, brake: driving && passed ? 1 : 0, steer: 0, handbrake: !driving });
+      });
+
+      // What it does, told as it does it.
+      const state = readout('state'),
+        told = readout('events');
+      const recent = [];
+      const showState = () => state(say(ragdoll.mode === 'animated' ? 'gettingUp' : ragdoll.settled ? 'lying' : ragdoll.fallen ? 'down' : 'standing'));
+      for (const event of ['stumbled', 'lostBalance', 'braced', 'fallen', 'settled', 'gotUp'])
+        ragdoll.on(event, () => {
+          recent.push(say(event));
+          if (recent.length > 4) recent.shift();
+          told(recent.join(' → '));
+          announce(say(event));
+          showState();
+        });
+      showState();
+      world.onFrame(showState);
+
+      world.camera.position.set(6, 2.4, 6);
+      world.controls.target.set(0, 0.9, -1);
+      world.controls.minDistance = 2;
+      world.controls.maxDistance = 24;
+      world.controls.maxPolarAngle = Math.PI / 2 - 0.05;
+      addEventListener('pagehide', () => world.dispose(), { once: true });
+    </script>
+  </body>
+</html>
