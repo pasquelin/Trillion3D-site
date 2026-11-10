@@ -46,7 +46,7 @@ test('a sculpted landscape: streamed, levelled, raised under a crate, painted, h
     near > 0 && near < 64,
     `the components near the eye are loaded, the far ones not (${near} of 64)`,
   )
-  const levels = page.readout('Levels').split(' · ').map(Number)
+  const levels = page.readout('Components by level').split(' · ').map(Number)
   assert.ok(
     levels.length > 1 && levels[0] > 0,
     `the nearest finest, the farther coarser (${levels.join(' · ')})`,
