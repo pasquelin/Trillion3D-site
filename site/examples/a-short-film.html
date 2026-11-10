@@ -1,0 +1,166 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>A short film</title>
+    <meta name="thumbnail" content="6" />
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #000000;
+      }
+      canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+    <script type="module">
+      import { animation, camera, createWorld, effect, geometry, light, material, math, object } from '../runtime/engine.js';
+      import { controls, readout, walkingRobot, words } from '../runtime/kit.js';
+      const say = words();
+
+      // A ten-second film as Unreal's Level Sequence plays one: tracks on a clock, the head moved by
+      // the world's frames. Two cine cameras shoot it, letterboxed to 2.39:1; the robot turns and
+      // greets, a lamp is lit by an event, confetti falls on its own clock, and the music swells.
+      const world = createWorld('view');
+      world.exposure = 1;
+      const dusk = math.color('#141a2a');
+      world.scene.background = dusk;
+      world.scene.sky = { atmosphere: false, sun: false, skyLight: false, clouds: false, heightFog: { color: dusk.toArray(), near: 12, far: 30 } };
+      world.effects.add(effect.bloom({ intensity: 0.08 }));
+
+      // The set: a round stage, the robot on it, a street lamp behind it, unlit.
+      const stage = object.mesh(geometry.cylinder(5, 5, 0.3, 96), material.meshStandard({ color: '#2b3142', roughness: 0.7 }));
+      stage.position.y = -0.15;
+      world.scene.add(stage);
+      const { robot, clips } = walkingRobot({ geometry, material, object, animation });
+      robot.rotation.y = Math.PI / 3;
+      world.scene.add(robot);
+      const post = object.mesh(geometry.cylinder(0.06, 0.08, 4, 16), material.meshStandard({ color: '#1c1f26', metalness: 0.7, roughness: 0.4 }));
+      post.position.set(-2.6, 2, -3.2);
+      const bulb = material.meshStandard({ color: '#000000', emissive: '#ffd59a', emissiveIntensity: 0 });
+      const globe = object.mesh(geometry.sphere(0.22, 24, 16), bulb);
+      globe.position.set(-2.6, 4.1, -3.2);
+      const lamp = light.point({ color: '#ffcf8a', intensity: 60, intensityUnits: 'candelas', distance: 16, castShadow: true, position: [-2.6, 4.1, -3.2] });
+      lamp.visible = false;
+      world.scene.add(post, globe, lamp, light.hemisphere({ color: '#4a5a8a', groundColor: '#1a1410', intensity: 0.5 }), light.directional({ color: '#9fb0ff', intensity: 0.6, castShadow: false, position: [6, 8, 5] }));
+
+      // Two cine cameras, each a lens on a film: a wide 24 mm that dollies in, and an 85 mm close-up
+      // that racks its focus from the lamp to the robot and zooms out. Both crop the film to
+      // 2.39:1, the picture kept in that shape with black bars (`constrainAspectRatio`). The
+      // depth of field pass takes each one's lens while it shoots.
+      const defocus = effect.depthOfField();
+      world.effects.add(defocus);
+      const wide = await camera.cine({ focalLength: 24, aperture: 5.6, focusDistance: 7, cropAspectRatio: 2.39, depthOfField: defocus, near: 0.1, far: 60 });
+      const close = await camera.cine({ focalLength: 85, aperture: 1.8, focusDistance: 7.5, cropAspectRatio: 2.39, depthOfField: defocus, near: 0.1, far: 60 });
+      close.position.set(2.4, 2, 3.6);
+      close.lookAt(-0.4, 1.9, -0.6);
+      world.scene.add(wide, close);
+
+      // The sounds, made here: a chord that swells under the whole film, and a chime as the robot
+      // greets. Each a voice the audio track plays, starts, seeks and stops on the film's clock.
+      const RATE = 44100;
+      const samples = (seconds, sample) => {
+        const buffer = new AudioBuffer({ numberOfChannels: 1, length: Math.round(seconds * RATE), sampleRate: RATE });
+        const out = buffer.getChannelData(0);
+        for (let k = 0; k < out.length; k++) out[k] = sample(k / RATE);
+        return buffer;
+      };
+      const chord = samples(10, (t) => 0.06 * [220, 277.2, 329.6, 440].reduce((sum, f, k) => sum + Math.sin(2 * Math.PI * f * t + k) * (1 + 0.3 * Math.sin(t * (1 + k))), 0));
+      const chime = samples(2, (t) => 0.25 * Math.exp(-t * 2.5) * (Math.sin(2 * Math.PI * 1318.5 * t) + 0.4 * Math.sin(2 * Math.PI * 3637 * t) * Math.exp(-t * 6)));
+      const music = object.sound(chord, { autoplay: false, attenuation: null });
+      const bell = object.sound(chime, { autoplay: false, attenuation: null });
+      world.scene.add(music, bell);
+
+      // Confetti falling from above the stage: an effect whose clock the film sets, so a scrub back
+      // replays the very same fall.
+      const confetti = world.particles.add({
+        capacity: 600,
+        origin: [0, 4.5, 0],
+        rate: 220,
+        lifetime: [2.5, 3.5],
+        speed: [0.2, 0.8],
+        direction: [0, -1, 0],
+        spread: 1.2,
+        shape: { kind: 'disc', radius: 1.8 },
+        acceleration: [0, -1.2, 0],
+        drag: 0.6,
+        curlNoise: { strength: 1.5, frequency: 0.8 },
+        size: [0.035, 0.06],
+        aspect: 0.6,
+        spin: [-6, 6],
+        color: [[1, 0.35, 0.3, 1], [0.3, 0.6, 1, 1]],
+        active: false,
+        seed: 7,
+      });
+
+      // The film: every track the head writes. A track whose target the page also writes would
+      // fight it: here only the film moves these.
+      const mixer = animation.createMixer(robot);
+      // A curve of `[time, value]` keys, cubic between them with Unreal's auto tangents.
+      const curve = (...keys) => ({ keys: keys.map(([time, value]) => ({ time, value })) });
+      const film = await animation.sequence(world.scene, {
+        end: 10,
+        loopCount: -1,
+        tracks: [
+          { kind: 'cameraCut', view: world, sections: [{ start: 0, end: 5, camera: wide }, { start: 5, end: 8.5, camera: close }, { start: 8.5, end: 10, camera: wide }] },
+          { kind: 'transform', target: wide, position: { x: curve([0, -5.5], [5, -2.2], [8.5, 4.5], [10, 5]), y: curve([0, 2.8], [5, 1.9], [8.5, 2.4]), z: curve([0, 9], [5, 6], [8.5, 6.5], [10, 6]) }, rotation: { y: curve([0, -30], [5, -18], [8.5, 30], [10, 36]), x: curve([0, -9], [5, -4], [8.5, -8]) } },
+          { kind: 'number', target: close, property: 'focusDistance', channel: curve([5, 7.6], [5.4, 7.6], [6.2, 4.3]) },
+          { kind: 'number', target: close, property: 'focalLength', channel: curve([5, 85], [6.6, 85], [8.5, 55]) },
+          { kind: 'transform', target: robot, rotation: { y: curve([0, 60], [3.4, 60], [4.6, 18]) } },
+          { kind: 'animation', mixer, sections: [{ clip: clips.idle, start: 0, end: 5.2, easeOut: 0.2 }, { clip: clips.greet, start: 5.2, end: 7.6, easeIn: 0.2, easeOut: 0.3 }, { clip: clips.idle, start: 7.4, end: 10, easeIn: 0.2 }] },
+          { kind: 'event', keys: [{ time: 2.2, name: 'lampOn' }, { time: 5.2, name: 'hello' }, { time: 9.9, name: 'lampOff' }] },
+          { kind: 'particles', effect: confetti, start: 5.4, end: 7.6, ageUpdate: 'desiredAge' },
+          { kind: 'audio', sections: [{ start: 0, end: 10, voice: music, easeIn: 1.5, easeOut: 1.5 }, { start: 5.2, end: 7.2, voice: bell }] },
+        ],
+      });
+      const lit = (on) => {
+        lamp.visible = on;
+        bulb.emissiveIntensity = on ? 8 : 0;
+      };
+
+      // Play and pause; a scrub writes the frame under the head at once (`seek`, telling no event:
+      // the lamp is set from the head itself).
+      controls(
+        {
+          play: () => film.play(),
+          pause: () => film.pause(),
+          time: [0, 10, 0, 0.05],
+        },
+        (values, key) => {
+          if (key !== 'time') return;
+          film.pause();
+          film.seek(values.time);
+          lit(values.time >= 2.2 && values.time < 9.9);
+          world.invalidate();
+        },
+      );
+      const head = readout('time'),
+        shot = readout('shot'),
+        lens = readout('lens'),
+        told = readout('event');
+      // The events the head passes: the lamp lit and put out, the greeting told.
+      film.onEvent((name) => {
+        if (name === 'lampOn' || name === 'lampOff') lit(name === 'lampOn');
+        told(say(name));
+        world.invalidate();
+      });
+      film.onLoop(() => lit(false));
+      // The shot under the head and its lens, as the camera cut lends it to the world.
+      world.onFrame(() => {
+        const shooting = world.camera === close ? close : wide;
+        head(`${film.time.toFixed(2)} s`);
+        shot(say(shooting === close ? 'closeUp' : 'wide'));
+        lens(`${Math.round(shooting.focalLength)} mm · f/${shooting.aperture} · ${shooting.focusDistance.toFixed(1)} m`);
+      });
+      film.play();
+      addEventListener('pagehide', () => world.dispose(), { once: true });
+    </script>
+  </body>
+</html>

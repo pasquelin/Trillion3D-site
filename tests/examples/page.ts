@@ -146,7 +146,7 @@ function installMockAudio() {
 /** The page's engine module: the site's (`site/examples/engine.ts`), its worlds made at a fixed
  *  quality preset, as a browser that ran the hardware benchmark on an earlier visit opens them — the
  *  benchmark times the GPU, which the mock device has not —, each particle emitter they make kept
- *  with the bursts it is asked (`EMITTERS`): the mock device runs none of the particles' work. */
+ *  with the calls it is asked (`EMITTERS`): the mock device runs none of the particles' work. */
 function engineModule() {
   const site = pathToFileURL(resolve(ROOT, 'site/examples/engine.ts')).href
   const code = `export * from '${site}';
@@ -155,9 +155,11 @@ export function createWorld(target, options = {}, ...rest) {
   const world = siteWorld(target, { ...options, quality: { preset: '${PRESET}', ...options.quality } }, ...rest);
   const add = world.particles.add.bind(world.particles);
   world.particles.add = (spec) => {
-    const handle = add(spec), made = { spec, handle, bursts: [] };
-    const burst = handle.burst;
-    handle.burst = (count) => (made.bursts.push(count), burst(count));
+    const handle = add(spec), made = { spec, handle, calls: [] };
+    for (const name of ['burst', 'update', 'restart', 'advance']) {
+      const call = handle[name];
+      handle[name] = (argument) => (made.calls.push([name, argument]), call(argument));
+    }
     (globalThis.${EMITTERS} ??= []).push(made);
     return handle;
   };
@@ -172,12 +174,17 @@ const PRESET = 'balanced'
 /** Where the engine module keeps the particle emitters the page makes (`ExamplePage.emitters`). */
 const EMITTERS = 'exampleEmitters'
 
-/** A particle emitter the page made: what it asked, its handle, and the bursts it asked since. */
+/** A particle emitter the page made: what it asked, its handle, and every call it took since —
+ *  `burst`, `update`, `restart`, `advance` — with its argument. */
 export interface MadeEmitter {
   spec: ParticleEmitterSpec
   handle: { readonly alive: number }
-  bursts: number[]
+  calls: [name: string, argument: unknown][]
 }
+
+/** The counts `emitter` was asked to burst, in order. */
+export const burstsOf = (emitter: MadeEmitter) =>
+  emitter.calls.flatMap(([name, count]) => (name === 'burst' ? [count as number] : []))
 
 /** A running example: its worlds, its document, its frames. */
 export interface ExamplePage {
