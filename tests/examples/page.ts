@@ -10,7 +10,7 @@
  * The page document is the engine bench's (`bench/dawn/page/dom.ts`); the device is the engine
  * tests' (`tests/kit/fakeDevice`), handed out by a WebGPU adapter of a laptop's limits.
  */
-import { mkdtempSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -145,6 +145,12 @@ function installMockAudio() {
   return contexts as (FakeContext & { created: Record<string, number> })[]
 }
 
+/** The quality a laptop's benchmark gives. */
+const PRESET = 'balanced'
+
+/** Where the engine module keeps the particle emitters the page makes (`ExamplePage.emitters`). */
+const EMITTERS = 'exampleEmitters'
+
 /** The page's engine module: the site's (`site/examples/engine.ts`), its worlds made at a fixed
  *  quality preset, as a browser that ran the hardware benchmark on an earlier visit opens them — the
  *  benchmark times the GPU, which the mock device has not —, each particle emitter they make kept
@@ -170,12 +176,6 @@ export function createWorld(target, options = {}, ...rest) {
   return `data:text/javascript,${encodeURIComponent(code).replaceAll("'", '%27')}`
 }
 
-/** The quality a laptop's benchmark gives. */
-const PRESET = 'balanced'
-
-/** Where the engine module keeps the particle emitters the page makes (`ExamplePage.emitters`). */
-const EMITTERS = 'exampleEmitters'
-
 /** A particle emitter the page made: what it asked, its handle, and every call it took since —
  *  `burst`, `update`, `restart`, `advance` — with its argument. */
 export interface MadeEmitter {
@@ -194,18 +194,12 @@ export interface ExamplePage {
   readonly worlds: readonly PageWorld[]
   /** The particle emitters its worlds made, in order. */
   readonly emitters: readonly MadeEmitter[]
-  /** The page's document, as its scripts see it. */
-  readonly document: Document
   /** Runs `count` frames of `step` ms each, the page's workers answering between them. Resolves to
    *  each frame's main-thread time, ms. */
   frames(count: number, step?: number): Promise<number[]>
   /** Runs frames until `done()` holds, at most `most`; throws past them, naming `what`. Resolves
    *  to the frames it ran. */
   until(done: () => boolean, what: string, most?: number): Promise<number>
-  /** The images the page's first world has drawn so far. */
-  readonly drawn: number
-  /** The time the page's clock stands at, ms. */
-  readonly now: number
   /** The page's audio contexts (the engine makes one): every source they made, every node they
    *  connected, and how many convolvers, panners and filters (`created`). */
   readonly audio: readonly (FakeContext & { created: Record<string, number> })[]
@@ -215,8 +209,8 @@ export interface ExamplePage {
   readonly canvas: HTMLCanvasElement
   /** Dispatches a pointer press and release at the canvas point (`x`, `y`), in CSS pixels. */
   click(x: number, y: number): void
-  /** Dispatches one pointer event of `type` (`pointerdown`, `pointermove`, `pointerup`) at the
-   *  canvas point (`x`, `y`), in CSS pixels, the main button held from the press to the release. */
+  /** Dispatches one pointer event of `type` (`pointerdown`, `pointermove`, `pointerup`, `click`) at
+   *  the canvas point (`x`, `y`), in CSS pixels, the main button held from the press to the release. */
   pointer(type: string, x: number, y: number): void
   /** The panel's control labelled `label` set to `value`, as the reader's input and release. */
   set(label: string, value: number | boolean | string): void
@@ -226,7 +220,7 @@ export interface ExamplePage {
   readout(label: string): string
   /** Every error the page threw or the console printed. */
   readonly errors: string[]
-  /** The page left: its worlds disposed, their workers and sessions let go. */
+  /** The page left: its worlds disposed, their workers and sessions let go, its module removed. */
   close(): void
 }
 
@@ -294,26 +288,36 @@ export async function runExample(name: string): Promise<ExamplePage> {
   // The page's top level awaits its loads, some of which wait for a frame: frames run meanwhile.
   let ran = false
   // Written beside nothing of the site's, as its own module: a stack names its lines.
-  const module = resolve(mkdtempSync(join(tmpdir(), 'trillion3d-example-')), `${name}.mjs`)
+  const folder = mkdtempSync(join(tmpdir(), 'trillion3d-example-')),
+    module = resolve(folder, `${name}.mjs`)
   writeFileSync(module, code)
   const running = import(pathToFileURL(module).href).finally(() => (ran = true))
   for (let spins = 0; !ran; spins++) {
     if (spins > 20_000) throw new Error(`${name}: its script never ran through`)
-    if (process.env.TRACE && spins % 100 === 0)
-      process.stderr.write(`[page] script spin ${spins}\n`)
     await frame(1000 / 60)
   }
   await running
   // The first image: the session opens on the scene the script built, its programs made.
-  let drawn = 0
-  ;(pageWorlds()[0] as unknown as { onFrame(hook: () => void): void }).onFrame(() => drawn++)
+  let drawn = false
+  const heardFrames = (
+    pageWorlds()[0] as unknown as { onFrame(hook: () => void): () => void }
+  ).onFrame(() => (drawn = true))
   for (let spins = 0; !drawn; spins++) {
     if (spins > 2000) throw new Error(`${name}: its world never drew`)
-    if (process.env.TRACE && spins % 50 === 0) process.stderr.write(`[page] draw spin ${spins}\n`)
     await frame(1000 / 60)
   }
+  heardFrames()
   const document = globalThis.document
   const canvas = document.getElementById(page.canvasIds[0]) as HTMLCanvasElement
+  const pointer = (type: string, x: number, y: number) => {
+    const at = { clientX: x, clientY: y, offsetX: x, offsetY: y, pointerId: 1, isPrimary: true }
+    canvas.dispatchEvent(
+      new browser.InputEvent(type, {
+        ...at,
+        buttons: type === 'pointerdown' || type === 'pointermove' ? 1 : 0,
+      }),
+    )
+  }
   return {
     get worlds() {
       return pageWorlds()
@@ -321,40 +325,26 @@ export async function runExample(name: string): Promise<ExamplePage> {
     get emitters() {
       return (globalThis as unknown as Record<string, MadeEmitter[] | undefined>)[EMITTERS] ?? []
     },
-    document,
     canvas,
     gpu,
     audio,
-    get now() {
-      return now
-    },
     errors,
-    get drawn() {
-      return drawn
-    },
     async frames(count, step = 1000 / 60) {
       const times: number[] = []
       for (let k = 0; k < count; k++) times.push(await frame(step))
       return times
     },
     async until(done, what, most = 1200) {
-      for (let count = 0; !done(); count++) {
+      let count = 0
+      for (; !done(); count++) {
         if (count >= most) throw new Error(`${name}: ${what} not within ${most} frames`)
         await frame(1000 / 60)
       }
-      return 0
+      return count
     },
-    pointer(type, x, y) {
-      const at = { clientX: x, clientY: y, offsetX: x, offsetY: y, pointerId: 1, isPrimary: true }
-      const buttons = type === 'pointerup' ? 0 : 1
-      canvas.dispatchEvent(new browser.InputEvent(type, { ...at, buttons }))
-    },
+    pointer,
     click(x, y) {
-      const at = { clientX: x, clientY: y, offsetX: x, offsetY: y, pointerId: 1, isPrimary: true }
-      for (const type of ['pointerdown', 'pointerup', 'click'])
-        canvas.dispatchEvent(
-          new browser.InputEvent(type, { ...at, buttons: type === 'pointerdown' ? 1 : 0 }),
-        )
+      for (const type of ['pointerdown', 'pointerup', 'click']) pointer(type, x, y)
     },
     set(label, value) {
       const row = everywhere(document, roots, 'label').find(
@@ -375,6 +365,7 @@ export async function runExample(name: string): Promise<ExamplePage> {
     },
     close() {
       for (const world of [...pageWorlds()]) (world as unknown as { dispose(): void }).dispose()
+      rmSync(folder, { recursive: true, force: true })
     },
     readout(label) {
       for (const row of everywhere(document, roots, 'p'))
