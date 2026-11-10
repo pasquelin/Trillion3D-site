@@ -53,6 +53,7 @@ export {
   pointerRay,
 } from './pointer.ts'
 export { seeded, sineHash, valueNoise } from './random.ts'
+export { stage } from './stage.ts'
 export { readout } from './readout.ts'
 export { walkingRobot } from './robot.ts'
 export { vehicles } from './vehicles.ts'

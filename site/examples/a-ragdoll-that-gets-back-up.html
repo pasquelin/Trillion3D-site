@@ -9,7 +9,7 @@
       body {
         margin: 0;
         height: 100%;
-        background: #1f2733;
+        background: #cfd6de;
       }
       canvas {
         display: block;
@@ -21,38 +21,27 @@
   <body>
     <canvas id="view"></canvas>
     <script type="module">
-      import { animation, createWorld, geometry, helper, light, material, math, object } from '../runtime/engine.js';
-      import { announce, controls, language, readout, words } from '../runtime/kit.js';
+      import { animation, createWorld, geometry, helper, light, material, math, object, texture, wrap } from '../runtime/engine.js';
+      import { announce, controls, language, readout, stage, words } from '../runtime/kit.js';
       const say = words();
 
-      // A mannequin on its feet, its ragdoll the one the compiler fitted to its skin: a capsule a
-      // bone that counts, a swing-twist joint to the part above it (`model.skeleton.ragdoll`). The
-      // world's physics runs the ragdoll; the page only pushes it.
+      // One idea: an active ragdoll on its feet. It stands as its clip does; shoved, its reflexes —
+      // Euphoria's behaviours, run by the physics each step — step to catch the push, or brace and
+      // guard its head as it falls, writhe, and get it up through the clip of the side it lies on.
       const world = createWorld('view', { controls: 'orbit', physics: true });
       world.exposure = 1;
-      const backdrop = math.color('#1f2733');
-      world.scene.background = backdrop;
-      world.scene.sky = { atmosphere: false, sun: false, skyLight: false, clouds: false, heightFog: { color: backdrop.toArray(), near: 9, far: 22 } };
-      const sun = light.directional({ color: '#fff0dc', intensity: 3, castShadow: true, position: [3, 7, 5] });
-      world.scene.add(sun, light.hemisphere({ color: '#c9dbff', groundColor: '#4a4038', intensity: 1.1 }));
+      stage(world, { geometry, light, material, math, object, texture, wrap });
+      // A training mat where it stands, flush on the floor.
+      const mat = object.mesh(geometry.box(3, 0.01, 3), material.meshStandard({ color: '#2f6f8f', roughness: 0.7 }));
+      mat.position.y = 0.005;
+      world.scene.add(mat);
 
-      // A wide floor, solid and still, its top at 0; a training mat painted flush on it.
-      const floor = object.mesh(geometry.cylinder(14, 14, 0.2, 96), material.meshStandard({ color: '#4a5566', roughness: 0.9 }));
-      floor.position.y = -0.1;
-      floor.physics = 'static';
-      const mat = object.mesh(geometry.box(3.2, 0.01, 3.2), material.meshStandard({ color: '#2f6f8f', roughness: 0.7 }));
-      mat.position.y = -0.004;
-      world.scene.add(floor, mat);
-
-      // A skinned model collides by its ragdoll alone, as a skeletal mesh by its Physics Asset.
+      // The mannequin: its ragdoll the one the compiler fitted to its skin, a capsule a bone that
+      // counts and a swing-twist joint to the part above it (`model.skeleton.ragdoll`).
       const model = await world.scene.load('../assets/examples/mannequin/cache/native/full/manifest.json');
       const clip = (name) => model.animations.find((each) => each.name === name);
       // Its animation: a standing breath. An active ragdoll's muscles drive each part toward it.
       animation.createMixer(model).clipAction(clip('idle')).play();
-
-      // `'active'`: it stands as animated and reacts to what strikes it. Its reflexes — Euphoria's
-      // behaviours, run by the physics each step — keep its balance, step to catch a push, reach
-      // for the ground, guard its head, writhe, and get up through the clip of the side it lies on.
       const ragdoll = await model.ragdoll();
       ragdoll.mode = 'active';
       ragdoll.getUpClips = { faceUp: clip('getUpFaceUp'), faceDown: clip('getUpFaceDown') };
@@ -62,51 +51,15 @@
       guides.visible = false;
       world.scene.add(guides);
 
-      const REFLEXES = ['balance', 'brace', 'protectHead', 'writhe', 'getUp', 'stagger'];
-      const ui = controls(
-        {
-          mode: ['active', 'limp', 'animated'],
-          push: [10, 200, 70, 5],
-          strength: [0, 2, 1, 0.05],
-          ...Object.fromEntries(REFLEXES.map((name) => [name, [0, 1, ragdoll.reflexes[name], 0.05]])),
-          capsules: false,
-          shove: () => shove(),
-          stand: () => stand(),
-        },
-        (values, key) => {
-          if (key === 'mode') ragdoll.mode = values.mode;
-          ragdoll.strength = values.strength;
-          ragdoll.reflexes = Object.fromEntries(REFLEXES.map((name) => [name, values[name]]));
-          guides.visible = values.capsules;
-        },
-      );
-
-      // What it does, told as it does it: each event of its reflexes, the last few in a line.
-      const state = readout('state'),
-        told = readout('events');
-      const recent = [];
-      // Its get-up eases it back onto its clip, `'animated'` a moment: told as getting up.
-      const showState = () => state(say(ragdoll.mode === 'animated' ? (ui.mode === 'animated' ? 'animated' : 'gettingUp') : ragdoll.settled ? 'lying' : ragdoll.fallen ? 'down' : 'standing'));
-      for (const event of ['stumbled', 'lostBalance', 'braced', 'fallen', 'settled', 'gotUp'])
-        ragdoll.on(event, () => {
-          recent.push(say(event));
-          if (recent.length > 4) recent.shift();
-          told(recent.join(' → '));
-          announce(say(event));
-          showState();
-        });
-      showState();
-
-      // A push of `ui.push` newton-seconds at `point`, along `direction`, level with the floor. An
-      // `'animated'` ragdoll takes none: its parts are moved by the clip alone, and push what they meet.
+      // A push of `ui.push` newton-seconds at `point`, along `direction`, level with the floor.
       const strike = (point, direction) => ragdoll.hit(point, math.vector3(direction.x, 0, direction.z).normalize().multiplyScalar(ui.push));
-      // The button's shove: at the chest, from where the eye stands.
+      // The shove: at the chest, away from the eye.
       const shove = () => {
         const chest = ragdoll.part('chest').position;
         strike(chest, math.vector3().subVectors(chest, world.camera.position));
       };
-      // Up again by hand, where the body lies: the model moved under it, then its pose eased back
-      // into the clip's over `RISE` seconds (`'animated'`), and its mode given back after.
+      // Up again by hand, where it lies: the model moved under it, its pose eased back onto the
+      // clip's over `RISE` seconds (`'animated'`), its mode given back after.
       const RISE = 0.6;
       let rising = 0;
       const stand = () => {
@@ -116,6 +69,33 @@
         rising = RISE;
       };
 
+      const REFLEXES = ['balance', 'brace', 'protectHead', 'writhe', 'getUp', 'stagger'];
+      const ui = controls(
+        {
+          shove: () => shove(),
+          stand: () => stand(),
+          push: [10, 200, 120, 5],
+          mode: ['active', 'limp', 'animated'],
+          strength: [0, 2, 1, 0.05],
+          ...Object.fromEntries(REFLEXES.map((name) => [name, [0, 1, ragdoll.reflexes[name], 0.05]])),
+          capsules: false,
+        },
+        (values, key) => {
+          if (key === 'mode') ragdoll.mode = values.mode;
+          ragdoll.strength = values.strength;
+          ragdoll.reflexes = Object.fromEntries(REFLEXES.map((name) => [name, values[name]]));
+          guides.visible = values.capsules;
+        },
+      );
+
+      // The keys the banner names: Space shoves, R stands it up.
+      addEventListener('keydown', (event) => {
+        if (event.repeat) return;
+        if (event.code === 'Space') {
+          event.preventDefault();
+          shove();
+        } else if (event.code === 'KeyR') stand();
+      });
       // A click on the mannequin pushes the part it meets, where it meets it, along the ray: the
       // physics answers the ray on the capsules themselves.
       const canvas = document.getElementById('view');
@@ -124,17 +104,33 @@
         if (hit?.object === model) strike(hit.point, math.vector3().subVectors(hit.point, world.camera.position));
       });
 
+      // What it does, told as it does it: its state, and its last few reflexes in a line.
+      const state = readout('state'),
+        told = readout('events');
+      const recent = [];
+      const showState = () => state(say(ragdoll.mode === 'animated' ? (ui.mode === 'animated' ? 'animated' : 'gettingUp') : ragdoll.settled ? 'lying' : ragdoll.fallen ? 'down' : 'standing'));
+      for (const event of ['stumbled', 'lostBalance', 'braced', 'fallen', 'settled', 'gotUp'])
+        ragdoll.on(event, () => {
+          recent.push(say(event));
+          if (recent.length > 4) recent.shift();
+          told(recent.join(' → '));
+          showState();
+        });
+      showState();
       readout('parts')(ragdoll.parts.length.toLocaleString(language()));
       world.onFrame(({ delta }) => {
         if (rising > 0 && (rising -= delta) <= 0) ragdoll.mode = ui.mode;
         if (guides.visible) guides.update();
         showState();
       });
+      // The title and what to look at, with the keys, held on screen.
+      announce(say('title'), say('banner'));
 
-      world.camera.position.set(2.2, 1.7, 4.4);
-      world.controls.target.set(0, 0.9, 0);
+      // The figure framed whole and large, a little from its side.
+      world.camera.position.set(1.7, 1.35, 3.3);
+      world.controls.target.set(0, 0.92, 0);
       world.controls.minDistance = 1.5;
-      world.controls.maxDistance = 10;
+      world.controls.maxDistance = 9;
       world.controls.maxPolarAngle = Math.PI / 2 - 0.05;
       addEventListener('pagehide', () => world.dispose(), { once: true });
     </script>
