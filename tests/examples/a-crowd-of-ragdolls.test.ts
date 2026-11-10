@@ -69,21 +69,17 @@ test('the eight nearest the eye are simulated, the others let go, the walk hands
   // In range again, a knock: only the simulated fall, the let-go ones stand on their clip; then up.
   page.set('Simulation range (m)', 40)
   await page.frames(30)
-  await t.test(
-    'a knock fells the simulated ones alone, and they get back up',
-    { todo: 'waits for the engine lot 1286-skinned-no-static-collider' },
-    async () => {
-      assert.equal(page.readout('Fallen'), '0', 'all on their feet')
-      page.press('Knock them all')
-      let most = 0
-      await page.until(
-        () => (most = Math.max(most, Number(page.readout('Fallen')))) >= 4,
-        'half the simulated ones down',
-        240,
-      )
-      assert.ok(most <= 8, `only simulated ones fall (${most})`)
-      await page.until(() => page.readout('Fallen') === '0', 'every one up again', 1200)
-      assert.deepEqual(page.errors, [])
-    },
-  )
+  await t.test('a knock fells the simulated ones alone, and they get back up', async () => {
+    assert.equal(page.readout('Fallen'), '0', 'all on their feet')
+    page.press('Knock them all')
+    let most = 0
+    await page.until(
+      () => (most = Math.max(most, Number(page.readout('Fallen')))) >= 4,
+      'half the simulated ones down',
+      240,
+    )
+    assert.ok(most <= 8, `only simulated ones fall (${most})`)
+    await page.until(() => page.readout('Fallen') === '0', 'every one up again', 1200)
+    assert.deepEqual(page.errors, [])
+  })
 })

@@ -63,19 +63,15 @@ test('a ragdoll picked, edited, fitted again and simulated as in the Physics Ass
   const held = pelvis(page)
   await page.frames(20)
   assert.equal(pelvis(page), held, 'paused, nothing moves')
-  await t.test(
-    'stepped, then run, it falls limp',
-    { todo: 'waits for the engine lot 1286-skinned-no-static-collider' },
-    async () => {
-      for (let k = 0; k < 10; k++) page.press('Step')
-      await page.frames(5)
-      assert.ok(pelvis(page) < held, `ten steps lower (${pelvis(page)} m)`)
-      page.set('Paused', false)
-      await page.until(() => pelvis(page) < 0.4, 'fallen', 300)
-      page.set('Simulate', false)
-      await page.frames(5)
-      assert.ok(Math.abs(pelvis(page) - 0.95) < 0.05, 'back on its clip at once')
-    },
-  )
+  await t.test('stepped, then run, it falls limp', async () => {
+    for (let k = 0; k < 10; k++) page.press('Step')
+    await page.frames(5)
+    assert.ok(pelvis(page) < held, `ten steps lower (${pelvis(page)} m)`)
+    page.set('Paused', false)
+    await page.until(() => pelvis(page) < 0.4, 'fallen', 300)
+    page.set('Simulate', false)
+    await page.frames(5)
+    assert.ok(Math.abs(pelvis(page) - 0.95) < 0.05, 'back on its clip at once')
+  })
   assert.deepEqual(page.errors, [])
 })
