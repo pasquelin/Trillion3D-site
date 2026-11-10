@@ -12,7 +12,7 @@ test('the graph stands it, walks it and runs it by speed; its feet carry it; a g
   const page = await runExample('a-robot-that-walks-and-waves')
   t.after(() => page.close())
   const times = await page.frames(120)
-  assert.equal(page.readout('State'), 'move', 'asked 1.4 m/s at the start, it walks')
+  assert.equal(page.readout('State'), 'walking or running', 'asked 1.4 m/s at the start, it walks')
   assert.ok(Math.abs(pace(page) - 1.4) < 0.15, `its steps carry it 1.4 m/s (${pace(page)})`)
   const robot = sceneNode(page, 'root').parent!
   const fromMiddle = Math.hypot(robot.position.x, robot.position.z)
@@ -26,14 +26,14 @@ test('the graph stands it, walks it and runs it by speed; its feet carry it; a g
   assert.ok(pace(page) > 3.6, `asked 4 m/s, it runs (${pace(page)})`)
 
   page.set('Speed', 0)
-  await page.until(() => page.readout('State') === 'idle', 'the graph back to idle', 240)
+  await page.until(() => page.readout('State') === 'standing', 'the graph back to idle', 240)
   await page.frames(30)
   assert.ok(pace(page) < 0.05, `standing, it goes nowhere (${pace(page)})`)
 
   page.set('Speed', 1.4)
   page.set('Root motion', false)
   await page.frames(90)
-  assert.equal(page.readout('State'), 'move')
+  assert.equal(page.readout('State'), 'walking or running')
   assert.ok(pace(page) < 0.05, `without root motion it walks where it stands (${pace(page)})`)
   page.set('Root motion', true)
 
