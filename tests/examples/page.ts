@@ -105,7 +105,9 @@ function installPaintedPictures() {
     readonly width: number
     readonly height: number
     constructor(data: Uint8ClampedArray, width: number, height = data.length / 4 / width) {
-      Object.assign(this, { data, width, height })
+      this.data = data
+      this.width = width
+      this.height = height
     }
   }
   const decode = globalThis.createImageBitmap
