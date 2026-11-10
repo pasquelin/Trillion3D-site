@@ -32,8 +32,9 @@ function nearestSimulated(page: ExamplePage) {
   const simulated = all.filter((each) => each.simulated).map((each) => each.distance)
   const letGo = all.filter((each) => !each.simulated).map((each) => each.distance)
   assert.equal(simulated.length, 8, 'the budget: eight simulated')
+  // Measured from each one's spot: a simulated one may have stepped or fallen a metre off it.
   assert.ok(
-    Math.max(...simulated) <= Math.min(...letGo) + 0.2,
+    Math.max(...simulated) <= Math.min(...letGo) + 1,
     `the nearest are simulated (farthest simulated ${Math.max(...simulated).toFixed(2)} m, nearest let go ${Math.min(...letGo).toFixed(2)} m)`,
   )
   return all.flatMap((each, i) => (each.simulated ? [i] : []))
@@ -50,8 +51,8 @@ test('the eight nearest the eye are simulated, the others let go, the walk hands
   const first = nearestSimulated(page)
 
   // The eye at the crowd's other end: the simulation follows it.
-  page.set('Walk along', 1)
-  await page.frames(30)
+  for (let k = 0; k < 6; k++) page.press('Walk right')
+  await page.frames(90)
   const then = nearestSimulated(page)
   assert.ok(
     then.filter((rank) => first.includes(rank)).length < 4,
