@@ -39,7 +39,6 @@ test('an active ragdoll stands on its own feet on its stage', async (t) => {
 
   await t.test(
     'pushed it steps, shoved it falls bracing, rests and gets back up; limp it stays down',
-    { todo: 'waits for the engine lot 1286-skinned-no-static-collider' },
     async () => {
       // A light push where the click meets its chest: it staggers, a step to catch it.
       page.set('Push', 60)
