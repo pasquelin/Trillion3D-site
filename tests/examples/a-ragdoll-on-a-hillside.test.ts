@@ -56,17 +56,13 @@ test('a hillside of the terrain, its slope and its ground changed live', async (
   assert.equal(page.readout('Down the slope'), '0 m', 'the mannequin set back on its spot')
 
   page.set('Slope (°)', 28)
-  await t.test(
-    'shoved downhill it tumbles, farther on ice than on grass',
-    { todo: 'waits for the engine lot 1286-skinned-no-static-collider' },
-    async () => {
-      page.set('Ground', 'grass')
-      const onGrass = await slide(page)
-      assert.ok(onGrass > 1.5, `down the slope on grass (${onGrass} m)`)
-      page.set('Ground', 'ice')
-      const onIce = await slide(page)
-      assert.ok(onIce > onGrass + 1, `farther on ice (${onIce} m, ${onGrass} m on grass)`)
-    },
-  )
+  await t.test('shoved downhill it tumbles, farther on ice than on grass', async () => {
+    page.set('Ground', 'grass')
+    const onGrass = await slide(page)
+    assert.ok(onGrass > 1.5, `down the slope on grass (${onGrass} m)`)
+    page.set('Ground', 'ice')
+    const onIce = await slide(page)
+    assert.ok(onIce > onGrass + 1, `farther on ice (${onIce} m, ${onGrass} m on grass)`)
+  })
   assert.deepEqual(page.errors, [])
 })

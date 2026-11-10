@@ -5,16 +5,12 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { runExample } from './page.ts'
 
-/** What the engine owes this page before its blows can be proved. */
-const WAITS =
-  'waits for the engine: lot 1286-skinned-no-static-collider, a contact naming the ragdoll’s model, a launch velocity kept'
-
 test('a ball thrown at a standing ragdoll strikes it', async (t) => {
   const page = await runExample('a-ragdoll-struck-by-thrown-bodies')
   t.after(() => page.close())
   await page.frames(20)
   assert.equal(page.readout('State'), 'standing')
-  await t.test('the ball strikes its chest, and it steps or falls', { todo: WAITS }, async () => {
+  await t.test('the ball strikes its chest, and it steps or falls', async () => {
     page.set('Mass (kg)', 40)
     page.press('Throw a ball')
     await page.until(
