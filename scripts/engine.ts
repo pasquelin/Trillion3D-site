@@ -35,7 +35,9 @@ export const ENGINE = resolve(ROOT, '.engine')
  *  the package fixture the Install page proof packs. The shared script folders the site's tools
  *  import instead of copying: `scripts/git` (the maintained files, git's paths), `scripts/native`
  *  (the heavy-step lock), `scripts/lint` (the maths' inline forms), `scripts/check` (the French
- *  words) and `scripts/test` (the static server's helpers). */
+ *  words) and `scripts/test` (the static server's helpers). The engine's page harness the examples'
+ *  proofs run a page with in Node (`tests/examples/page.ts`): the bench's document and its clock
+ *  (`bench/core`, `bench/dawn/page`, `bench/dawn/capture`), the tests' mock GPU device (`tests/kit`). */
 const SPARSE = [
   'packages',
   '.cargo',
@@ -46,6 +48,10 @@ const SPARSE = [
   'scripts/lint',
   'scripts/check',
   'scripts/test',
+  'bench/core',
+  'bench/dawn/page',
+  'bench/dawn/capture',
+  'tests/kit',
 ]
 
 /** The submodule the native compiler links. */

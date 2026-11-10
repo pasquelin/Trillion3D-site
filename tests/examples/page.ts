@@ -1,0 +1,315 @@
+/**
+ * An example page run in Node as a browser runs it, on the engine's mock GPU device: its module
+ * script, its two runtime modules (`../runtime/engine.js` the site's engine module, `../runtime/kit.js`
+ * the site's kit, both from their sources), its own cooked assets read from disk at the addresses it
+ * asks, its workers on threads, its frames run by the test. Nothing is drawn and no browser runs:
+ * the mock device records every command and runs none of the GPU's work but the kernels it has a CPU
+ * double of, so a proof reads the scene, the physics, the sound, the panel and the readouts — what
+ * the page does —, never pixels.
+ *
+ * The page document is the engine bench's (`bench/dawn/page/dom.ts`); the device is the engine
+ * tests' (`tests/kit/fakeDevice`), handed out by a WebGPU adapter of a laptop's limits.
+ */
+import { mkdtempSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
+import { pathToFileURL } from 'node:url'
+import { setTimeout as sleep } from 'node:timers/promises'
+import { installBrowser } from '#engine/bench/dawn/page/dom.ts'
+import { readPage } from '#engine/bench/dawn/page/page.ts'
+import { settleWorkers } from '#engine/bench/kit/worker.ts'
+import { fakeDevice } from '#engine/tests/kit/fakeDevice/fakeDevice.ts'
+import {
+  FakeBuffer,
+  FakeContext,
+} from '#engine/packages/sdk-browser/src/audio/fakeAudio.fixture.ts'
+import { ROOT } from '../../scripts/engine.ts'
+import { pageWorlds, type PageWorld } from '../../site/examples/kit/pageWorld.ts'
+
+/** The limits a laptop's Chrome grants, the buffers capped so that a pool the engine sizes by them
+ *  stays small in the test's memory. */
+const LIMITS: Record<string, number> = {
+  maxTextureDimension1D: 16384,
+  maxTextureDimension2D: 16384,
+  maxTextureDimension3D: 2048,
+  maxTextureArrayLayers: 2048,
+  maxBindGroups: 4,
+  maxBindGroupsPlusVertexBuffers: 24,
+  maxBindingsPerBindGroup: 1000,
+  maxDynamicUniformBuffersPerPipelineLayout: 10,
+  maxDynamicStorageBuffersPerPipelineLayout: 8,
+  maxSampledTexturesPerShaderStage: 48,
+  maxSamplersPerShaderStage: 16,
+  maxStorageBuffersPerShaderStage: 10,
+  maxStorageBuffersInVertexStage: 10,
+  maxStorageBuffersInFragmentStage: 10,
+  maxStorageTexturesPerShaderStage: 8,
+  maxStorageTexturesInVertexStage: 8,
+  maxStorageTexturesInFragmentStage: 8,
+  maxUniformBuffersPerShaderStage: 12,
+  maxUniformBufferBindingSize: 65536,
+  maxStorageBufferBindingSize: 128 << 20,
+  minUniformBufferOffsetAlignment: 256,
+  minStorageBufferOffsetAlignment: 256,
+  maxVertexBuffers: 8,
+  maxBufferSize: 256 << 20,
+  maxVertexAttributes: 16,
+  maxVertexBufferArrayStride: 2048,
+  maxInterStageShaderVariables: 16,
+  maxColorAttachments: 8,
+  maxColorAttachmentBytesPerSample: 64,
+  maxComputeWorkgroupStorageSize: 32768,
+  maxComputeInvocationsPerWorkgroup: 1024,
+  maxComputeWorkgroupSizeX: 1024,
+  maxComputeWorkgroupSizeY: 1024,
+  maxComputeWorkgroupSizeZ: 64,
+  maxComputeWorkgroupsPerDimension: 65535,
+}
+
+/** The display an example is run for: a small window, one pixel a point. */
+const DISPLAY = { width: 640, height: 360, ratio: 1 }
+
+/** The WebGPU of the page: one adapter of `LIMITS`, its device the engine tests' mock. */
+function installMockGpu() {
+  const gpu = fakeDevice({ limits: LIMITS, asyncPipelines: false })
+  const adapter = {
+    features: new Set<string>(),
+    limits: LIMITS,
+    info: { vendor: 'mock', architecture: 'mock', device: '', description: 'mock device' },
+    isFallbackAdapter: false,
+    requestDevice: async () => gpu.device,
+  }
+  const navigator = {
+    ...Object.fromEntries(Object.entries(Object.getOwnPropertyDescriptors(globalThis.navigator))),
+    userAgent: 'Mozilla/5.0 (Macintosh) Chrome/142 Safari/537.36',
+    language: 'en',
+    languages: ['en'],
+    hardwareConcurrency: 8,
+    gpu: {
+      requestAdapter: async () => adapter,
+      getPreferredCanvasFormat: () => 'bgra8unorm',
+      wgslLanguageFeatures: new Set(['readonly_and_readwrite_storage_textures']),
+    },
+  }
+  Object.defineProperty(globalThis, 'navigator', { value: navigator, configurable: true })
+  return gpu
+}
+
+/** The page's Web Audio: the engine tests' context, which plays nothing and keeps every node. */
+function installMockAudio() {
+  Object.assign(globalThis, { AudioContext: FakeContext, AudioBuffer: FakeBuffer })
+}
+
+/** The page's engine module: the site's (`site/examples/engine.ts`), its worlds made at a fixed
+ *  quality preset, as a browser that ran the hardware benchmark on an earlier visit opens them — the
+ *  benchmark times the GPU, which the mock device has not. */
+function engineModule() {
+  const site = pathToFileURL(resolve(ROOT, 'site/examples/engine.ts')).href
+  const code = `export * from '${site}';
+import { createWorld as siteWorld } from '${site}';
+export function createWorld(target, options = {}, ...rest) {
+  return siteWorld(target, { ...options, quality: { preset: '${PRESET}', ...options.quality } }, ...rest);
+}`
+  return `data:text/javascript,${encodeURIComponent(code).replaceAll("'", '%27')}`
+}
+
+/** The quality a laptop's benchmark gives. */
+const PRESET = 'balanced'
+
+/** A running example: its worlds, its document, its frames. */
+export interface ExamplePage {
+  /** The worlds the page made, in order. */
+  readonly worlds: readonly PageWorld[]
+  /** The page's document, as its scripts see it. */
+  readonly document: Document
+  /** Runs `count` frames of `step` ms each, the page's workers answering between them. Resolves to
+   *  each frame's main-thread time, ms. */
+  frames(count: number, step?: number): Promise<number[]>
+  /** Runs frames until `done()` holds, at most `most`; throws past them, naming `what`. Resolves
+   *  to the frames it ran. */
+  until(done: () => boolean, what: string, most?: number): Promise<number>
+  /** The images the page's first world has drawn so far. */
+  readonly drawn: number
+  /** The time the page's clock stands at, ms. */
+  readonly now: number
+  /** The mock device the page's worlds draw with, and what it recorded. */
+  readonly gpu: ReturnType<typeof fakeDevice>
+  /** The canvas the page draws on. */
+  readonly canvas: HTMLCanvasElement
+  /** Dispatches a pointer press and release at the canvas point (`x`, `y`), in CSS pixels. */
+  click(x: number, y: number): void
+  /** The panel's control labelled `label` set to `value`, as the reader's input and release. */
+  set(label: string, value: number | boolean | string): void
+  /** The panel's button labelled `label` pressed. */
+  press(label: string): void
+  /** The text of the readout labelled `label`. */
+  readout(label: string): string
+  /** Every error the page threw or the console printed. */
+  readonly errors: string[]
+  /** The page left: its worlds disposed, their workers and sessions let go. */
+  close(): void
+}
+
+/** Every element of `selector` in the page: its document's and its shadow roots' — the kit's panel
+ *  and readouts lie in one (`kit/overlay.ts`). */
+const everywhere = (document: Document, roots: readonly ParentNode[], selector: string) =>
+  [document, ...roots].flatMap((root) => [...root.querySelectorAll(selector)])
+
+/** The shadow roots the page attaches, kept: the mock document keeps none. */
+function keepShadowRoots(document: Document) {
+  const roots: ParentNode[] = []
+  const prototype = Object.getPrototypeOf(document.createElement('div')) as {
+    attachShadow(init: ShadowRootInit): ParentNode
+  }
+  const attach = prototype.attachShadow
+  prototype.attachShadow = function (init) {
+    const root = attach.call(this, init)
+    roots.push(root)
+    return root
+  }
+  return roots
+}
+
+/**
+ * Runs `site/examples/<name>.html` on the mock device until its script has run through (its top
+ * level awaited, its frames run meanwhile), then hands it to the test.
+ */
+export async function runExample(name: string): Promise<ExamplePage> {
+  const file = resolve(ROOT, 'site', 'examples', `${name}.html`)
+  const page = readPage(file)
+  const browser = installBrowser(DISPLAY, pathToFileURL(file).href, page.canvasIds, page.elementIds)
+  const gpu = installMockGpu()
+  installMockAudio()
+  const roots = keepShadowRoots(globalThis.document)
+  const errors: string[] = []
+  const heard = (...args: unknown[]) => errors.push(args.map(String).join(' '))
+  console.error = heard
+  process.on('unhandledRejection', (reason) => heard('unhandled', reason))
+  const modules: Record<string, string> = {
+    '../runtime/engine.js': engineModule(),
+    '../runtime/kit.js': pathToFileURL(resolve(ROOT, 'site/examples/kit/index.ts')).href,
+  }
+  let code = page.scripts.join('\n;\n')
+  for (const [from, to] of Object.entries(modules))
+    code = code.replaceAll(`'${from}'`, `'${to}'`).replaceAll(`"${from}"`, `'${to}'`)
+  let now = 0
+  const frame = async (step: number) => {
+    now += step
+    const started = performance.now()
+    browser.frame(now)
+    const spent = performance.now() - started
+    // Every answer of the workers in before the next frame, as a browser at its pace has them: the
+    // physics steps the frame asked, whatever this machine's load.
+    await settleWorkers(3, 5000)
+    await sleep(0)
+    return spent
+  }
+  // The page's top level awaits its loads, some of which wait for a frame: frames run meanwhile.
+  let ran = false
+  // Written beside nothing of the site's, as its own module: a stack names its lines.
+  const module = resolve(mkdtempSync(join(tmpdir(), 'trillion3d-example-')), `${name}.mjs`)
+  writeFileSync(module, code)
+  const running = import(pathToFileURL(module).href).finally(() => (ran = true))
+  for (let spins = 0; !ran; spins++) {
+    if (spins > 20_000) throw new Error(`${name}: its script never ran through`)
+    if (process.env.TRACE && spins % 100 === 0)
+      process.stderr.write(`[page] script spin ${spins}\n`)
+    await frame(1000 / 60)
+  }
+  await running
+  // The first image: the session opens on the scene the script built, its programs made.
+  let drawn = 0
+  ;(pageWorlds()[0] as unknown as { onFrame(hook: () => void): void }).onFrame(() => drawn++)
+  for (let spins = 0; !drawn; spins++) {
+    if (spins > 2000) throw new Error(`${name}: its world never drew`)
+    if (process.env.TRACE && spins % 50 === 0) process.stderr.write(`[page] draw spin ${spins}\n`)
+    await frame(1000 / 60)
+  }
+  const document = globalThis.document
+  const canvas = document.getElementById(page.canvasIds[0]) as HTMLCanvasElement
+  return {
+    get worlds() {
+      return pageWorlds()
+    },
+    document,
+    canvas,
+    gpu,
+    get now() {
+      return now
+    },
+    errors,
+    get drawn() {
+      return drawn
+    },
+    async frames(count, step = 1000 / 60) {
+      const times: number[] = []
+      for (let k = 0; k < count; k++) times.push(await frame(step))
+      return times
+    },
+    async until(done, what, most = 1200) {
+      for (let count = 0; !done(); count++) {
+        if (count >= most) throw new Error(`${name}: ${what} not within ${most} frames`)
+        await frame(1000 / 60)
+      }
+      return 0
+    },
+    click(x, y) {
+      const at = { clientX: x, clientY: y, offsetX: x, offsetY: y, pointerId: 1, isPrimary: true }
+      for (const type of ['pointerdown', 'pointerup', 'click'])
+        canvas.dispatchEvent(
+          new browser.InputEvent(type, { ...at, buttons: type === 'pointerdown' ? 1 : 0 }),
+        )
+    },
+    set(label, value) {
+      const row = everywhere(document, roots, 'label').find(
+        (each) => each.querySelector('span')?.textContent === label,
+      )
+      if (!row) throw new Error(`no control labelled ${label}`)
+      const input = row.querySelector('input, select') as HTMLInputElement
+      if (typeof value === 'boolean') input.checked = value
+      else input.value = String(value)
+      if (input.type === 'range')
+        Object.defineProperty(input, 'valueAsNumber', { value: Number(value), configurable: true })
+      ;(input.onchange as (() => void) | null)?.()
+    },
+    press(label) {
+      for (const button of everywhere(document, roots, 'button') as HTMLButtonElement[])
+        if (button.textContent === label) return void (button.onclick as () => void)()
+      throw new Error(`no button labelled ${label}`)
+    },
+    close() {
+      for (const world of [...pageWorlds()]) (world as unknown as { dispose(): void }).dispose()
+    },
+    readout(label) {
+      for (const row of everywhere(document, roots, 'p'))
+        if (row.querySelector('span')?.textContent === label)
+          return row.querySelector('output')?.textContent ?? ''
+      throw new Error(`no readout labelled ${label}`)
+    },
+  }
+}
+
+/** A node of the page's first world, as the scene names it. */
+export type SceneNode = {
+  name: string
+  parent: SceneNode | null
+  position: { x: number; y: number; z: number }
+  rotation: { x: number; y: number; z: number }
+  visible: boolean
+}
+
+/** The node named `name` in the page's first world; throws for none. */
+export function sceneNode(page: ExamplePage, name: string): SceneNode {
+  const { scene } = page.worlds[0] as unknown as {
+    scene: { getObjectByName(name: string): SceneNode | undefined }
+  }
+  const found = scene.getObjectByName(name)
+  if (!found) throw new Error(`no node named ${name}`)
+  return found
+}
+
+/** The median of `values`. */
+export function median(values: readonly number[]) {
+  const sorted = [...values].sort((a, b) => a - b)
+  return sorted[Math.floor(sorted.length / 2)]
+}

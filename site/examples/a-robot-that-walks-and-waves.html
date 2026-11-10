@@ -22,14 +22,16 @@
     <canvas id="view"></canvas>
     <script type="module">
       import { createWorld, geometry, material, object, light, animation } from '../runtime/engine.js';
-      import { controls, walkingRobot } from '../runtime/kit.js';
+      import { controls, readout, walkingRobot, words } from '../runtime/kit.js';
+      const say = words();
 
       const world = createWorld('view', { controls: 'orbit' });
       world.exposure = 1;
 
-      // The robot is a tree of named groups, each joint a group turned by three clips — walk,
-      // wave and dance — keyed tracks the kit's `walkingRobot` plays together on one mixer.
-      const { robot, paint, actions, walkRound } = walkingRobot({ geometry, material, object, animation });
+      // The robot is a tree of named groups, each joint a group its clips turn; the kit's
+      // `walkingRobot` builds it with its clips: idle, a walk and a run that carry it forward at its
+      // feet, and a greeting.
+      const { robot, paint, clips, rootBone } = walkingRobot({ geometry, material, object, animation });
       world.scene.add(robot);
 
       // A stage: a dark floor, rings of tiles, a still spotlight wide enough for the whole walk —
@@ -50,23 +52,67 @@
       world.controls.target.set(0, 1.3, 0);
       world.controls.maxPolarAngle = Math.PI / 2 - 0.05;
 
-      // `shadow`: the spot's shadow of the moving robot over the still stage — the corner counts
-      // what it redraws each frame; `needsUpdate` tells the world the light changed.
-      const ui = controls({ walk: [0, 1, 1], wave: [0, 1, 1], dance: [0, 1, 0], speed: [0.1, 2, 1], colour: '#f2b134', shadow: true }, (values) => {
-        spot.castShadow = values.shadow;
-        spot.needsUpdate = true;
-        for (const [name, action] of Object.entries(actions)) {
-          action.weight = values[name];
-          action.timeScale = values.speed;
-        }
-        paint.color.set(values.colour);
+      // A state machine on its mixer, as Unreal's animation graph: standing (`idle`), or moving —
+      // a blend space where the walk and the run are mixed by the `speed` parameter, their steps in
+      // time. Each way between them is taken when its condition holds, cross-faded over 0.3 s.
+      const mixer = animation.createMixer(robot);
+      // The speed it is asked to go, eased toward as a body gathers pace: read by the graph once an
+      // update.
+      let speed = 0;
+      const graph = await animation.graph(mixer, {
+        parameters: { speed: () => speed },
+        states: {
+          idle: { clip: clips.idle },
+          move: { blend: { x: 'speed', samples: [{ clip: clips.walk, x: 1.4 }, { clip: clips.run, x: 4 }] }, rootMotion: true },
+        },
+        transitions: [
+          { from: 'idle', to: 'move', when: [{ param: 'speed', op: '>', value: 0.2 }], blend: 0.3 },
+          { from: 'move', to: 'idle', when: [{ param: 'speed', op: '<=', value: 0.2 }], blend: 0.3 },
+        ],
       });
-      // Walking moves the robot round the stage, as far as its walk weighs.
-      let heading = 0;
+      // Root motion: the walk's and the run's move of the root joint is taken out of their pose
+      // and moves the robot itself, so its feet carry it as far as its steps reach.
+      mixer.rootBone = rootBone;
+
+      // `speed`: how fast it is asked to go. `greet`: a wave
+      // played once over the running pose, on its arm and head alone — a montage in a layer over
+      // the base, Unreal's upper-body slot.
+      const ui = controls(
+        {
+          speed: [0, 4, 1.4, 0.05],
+          greet: () => mixer.playMontage(clips.greet, { bones: ['armR', 'head'], blendIn: 0.2, blendOut: 0.3 }),
+          rootMotion: true,
+          colour: '#f2b134',
+          shadow: true,
+        },
+        (values) => {
+          spot.castShadow = values.shadow;
+          spot.needsUpdate = true;
+          mixer.applyRootMotion = values.rootMotion;
+          paint.color.set(values.colour);
+        },
+      );
+
+      const state = readout('state'),
+        pace = readout('pace');
+      // Its walk round the stage: it steers by itself, turning as far as it went over the ring's
+      // radius, so it keeps to the first ring. Without root motion it marks time where it stands.
+      const RADIUS = 2.4;
+      let heading = Math.PI / 2;
+      robot.position.set(0, 0, RADIUS);
+      robot.rotation.set(0, heading, 0);
+      const last = robot.position.clone();
+      world.beforeFrame(({ delta }) => {
+        speed += (ui.speed - speed) * (1 - Math.exp(-2.5 * delta));
+      });
       world.onFrame(({ delta }) => {
-        heading = (heading + delta * ui.speed * ui.walk * 0.35) % (Math.PI * 2);
-        walkRound(heading, 2.4);
-        world.invalidate();
+        const went = robot.position.distanceTo(last);
+        // All three angles at once: past ±90° the engine may hand back the equivalent (π, y, π).
+        heading += went / RADIUS;
+        robot.rotation.set(0, heading, 0);
+        last.copy(robot.position);
+        state(say(graph.state));
+        pace(`${(delta > 0 ? went / delta : 0).toFixed(1)} m/s`);
       });
     </script>
   </body>
