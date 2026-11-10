@@ -1,6 +1,5 @@
 /** Every code an engine `EngineError` may carry, by family: the words a page may test, as the
- *  pinned engine's `packages/sdk-core/src/contracts/errorCodes.ts` lists them, then the codes it
- *  throws that its list does not name. */
+ *  pinned engine's `packages/sdk-core/src/contracts/errorCodes.ts` lists them, in its order. */
 export const ENGINE_ERROR_CODES: readonly (readonly string[])[] = [
   [
     'CANVAS_NOT_FOUND',
@@ -23,6 +22,7 @@ export const ENGINE_ERROR_CODES: readonly (readonly string[])[] = [
   ],
   ['INVALID_SCENE_ENVIRONMENT'],
   ['INVALID_SCENE_FOG_VOLUME', 'DUPLICATE_SCENE_FOG_VOLUME', 'UNKNOWN_SCENE_FOG_VOLUME'],
+  ['INVALID_SCENE_DECAL', 'DUPLICATE_SCENE_DECAL', 'UNKNOWN_SCENE_DECAL'],
   [
     'INVALID_SCENE_HETEROGENEOUS_VOLUME',
     'DUPLICATE_SCENE_HETEROGENEOUS_VOLUME',
@@ -47,7 +47,9 @@ export const ENGINE_ERROR_CODES: readonly (readonly string[])[] = [
   ],
   ['SCENE_ROOT_PARENT', 'SCENE_ROOT_DESTROY', 'SCENE_ROOT_MISMATCH', 'SCENE_COPY_OVERLAP'],
   ['UNSUPPORTED_SCENE_UPDATE', 'BATCHED_WORLD_VIEW'],
-  ['RAYCAST_NO_VIEW'],
+  ['RAYCAST_NO_VIEW', 'INVALID_RAYCAST_REACH'],
+  ['INVALID_TRANSFORM_HANDLES'],
+  ['INVALID_INSTANCES'],
   ['VERTICES_NOT_LOADED'],
   ['WEBGPU_LOST'],
   ['SESSION_OPEN_FAILED'],
@@ -59,11 +61,22 @@ export const ENGINE_ERROR_CODES: readonly (readonly string[])[] = [
   ['GUIDE_CEILING'],
   ['REFERENCE_SHADOWS_REDUCED', 'REFERENCE_INTERACTIVE'],
   ['INVALID_MODULE_OPTION', 'MODULE_MISSING'],
-  // Thrown by the engine, not named by its list.
+  ['INVALID_FIXED_TIME_STEP'],
+  ['INVALID_SEQUENCE'],
+  // Thrown by the engine, with codes of their own.
   ['INVALID_VIEW'],
   ['COLLISION_CHANNEL', 'COLLISION_RESPONSE', 'COLLISION_PROFILE'],
   ['PHYSICS_FILTERS'],
   ['INTERNAL'],
+  [
+    'CANCELLED',
+    'COMPILER_EXECUTABLE_MISSING',
+    'COMPILER_EXECUTABLE_NOT_EXECUTABLE',
+    'COMPILER_PLATFORM_UNSUPPORTED',
+    'COMPILER_EXIT',
+    'COMPILER_NO_POINTER',
+    'INVALID_OPTIONS',
+  ],
 ]
 
 /**
@@ -92,6 +105,8 @@ export const ENGINE_ERROR_MEANINGS: Readonly<Record<string, string>> = {
     'A texture added after the scene opened would take the texture pool past `texturePoolBytes` or past the layers the device holds; nothing was added.',
   INVALID_SCENE_ENVIRONMENT: "The scene's exposure or surroundings are not valid numbers.",
   INVALID_SCENE_FOG_VOLUME: 'A fog volume is malformed, doubled or unknown.',
+  INVALID_SCENE_DECAL:
+    'A decal is malformed, doubled or unknown: `details` names the field that is not what it expects.',
   INVALID_SCENE_HETEROGENEOUS_VOLUME: 'A heterogeneous volume is malformed, doubled or unknown.',
   INVALID_SCENE_LOCAL_FOG_VOLUME: 'A local fog volume is malformed, doubled or unknown.',
   INVALID_TRANSFORM:
@@ -102,7 +117,11 @@ export const ENGINE_ERROR_MEANINGS: Readonly<Record<string, string>> = {
     'Something the scene root forbids: a parent for it, destroying it, mixing two roots, copying a node into itself.',
   UNSUPPORTED_SCENE_UPDATE: 'The session cannot make that change to the scene in place.',
   RAYCAST_NO_VIEW:
-    'A picture point was asked of a canvas with no size: there is no picture to aim through.',
+    'A picture point was asked of a canvas with no size: there is no picture to aim through. A raycast `reach`, `lineThreshold` or `linePixels` below 0 or not a number is refused too (`INVALID_RAYCAST_REACH`).',
+  INVALID_TRANSFORM_HANDLES:
+    'A transform control option is out of range: a size or share not above 0 or past its bound, an opacity not in (0, 1], a pixel distance below 0 or not finite, or a flag that is not `true` or `false`; `details` names the option.',
+  INVALID_INSTANCES:
+    'A write of instance placements was refused: a capacity or count that is not a whole number within the capacity, matrices that are not sixteen numbers each, a run outside the placements, or a model that cannot be drawn at many placements; nothing was written.',
   VERTICES_NOT_LOADED:
     "A loaded model's vertices were read before `await geometry.loadVertices()`: a session reads them on first need, never up front.",
   WEBGPU_LOST:
@@ -125,6 +144,10 @@ export const ENGINE_ERROR_MEANINGS: Readonly<Record<string, string>> = {
     'The reference image was refused: its shadows draw coarser than they ask, their page pool short (`REFERENCE_SHADOWS_REDUCED`). Reference mode was asked on an interactive session, whose resize would drop its supersampling (`REFERENCE_INTERACTIVE`).',
   INVALID_MODULE_OPTION:
     'A module was set to what it does not take: `true`, `false` or an object of its parts (`INVALID_MODULE_OPTION`). A module needs another that is not registered (`MODULE_MISSING`).',
+  INVALID_FIXED_TIME_STEP:
+    '`fixedTimeStep` is not a finite number of milliseconds above zero: a world on it would never live a frame, or live it backwards.',
+  INVALID_SEQUENCE:
+    'A sequence or a curve is one the engine cannot play, and the message names what is wrong: missing settings, tracks, keys, root, voice, mixer or camera, an end before its start, a `playRate` not above 0, a `loopCount` below −1, a number that is not finite, a name that is none of the kinds, properties or completions it takes, or a value a track cannot hold.',
   INVALID_VIEW:
     'A view was added with both `canvas` and `viewport`, or with neither (`world.addView`): it takes one of them.',
   COLLISION_CHANNEL:
@@ -133,4 +156,12 @@ export const ENGINE_ERROR_MEANINGS: Readonly<Record<string, string>> = {
     'A body would make the physics hold more kinds of collision than it can; it was refused.',
   INTERNAL:
     "A part of the engine another needs was not loaded (the view renderer): the fault is the engine's, not the page's.",
+  CANCELLED: 'The compile was cancelled through its signal.',
+  COMPILER_EXECUTABLE_MISSING: 'The compiler module is not served at the address asked.',
+  COMPILER_EXECUTABLE_NOT_EXECUTABLE: 'The compiler module was fetched but cannot be instantiated.',
+  COMPILER_PLATFORM_UNSUPPORTED:
+    'This browser has no `Atomics.waitAsync`, which the compiler needs.',
+  COMPILER_EXIT: 'The compiler ended with an error: the message carries what it told.',
+  COMPILER_NO_POINTER: "The compiler's output pointer is not in the cache.",
+  INVALID_OPTIONS: 'The main file is not among the files, or the compiler refused the options.',
 }
