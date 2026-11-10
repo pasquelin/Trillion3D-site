@@ -5,6 +5,9 @@ import { decayFactor } from '#engine/packages/math/src/scalar/reals.ts'
 
 type World = Pick<Engine.World, 'camera' | 'raycast'>
 
+/** A car's own engine, gearbox and steering: `vehicle.car`'s options but its wheels. */
+type CarOptions = Omit<NonNullable<Parameters<Families<'vehicle'>['vehicle']['car']>[1]>, 'wheels'>
+
 /** A vehicle built: its body and collision shape, mass, wheels and their radius, where the
  *  camera chases it from (`eye`, in the body's frame) and how high above its centre it looks
  *  (`aim`), and the driver `world.controls.vehicle` takes and `world.physics` simulates. */
@@ -39,8 +42,9 @@ export function vehicles(
   const { math, vehicle } = engine
   const { chassis, block, solid, wheel, paint, glow, tyre } = vehicleParts(engine)
 
-  // The sports car, 1,470 kg: the C5 Corvette the engine's car is drawn from.
-  const car = (): BuiltVehicle => {
+  // The sports car, 1,470 kg: the C5 Corvette the engine's car is drawn from; `options` change its
+  // engine, gearbox or steering (`vehicle.car`'s), the wheels the kit's.
+  const car = (options: CarOptions = {}): BuiltVehicle => {
     const built = chassis([1.86, 0.45, 4.5], '#c8102e'),
       radius = 0.33
     block(
@@ -57,7 +61,7 @@ export function vehicles(
     const wheels = [-1.35, 1.35].flatMap((z) =>
       [-0.8, 0.8].map((x) => wheel(built, [x, -0.2, z], radius, 0.26)),
     )
-    const driver = vehicle.car(built.body, { wheels })
+    const driver = vehicle.car(built.body, { ...options, wheels })
     return { ...built, mass: 1470, radius, wheels, eye: [0, 2.4, 7.5], aim: 0.8, driver }
   }
 
@@ -109,11 +113,13 @@ export function vehicles(
       await new Promise((wait) => setTimeout(wait, GROUND_RETRY))
     }
   }
-  // Parked at `[x, z]`: set a little above what the ray meets there, level, facing `yaw`, and
-  // simulated anew (setting `physics` again makes the body, and the vehicle with it, afresh).
-  const park = async (built: BuiltVehicle, [x, z]: [number, number], yaw = 0) => {
+  // Parked at `[x, z]`: set a little above what the ray meets there — or above `ground`, the
+  // height a page that keeps its own heights gives —, level, facing `yaw`, and simulated anew
+  // (setting `physics` again makes the body, and the vehicle with it, afresh).
+  const park = async (built: BuiltVehicle, [x, z]: [number, number], yaw = 0, ground?: number) => {
     const { body, hull, mass, radius, wheels } = built
-    body.position.set(x, (await groundAt(x, z, body)) + radius - wheels[0].position.y + 0.3, z)
+    const below = ground ?? (await groundAt(x, z, body))
+    body.position.set(x, below + radius - wheels[0].position.y + 0.3, z)
     body.quaternion.set(0, Math.sin(yaw / 2), 0, Math.cos(yaw / 2))
     body.physics = { mass, shape: { type: 'compound', parts: hull } }
   }
