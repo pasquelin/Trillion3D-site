@@ -16,16 +16,12 @@ test('a car driven down its lane into a standing ragdoll', async (t) => {
   page.press('Drive')
   await page.until(() => car.position.z > -6, 'the car down its lane', 300)
   assert.notEqual(page.readout('Car speed'), '0 km/h')
-  await t.test(
-    'it strikes the mannequin, which falls, and drives past to a stop',
-    { todo: 'waits for the engine lot 1286-skinned-no-static-collider' },
-    async () => {
-      await page.until(() => /fallen/.test(page.readout('Events')), 'fallen', 240)
-      await page.until(() => car.position.z > 4, 'the car past where it stood', 300)
-      await page.until(() => page.readout('Car speed') === '0 km/h', 'the car stopped', 600)
-      assert.ok(car.position.z < 20, `braked short of the wall (${car.position.z})`)
-    },
-  )
+  await t.test('it strikes the mannequin, which falls, and drives past to a stop', async () => {
+    await page.until(() => /fallen/.test(page.readout('Events')), 'fallen', 240)
+    await page.until(() => car.position.z > 4, 'the car past where it stood', 300)
+    await page.until(() => page.readout('Car speed') === '0 km/h', 'the car stopped', 600)
+    assert.ok(car.position.z < 20, `braked short of the wall (${car.position.z})`)
+  })
 
   page.press('Reset')
   await page.frames(30)
