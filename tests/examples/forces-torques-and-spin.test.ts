@@ -30,12 +30,11 @@ test('five bodies moved by a spin, a centre of mass, a force and a torque', asyn
 
   await t.test(
     'a thrust lifts the crate, a torque spins the disc to its cap, a force turns the plank',
-    { todo: 'waits for the engine: a force or a torque held on a body of a world at rest' },
     async () => {
       page.set('Thrust (× weight)', 1.5)
       await page.until(() => read(page, 'Crate height') > 1, 'the crate lifted', 120)
       page.set('Thrust (× weight)', 0)
-      page.set('Torque (N·m)', 60)
+      page.set('Torque (N·m)', 150)
       await page.until(() => read(page, 'Disc spin (turns)') > 0.9, 'the disc spinning', 300)
       await page.frames(60)
       assert.ok(read(page, 'Disc spin (turns)') <= 1.01, 'one turn a second at most')
