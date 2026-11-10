@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Glow on chosen objects</title>
+    <meta name="thumbnail" content="2" />
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #1d2430;
+      }
+      canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+    <script type="module">
+      import { createWorld, geometry, light, material, math, object, texture, wrap } from '../runtime/engine.js';
+      import { controls, readout, stage } from '../runtime/kit.js';
+
+      // Objects chosen to be outlined, and seen through what hides them, as Unreal outlines with
+      // its custom depth and stencil: a chosen object asks to be drawn into a second depth of the
+      // view (`renderCustomDepth`) with a value of its own in a stencil beside it
+      // (`customDepthStencilValue`), and a post-process material reads both: an outline where the
+      // stencil ends, in the colour of its value, and a glow where the object lies behind what the
+      // scene's depth shows in front.
+      const world = createWorld('view', { controls: 'orbit' });
+      world.exposure = 1;
+      world.customDepth = { customDepth: 3 };
+      stage(world, { geometry, light, material, math, object, texture, wrap }, { width: 12, depth: 8 });
+
+      // Five shapes in a row, a low wall in front of the middle three. Teams: value 1 warm, 2 cool.
+      const SHAPES = [
+        ['knot', geometry.torusKnot(0.4, 0.13, 128, 16), '#b8b0a4', 1],
+        ['box', geometry.box(0.9, 0.9, 0.9), '#8f9aa6', 2],
+        ['ball', geometry.sphere(0.5, 48, 24), '#c9b38a', 1],
+        ['cone', geometry.cone(0.5, 1.2, 40), '#9aa58f', 2],
+        ['ring', geometry.torus(0.45, 0.16, 24, 48), '#a69a8f', 1],
+      ];
+      const chosen = SHAPES.map(([name, shape, color, team], rank) => {
+        const mesh = object.mesh(shape, material.meshStandard({ color, roughness: 0.55 }));
+        mesh.name = name;
+        mesh.position.set((rank - 2) * 2, 0.6, -0.8);
+        mesh.customDepthStencilValue = team;
+        world.scene.add(mesh);
+        return mesh;
+      });
+      const wall = object.mesh(geometry.box(5.4, 1, 0.2), material.meshStandard({ color: '#d8d3ca', roughness: 0.9 }));
+      wall.position.set(0, 0.5, 0.6);
+      world.scene.add(wall);
+
+      // The post material: the stencil here and at four neighbours two pixels away; an outline
+      // where a neighbour holds a value this pixel lacks, a glow where the chosen object's depth
+      // lies behind the scene's.
+      const g = material.graph('postProcess');
+      const color = g.channel(g.sceneTexture('postProcessInput0'), 'rgb');
+      const step = g.multiply(g.sceneTextureSize('customStencil', true), 2);
+      const stencilAt = (dx, dy) => g.channel(g.sceneTexture('customStencil', g.add(g.texCoord(0), g.multiply(step, g.constant(dx, dy)))), 'r');
+      const here = stencilAt(0, 0);
+      const near = g.max(g.max(stencilAt(1, 0), stencilAt(-1, 0)), g.max(stencilAt(0, 1), stencilAt(0, -1)));
+      const team = (value) => g.lerp(g.constant(1, 0.55, 0.1), g.constant(0.2, 0.85, 1), g.saturate(g.subtract(value, 1)));
+      const edge = g.saturate(g.subtract(near, here));
+      const behind = g.if(g.channel(g.sceneTexture('customDepth'), 'r'), g.add(g.channel(g.sceneTexture('sceneDepth'), 'r'), 0.05), 1, 0, 0);
+      const glow = g.multiply(g.multiply(behind, g.saturate(here)), g.scalarParameter('glow', 0.55));
+      g.output('emissive', g.lerp(g.lerp(color, team(here), glow), team(near), edge));
+      const outline = material.postProcess({ graph: g });
+      world.effects.blendables.add(outline);
+
+      // Each shape chosen or let go by its button, and its key, 1 to 5.
+      const choose = (rank) => () => {
+        chosen[rank].renderCustomDepth = !chosen[rank].renderCustomDepth;
+        world.invalidate();
+      };
+      const buttons = Object.fromEntries(SHAPES.map(([name], rank) => [name, choose(rank)]));
+      controls({ ...buttons, glow: [0, 1, 0.55, 0.01] }, ({ glow: share }) => {
+        g.set('glow', share);
+        world.invalidate();
+      });
+      addEventListener('keydown', (event) => {
+        const rank = Number(event.key) - 1;
+        if (!event.repeat && rank >= 0 && rank < SHAPES.length) choose(rank)();
+      });
+      choose(0)();
+      choose(2)();
+      choose(3)();
+
+      const marked = readout('marked'), refusals = readout('refusals');
+      material.check(g).then((found) => refusals(String(found.length)));
+      world.onFrame(() => marked(String(chosen.filter((mesh) => mesh.renderCustomDepth).length)));
+
+      world.camera.position.set(0, 2.6, 7);
+      world.controls.target.set(0, 0.6, -0.5);
+      world.controls.minDistance = 2;
+      world.controls.maxDistance = 16;
+      world.controls.maxPolarAngle = Math.PI / 2 - 0.05;
+      addEventListener('pagehide', () => world.dispose(), { once: true });
+    </script>
+  </body>
+</html>
