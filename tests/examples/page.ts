@@ -24,6 +24,7 @@ import {
   FakeContext,
 } from '#engine/packages/sdk-browser/src/audio/fakeAudio.fixture.ts'
 import { length3 } from '#engine/packages/math/src/vector/vector.ts'
+import type { ParticleEmitterSpec } from '#engine/packages/sdk-core/src/fluids/emitter.ts'
 import { ROOT } from '../../scripts/engine.ts'
 import { pageWorlds, type PageWorld } from '../../site/examples/kit/pageWorld.ts'
 
@@ -96,6 +97,27 @@ function installMockGpu() {
   return gpu
 }
 
+/** The pictures a page paints itself: `ImageData`, and `createImageBitmap` taking one as it is —
+ *  its size and its pixels, all the mock device copies. Every other source goes to the bench's. */
+function installPaintedPictures() {
+  class ImageData {
+    readonly data: Uint8ClampedArray
+    readonly width: number
+    readonly height: number
+    constructor(data: Uint8ClampedArray, width: number, height = data.length / 4 / width) {
+      Object.assign(this, { data, width, height })
+    }
+  }
+  const decode = globalThis.createImageBitmap
+  Object.assign(globalThis, {
+    ImageData,
+    createImageBitmap: async (source: unknown, options?: ImageBitmapOptions) =>
+      source instanceof ImageData
+        ? { width: source.width, height: source.height, close() {} }
+        : decode(source as ImageBitmapSource, options),
+  })
+}
+
 /** The page's Web Audio: the engine tests' context, which plays nothing and keeps every node. */
 function installMockAudio() {
   Object.assign(globalThis, { AudioContext: FakeContext, AudioBuffer: FakeBuffer })
@@ -103,13 +125,23 @@ function installMockAudio() {
 
 /** The page's engine module: the site's (`site/examples/engine.ts`), its worlds made at a fixed
  *  quality preset, as a browser that ran the hardware benchmark on an earlier visit opens them — the
- *  benchmark times the GPU, which the mock device has not. */
+ *  benchmark times the GPU, which the mock device has not —, each particle emitter they make kept
+ *  with the bursts it is asked (`EMITTERS`): the mock device runs none of the particles' work. */
 function engineModule() {
   const site = pathToFileURL(resolve(ROOT, 'site/examples/engine.ts')).href
   const code = `export * from '${site}';
 import { createWorld as siteWorld } from '${site}';
 export function createWorld(target, options = {}, ...rest) {
-  return siteWorld(target, { ...options, quality: { preset: '${PRESET}', ...options.quality } }, ...rest);
+  const world = siteWorld(target, { ...options, quality: { preset: '${PRESET}', ...options.quality } }, ...rest);
+  const add = world.particles.add.bind(world.particles);
+  world.particles.add = (spec) => {
+    const handle = add(spec), made = { spec, handle, bursts: [] };
+    const burst = handle.burst;
+    handle.burst = (count) => (made.bursts.push(count), burst(count));
+    (globalThis.${EMITTERS} ??= []).push(made);
+    return handle;
+  };
+  return world;
 }`
   return `data:text/javascript,${encodeURIComponent(code).replaceAll("'", '%27')}`
 }
@@ -117,10 +149,22 @@ export function createWorld(target, options = {}, ...rest) {
 /** The quality a laptop's benchmark gives. */
 const PRESET = 'balanced'
 
+/** Where the engine module keeps the particle emitters the page makes (`ExamplePage.emitters`). */
+const EMITTERS = 'exampleEmitters'
+
+/** A particle emitter the page made: what it asked, its handle, and the bursts it asked since. */
+export interface MadeEmitter {
+  spec: ParticleEmitterSpec
+  handle: { readonly alive: number }
+  bursts: number[]
+}
+
 /** A running example: its worlds, its document, its frames. */
 export interface ExamplePage {
   /** The worlds the page made, in order. */
   readonly worlds: readonly PageWorld[]
+  /** The particle emitters its worlds made, in order. */
+  readonly emitters: readonly MadeEmitter[]
   /** The page's document, as its scripts see it. */
   readonly document: Document
   /** Runs `count` frames of `step` ms each, the page's workers answering between them. Resolves to
@@ -184,6 +228,7 @@ export async function runExample(name: string): Promise<ExamplePage> {
   const browser = installBrowser(DISPLAY, pathToFileURL(file).href, page.canvasIds, page.elementIds)
   const gpu = installMockGpu()
   installMockAudio()
+  installPaintedPictures()
   const roots = keepShadowRoots(globalThis.document)
   const errors: string[] = []
   const heard = (...args: unknown[]) => errors.push(args.map(String).join(' '))
@@ -234,6 +279,9 @@ export async function runExample(name: string): Promise<ExamplePage> {
   return {
     get worlds() {
       return pageWorlds()
+    },
+    get emitters() {
+      return (globalThis as unknown as Record<string, MadeEmitter[] | undefined>)[EMITTERS] ?? []
     },
     document,
     canvas,
