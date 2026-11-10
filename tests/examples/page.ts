@@ -383,7 +383,7 @@ export async function runExample(
       rmSync(folder, { recursive: true, force: true })
     },
     banner() {
-      const heading = everywhere(document, roots, 'strong')[0]
+      const heading = everywhere(document, roots, 'strong')[0] as HTMLElement | undefined
       if (!heading) throw new Error('no banner')
       const title = heading.hidden ? '' : (heading.textContent ?? '')
       return { title, line: heading.parentNode?.querySelector('span')?.textContent ?? '' }
