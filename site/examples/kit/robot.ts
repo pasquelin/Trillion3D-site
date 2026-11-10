@@ -3,11 +3,16 @@ import { HALF_PI } from '#engine/packages/math/src/constants.ts'
 
 type Node = ReturnType<Families<'object'>['object']['group']>
 
+/** The joint the robot's gaits carry forward, at its feet: its mixer's `rootBone`. */
+const ROBOT_ROOT_BONE = 'root'
+
 /**
- * A robot and its three clips, playing together on one mixer: `walk`, `wave` and `dance`. The
- * robot is a tree of named groups, each joint a group the clips turn; `paint` is its body's
- * material, `actions` the three playing clips by name, whose weights blend them. The caller adds
- * `robot` to its scene; `walkRound` walks it round a circle.
+ * A robot and its clips: `idle`, `walk` and `run`, which carry it forward at their feet (`rootBone`,
+ * a joint under `robot`: 1.4 m/s walking, 4 m/s running), `wave`, an arm waving
+ * round and round, and `greet`, a wave played once, its arm raised then lowered. The robot is a
+ * tree of named groups, each joint a group the clips turn; `paint` is its body's material. The
+ * caller adds `robot` to its scene and plays the clips on its own mixer; `walkRound` places it on a
+ * circle, facing along it, for a caller that moves it by hand rather than by its clips' root motion.
  */
 export function walkingRobot({
   geometry,
@@ -44,7 +49,9 @@ export function walkingRobot({
     return group
   }
   const robot = object.group()
-  const hips = part('hips', geometry.box(0.9, 1.1, 0.55), paint, [0, 1.55, 0], robot)
+  // The root joint, at the feet: the walk and the run carry it forward, a step at a time.
+  const root = joint(ROBOT_ROOT_BONE, [0, 0, 0], robot)
+  const hips = part('hips', geometry.box(0.9, 1.1, 0.55), paint, [0, 1.55, 0], root)
   const head = part('head', geometry.box(0.7, 0.55, 0.6), paint, [0, 0.9, 0], hips)
   for (const side of [-1, 1]) {
     const eye = object.mesh(geometry.sphere(0.07, 16, 12), eyes)
@@ -56,31 +63,71 @@ export function walkingRobot({
   limb('legL', [-0.25, -0.55, 0], hips, 0.7)
   limb('legR', [0.25, -0.55, 0], hips, 0.7)
 
-  // Three clips, each a list of keyed tracks: `node.property.axis`, times, values.
+  // The clips, each a list of keyed tracks: `node.property.axis`, times, values. A gait swings
+  // the legs and arms in opposition, bobs the hips twice a cycle and carries the root forward.
   const swing = animation.numberTrack
-  const walk = animation.clip('walk', 1, [
-    swing('legL.rotation.x', [0, 0.5, 1], [0.6, -0.6, 0.6]),
-    swing('legR.rotation.x', [0, 0.5, 1], [-0.6, 0.6, -0.6]),
-    swing('armL.rotation.x', [0, 0.5, 1], [-0.5, 0.5, -0.5]),
-    swing('armR.rotation.x', [0, 0.5, 1], [0.5, -0.5, 0.5]),
-    swing('hips.position.y', [0, 0.25, 0.5, 0.75, 1], [1.55, 1.63, 1.55, 1.63, 1.55]),
+  const gait = (
+    name: string,
+    cycle: number,
+    reach: number,
+    legs: number,
+    arms: number,
+    bob: number,
+    lean: number,
+  ) =>
+    animation.clip(name, cycle, [
+      swing('legL.rotation.x', [0, cycle / 2, cycle], [legs, -legs, legs]),
+      swing('legR.rotation.x', [0, cycle / 2, cycle], [-legs, legs, -legs]),
+      swing('armL.rotation.x', [0, cycle / 2, cycle], [-arms, arms, -arms]),
+      swing('armR.rotation.x', [0, cycle / 2, cycle], [arms, -arms, arms]),
+      swing(
+        'hips.position.y',
+        [0, cycle / 4, cycle / 2, (3 * cycle) / 4, cycle],
+        [1.55, 1.55 + bob, 1.55, 1.55 + bob, 1.55],
+      ),
+      swing('hips.rotation.x', [0, cycle], [lean, lean]),
+      animation.vectorTrack(`${ROBOT_ROOT_BONE}.position`, [0, cycle], [0, 0, 0, 0, 0, reach]),
+    ])
+  // Standing: the limbs at rest, a slow breath and a look round.
+  const still = (name: string) => swing(name, [0, 3], [0, 0])
+  const idle = animation.clip('idle', 3, [
+    ...['legL', 'legR', 'armL', 'armR', 'hips'].map((name) => still(`${name}.rotation.x`)),
+    swing('hips.position.y', [0, 1.5, 3], [1.55, 1.565, 1.55]),
+    swing('armL.rotation.z', [0, 1.5, 3], [-0.06, -0.1, -0.06]),
+    swing('armR.rotation.z', [0, 1.5, 3], [0.06, 0.1, 0.06]),
+    swing('head.rotation.y', [0, 0.8, 1.6, 2.4, 3], [0, 0.25, 0.25, -0.15, 0]),
   ])
-  const wave = animation.clip('wave', 0.8, [
-    swing('armR.rotation.z', [0, 0.4, 0.8], [2.3, 2.8, 2.3]),
-    swing('head.rotation.z', [0, 0.4, 0.8], [-0.15, 0.1, -0.15]),
-  ])
-  const dance = animation.clip('dance', 1.2, [
-    swing('hips.rotation.y', [0, 0.3, 0.9, 1.2], [0, 0.5, -0.5, 0]),
-    swing('armL.rotation.z', [0, 0.6, 1.2], [-0.4, -2.4, -0.4]),
-    swing('head.rotation.x', [0, 0.3, 0.6, 0.9, 1.2], [0, 0.25, 0, 0.25, 0]),
-  ])
-  const mixer = animation.createMixer(robot)
-  const actions = { walk: mixer.play(walk), wave: mixer.play(wave), dance: mixer.play(dance) }
+  const walk = gait('walk', 1, 1.4, 0.6, 0.5, 0.08, 0.05)
+  const run = gait('run', 0.6, 2.4, 0.95, 0.9, 0.16, 0.22)
+  const waving = (times: number[], arm: number[], head: number[]) => [
+    swing('armR.rotation.z', times, arm),
+    swing('head.rotation.z', times, head),
+  ]
+  const wave = animation.clip(
+    'wave',
+    0.8,
+    waving([0, 0.4, 0.8], [2.3, 2.8, 2.3], [-0.15, 0.1, -0.15]),
+  )
+  const greet = animation.clip(
+    'greet',
+    2.4,
+    waving(
+      [0, 0.4, 0.7, 1, 1.3, 1.6, 1.9, 2.4],
+      [0, 2.5, 2.9, 2.3, 2.9, 2.3, 2.6, 0],
+      [0, -0.12, 0.1, -0.12, 0.1, -0.12, 0, 0],
+    ),
+  )
   // Round a circle of `radius` about its parent's origin, facing along it, `heading` radians on.
   const walkRound = (heading: number, radius: number) => {
     robot.position.set(Math.sin(heading) * radius, 0, Math.cos(heading) * radius)
     // All three angles at once: the engine may hand back an equivalent (π, y, π) form past ±90°.
     robot.rotation.set(0, heading + HALF_PI, 0)
   }
-  return { robot, paint, actions, walkRound }
+  return {
+    robot,
+    paint,
+    clips: { idle, walk, run, wave, greet },
+    rootBone: ROBOT_ROOT_BONE,
+    walkRound,
+  }
 }
