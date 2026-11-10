@@ -21,6 +21,11 @@ test('a volume of haze lit by a lamp whose shadow shadows it', async (t) => {
   assert.equal(world.scene.sky.heightFog?.volumetric, true)
   assert.equal(world.volumetricFog.volumetricFogQuality, 'high')
   assert.equal(page.readout('Shadows in the fog'), 'on')
+  await page.frames(15)
+  assert.ok(
+    page.gpu.computePipelines.some(({ label }) => /fog scatter/.test(String(label))),
+    "the volume's light scattered cell by cell",
+  )
 
   page.set('Haze density', 0.12)
   await page.frames(2)
