@@ -1,0 +1,107 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>A camera's own look</title>
+    <meta name="thumbnail" content="2" />
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #1d2430;
+      }
+      canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+    <script type="module">
+      import { createWorld, geometry, light, material, math, object, texture, wrap } from '../runtime/engine.js';
+      import { controls, readout, stage, words } from '../runtime/kit.js';
+      const say = words();
+
+      // A camera that carries its own picture settings, as an Unreal camera does: its Post Process
+      // Settings (`camera.postProcessSettings`) blended over the world's by its Post Process Blend
+      // Weight (`postProcessBlendWeight`), an overscan that widens what it draws about the same
+      // centre (`overscan`), and black bars that keep its own shape whatever the canvas's
+      // (`constrainAspectRatio`, Unreal's Constrain Aspect Ratio).
+      const world = createWorld('view', { controls: 'orbit' });
+      world.exposure = 1;
+      stage(world, { geometry, light, material, math, object, texture, wrap }, { width: 12, depth: 8 });
+
+      // Something to grade: a colour chart of six blocks, white to black and three primaries,
+      // between two columns, and a ball of each kind of surface.
+      const CHART = ['#f2f2f2', '#8c8c8c', '#1e1e1e', '#c8322d', '#2f9a48', '#2d55c8'];
+      CHART.forEach((color, rank) => {
+        const block = object.mesh(geometry.box(0.7, 0.7, 0.7), material.meshStandard({ color, roughness: 0.7 }));
+        block.position.set((rank - 2.5) * 0.9, 0.35, -1.5);
+        world.scene.add(block);
+      });
+      for (const x of [-3.6, 3.6]) {
+        const column = object.mesh(geometry.cylinder(0.3, 0.35, 3, 32), material.meshStandard({ color: '#d9cbb0', roughness: 0.8 }));
+        column.position.set(x, 1.5, -1.5);
+        world.scene.add(column);
+      }
+      [['#e8c27a', 1, 0.3], ['#ffffff', 0, 0.15], ['#7aa6d9', 0, 0.8]].forEach(([color, metalness, roughness], rank) => {
+        const ball = object.mesh(geometry.sphere(0.4, 48, 24), material.meshStandard({ color, metalness, roughness }));
+        ball.position.set((rank - 1) * 1.4, 0.4, 0.6);
+        world.scene.add(ball);
+      });
+
+      // The looks the camera carries: none (the world's own picture), and three gradings.
+      const LOOKS = [
+        ['none', null],
+        ['warmFilm', { sceneColorTintRed: 1.1, sceneColorTintGreen: 0.97, sceneColorTintBlue: 0.8, colorSaturationMaster: 1.15, vignette: 0.9, filmGrainIntensity: 0.25 }],
+        ['nightWatch', { colorSaturationMaster: 0.1, colorContrastMaster: 1.35, sceneColorTintGreen: 1.12, vignette: 1.2, filmGrainIntensity: 0.6 }],
+        ['bleachBypass', { colorSaturationMaster: 0.45, colorContrastMaster: 1.4, whiteTemperature: 7800 }],
+      ];
+      const camera = world.camera;
+      let look = 0;
+      const nextLook = () => {
+        look = (look + 1) % LOOKS.length;
+        camera.postProcessSettings = LOOKS[look][1];
+        world.invalidate();
+      };
+      // The film's shape, 2.39:1, kept by black bars; off, the picture is drawn at the canvas's
+      // shape, whatever the camera's.
+      camera.aspect = 2.39;
+      const letterbox = () => {
+        camera.constrainAspectRatio = !camera.constrainAspectRatio;
+        world.invalidate();
+      };
+      controls({ weight: [0, 1, 1, 0.01], overscan: [0, 0.5, 0, 0.01], nextLook, letterbox }, (values) => {
+        camera.postProcessBlendWeight = values.weight;
+        camera.overscan = values.overscan;
+        camera.updateProjectionMatrix();
+        world.invalidate();
+      });
+      // The panel's buttons, and their keys: L the next look, K the letterbox.
+      addEventListener('keydown', (event) => {
+        if (event.repeat) return;
+        if (event.code === 'KeyL') nextLook();
+        else if (event.code === 'KeyK') letterbox();
+      });
+      nextLook();
+
+      const shownLook = readout('look'), weight = readout('weightRead'), overscan = readout('overscanRead'), shape = readout('shape');
+      world.onFrame(() => {
+        shownLook(say(LOOKS[look][0]));
+        weight(camera.postProcessSettings ? `${Math.round(camera.postProcessBlendWeight * 100)} %` : '—');
+        overscan(`${Math.round(camera.overscan * 100)} %`);
+        shape(camera.constrainAspectRatio ? `${camera.aspect.toFixed(2)}:1 ${say('bars')}` : say('fills'));
+      });
+
+      camera.position.set(0, 2.2, 6.5);
+      world.controls.target.set(0, 0.8, -0.5);
+      world.controls.minDistance = 2;
+      world.controls.maxDistance = 16;
+      world.controls.maxPolarAngle = Math.PI / 2 - 0.05;
+      addEventListener('pagehide', () => world.dispose(), { once: true });
+    </script>
+  </body>
+</html>
