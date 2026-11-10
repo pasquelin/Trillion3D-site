@@ -30,7 +30,14 @@ export interface Accessor {
 
 export interface Primitive {
   material: number
-  attributes: { POSITION: number; NORMAL: number; TEXCOORD_0?: number }
+  attributes: {
+    POSITION: number
+    NORMAL: number
+    TEXCOORD_0?: number
+    /** A skinned primitive's four joints a vertex, ranks in its node's skin, and their weights. */
+    JOINTS_0?: number
+    WEIGHTS_0?: number
+  }
   indices: number
   /** Morph targets: each a displacement of every vertex, blended by the node's weights. */
   targets?: { POSITION: number }[]
@@ -75,6 +82,8 @@ export interface GltfDocument {
   textures?: { sampler: number; source: number }[]
   samplers?: { magFilter: number; minFilter: number; wrapS: number; wrapT: number }[]
   animations?: GltfAnimation[]
+  /** The skins: each the joint nodes a skinned mesh bends with, and their inverse bind matrices. */
+  skins?: { name: string; joints: number[]; inverseBindMatrices: number; skeleton?: number }[]
   /** The document's physics: the `KHR_physics_rigid_bodies` matters, `KHR_implicit_shapes`. */
   extensions?: Record<string, unknown>
   extensionsUsed?: string[]
@@ -83,6 +92,8 @@ export interface GltfDocument {
 export interface GltfNode {
   name?: string
   mesh?: number
+  /** The skin its mesh bends with. */
+  skin?: number
   translation?: readonly number[]
   rotation?: readonly number[]
   scale?: readonly number[]

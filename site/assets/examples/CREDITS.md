@@ -35,7 +35,7 @@ scene of the lessons.
 
 ## Scenes modelled in code
 
-Fourteen scenes are modelled in code for their example and released under
+Fifteen scenes are modelled in code for their example and released under
 [CC0](https://creativecommons.org/publicdomain/zero/1.0/): nothing in them was taken from another
 work. Each has a writer under `scripts/docs/examples/`, seeded so the same code writes the same
 bytes on every machine, and is rebuilt, source and cache, by
@@ -60,6 +60,7 @@ scenes above (`full`, 2 threads, 256 MB, `qem-endpoints`, the default `bc7` text
 | `cooked-blocks/` | `cooked-blocks.ts` | `blocks.gltf`: forty-eight painted blocks over a stepped plinth, each node declaring a dynamic rigid body |
 | `long-district/` | `district.ts` | `district.gltf`: a street two kilometres long in metres, a bus shelter, shop windows, cars, flats with glazed windows, glass towers and a lake, a few models placed many times, each node marked for its HLOD group (`extras.hlod`) |
 | `particles-responsive/` | `sparks.ts` | `sparks.gltf`: two swarms of 150 glowing sparks whirling over a floor, one clip; the left swarm's materials keep a responsive temporal history |
+| `mannequin/` | `mannequin.ts` | `mannequin.gltf`: an artist's mannequin of 1.83 m skinned to Unreal's mannequin skeleton, a shell a bone and ball joints, and three clips: a standing breath and the two ways up from the floor; the compiler fits its ragdoll |
 
 ## Public animation samples
 
