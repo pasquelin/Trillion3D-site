@@ -218,6 +218,8 @@ export interface ExamplePage {
   press(label: string): void
   /** The text of the readout labelled `label`. */
   readout(label: string): string
+  /** What the banner shows: its heading, the example's title, and its line. */
+  banner(): { title: string; line: string }
   /** Every error the page threw or the console printed. */
   readonly errors: string[]
   /** The page left: its worlds disposed, their workers and sessions let go, its module removed. */
@@ -379,6 +381,12 @@ export async function runExample(
       if (crossOriginIsolated) Reflect.deleteProperty(globalThis, 'crossOriginIsolated')
       for (const world of [...pageWorlds()]) (world as unknown as { dispose(): void }).dispose()
       rmSync(folder, { recursive: true, force: true })
+    },
+    banner() {
+      const heading = everywhere(document, roots, 'strong')[0]
+      if (!heading) throw new Error('no banner')
+      const title = heading.hidden ? '' : (heading.textContent ?? '')
+      return { title, line: heading.parentNode?.querySelector('span')?.textContent ?? '' }
     },
     readout(label) {
       for (const row of everywhere(document, roots, 'p'))
