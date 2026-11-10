@@ -2,11 +2,14 @@ import type { Engine, Families } from './engineTypes.ts'
 
 type World = Pick<Engine.World, 'scene'>
 
-/** A stage's size, metres: its floor's `width` (x) and `depth` (z), its back wall's `height`. */
+/** A stage's size, metres: its floor's `width` (x) and `depth` (z), its back wall's `height`; and
+ *  its `daylight`, the share of its sun's and sky's light it is given, 1 unset: a lamp's example
+ *  dims them for its own light to read. */
 interface StageSize {
   width?: number
   depth?: number
   height?: number
+  daylight?: number
 }
 
 /** Texels of one metre of the floor's grid. */
@@ -34,7 +37,7 @@ function gridTexels() {
 export function stage(
   world: World,
   engine: Families<'geometry' | 'light' | 'material' | 'math' | 'object' | 'texture' | 'wrap'>,
-  { width = 14, depth = 10, height = 5 }: StageSize = {},
+  { width = 14, depth = 10, height = 5, daylight = 1 }: StageSize = {},
 ) {
   const { geometry, light, material, math, object, texture, wrap } = engine
   const grid = texture.data(gridTexels(), TILE, TILE, 'rgba')
@@ -58,7 +61,7 @@ export function stage(
   world.scene.sky = { atmosphere: false, sun: false, skyLight: false, clouds: false }
   const sun = light.directional({
     color: '#fff3e0',
-    intensity: 3,
+    intensity: 3 * daylight,
     castShadow: true,
     position: [-4, 9, 7],
   })
@@ -66,7 +69,7 @@ export function stage(
     floor,
     wall,
     sun,
-    light.hemisphere({ color: '#e4ecff', groundColor: '#6b6660', intensity: 1.3 }),
+    light.hemisphere({ color: '#e4ecff', groundColor: '#6b6660', intensity: 1.3 * daylight }),
   )
   return { floor, wall }
 }
