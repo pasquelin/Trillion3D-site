@@ -50,6 +50,7 @@ export const ENGINE_ERROR_CODES: readonly (readonly string[])[] = [
   ['RAYCAST_NO_VIEW', 'INVALID_RAYCAST_REACH'],
   ['INVALID_TRANSFORM_HANDLES'],
   ['INVALID_INSTANCES'],
+  ['INVALID_TERRAIN', 'TERRAIN_GRAIN'],
   ['VERTICES_NOT_LOADED'],
   ['WEBGPU_LOST'],
   ['SESSION_OPEN_FAILED'],
@@ -63,6 +64,7 @@ export const ENGINE_ERROR_CODES: readonly (readonly string[])[] = [
   ['INVALID_MODULE_OPTION', 'MODULE_MISSING'],
   ['INVALID_FIXED_TIME_STEP'],
   ['INVALID_SEQUENCE'],
+  ['PARTICLE_BURST'],
   // Thrown by the engine, with codes of their own.
   ['INVALID_VIEW'],
   ['COLLISION_CHANNEL', 'COLLISION_RESPONSE', 'COLLISION_PROFILE'],
@@ -122,6 +124,8 @@ export const ENGINE_ERROR_MEANINGS: Readonly<Record<string, string>> = {
     'A transform control option is out of range: a size or share not above 0 or past its bound, an opacity not in (0, 1], a pixel distance below 0 or not finite, or a flag that is not `true` or `false`; `details` names the option.',
   INVALID_INSTANCES:
     'A write of instance placements was refused: a capacity or count that is not a whole number within the capacity, matrices that are not sixteen numbers each, a run outside the placements, or a model that cannot be drawn at many placements; nothing was written.',
+  INVALID_TERRAIN:
+    'A terrain was made or written with what it does not take: a shape, a loading range, a layer, a region outside it or values of another length (`INVALID_TERRAIN`), or a component grain other than 16, 32, 64, 128 or 256 quads, which it never resamples (`TERRAIN_GRAIN`).',
   VERTICES_NOT_LOADED:
     "A loaded model's vertices were read before `await geometry.loadVertices()`: a session reads them on first need, never up front.",
   WEBGPU_LOST:
@@ -148,6 +152,8 @@ export const ENGINE_ERROR_MEANINGS: Readonly<Record<string, string>> = {
     '`fixedTimeStep` is not a finite number of milliseconds above zero: a world on it would never live a frame, or live it backwards.',
   INVALID_SEQUENCE:
     'A sequence or a curve is one the engine cannot play, and the message names what is wrong: missing settings, tracks, keys, root, voice, mixer or camera, an end before its start, a `playRate` not above 0, a `loopCount` below −1, a number that is not finite, a name that is none of the kinds, properties or completions it takes, or a value a track cannot hold.',
+  PARTICLE_BURST:
+    'A particle burst asked for a count that is not a whole number of 0 or more; nothing was spawned.',
   INVALID_VIEW:
     'A view was added with both `canvas` and `viewport`, or with neither (`world.addView`): it takes one of them.',
   COLLISION_CHANNEL:
