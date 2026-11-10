@@ -1,0 +1,145 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>A crowd of ragdolls</title>
+    <meta name="thumbnail" content="4" />
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #1f2733;
+      }
+      canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+    <script type="module">
+      import { animation, createWorld, geometry, light, material, math, object } from '../runtime/engine.js';
+      import { controls, language, readout, words } from '../runtime/kit.js';
+      const say = words();
+
+      // Twenty-four mannequins, each an active ragdoll on its feet. The physics simulates only the
+      // nearest `world.budget.physics.ragdolls` to the eye, within `world.physics.simulationRange`:
+      // the others are let go (`ragdoll.demoted`), moved by their clip as Unreal's physics level of
+      // detail moves a far skeletal mesh, until the eye comes near them again.
+      const world = createWorld('view', { controls: 'orbit', physics: true });
+      world.exposure = 1;
+      const backdrop = math.color('#1f2733');
+      world.scene.background = backdrop;
+      world.scene.sky = { atmosphere: false, sun: false, skyLight: false, clouds: false, heightFog: { color: backdrop.toArray(), near: 14, far: 34 } };
+      const sun = light.directional({ color: '#fff0dc', intensity: 3, castShadow: true, position: [4, 9, 6] });
+      world.scene.add(sun, light.hemisphere({ color: '#c9dbff', groundColor: '#4a4038', intensity: 1.1 }));
+
+      const floor = object.mesh(geometry.box(30, 0.2, 22), material.meshStandard({ color: '#4a5566', roughness: 0.9 }));
+      floor.position.y = -0.1;
+      floor.physics = 'static';
+      world.scene.add(floor);
+
+      // Six abreast, four deep, two metres apart, each turned a little; their breaths out of step.
+      const COLUMNS = 6,
+        ROWS = 4,
+        GAP = 2.2;
+      const MANNEQUIN = '../assets/examples/mannequin/cache/native/full/manifest.json';
+      const models = await Promise.all(Array.from({ length: COLUMNS * ROWS }, () => world.scene.load(MANNEQUIN)));
+      // A disc under each one: green while it is simulated, grey once it is let go.
+      const SIMULATED = material.meshStandard({ color: '#3fa36b', roughness: 0.6 }),
+        LET_GO = material.meshStandard({ color: '#5d6573', roughness: 0.8 });
+      const disc = geometry.cylinder(0.5, 0.5, 0.01, 32);
+      const crowd = await Promise.all(
+        models.map(async (model, i) => {
+          const x = ((i % COLUMNS) - (COLUMNS - 1) / 2) * GAP,
+            z = (Math.floor(i / COLUMNS) - (ROWS - 1) / 2) * GAP;
+          model.position.set(x, 0, z);
+          model.rotation.y = Math.sin(i * 2.3) * 0.5;
+          const clip = (name) => model.animations.find((each) => each.name === name);
+          animation.createMixer(model).clipAction(clip('idle')).play().seek((i * 0.37) % 4);
+          const ragdoll = await model.ragdoll();
+          ragdoll.mode = 'active';
+          ragdoll.getUpClips = { faceUp: clip('getUpFaceUp'), faceDown: clip('getUpFaceDown') };
+          const spot = object.mesh(disc, LET_GO);
+          spot.name = `spot ${i}`;
+          spot.position.set(x, 0.006, z);
+          spot.castShadow = false;
+          world.scene.add(spot);
+          return { model, ragdoll, spot };
+        }),
+      );
+
+      // Pushed along the floor from where the eye stands, `ui.push` newton-seconds. A ragdoll let
+      // go takes none: its parts follow the clip, as an animated one's.
+      const away = (point) => {
+        const along = math.vector3().subVectors(point, world.camera.position);
+        return math.vector3(along.x, 0, along.z).normalize().multiplyScalar(ui.push);
+      };
+      const knock = () => {
+        for (const { ragdoll } of crowd) {
+          const chest = ragdoll.part('chest').position;
+          ragdoll.hit(chest, away(chest));
+        }
+      };
+
+      // The eye walks along the crowd: the ragdolls it nears are simulated, those it leaves let go.
+      const look = math.vector3(0, 0.9, 0);
+      const ui = controls(
+        {
+          walk: [-1, 1, -1, 0.05],
+          range: [3, 40, 40, 1],
+          push: [20, 300, 200, 5],
+          knock: () => knock(),
+        },
+        (values, key) => {
+          world.physics.simulationRange = values.range;
+          if (key !== undefined && key !== 'walk') return;
+          const x = (values.walk * (COLUMNS - 1) * GAP) / 2;
+          world.camera.position.set(x - 3, 3.2, 8.5);
+          look.set(x, 0.9, 0);
+          world.controls.target.copy(look);
+        },
+      );
+
+      // A click on a mannequin pushes the part it meets, where it meets it.
+      const canvas = document.getElementById('view');
+      canvas.addEventListener('pointerdown', async (event) => {
+        const hit = await world.raycast({ x: event.offsetX, y: event.offsetY }, { exact: true });
+        const struck = crowd.find(({ model }) => model === hit?.object);
+        if (struck) struck.ragdoll.hit(hit.point, away(hit.point));
+      });
+
+      const count = (value) => value.toLocaleString(language());
+      readout('ragdolls')(count(crowd.length));
+      readout('budget')(count(world.budget.physics.ragdolls));
+      const simulatedNow = readout('simulated'),
+        letGoNow = readout('letGo'),
+        fallenNow = readout('fallen');
+      world.onFrame(() => {
+        let simulated = 0,
+          letGo = 0,
+          fallen = 0;
+        for (const one of crowd) {
+          // One getting up is on its clip a moment (`'animated'`): neither simulated nor let go.
+          const running = !one.ragdoll.demoted && one.ragdoll.mode !== 'animated';
+          if (running) simulated++;
+          if (one.ragdoll.demoted) letGo++;
+          if (one.ragdoll.fallen) fallen++;
+          const wanted = running ? SIMULATED : LET_GO;
+          if (one.spot.material !== wanted) one.spot.material = wanted;
+        }
+        simulatedNow(count(simulated));
+        letGoNow(count(letGo));
+        fallenNow(count(fallen));
+      });
+
+      world.controls.minDistance = 2;
+      world.controls.maxDistance = 24;
+      world.controls.maxPolarAngle = Math.PI / 2 - 0.05;
+      addEventListener('pagehide', () => world.dispose(), { once: true });
+    </script>
+  </body>
+</html>
