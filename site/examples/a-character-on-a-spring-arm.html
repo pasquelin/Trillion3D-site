@@ -1,0 +1,116 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>A character on a spring arm</title>
+    <meta name="thumbnail" content="3" />
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #1d2430;
+      }
+      canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+    <script type="module">
+      import { createWorld, geometry, light, material, math, object, texture, wrap } from '../runtime/engine.js';
+      import { controls, readout, stage } from '../runtime/kit.js';
+
+      // The engine's character seen from outside, as Unreal's third-person template sees it: the
+      // camera on a spring arm behind its eye (`armLength`, `armOffset` over a shoulder,
+      // `armLagSpeed` for a pivot that follows a little late), shortened where a wall stands
+      // between (`armCollision`), and a walk the game hands it in place of the keys
+      // (`world.controls.input`, Unreal's AddMovementInput) — here an autopilot round a ring.
+      const world = createWorld('view', { controls: 'character', physics: true });
+      world.exposure = 1;
+      stage(world, { geometry, light, material, math, object, texture, wrap }, { width: 20, depth: 16 });
+
+      // Pillars in a ring, and a low wall to walk along: the arm meets them as the body passes.
+      const stone = material.meshStandard({ color: '#b9b2a4', roughness: 0.85, physics: 'stone' });
+      const block = (shape, [x, y, z]) => {
+        const mesh = object.mesh(shape, stone);
+        mesh.position.set(x, y, z);
+        mesh.physics = 'static';
+        world.scene.add(mesh);
+      };
+      for (let k = 0; k < 8; k++) {
+        const turn = (k / 8) * Math.PI * 2;
+        block(geometry.cylinder(0.35, 0.35, 3, 24), [Math.cos(turn) * 5, 1.5, Math.sin(turn) * 5]);
+      }
+      block(geometry.box(6, 1.2, 0.4), [0, 0.6, -6.5]);
+
+      // The body the arm looks at: a figure of a capsule and a visor, drawn where the character
+      // stands (`world.controls.feet`), turned the way it walks.
+      const figure = object.group();
+      const suit = material.meshStandard({ color: '#d4573b', roughness: 0.55 });
+      const torso = object.mesh(geometry.capsule(0.34, 1.08, 8, 16), suit);
+      torso.position.y = 0.88;
+      const visor = object.mesh(geometry.box(0.4, 0.14, 0.12), material.meshStandard({ color: '#1b2430', roughness: 0.2, metalness: 0.6 }));
+      visor.position.set(0, 1.5, -0.3);
+      figure.add(torso, visor);
+      world.scene.add(figure);
+
+      // The arm: 4 m behind the eye, half a metre over the right shoulder, its pivot lagging.
+      Object.assign(world.controls, { armLength: 4, armOffset: [0.5, 0.3, 0], armLagSpeed: 10 });
+      world.camera.position.set(0, 1.52, 8);
+
+      // The autopilot: the game's own walk, a ring of 3 m round the middle, written into the
+      // input the controls read in place of the keys; off, the keys walk again.
+      const input = { wishX: 0, wishZ: 0 };
+      let piloting = false;
+      const autopilot = () => {
+        piloting = !piloting;
+        world.controls.input = piloting ? input : null;
+      };
+      const RING = 3;
+      world.beforeFrame(() => {
+        if (!piloting) return;
+        const { x, z } = world.controls.feet;
+        // Toward the ring, and along it anticlockwise.
+        const out = Math.hypot(x, z) || 1, pull = (RING - out) / RING;
+        input.wishX = (-z / out) + (x / out) * pull;
+        input.wishZ = (x / out) + (z / out) * pull;
+      });
+
+      // The panel's sliders and buttons, and their keys: P the autopilot, T a top view.
+      let top = false;
+      const topView = () => {
+        top = !top;
+        world.controls.armPitch = top ? -Math.PI / 3 : null;
+      };
+      controls({ armLength: [0, 8, 4, 0.1], lag: [0, 20, 10, 1], collision: true, autopilot, topView }, (values) => {
+        world.controls.armLength = values.armLength;
+        world.controls.armLagSpeed = values.lag;
+        world.controls.armCollision = values.collision;
+      });
+      addEventListener('keydown', (event) => {
+        if (event.repeat) return;
+        if (event.code === 'KeyP') autopilot();
+        else if (event.code === 'KeyT') topView();
+      });
+
+      // How far the camera stands from the eye — the arm's length unless a wall shortens it —,
+      // the body's speed, and who walks it.
+      const reach = readout('reach'), speed = readout('speed'), walker = readout('walker');
+      const eye = math.vector3();
+      world.onFrame(() => {
+        const feet = world.controls.feet, v = world.controls.velocity;
+        figure.position.set(feet.x, feet.y, feet.z);
+        if (Math.hypot(v.x, v.z) > 0.2) figure.rotation.y = Math.atan2(-v.x, -v.z);
+        eye.set(feet.x, feet.y + world.controls.eyeHeight, feet.z);
+        reach(`${world.camera.position.distanceTo(eye).toFixed(2)} m`);
+        speed(`${Math.hypot(v.x, v.z).toFixed(1)} m/s`);
+        walker(piloting ? 'P' : 'W A S D');
+      });
+      addEventListener('pagehide', () => world.dispose(), { once: true });
+    </script>
+  </body>
+</html>
