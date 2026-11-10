@@ -1,0 +1,109 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Displaced by a map</title>
+    <meta name="thumbnail" content="3" />
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #1d2430;
+      }
+      canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+    <script type="module">
+      import { createWorld, geometry, light, material, math, object, texture, wrap } from '../runtime/engine.js';
+      import { controls, readout, stage, words } from '../runtime/kit.js';
+      const say = words();
+
+      // Two slabs of cobbles wearing the same pictures, as Unreal's tessellation displaces a
+      // Nanite surface: the left one flat, its stones painted only; the right one cut into
+      // micro-triangles a few pixels wide and each moved along its normal by the height map
+      // (`displacementMap`, `displacementMagnitude`), so the stones stand up, cast their shadows
+      // and catch the low sun on their sides.
+      const world = createWorld('view', { controls: 'orbit' });
+      world.exposure = 1;
+      stage(world, { geometry, light, material, math, object, texture, wrap }, { width: 10, depth: 7 });
+
+      // The cobbles' pictures, 256 texels a side: a stone at each cell of a jittered grid, its
+      // height a dome falling to the joints, its colour a grey of its own.
+      const SIDE = 256, CELLS = 8;
+      const hash = (x, y) => {
+        const s = Math.sin(x * 127.1 + y * 311.7) * 43758.5453;
+        return s - Math.floor(s);
+      };
+      const heights = new Uint8Array(SIDE * SIDE * 4), colours = new Uint8Array(SIDE * SIDE * 4);
+      for (let y = 0; y < SIDE; y++)
+        for (let x = 0; x < SIDE; x++) {
+          const u = (x / SIDE) * CELLS, v = (y / SIDE) * CELLS;
+          let near = Infinity, second = Infinity, tone = 0;
+          for (let j = -1; j <= 1; j++)
+            for (let i = -1; i <= 1; i++) {
+              const cx = Math.floor(u) + i, cy = Math.floor(v) + j;
+              const wx = (cx + CELLS) % CELLS, wy = (cy + CELLS) % CELLS;
+              const d = Math.hypot(u - (cx + 0.2 + 0.6 * hash(wx, wy)), v - (cy + 0.2 + 0.6 * hash(wy, wx)));
+              if (d < near) [second, near, tone] = [near, d, hash(wx + 7, wy + 3)];
+              else if (d < second) second = d;
+            }
+          const edge = math.clamp((second - near) * 4, 0, 1);
+          const h = Math.round(255 * Math.sqrt(edge));
+          const grey = Math.round((90 + 70 * tone) * (0.55 + 0.45 * edge));
+          heights.set([h, h, h, 255], (y * SIDE + x) * 4);
+          colours.set([grey, grey * 0.96, grey * 0.9, 255], (y * SIDE + x) * 4);
+        }
+      const pictures = [heights, colours].map((texels) => {
+        const made = texture.data(texels, SIDE, SIDE, 'rgba');
+        made.wrap = wrap.repeat;
+        return made;
+      });
+      const [height, map] = pictures;
+      map.colorSpace = 'srgb';
+      const slab = (x, look) => {
+        const mesh = object.mesh(geometry.plane(3.6, 3.6, 4, 4), look);
+        mesh.rotation.x = -Math.PI / 2;
+        mesh.position.set(x, 0.02, 0);
+        world.scene.add(mesh);
+      };
+      slab(-2.1, material.meshStandard({ map, roughness: 0.85 }));
+      const displaced = material.meshStandard({ map, roughness: 0.85, displacementMap: height, displacementMagnitude: 0.08, displacementCenter: 0 });
+      slab(2.1, displaced);
+
+      // The panel: the stones' height and the micro-triangles' size; the button, and the key T,
+      // the tessellation on or off.
+      const tessellate = () => {
+        world.tessellation = { tessellation: !world.tessellation.tessellation };
+        world.invalidate();
+      };
+      // The page asks for the tessellation whatever the quality preset.
+      world.tessellation = { tessellation: true };
+      controls({ magnitude: [0, 0.2, 0.08, 0.005], dicing: [1, 8, 2, 0.5], tessellate }, (values) => {
+        displaced.displacementMagnitude = values.magnitude;
+        world.tessellation = { tessellationDicingRate: values.dicing };
+        world.invalidate();
+      });
+      addEventListener('keydown', (event) => event.code === 'KeyT' && !event.repeat && tessellate());
+
+      const shown = readout('tessellationRead'), stones = readout('stones');
+      world.onFrame(() => {
+        shown(say(world.tessellation.tessellation ? 'on' : 'off'));
+        stones(`${Math.round(displaced.displacementMagnitude * 100)} cm`);
+      });
+
+      world.camera.position.set(0, 3.2, 5.5);
+      world.controls.target.set(0, 0, 0);
+      world.controls.minDistance = 1;
+      world.controls.maxDistance = 14;
+      world.controls.maxPolarAngle = Math.PI / 2 - 0.05;
+      addEventListener('pagehide', () => world.dispose(), { once: true });
+    </script>
+  </body>
+</html>
