@@ -8,7 +8,7 @@ import type {
   GltfNode,
   Primitive,
 } from './gltf-types.ts'
-import { snapped, type Mesh } from './mesh.ts'
+import { merge, snapped, type Mesh } from './mesh.ts'
 import { snap } from './random.ts'
 import { axisAngleQuaternion } from '#engine/packages/math/src/quaternion/quaternion.ts'
 
@@ -123,6 +123,35 @@ export class SceneGltf {
       this.document.meshes.push({ name, primitives: [primitive], weights: targets.map(() => 0) }) -
       1
     )
+  }
+
+  /**
+   * A mesh that bends with a skin: one primitive per material, each part's vertices held whole by
+   * the joint of rank `joint` in the skin of the node that draws it (`skin`).
+   */
+  skinned(name: string, parts: readonly { mesh: Mesh; material: number; joint: number }[]) {
+    const primitives = [...new Set(parts.map(({ material }) => material))].map((material) => {
+      const mine = parts.filter((part) => part.material === material)
+      const primitive = this.primitive(merge(mine.map(({ mesh }) => mesh)), material)
+      const joints: number[] = [],
+        weights: number[] = []
+      for (const { mesh, joint } of mine)
+        for (let vertex = 0; vertex < mesh.positions.length / 3; vertex++) {
+          joints.push(joint, 0, 0, 0)
+          weights.push(1, 0, 0, 0)
+        }
+      primitive.attributes.JOINTS_0 = this.pack.accessor(joints, 4, 'joints')
+      primitive.attributes.WEIGHTS_0 = this.pack.accessor(weights, 4)
+      return primitive
+    })
+    return this.document.meshes.push({ name, primitives }) - 1
+  }
+
+  /** A skin: the joint nodes `joints`, each bound at rest by its inverse matrix in
+   *  `inverseBinds` (16 column-major numbers a joint), `skeleton` their common root. */
+  skin(name: string, joints: number[], inverseBinds: readonly number[], skeleton?: number) {
+    const inverseBindMatrices = this.pack.accessor(inverseBinds, 16, 'matrix')
+    return (this.document.skins ??= []).push({ name, joints, inverseBindMatrices, skeleton }) - 1
   }
 
   /**
