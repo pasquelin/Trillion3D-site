@@ -21,8 +21,8 @@
   <body>
     <canvas id="view"></canvas>
     <script type="module">
-      import { animation, createWorld, geometry, light, material, math, object } from '../runtime/engine.js';
-      import { controls, language, readout, words } from '../runtime/kit.js';
+      import { animation, createWorld, geometry, light, material, math, object, texture, wrap } from '../runtime/engine.js';
+      import { announce, controls, language, readout, stage, words } from '../runtime/kit.js';
       const say = words();
 
       // Twenty-four mannequins, each an active ragdoll on its feet. The physics simulates only the
@@ -31,16 +31,7 @@
       // detail moves a far skeletal mesh, until the eye comes near them again.
       const world = createWorld('view', { controls: 'orbit', physics: true });
       world.exposure = 1;
-      const backdrop = math.color('#1f2733');
-      world.scene.background = backdrop;
-      world.scene.sky = { atmosphere: false, sun: false, skyLight: false, clouds: false, heightFog: { color: backdrop.toArray(), near: 14, far: 34 } };
-      const sun = light.directional({ color: '#fff0dc', intensity: 3, castShadow: true, position: [4, 9, 6] });
-      world.scene.add(sun, light.hemisphere({ color: '#c9dbff', groundColor: '#4a4038', intensity: 1.1 }));
-
-      const floor = object.mesh(geometry.box(30, 0.2, 22), material.meshStandard({ color: '#4a5566', roughness: 0.9 }));
-      floor.position.y = -0.1;
-      floor.physics = 'static';
-      world.scene.add(floor);
+      stage(world, { geometry, light, material, math, object, texture, wrap }, { width: 20, depth: 14 });
 
       // Six abreast, four deep, two metres apart, each turned a little; their breaths out of step.
       const COLUMNS = 6,
@@ -85,24 +76,42 @@
         }
       };
 
-      // The eye walks along the crowd: the ragdolls it nears are simulated, those it leaves let go.
-      const look = math.vector3(0, 0.9, 0);
+      // The eye walks along the crowd, a third of it a step, gliding there: the ragdolls it nears
+      // are simulated, those it leaves let go. The reader's own orbit is kept, shifted along.
+      const STEPS = 3,
+        SPAN = ((COLUMNS - 1) * GAP) / 2;
+      let step = -STEPS;
+      const walk = (by) => (step = Math.min(STEPS, Math.max(-STEPS, step + by)));
       const ui = controls(
         {
-          walk: [-1, 1, -1, 0.05],
-          range: [3, 40, 40, 1],
-          push: [20, 300, 200, 5],
+          walkLeft: () => walk(-1),
+          walkRight: () => walk(1),
           knock: () => knock(),
+          push: [20, 300, 200, 5],
+          range: [3, 40, 40, 1],
         },
-        (values, key) => {
-          world.physics.simulationRange = values.range;
-          if (key !== undefined && key !== 'walk') return;
-          const x = (values.walk * (COLUMNS - 1) * GAP) / 2;
-          world.camera.position.set(x - 3, 3.2, 8.5);
-          look.set(x, 0.9, 0);
-          world.controls.target.copy(look);
-        },
+        (values) => (world.physics.simulationRange = values.range),
       );
+      world.camera.position.set(-SPAN - 3, 3.2, 8.5);
+      world.controls.target.set(-SPAN, 0.9, 0);
+      world.beforeFrame(({ delta }) => {
+        const goal = (step / STEPS) * SPAN,
+          by = (goal - world.controls.target.x) * Math.min(1, delta * 4);
+        if (Math.abs(by) < 1e-4) return;
+        world.camera.position.x += by;
+        world.controls.target.x += by;
+      });
+
+      // The keys the banner names: ← and → (or A and D) walk, Space knocks them all.
+      addEventListener('keydown', (event) => {
+        if (event.repeat) return;
+        if (event.code === 'ArrowLeft' || event.code === 'KeyA') walk(-1);
+        else if (event.code === 'ArrowRight' || event.code === 'KeyD') walk(1);
+        else if (event.code === 'Space') {
+          event.preventDefault();
+          knock();
+        }
+      });
 
       // A click on a mannequin pushes the part it meets, where it meets it.
       const canvas = document.getElementById('view');
@@ -135,6 +144,9 @@
         letGoNow(count(letGo));
         fallenNow(count(fallen));
       });
+
+      // The title and what to look at, with the keys, held on screen.
+      announce(say('title'), say('banner'));
 
       world.controls.minDistance = 2;
       world.controls.maxDistance = 24;
