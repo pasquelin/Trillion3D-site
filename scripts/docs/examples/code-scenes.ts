@@ -7,6 +7,7 @@ import { writeCourtyard } from './courtyard.ts'
 import { writeDistrict } from './district.ts'
 import { writeFlag } from './flag.ts'
 import { writeForest } from './forest.ts'
+import { writeMannequin } from './mannequin.ts'
 import { writeOneTree } from './one-tree.ts'
 import { writeRing } from './ring.ts'
 import { writeSparks } from './sparks.ts'
@@ -34,4 +35,5 @@ export const codeScenes = {
   'cooked-blocks': inCode(writeCookedBlocks),
   'long-district': inCode(writeDistrict),
   'particles-responsive': inCode(writeSparks),
+  mannequin: inCode(writeMannequin),
 }
