@@ -23,6 +23,7 @@ import {
   FakeBuffer,
   FakeContext,
 } from '#engine/packages/sdk-browser/src/audio/fakeAudio.fixture.ts'
+import { length3 } from '#engine/packages/math/src/vector/vector.ts'
 import { ROOT } from '../../scripts/engine.ts'
 import { pageWorlds, type PageWorld } from '../../site/examples/kit/pageWorld.ts'
 
@@ -138,6 +139,9 @@ export interface ExamplePage {
   readonly canvas: HTMLCanvasElement
   /** Dispatches a pointer press and release at the canvas point (`x`, `y`), in CSS pixels. */
   click(x: number, y: number): void
+  /** Dispatches one pointer event of `type` (`pointerdown`, `pointermove`, `pointerup`) at the
+   *  canvas point (`x`, `y`), in CSS pixels, the main button held from the press to the release. */
+  pointer(type: string, x: number, y: number): void
   /** The panel's control labelled `label` set to `value`, as the reader's input and release. */
   set(label: string, value: number | boolean | string): void
   /** The panel's button labelled `label` pressed. */
@@ -253,6 +257,11 @@ export async function runExample(name: string): Promise<ExamplePage> {
       }
       return 0
     },
+    pointer(type, x, y) {
+      const at = { clientX: x, clientY: y, offsetX: x, offsetY: y, pointerId: 1, isPrimary: true }
+      const buttons = type === 'pointerup' ? 0 : 1
+      canvas.dispatchEvent(new browser.InputEvent(type, { ...at, buttons }))
+    },
     click(x, y) {
       const at = { clientX: x, clientY: y, offsetX: x, offsetY: y, pointerId: 1, isPrimary: true }
       for (const type of ['pointerdown', 'pointerup', 'click'])
@@ -312,4 +321,42 @@ export function sceneNode(page: ExamplePage, name: string): SceneNode {
 export function median(values: readonly number[]) {
   const sorted = [...values].sort((a, b) => a - b)
   return sorted[Math.floor(sorted.length / 2)]
+}
+
+type Xyz = { x: number; y: number; z: number }
+
+/** The canvas point, in CSS pixels, whose ray from the page's first world's camera passes nearest
+ *  `point`: a grid of the canvas searched, then each finer grid about the best. */
+export function aimAt(page: ExamplePage, point: Xyz): { x: number; y: number } {
+  const { camera } = page.worlds[0] as unknown as {
+    camera: { rayThrough(x: number, y: number, aspect: number): { origin: Xyz; direction: Xyz } }
+  }
+  const { clientWidth: width, clientHeight: height } = page.canvas
+  const miss = (x: number, y: number) => {
+    const { origin, direction } = camera.rayThrough(
+      (x / width) * 2 - 1,
+      1 - (y / height) * 2,
+      page.canvas.width / page.canvas.height,
+    )
+    const to = { x: point.x - origin.x, y: point.y - origin.y, z: point.z - origin.z }
+    const along = to.x * direction.x + to.y * direction.y + to.z * direction.z
+    return length3(
+      to.x - along * direction.x,
+      to.y - along * direction.y,
+      to.z - along * direction.z,
+    )
+  }
+  let best = { x: width / 2, y: height / 2 },
+    span = width / 2
+  for (let round = 0; round < 6; round++, span /= 4) {
+    const centre = best
+    for (let i = -8; i <= 8; i++)
+      for (let j = -8; j <= 8; j++) {
+        const x = centre.x + (i * span) / 8,
+          y = centre.y + (j * span) / 8
+        if (x >= 0 && y >= 0 && x <= width && y <= height && miss(x, y) < miss(best.x, best.y))
+          best = { x, y }
+      }
+  }
+  return best
 }

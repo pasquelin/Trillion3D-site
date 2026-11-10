@@ -1,0 +1,250 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>A landscape to sculpt</title>
+    <meta name="thumbnail" content="3" />
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #9dbbd6;
+      }
+      canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+        touch-action: none;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+    <script type="module">
+      import { createWorld, geometry, light, material, math, object, terrain } from '../runtime/engine.js';
+      import { controls, language, readout, seeded, valueNoise } from '../runtime/kit.js';
+
+      const world = createWorld('view', { controls: 'orbit', physics: true });
+      world.exposure = 1;
+      const haze = math.color('#9dbbd6');
+      world.scene.background = haze;
+      const sun = light.directional({ color: '#fff0d8', intensity: 3, castShadow: true, position: [-60, 80, 40] });
+      world.scene.add(sun, light.hemisphere({ color: '#cfe0ff', groundColor: '#5b5a3c', intensity: 0.9 }));
+
+      // The landscape: 8 × 8 components of 64 quads, a metre apart — half a kilometre a side. Each
+      // component is drawn at the level of detail its size on screen asks, stitched to its
+      // neighbours, solid where it is loaded, and let go past the loading range.
+      const COMPONENTS = 8,
+        GRAIN = 64,
+        SIDE = COMPONENTS * GRAIN,
+        SAMPLES = SIDE + 1;
+      const noise = valueNoise({ math });
+      const relief = (x, z) => {
+        let height = 0;
+        for (let octave = 0, size = 160, amplitude = 16; octave < 5; octave++, size /= 2, amplitude /= 2.2)
+          height += amplitude * noise(x / size, z / size, 0, octave);
+        // A gentle basin in the middle, where the crates and balls rest.
+        const flat = Math.min(1, Math.hypot(x - SIDE / 2, z - SIDE / 2) / 70);
+        return height * flat * flat;
+      };
+      const heights = new Float32Array(SAMPLES * SAMPLES);
+      for (let z = 0; z < SAMPLES; z++) for (let x = 0; x < SAMPLES; x++) heights[z * SAMPLES + x] = relief(x, z);
+
+      // Three painted layers, as the reference's landscape layers: grass and sand by their weight,
+      // rock by its weight raised by its own height, so it shows through in its cracks first. Each
+      // dominates the physics where it is painted most: sand holds, rock bounces.
+      const layers = [
+        { name: 'grass', physicalMaterial: { name: 'grass', friction: 0.8, restitution: 0.1 } },
+        { name: 'rock', blend: 'height', physicalMaterial: { name: 'rock', friction: 0.6, restitution: 0.4 } },
+        { name: 'sand', physicalMaterial: { name: 'sand', friction: 1, restitution: 0 } },
+      ];
+      const land = await terrain.create(world, { components: [COMPONENTS, COMPONENTS], grain: GRAIN, quad: 1, heights, layers, loadingRange: 220 });
+      land.position.set(-SIDE / 2, 0, -SIDE / 2);
+
+      // One material for every component, its layers mixed by the weights painted in each: a
+      // graph whose colours are drawn from noise over the world, so no two metres look alike.
+      const g = material.graph('surface');
+      const speckle = (scale, low, high) => g.noise({ scale, levels: 3, outputMin: low, outputMax: high, turbulence: false });
+      const grass = g.lerp(g.constant(0.035, 0.075, 0.02), g.constant(0.09, 0.15, 0.035), speckle(0.12, 0, 1));
+      const rock = g.multiply(g.constant(0.25, 0.235, 0.22), speckle(0.5, 0.65, 1.25));
+      const sand = g.lerp(g.constant(0.38, 0.31, 0.2), g.constant(0.52, 0.44, 0.3), speckle(0.8, 0, 1));
+      g.output('baseColor', land.blendLayers(g, [grass, rock, sand], [undefined, speckle(0.35, -0.4, 0.6), undefined]));
+      g.output('roughness', land.blendLayers(g, [g.constant(0.95), g.constant(0.75), g.constant(1)]));
+      land.material = material.meshStandard({ graph: g });
+
+      // The first paint: rock on the slopes, sand in the hollows, grass elsewhere — weights that sum
+      // to one at every sample, as the reference's paint tool keeps them.
+      const at = (x, z) => heights[Math.min(SIDE, Math.max(0, z)) * SAMPLES + Math.min(SIDE, Math.max(0, x))];
+      const painted = layers.map(() => new Float32Array(SAMPLES * SAMPLES));
+      for (let z = 0; z < SAMPLES; z++)
+        for (let x = 0; x < SAMPLES; x++) {
+          const slope = Math.hypot(at(x + 1, z) - at(x - 1, z), at(x, z + 1) - at(x, z - 1)) / 2;
+          const rocky = Math.min(1, Math.max(0, (slope - 0.45) * 4));
+          const sandy = (1 - rocky) * Math.min(1, Math.max(0, -heights[z * SAMPLES + x] - 1) / 2);
+          const k = z * SAMPLES + x;
+          [painted[0][k], painted[1][k], painted[2][k]] = [1 - rocky - sandy, rocky, sandy];
+        }
+      const whole = { x: 0, z: 0, width: SAMPLES, depth: SAMPLES };
+      painted.forEach((weights, layer) => land.writeWeights(layer, whole, weights));
+
+      // Crates and balls resting in the basin: dynamic bodies the ground carries.
+      const next = seeded(7);
+      const bodies = [];
+      const crate = geometry.box(1.2, 1.2, 1.2),
+        ball = geometry.sphere(0.6, 24, 16);
+      const wood = material.meshStandard({ color: '#a8743f', roughness: 0.8 }),
+        rubber = material.meshStandard({ color: '#d0453f', roughness: 0.5 });
+      for (let k = 0; k < 10; k++) {
+        const body = object.mesh(k % 2 ? ball : crate, k % 2 ? rubber : wood);
+        const x = (next() - 0.5) * 30,
+          z = (next() - 0.5) * 30;
+        body.name = `${k % 2 ? 'ball' : 'crate'} ${k >> 1}`;
+        body.position.set(x, at(Math.round(x + SIDE / 2), Math.round(z + SIDE / 2)) + 0.7, z);
+        body.castShadow = true;
+        body.physics = 'dynamic';
+        bodies.push(body);
+        world.scene.add(body);
+      }
+
+      // The brushes, as the reference's landscape tools: sculpt up or down, flatten to where the
+      // stroke began, paint a layer, cut a hole or fill it. Each eases off from its middle to its rim.
+      const TOOLS = ['look', 'raise', 'lower', 'flatten', 'grass', 'rock', 'sand', 'hole', 'fill'];
+      const ui = controls(
+        {
+          tool: TOOLS,
+          radius: [2, 24, 8, 0.5],
+          strength: [0.1, 2, 1, 0.05],
+          loadingRange: [60, 400, 220, 10],
+        },
+        (values) => {
+          // Only `look` turns the view: a brush drags on the ground.
+          world.controls.enabled = values.tool === 'look';
+          land.loadingRange = values.loadingRange;
+          world.scene.sky = { atmosphere: false, sun: false, skyLight: false, clouds: false, heightFog: { color: haze.toArray(), near: values.loadingRange * 0.35, far: values.loadingRange } };
+        },
+      );
+
+      // Where the eye's ray through the pointer meets the ground: marched in half-metre steps over
+      // the heights the page keeps, then halved down to a centimetre.
+      const groundAt = (ray) => {
+        const { origin, direction } = ray;
+        const above = (t) => origin.y + direction.y * t - sample(origin.x + direction.x * t + SIDE / 2, origin.z + direction.z * t + SIDE / 2);
+        for (let t = 0, last = 0; t < 600; last = t, t += 0.5)
+          if (above(t) < 0) {
+            let [low, high] = [last, t];
+            while (high - low > 0.01) above((low + high) / 2) < 0 ? (high = (low + high) / 2) : (low = (low + high) / 2);
+            return { x: origin.x + direction.x * high + SIDE / 2, z: origin.z + direction.z * high + SIDE / 2 };
+          }
+        return null;
+      };
+      // The height at a local point, between its four samples.
+      const sample = (x, z) => {
+        if (x < 0 || z < 0 || x > SIDE || z > SIDE) return -Infinity;
+        const i = Math.min(SIDE - 1, Math.floor(x)),
+          j = Math.min(SIDE - 1, Math.floor(z)),
+          u = x - i,
+          v = z - j;
+        return (at(i, j) * (1 - u) + at(i + 1, j) * u) * (1 - v) + (at(i, j + 1) * (1 - u) + at(i + 1, j + 1) * u) * v;
+      };
+
+      // One dab of the brush at `centre` (local metres) for `seconds`: the samples, or quads, of its
+      // square written back in one region. The page keeps the heights and holes it wrote, read
+      // by its own aim and dabs.
+      let flatTo = 0;
+      const holes = new Uint8Array(SIDE * SIDE);
+      const dab = (centre, seconds) => {
+        const { tool, radius, strength } = ui;
+        const x0 = Math.max(0, Math.floor(centre.x - radius)),
+          z0 = Math.max(0, Math.floor(centre.z - radius));
+        const region = { x: x0, z: z0, width: Math.min(SAMPLES, Math.ceil(centre.x + radius) + 1) - x0, depth: Math.min(SAMPLES, Math.ceil(centre.z + radius) + 1) - z0 };
+        const fall = (x, z) => {
+          const d = Math.hypot(x - centre.x, z - centre.z) / radius;
+          return d < 1 ? (1 - d * d) ** 2 : 0;
+        };
+        if (tool === 'hole' || tool === 'fill') {
+          // A quad within the brush is cut, or filled; the rest of its square keeps what it was.
+          const quads = { ...region, width: region.width - 1, depth: region.depth - 1 };
+          const flags = new Uint8Array(quads.width * quads.depth);
+          for (let z = 0; z < quads.depth; z++)
+            for (let x = 0; x < quads.width; x++) {
+              const k = (z0 + z) * SIDE + x0 + x;
+              if (fall(x0 + x + 0.5, z0 + z + 0.5) > 0) holes[k] = tool === 'hole' ? 1 : 0;
+              flags[z * quads.width + x] = holes[k];
+            }
+          land.writeHoles(quads, flags);
+          return;
+        }
+        const paint = layers.findIndex((layer) => layer.name === tool);
+        const values = paint >= 0 ? layers.map((_, layer) => land.readWeights(layer, region)) : land.readHeights(region);
+        for (let z = 0; z < region.depth; z++)
+          for (let x = 0; x < region.width; x++) {
+            const k = z * region.width + x,
+              w = fall(x0 + x, z0 + z) * strength * seconds;
+            if (!w) continue;
+            if (paint >= 0) {
+              // The layer painted up, the others scaled down: the sample's weights still sum to one.
+              const grown = Math.min(1, values[paint][k] + w * 3),
+                others = 1 - values[paint][k],
+                left = 1 - grown;
+              values.forEach((weights, layer) => (weights[k] = layer === paint ? grown : others > 0 ? (weights[k] * left) / others : left / (layers.length - 1)));
+            } else if (tool === 'flatten') values[k] += (flatTo - values[k]) * Math.min(1, w * 4);
+            else values[k] += (tool === 'raise' ? 6 : -6) * w;
+          }
+        if (paint >= 0) values.forEach((weights, layer) => land.writeWeights(layer, region, weights));
+        else {
+          for (let z = 0; z < region.depth; z++) heights.set(values.subarray(z * region.width, (z + 1) * region.width), (z0 + z) * SAMPLES + x0);
+          land.writeHeights(region, values);
+        }
+      };
+
+      // A stroke: from the press to the release, a dab each frame where the pointer stands.
+      const canvas = document.getElementById('view');
+      let stroke = null;
+      const aim = (event) => {
+        const box = canvas.getBoundingClientRect();
+        return groundAt(world.camera.rayThrough((event.offsetX / box.width) * 2 - 1, 1 - (event.offsetY / box.height) * 2, canvas.width / Math.max(1, canvas.height)));
+      };
+      canvas.addEventListener('pointerdown', (event) => {
+        if (ui.tool === 'look') return;
+        stroke = aim(event);
+        if (stroke) flatTo = sample(stroke.x, stroke.z);
+      });
+      canvas.addEventListener('pointermove', (event) => {
+        if (stroke) stroke = aim(event) ?? stroke;
+      });
+      for (const end of ['pointerup', 'pointercancel', 'pointerleave']) canvas.addEventListener(end, () => (stroke = null));
+      world.beforeFrame(({ delta }) => {
+        if (!stroke) return;
+        dab(stroke, delta);
+        world.invalidate();
+      });
+
+      // What streams and what each component wears: the components loaded round the eye, and how
+      // many stand at each level of detail, the finest first.
+      const loaded = readout('loaded'),
+        levels = readout('levels');
+      let held = 0;
+      land.onStreaming(({ loaded: entered }) => {
+        held += entered ? 1 : -1;
+        loaded(`${held.toLocaleString(language())} / ${(COMPONENTS * COMPONENTS).toLocaleString(language())}`);
+      });
+      world.onFrame(() => {
+        const counts = [];
+        for (let z = 0; z < COMPONENTS; z++)
+          for (let x = 0; x < COMPONENTS; x++) {
+            const level = land.levelOf(x, z);
+            if (level >= 0) counts[level] = (counts[level] ?? 0) + 1;
+          }
+        levels(Array.from(counts, (count = 0) => count).join(' · '));
+      });
+
+      world.camera.far = 800;
+      world.camera.position.set(24, 22, 38);
+      world.controls.target.set(0, 2, 0);
+      world.controls.maxPolarAngle = Math.PI / 2 - 0.05;
+      world.controls.maxDistance = 160;
+      addEventListener('pagehide', () => world.dispose(), { once: true });
+    </script>
+  </body>
+</html>
