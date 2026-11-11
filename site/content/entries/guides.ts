@@ -68,6 +68,12 @@ export const GUIDES: EntryFrame[] = [
     ...GUIDE,
     id: 'cut-adoption',
   },
+  // The streaming's requests kept between frames: the metrics `residencyRequestsWalked` and
+  // `residencyUnitsWalked`, the CPU step `residencyQueueMs`, and its example.
+  {
+    ...GUIDE,
+    id: 'streaming-requests',
+  },
   // Depth pyramid and occlusion culling.
   {
     ...GUIDE,
