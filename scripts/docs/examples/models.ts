@@ -4,6 +4,7 @@ import { geometry } from '#engine/packages/sdk-core/src/world/geometry/index.ts'
 import { appendSurfacesGltf } from './gltf.ts'
 import { placeLibraryFiles } from './library.ts'
 import { codeScenes } from './code-scenes.ts'
+import { writeHero } from './hero.ts'
 import { fromGeometry, merge } from './mesh.ts'
 import { placeObj, writeBoxesObj, type BoxRow } from './obj.ts'
 import type { GltfDocument } from './gltf-types.ts'
@@ -152,6 +153,8 @@ export const modelScenes = {
   'marble-bust': async () => {},
   'street-corner': streetCorner,
   crates,
+  // Hero, the robot of every example's character: its model as modelled, its clips written in code.
+  hero: writeHero,
   ...codeScenes,
 }
 
