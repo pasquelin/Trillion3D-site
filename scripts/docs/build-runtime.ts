@@ -32,6 +32,8 @@ export async function buildRuntime(root: string, outdir: string) {
       pageIntegrationWorker: sdk('geometry/integration/pageIntegrationWorker.ts'),
       // The physics worker, spawned only by a world that turns physics on.
       physicsWorker: sdk('physics/physicsWorker.ts'),
+      // The hardware benchmark's processor tests, run when a world first picks its quality.
+      benchmarkWorker: sdk('session/world/benchmarkWorker.ts'),
       ...RUNTIME_ENTRIES,
     },
     outdir,
