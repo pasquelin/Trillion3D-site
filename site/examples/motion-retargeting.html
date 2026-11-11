@@ -31,12 +31,8 @@
   <body>
     <canvas id="view"></canvas>
     <p>
-      CesiumMan © 2017 Cesium —
-      <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>.
-      <a
-        href="https://github.com/KhronosGroup/glTF-Sample-Assets/blob/main/LICENSES/LicenseRef-LegalMark-Cesium.txt"
-        >Cesium logo notice</a
-      >.
+      Hero © Alban Pasquelin —
+      <a href="https://polyformproject.org/licenses/noncommercial/1.0.0/">PolyForm Noncommercial 1.0.0</a>.
     </p>
     <script type="module">
       import {
@@ -82,35 +78,36 @@
       );
       world.effects.add(effect.bloom({ intensity: 0.1, sizeScale: 4.8 }));
 
-      // The source: CesiumMan and the walk his file carries, on his own 19 bones. His bones lie
-      // along their local x, each turned about its own y: frames no other rig shares.
-      const model = await world.scene.load(
-        '../assets/examples/cesium-man/cache/native/full/manifest.json',
-      );
-      const walk = model.animations[0];
-      if (!walk) throw new Error('The compiled sample must retain its animation');
-      const source = animation.createMixer(model).clipAction(walk);
+      // The source: Hero, the robot of Trillion3D, and the walk its file carries, on its own bones,
+      // each with a frame of its own: a hand's +x points along its fingers. Its walk carries it
+      // forward at its feet, its `Root` bone: shown on the spot, that motion taken out of the pose.
+      const model = await world.scene.load('../assets/examples/hero/cache/native/full/manifest.json');
+      const walk = model.animations.find(({ name }) => name === 'walk');
+      if (!walk) throw new Error('Hero must keep its walk');
+      const sourceMixer = animation.createMixer(model);
+      sourceMixer.rootBone = 'Root';
+      const source = sourceMixer.clipAction(walk);
 
       // Every joint the walk drives, by its role: the source bone, the bone whose head shows where
       // it points (none for an end), and the role it hangs from. The targets name each role
       // their own way.
+      // Hero's chest is two bones, `Chest` and `UpperChest`: the chest role points from the first
+      // to the neck, so it carries the bend of both. Its left is +x, as the targets' `L`.
       const JOINTS = [
-        ['hips', 'Skeleton_torso_joint_1', 'Skeleton_torso_joint_2', null],
-        ['spine', 'Skeleton_torso_joint_2', 'torso_joint_3', 'hips'],
-        ['chest', 'torso_joint_3', 'Skeleton_neck_joint_1', 'spine'],
-        ['neck', 'Skeleton_neck_joint_1', 'Skeleton_neck_joint_2', 'chest'],
-        ['head', 'Skeleton_neck_joint_2', null, 'neck'],
+        ['hips', 'Hips', 'Spine', null],
+        ['spine', 'Spine', 'Chest', 'hips'],
+        ['chest', 'Chest', 'Neck', 'spine'],
+        ['neck', 'Neck', 'Head', 'chest'],
+        ['head', 'Head', null, 'neck'],
         ...['L', 'R'].flatMap((side) => {
-          const arm = side === 'L' ? ['_L__4_', '_L__3_', '_L__2_'] : ['_R', '_R__2_', '_R__3_'];
-          const [shoulder, elbow, wrist] = arm.map((tag) => `Skeleton_arm_joint${tag}`);
-          const leg = (n) => `leg_joint_${side}_${n}`;
+          const word = side === 'L' ? 'Left' : 'Right';
           return [
-            [`arm${side}`, shoulder, elbow, 'chest'],
-            [`forearm${side}`, elbow, wrist, `arm${side}`],
-            [`hand${side}`, wrist, null, `forearm${side}`],
-            [`thigh${side}`, leg(1), leg(2), 'hips'],
-            [`shin${side}`, leg(2), leg(3), `thigh${side}`],
-            [`foot${side}`, leg(3), leg(5), `shin${side}`],
+            [`arm${side}`, `${word}UpperArm`, `${word}LowerArm`, 'chest'],
+            [`forearm${side}`, `${word}LowerArm`, `${word}Hand`, `arm${side}`],
+            [`hand${side}`, `${word}Hand`, null, `forearm${side}`],
+            [`thigh${side}`, `${word}UpperLeg`, `${word}LowerLeg`, 'hips'],
+            [`shin${side}`, `${word}LowerLeg`, `${word}Foot`, `thigh${side}`],
+            [`foot${side}`, `${word}Foot`, `${word}Toes`, `shin${side}`],
           ];
         }),
       ];
@@ -126,7 +123,7 @@
         });
       const bone = (name) => {
         const node = model.getObjectByName(name);
-        if (!node) throw new Error(`The sample must keep the bone ${name}`);
+        if (!node) throw new Error(`Hero must keep the bone ${name}`);
         return node;
       };
 
@@ -148,8 +145,8 @@
         return { root, byRole };
       }
 
-      // Target one, the mannequin: 1.95 m tall, its arms held out level (a T pose where CesiumMan
-      // rests in an A), its bones named the way many character tools name them.
+      // Target one, the mannequin: 1.95 m tall, its arms held out level (a T pose, as Hero rests),
+      // its bones named the way many character tools name them.
       const mannequin = skeletonOf([
         ['hips', 'Hips', null, 0, 1.02, 0],
         ['spine', 'Spine', 'hips', 0, 0.12, 0],
@@ -399,7 +396,10 @@
           return [role, { node, inverse: turnOf(node).invert(), pointing }];
         }),
       );
-      const sourceHips = placeOf(rest.hips.node);
+      // The hips as the feet carry them: measured from `Root`, the walk's way forward left out.
+      const feet = bone('Root');
+      const hipsOverFeet = () => placeOf(rest.hips.node).sub(placeOf(feet));
+      const sourceHips = hipsOverFeet();
 
       /** The target's rest: each bone's turn in the world, and the turn that lays it along the
        *  source bone's direction at rest (an end bone keeps its parent's). */
@@ -461,7 +461,7 @@
             list.push(local.x, local.y, local.z, local.w);
           });
           // The hips rise, fall and sway by as much again as the legs are longer.
-          const moved = placeOf(rest.hips.node).sub(sourceHips).multiplyScalar(scale);
+          const moved = hipsOverFeet().sub(sourceHips).multiplyScalar(scale);
           hips.push(setup.hips.x + moved.x, setup.hips.y + moved.y, setup.hips.z + moved.z);
         };
         const clip = () => {
@@ -508,6 +508,9 @@
 
       let method = METHODS[0],
         fading = null;
+      // Taken out once the keys are baked: a seek posing an action of root motion waits for the
+      // mixer's richer update, which the baking cannot.
+      source.rootMotion = true;
       source.stop().play();
       for (const { actions } of targets) actions[method].play();
 
