@@ -13,7 +13,7 @@ export const ENGINE_ERROR_CODES: readonly (readonly string[])[] = [
   ['INVALID_POINTER', 'CACHE_NOT_READY', 'SCOPE_MISMATCH'],
   ['INVALID_CACHE', 'UNSUPPORTED_FORMAT', 'STALE_CACHE', 'UNSUPPORTED_MODEL_FORMAT'],
   ['INVALID_SCENE_TABLES', 'UNSUPPORTED_SCENE_TABLES', 'PREPARED_SCENE_MISMATCH'],
-  ['PAGE_BUDGET'],
+  ['PAGE_BUDGET', 'PAGE_TASK_FAILED', 'PAGE_STREAM_FAILED'],
   [
     'INVALID_SCENE_LIGHT',
     'DUPLICATE_SCENE_LIGHT',
@@ -32,6 +32,16 @@ export const ENGINE_ERROR_CODES: readonly (readonly string[])[] = [
     'INVALID_SCENE_LOCAL_FOG_VOLUME',
     'DUPLICATE_SCENE_LOCAL_FOG_VOLUME',
     'UNKNOWN_SCENE_LOCAL_FOG_VOLUME',
+  ],
+  [
+    'INVALID_SCENE_PLANAR_REFLECTION',
+    'DUPLICATE_SCENE_PLANAR_REFLECTION',
+    'UNKNOWN_SCENE_PLANAR_REFLECTION',
+  ],
+  [
+    'INVALID_SCENE_REFLECTION_CAPTURE',
+    'DUPLICATE_SCENE_REFLECTION_CAPTURE',
+    'UNKNOWN_SCENE_REFLECTION_CAPTURE',
   ],
   ['INVALID_MATERIAL', 'UNKNOWN_MATERIAL', 'MATERIAL_CLASS_CHANGE', 'MATERIAL_TEXTURE_SHARED'],
   ['MATERIAL_CEILING'],
@@ -53,14 +63,25 @@ export const ENGINE_ERROR_CODES: readonly (readonly string[])[] = [
   ['INVALID_TERRAIN', 'TERRAIN_GRAIN'],
   ['VERTICES_NOT_LOADED'],
   ['WEBGPU_LOST'],
+  ['HEADLESS_WORLD'],
   ['SESSION_OPEN_FAILED'],
   ['FAMILY_LOAD_FAILED'],
   ['UNSUPPORTED_SCENE_FORMAT', 'SCENE_NOT_SAVABLE'],
   ['PHYSICS_BUDGET', 'PHYSICS_NESTED', 'PHYSICS_FAILED', 'PHYSICS_DIVERGED'],
   ['PHYSICS_FORMAT', 'PHYSICS_OFF'],
-  ['NO_VEHICLE'],
+  ['NO_VEHICLE', 'NO_PAWN', 'INVALID_PAWN'],
   ['GUIDE_CEILING'],
-  ['REFERENCE_SHADOWS_REDUCED', 'REFERENCE_INTERACTIVE'],
+  [
+    'REFERENCE_SHADOWS_REDUCED',
+    'REFERENCE_NOT_HELD',
+    'REFERENCE_SAMPLE_NOT_DRAWN',
+    'REFERENCE_CANVAS_RESIZED',
+    'REFERENCE_CAPTURE_BUSY',
+    'REFERENCE_TOO_LARGE',
+    'REFERENCE_PLANAR_MIRROR',
+    'INVALID_REFERENCE',
+    'CAPTURE_SIZE',
+  ],
   ['INVALID_MODULE_OPTION', 'MODULE_MISSING'],
   ['INVALID_FIXED_TIME_STEP'],
   ['INVALID_SEQUENCE'],
@@ -77,6 +98,8 @@ export const ENGINE_ERROR_CODES: readonly (readonly string[])[] = [
     'COMPILER_PLATFORM_UNSUPPORTED',
     'COMPILER_EXIT',
     'COMPILER_NO_POINTER',
+    'COMPILER_LINE_LIMIT',
+    'COMPILER_NOT_READY',
     'INVALID_OPTIONS',
   ],
 ]
@@ -97,7 +120,8 @@ export const ENGINE_ERROR_MEANINGS: Readonly<Record<string, string>> = {
     'The compiled model is damaged, too old, too new or of a format not read yet: compile it again.',
   INVALID_SCENE_TABLES:
     "The model's scene tables are missing, of another version, or do not lay out the scene it draws.",
-  PAGE_BUDGET: 'The pages the view needs do not fit the memory budget.',
+  PAGE_BUDGET:
+    'The pages the view needs do not fit the memory budget, or a page failed: its task was refused (`PAGE_TASK_FAILED`), or its read gave up after its tries (`PAGE_STREAM_FAILED`).',
   INVALID_SCENE_LIGHT: 'A light is malformed, doubled, unknown, or has nowhere to go.',
   INVALID_MATERIAL:
     'A material change is unknown, out of range, would move it to a draw class an engine lays out when the scene opens, or would tile a map it shares.',
@@ -111,6 +135,8 @@ export const ENGINE_ERROR_MEANINGS: Readonly<Record<string, string>> = {
     'A decal is malformed, doubled or unknown: `details` names the field that is not what it expects.',
   INVALID_SCENE_HETEROGENEOUS_VOLUME: 'A heterogeneous volume is malformed, doubled or unknown.',
   INVALID_SCENE_LOCAL_FOG_VOLUME: 'A local fog volume is malformed, doubled or unknown.',
+  INVALID_SCENE_PLANAR_REFLECTION: 'A planar reflection is malformed, doubled or unknown.',
+  INVALID_SCENE_REFLECTION_CAPTURE: 'A reflection capture is malformed, doubled or unknown.',
   INVALID_TRANSFORM:
     "A node's placement is not a usable matrix, or a node would be its own ancestor.",
   UNKNOWN_SCENE_NODE:
@@ -130,6 +156,8 @@ export const ENGINE_ERROR_MEANINGS: Readonly<Record<string, string>> = {
     "A loaded model's vertices were read before `await geometry.loadVertices()`: a session reads them on first need, never up front.",
   WEBGPU_LOST:
     'WebGPU lost its device, or an error on it left a state nothing can draw from: thrown by `render`, `flush` and the reads that need the device, named by the `gpu-device-lost` diagnostic, and on `world.diagnostic.error` when a session could not open for it.',
+  HEADLESS_WORLD:
+    'A world made by `headless()` holds no device and draws nothing, so a read of its session or physics, such as a query or an exact raycast, is refused.',
   SESSION_OPEN_FAILED:
     "The world's session could not open, for a reason with no code of its own (`world.diagnostic.error`): the error thrown is in `details.cause`.",
   FAMILY_LOAD_FAILED:
@@ -141,11 +169,11 @@ export const ENGINE_ERROR_MEANINGS: Readonly<Record<string, string>> = {
   PHYSICS_FORMAT:
     "A compiled model's cooked physics (`physics.json`) is of another format, or was cooked by another Jolt than the engine's (`PHYSICS_FORMAT`): compile it again. An exact raycast was asked with the physics off (`PHYSICS_OFF`).",
   NO_VEHICLE:
-    "`world.controls.kind` was set to `'vehicle'` while `world.controls.vehicle` is `null`: there is nothing to drive.",
+    "`world.controls.kind` was set to `'vehicle'` while `world.controls.vehicle` is `null`, or to `'pawn'` with no pawn in hand (`NO_PAWN`): there is nothing to drive. `possess` refuses what it cannot take with `INVALID_PAWN`.",
   GUIDE_CEILING:
     'A `world.guides` call would hold more vertices than `GUIDE_VERTEX_CEILING`; nothing of it was added.',
   REFERENCE_SHADOWS_REDUCED:
-    'The reference image was refused: its shadows draw coarser than they ask, their page pool short (`REFERENCE_SHADOWS_REDUCED`). Reference mode was asked on an interactive session, whose resize would drop its supersampling (`REFERENCE_INTERACTIVE`).',
+    'The reference image was refused, and its code names why: the shadows draw coarser than asked (`REFERENCE_SHADOWS_REDUCED`), the view did not hold its image (`REFERENCE_NOT_HELD`), a sample was not drawn, the canvas resized, another capture ran, the device cannot hold the mean, a planar mirror is in view, or an option or the capture size is not usable.',
   INVALID_MODULE_OPTION:
     'A module was set to what it does not take: `true`, `false` or an object of its parts (`INVALID_MODULE_OPTION`). A module needs another that is not registered (`MODULE_MISSING`).',
   INVALID_FIXED_TIME_STEP:

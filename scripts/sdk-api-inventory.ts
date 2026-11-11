@@ -14,7 +14,8 @@ function classification(row: ExportRow): string {
 }
 
 function environments(row: ExportRow): string {
-  if (row.entries.includes('core')) return 'common, browser, node, worker'
+  if (row.entries.includes('core') || row.entries.includes('llm'))
+    return 'common, browser, node, worker'
   if (row.entries.includes('browser')) return 'browser'
   return 'node'
 }
@@ -23,6 +24,7 @@ const entryLabel: Record<ExportEntry, string> = {
   core: 'trillion3d (common)',
   browser: 'trillion3d (browser condition)',
   node: 'trillion3d (node condition)',
+  llm: 'trillion3d/llm',
 }
 
 interface InventoryEntry {
@@ -37,7 +39,7 @@ interface InventoryEntry {
   bindingIdentity: string
 }
 
-/** The export inventory of `site/data/api-inventory.json`: every export of the three entries and
+/** The export inventory of `site/data/api-inventory.json`: every export of the four entries and
  *  of the documented gaps, where it is defined, which entry points bind it and who imports it. */
 export function apiInventory() {
   const rows = [...analyzeEntries(), ...DOCUMENTED_GAPS]

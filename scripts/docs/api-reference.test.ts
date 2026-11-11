@@ -1,5 +1,5 @@
 // The API reference covers the whole published interface of `trillion3d`: every export of its
-// three conditions (common, browser, Node), every member of every family and of the world, each
+// four public entries (common, browser, Node, `llm`), every member of every family and of the world, each
 // with a summary of its own and every row explained; its translations are `scripts/i18n-keys.ts`'s.
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
@@ -22,7 +22,7 @@ import { apiProgram, entryModules, PUBLIC_ENTRIES } from '../sdk-api-model.ts'
 const api = entriesIn('en').filter((entry) => !LEARN_SECTIONS.includes(entry.section))
 const ids = new Set(api.map((entry) => entry.id))
 
-test('every export of the three public conditions has an entry of its own', () => {
+test('every export of the four public entries has an entry of its own', () => {
   const program = apiProgram()
   const checker = program.getTypeChecker()
   for (const [entry, module] of entryModules(program, PUBLIC_ENTRIES))
