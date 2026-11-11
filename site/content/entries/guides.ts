@@ -62,6 +62,18 @@ export const GUIDES: EntryFrame[] = [
     ...GUIDE,
     id: 'cut-settings',
   },
+  // Taking the cut over on the CPU: what entered and left, read with `world.openCpuSteps()`
+  // (`adoptCutMs`), and its example.
+  {
+    ...GUIDE,
+    id: 'cut-adoption',
+  },
+  // The streaming's requests kept between frames: the metrics `residencyRequestsWalked` and
+  // `residencyUnitsWalked`, the CPU step `residencyQueueMs`, and its example.
+  {
+    ...GUIDE,
+    id: 'streaming-requests',
+  },
   // Depth pyramid and occlusion culling.
   {
     ...GUIDE,
@@ -351,6 +363,12 @@ export const GUIDES: EntryFrame[] = [
   {
     ...GUIDE,
     id: 'captures-and-image-checks',
+  },
+  // The reference image: the world option `reference`, `world.reference`, its capture, its costs
+  // and refusals, and its example.
+  {
+    ...GUIDE,
+    id: 'reference-capture',
   },
   // GPU deformation.
   {
