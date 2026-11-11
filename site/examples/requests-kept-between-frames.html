@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Requests kept between frames</title>
+    <meta name="thumbnail" content="5" />
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #a9c6e4;
+      }
+      canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+      }
+      p {
+        position: absolute;
+        top: 0;
+        margin: 0.5rem;
+        color: #1d2a3a;
+        font: 12px system-ui;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+    <p data-words="credit"></p>
+    <script type="module">
+      import { createWorld, light, math } from '../runtime/engine.js';
+      import { controls, readout, words, language, opening, ease, mix } from '../runtime/kit.js';
+      const say = words();
+
+      const world = createWorld('view', { controls: 'orbit' });
+      world.exposure = 1;
+      world.scene.background = math.color('#a9c6e4');
+      world.scene.add(
+        light.directional({ intensity: 3.2, color: '#ffe4bd', position: [5, 7, 4], castShadow: true }),
+        light.hemisphere({ intensity: 0.9, color: '#d2e4ff', groundColor: '#6f7a4a' }),
+      );
+      // A maquette avenue of urns, compiled into clusters stored in streaming pages. Each frame the
+      // view asks for the pages it needs; the streaming keeps that list from one frame to the next
+      // and works out priorities only from the requests that reach a page it does not hold yet.
+      await world.scene.load('../assets/examples/detail-by-pixel-error/cache/native/full/manifest.json');
+      world.camera.near = 0.01;
+      world.camera.far = 60;
+      world.controls.minDistance = 0.25;
+      world.controls.maxDistance = 14;
+      world.controls.maxPolarAngle = Math.PI / 2 - 0.05;
+
+      // The walk down the avenue: near urns ask for their fine pages as the eye comes close. A
+      // press or a wheel on the canvas hands the camera back; the button walks it again.
+      const START = { eye: [0.45, 0.32, 5.4], look: [0, 0.14, 1.2] };
+      const END = { eye: [0.3, 0.26, 2.9], look: [0, 0.14, -2.4] };
+      const walk = opening(world, (time) => {
+        const t = ease.smooth((time - 0.5) / 10);
+        const at = (from, to) => mix({ math }, from, to, t);
+        world.camera.position.set(...at(START.eye, END.eye));
+        world.controls.target.set(...at(START.look, END.look));
+        return t < 1;
+      });
+
+      // The geometry pool, in MiB: smaller than the avenue's pages, the view keeps asking for pages
+      // the pool cannot keep, and the streaming keeps walking.
+      const MiB = 1024 * 1024;
+      controls({ walkAgain: () => walk.restart(), memory: [1, 16, 16, 1] }, (values) => {
+        world.budget.geometryPool = values.memory * MiB;
+        world.invalidate();
+      });
+      const requests = readout('requestsWalked'),
+        pages = readout('pagesWalked'),
+        queue = readout('requestsCpu'),
+        resident = readout('pagesResident');
+
+      // Each frame's metrics say what the streaming's last update walked: 0 and 0 on a view that
+      // holds every page it asks for. They are summed here over each second.
+      let walkedRequests = 0,
+        walkedPages = 0;
+      world.onFrame(({ metrics }) => {
+        walkedRequests += metrics.residencyRequestsWalked ?? 0;
+        walkedPages += metrics.residencyUnitsWalked ?? 0;
+        if (metrics.residentPages != null) resident(metrics.residentPages.toLocaleString(language()));
+      });
+      // A CPU step window of the page's own: `residencyQueueMs` is the streaming's requests.
+      const steps = world.openCpuSteps();
+      setInterval(() => {
+        requests(walkedRequests.toLocaleString(language()));
+        pages(walkedPages.toLocaleString(language()));
+        walkedRequests = walkedPages = 0;
+        const stat = steps.read()?.steps.residencyQueueMs;
+        queue(stat ? `${stat.p50.toFixed(2)} ms` : say('noFrame'));
+      }, 1000);
+    </script>
+  </body>
+</html>
