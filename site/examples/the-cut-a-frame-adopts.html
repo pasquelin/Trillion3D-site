@@ -30,7 +30,7 @@
     <p data-words="credit"></p>
     <script type="module">
       import { createWorld, light, math } from '../runtime/engine.js';
-      import { controls, readout, words, language } from '../runtime/kit.js';
+      import { controls, readout, words, language, circling } from '../runtime/kit.js';
       const say = words();
 
       const world = createWorld('view', { controls: 'orbit' });
@@ -55,32 +55,23 @@
       // The turn, in radians a second: the faster the camera goes round, the more clusters enter
       // and leave the cut each frame. At 0 the view stands still, its image holds, and no frame is
       // drawn. A finer pixel error makes a longer cut; what changes in it is what costs.
-      const ui = controls({ turn: [0, 0.4, 0.08, 0.02], pixelError: [0.5, 8, 1, 0.5] }, (values) => {
+      let turn = null;
+      controls({ turn: [0, 0.4, 0.08, 0.02], pixelError: [0.5, 8, 1, 0.5] }, (values, changed) => {
         world.pixelError = values.pixelError;
+        if (changed !== 'pixelError') {
+          turn?.dispose();
+          turn = values.turn ? circling(world, values.turn) : null;
+        }
         world.invalidate();
       });
+      // The hand leads while it holds the camera; the turn goes on from where it lets go.
+      addEventListener('pointerup', () => turn?.restart());
       const adopt = readout('adoptCut'),
         total = readout('engineCpu'),
         drawn = readout('trianglesDrawn');
-
-      // The hand leads while it holds the camera; the turn goes on from where it lets go.
-      let held = false;
-      world.canvas.addEventListener('pointerdown', () => (held = true));
-      addEventListener('pointerup', () => {
-        held = false;
-        world.invalidate();
-      });
-      world.onFrame(({ delta, metrics }) => {
+      world.onFrame(({ metrics }) => {
         const selected = metrics.selectedTriangles;
         drawn(selected == null ? say('notCounted') : selected.toLocaleString(language()));
-        if (!ui.turn || held) return;
-        const angle = Math.min(delta, 0.1) * ui.turn;
-        const { position } = world.camera,
-          { target } = world.controls;
-        const [dx, dz, cos, sin] = [position.x - target.x, position.z - target.z, Math.cos(angle), Math.sin(angle)];
-        position.set(target.x + dx * cos + dz * sin, position.y, target.z + dz * cos - dx * sin);
-        world.camera.lookAt(target);
-        world.invalidate();
       });
 
       // A CPU step window of the page's own: each read sums up the frames drawn since the last one,
