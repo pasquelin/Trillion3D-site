@@ -90,7 +90,6 @@ const orca = (name: string, download: Download): CookedScene => ({
 /** The examples whose source is committed as is, written by no script. */
 const COMMITTED_SOURCES = [
   'hall',
-  'cesium-man',
   'animated-morph-cube',
   'compressed-mesh-input',
   'light-that-bounces',
