@@ -364,6 +364,12 @@ export const GUIDES: EntryFrame[] = [
     ...GUIDE,
     id: 'captures-and-image-checks',
   },
+  // The reference image: the world option `reference`, `world.reference`, its capture, its costs
+  // and refusals, and its example.
+  {
+    ...GUIDE,
+    id: 'reference-capture',
+  },
   // GPU deformation.
   {
     ...GUIDE,
