@@ -9,8 +9,8 @@
  * from, and a card that names the error an example stops on, and a banner at the top of the
  * frame for the line of what to do and the news the example gives (`banner.ts`). Its words, and the page's own, are read in
  * the reader's language before the example runs (`words.ts`). And the pieces several examples
- * build, made with the engine families the page hands them: vehicles to drive (`vehicles.ts`), a
- * robot and its clips (`robot.ts`), and pictures painted pixel by pixel (`painted.ts`). The
+ * build, made with the engine families the page hands them: vehicles to drive (`vehicles.ts`) and
+ * pictures painted pixel by pixel (`painted.ts`). The
  * engine's instruments are the stats panel's (`stats.ts`): its `why` tab, opened on the engine
  * workbench page (`workbench`) and on any example asked `?workbench`. The page's scene goes to
  * the hosting page as glTF when it asks, for an editor project (`projectExport.ts`).
@@ -55,7 +55,6 @@ export {
 export { seeded, sineHash, valueNoise } from './random.ts'
 export { stage } from './stage.ts'
 export { readout } from './readout.ts'
-export { walkingRobot } from './robot.ts'
 export { vehicles } from './vehicles.ts'
 export { brownNoise, whiteNoise } from './sound.ts'
 export { stats, workbench } from './stats.ts'
