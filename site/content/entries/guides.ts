@@ -62,6 +62,12 @@ export const GUIDES: EntryFrame[] = [
     ...GUIDE,
     id: 'cut-settings',
   },
+  // Taking the cut over on the CPU: what entered and left, read with `world.openCpuSteps()`
+  // (`adoptCutMs`), and its example.
+  {
+    ...GUIDE,
+    id: 'cut-adoption',
+  },
   // Depth pyramid and occlusion culling.
   {
     ...GUIDE,
