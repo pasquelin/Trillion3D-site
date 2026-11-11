@@ -126,7 +126,7 @@ class ReferenceWalk {
 }
 
 /**
- * The reference of the three public entries (common, browser, Node): one entry per export, and
+ * The reference of the four public entries (common, browser, Node, `llm`): one entry per export, and
  * one per member of a world family and of the world. A name the browser entry binds to another
  * symbol than the common one (a page word shadowing an engine contract) keeps its name there;
  * the common binding is listed as `<name>-common`.
