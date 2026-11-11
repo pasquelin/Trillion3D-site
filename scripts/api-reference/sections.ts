@@ -9,6 +9,8 @@ const MATH =
   /\/src\/(?:math|hiz)\/(?!oracles\.ts$)|sdk-browser\/src\/camera\/(?:engineCamera|world)\.ts$/
 /** The camera controllers `world.controls` makes: they belong with the cameras they move. */
 const CONTROLS = /sdk-browser\/src\/camera\/controls\//
+/** The schemas and tools forms and agents read (`trillion3d/llm`): "Schemas and agent tools". */
+const LLM = /\/src\/llm\//
 /** Compiling a model, and the jobs a compilation runs as: "Node and compilation". */
 const NODE = /^packages\/sdk-node\/|\/runtime\/jobs\.ts$/
 
@@ -21,7 +23,7 @@ export const familyHome = (module: string) =>
  * The reference section of an export: the world family its core folder names (the constant
  * families gathered under `constants`) or whose home holds it — `homes` gives each family's,
  * wherever the engine keeps it (`familyHome`) —, the browser world's own modules, then the maths,
- * the Node compiler and, for every other public symbol, `types`.
+ * the Node compiler, the schemas and tools for agents and, for every other public symbol, `types`.
  */
 export function sectionOf(module: string, homes: ReadonlyMap<string, string>): string {
   const folder = WORLD_FOLDER.exec(module)?.[1]
@@ -33,5 +35,6 @@ export function sectionOf(module: string, homes: ReadonlyMap<string, string>): s
   if (CONTROLS.test(module)) return 'camera'
   if (MATH.test(module)) return 'math-utilities'
   if (NODE.test(module)) return 'node'
+  if (LLM.test(module)) return 'llm'
   return 'types'
 }
