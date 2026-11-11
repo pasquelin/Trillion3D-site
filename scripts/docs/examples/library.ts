@@ -28,6 +28,7 @@ const LIBRARY_FILES: Readonly<Record<string, string | Readonly<Record<string, st
     'box1.mtl': 'crate/box1.mtl',
     'box1.png': 'crate/box1.png',
   },
+  hero: { 'hero.bin': 'hero/hero.bin' },
 }
 
 /**
