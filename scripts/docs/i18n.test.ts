@@ -21,7 +21,9 @@ const english = entriesIn(DEFAULT_LANGUAGE)
 
 test('every language gives exactly the keys English gives', () => {
   const mismatches = keyMismatches()
-  assert.deepEqual(mismatches, [], describeMismatches(mismatches))
+  // Asserted on the count: a failing deep comparison makes Node diff every key, gigabytes once the
+  // reference's translations trail the engine; the report names each key all the same.
+  assert.equal(mismatches.length, 0, describeMismatches(mismatches))
 })
 
 test('a key given on one side only is named, missing or extra', () => {
