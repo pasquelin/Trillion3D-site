@@ -1,0 +1,139 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>A reference image</title>
+    <meta name="thumbnail" content="3" />
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #1b2130;
+      }
+      canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+      }
+      #reference {
+        position: absolute;
+        inset: 0;
+        pointer-events: none;
+        visibility: hidden;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+    <canvas id="reference"></canvas>
+    <script type="module">
+      import { createWorld, geometry, material, object, light, math, capture } from '../runtime/engine.js';
+      import { controls, readout, words } from '../runtime/kit.js';
+      const say = words();
+
+      // Reference mode: the live view is drawn at the display's full size with no temporal
+      // antialiasing, and the world's capture is the reference image — the mean of factor × factor
+      // whole frames of the still view, each shifted by a fraction of a pixel.
+      const world = createWorld('view', { controls: 'orbit', reference: { factor: 4 } });
+      world.exposure = 1;
+      world.scene.background = math.color('#1b2130');
+
+      // Edges thinner than a pixel: a wheel of steel spokes and a fence of pickets running into the
+      // distance. One frame steps along them; the reference shows how much of each pixel they cover.
+      const ground = object.mesh(geometry.box(14, 0.2, 14), material.meshStandard({ color: '#5d6470', roughness: 0.9 }));
+      ground.position.y = -0.1;
+      const steel = material.meshStandard({ color: '#e8e4da', metalness: 1, roughness: 0.25 });
+      const wheel = object.group();
+      const spoke = geometry.cylinder(0.012, 0.012, 2.4, 8);
+      for (let k = 0; k < 24; k++) {
+        const bar = object.mesh(spoke, steel);
+        bar.rotation.z = (k / 24) * Math.PI;
+        wheel.add(bar);
+      }
+      wheel.add(object.mesh(geometry.torus(1.2, 0.03, 12, 128), steel));
+      wheel.position.set(-1.3, 1.45, -0.6);
+      const paint = material.meshStandard({ color: '#f2efe6', roughness: 0.6 });
+      const picket = geometry.box(0.04, 0.9, 0.04);
+      for (let k = 0; k < 40; k++) {
+        const post = object.mesh(picket, paint);
+        post.position.set(1.4, 0.45, 1.5 - k * 0.22);
+        world.scene.add(post);
+      }
+      const ball = object.mesh(geometry.sphere(0.45, 64, 32), material.meshStandard({ color: '#d0623c', roughness: 0.35 }));
+      ball.position.set(0.2, 0.45, 0.6);
+      world.scene.add(ground, wheel, ball);
+      world.scene.add(
+        light.directional({ intensity: 3.2, color: '#fff0dc', position: [4, 7, 5], castShadow: true }),
+        light.hemisphere({ intensity: 0.8, color: '#c8d8ff', groundColor: '#5a4f44' }),
+      );
+      world.camera.position.set(3.4, 1.8, 4.4);
+      world.controls.target.set(0, 0.9, -1);
+      world.controls.update();
+
+      // The reference is drawn at the canvas's own size and shown over the view, pixel for pixel.
+      const view = world.canvas,
+        shown = document.getElementById('reference'),
+        picture = shown.getContext('2d');
+      let taken = false,
+        showing = true,
+        busy = false;
+      function show() {
+        shown.style.visibility = taken && showing ? 'visible' : 'hidden';
+      }
+      controls({ takeReference: () => take(), showReference: true }, (values) => {
+        showing = values.showReference;
+        show();
+      });
+      const samples = readout('samples'),
+        holdFrames = readout('holdFrames'),
+        holdSeconds = readout('holdSeconds'),
+        takenIn = readout('takenIn'),
+        state = readout('state');
+      state(say('idle'));
+      // `world.reference` says what the mode draws; null until the world's first frame.
+      world.onFrame(() => world.reference && samples(String(world.reference.samples)));
+
+      async function take() {
+        if (busy) return;
+        busy = true;
+        // The view stays still while the samples draw: the hand is kept off the camera.
+        view.style.pointerEvents = 'none';
+        state(say('taking'));
+        const started = performance.now();
+        try {
+          const { width, height, data } = await capture.buffer(world, { width: view.width, height: view.height });
+          // Alpha is set opaque: the picture shows the colours drawn, whatever the view kept there.
+          for (let i = 3; i < data.length; i += 4) data[i] = 255;
+          shown.width = width;
+          shown.height = height;
+          picture.putImageData(new ImageData(new Uint8ClampedArray(data.buffer), width, height), 0, 0);
+          const { last } = world.reference;
+          holdFrames(String(last.holdFrames));
+          holdSeconds(`${last.holdSeconds.toFixed(1)} s`);
+          takenIn(`${((performance.now() - started) / 1000).toFixed(1)} s`);
+          taken = true;
+          state(say('ready'));
+        } catch (error) {
+          // A refusal is named: the view did not hold, the canvas changed size, the device could not
+          // hold the sums.
+          taken = false;
+          state(say('refused', { code: error.code ?? error.name }));
+        } finally {
+          busy = false;
+          view.style.pointerEvents = '';
+          show();
+        }
+      }
+      // A hand on the camera makes the reference another view's: it is hidden until taken again.
+      const moved = () => {
+        if (!taken) return;
+        taken = false;
+        show();
+        state(say('moved'));
+      };
+      view.addEventListener('pointerdown', moved);
+      view.addEventListener('wheel', moved, { passive: true });
+    </script>
+  </body>
+</html>
