@@ -19,6 +19,7 @@ ignored by git, before a cook or a build reads it (`scripts/docs/examples/librar
 | Marble Bust 01 | `models/marble-bust/` | Rico Cilliers | [Poly Haven](https://polyhaven.com/a/marble_bust_01), CC0, 1k textures | `bust` |
 | Street lamp | `models/lantern/` | W. Sitters | [Elements-3D](https://github.com/pasquelin/Elements-3D), CC BY 3.0 or GPL v2+ | `street-corner` (scale 0.033) |
 | Crate | `models/crate/` | W. Sitters | [Elements-3D](https://github.com/pasquelin/Elements-3D), CC BY 3.0 or GPL v2+ | `crates` (scale 0.01, three copies) |
+| Hero, the robot of Trillion3D | `models/hero/` | Alban Pasquelin | Modelled for Trillion3D, its editor and AI Desktop Studio; PolyForm Noncommercial 1.0.0, as this site. The 60,000-triangle model, its container written as `.gltf` and `.bin`, unchanged otherwise | `hero` (every example's character) |
 
 Poly Haven publishes its models under [CC0](https://creativecommons.org/publicdomain/zero/1.0/):
 no attribution is required, and the example pages credit the author anyway. W. Sitters' models
@@ -61,6 +62,7 @@ scenes above (`full`, 2 threads, 256 MB, `qem-endpoints`, the default `bc7` text
 | `long-district/` | `district.ts` | `district.gltf`: a street two kilometres long in metres, a bus shelter, shop windows, cars, flats with glazed windows, glass towers and a lake, a few models placed many times, each node marked for its HLOD group (`extras.hlod`) |
 | `particles-responsive/` | `sparks.ts` | `sparks.gltf`: two swarms of 150 glowing sparks whirling over a floor, one clip; the left swarm's materials keep a responsive temporal history |
 | `mannequin/` | `mannequin.ts` | `mannequin.gltf`: an artist's mannequin of 1.83 m skinned to Unreal's mannequin skeleton, a shell a bone and ball joints, and three clips: a standing breath and the two ways up from the floor; the compiler fits its ragdoll |
+| `hero/` | `hero.ts` | `hero.gltf` and `clips.bin`: the library's Hero (`models/hero/`, its `hero.bin` placed beside), a `Root` joint on the floor added above its hips, and seven clips written in code, no motion capture: a standing breath, a walk and a run that carry it forward at its feet, a wave, a greeting, and the two ways up from the floor, each key of those resting its lowest part on the floor; the compiler fits its ragdoll |
 
 ## Public animation samples
 
