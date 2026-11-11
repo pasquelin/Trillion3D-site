@@ -46,6 +46,7 @@ export const ENGINE_ERROR_CODES: readonly (readonly string[])[] = [
   ['INVALID_MATERIAL', 'UNKNOWN_MATERIAL', 'MATERIAL_CLASS_CHANGE', 'MATERIAL_TEXTURE_SHARED'],
   ['MATERIAL_CEILING'],
   ['TEXTURE_BUDGET'],
+  ['UNKNOWN_IMAGE', 'INVALID_IMAGE'],
   ['INVALID_TRANSFORM', 'NON_FINITE_TRANSFORM', 'SINGULAR_PARENT_TRANSFORM', 'TRANSFORM_CYCLE'],
   [
     'UNKNOWN_SCENE_NODE',
@@ -129,6 +130,8 @@ export const ENGINE_ERROR_MEANINGS: Readonly<Record<string, string>> = {
     'A page would create more materials than `RUNTIME_MATERIAL_CEILING` in one session; nothing was created.',
   TEXTURE_BUDGET:
     'A texture added after the scene opened would take the texture pool past `texturePoolBytes` or past the layers the device holds; nothing was added.',
+  UNKNOWN_IMAGE:
+    'A call names an index that is not the `image` of any `texturePreviews` entry in the model manifest (`UNKNOWN_IMAGE`), or `setImage` is given a picture with no pixels (`INVALID_IMAGE`); nothing was changed.',
   INVALID_SCENE_ENVIRONMENT: "The scene's exposure or surroundings are not valid numbers.",
   INVALID_SCENE_FOG_VOLUME: 'A fog volume is malformed, doubled or unknown.',
   INVALID_SCENE_DECAL:
