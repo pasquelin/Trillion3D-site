@@ -5,6 +5,8 @@ import { appendSurfacesGltf } from './gltf.ts'
 import { placeLibraryFiles } from './library.ts'
 import { codeScenes } from './code-scenes.ts'
 import { writeHero } from './hero.ts'
+import { writeIslandWorld } from './island-world.ts'
+import { writeKeptTriangles } from './kept-triangles.ts'
 import { fromGeometry, merge } from './mesh.ts'
 import { placeObj, writeBoxesObj, type BoxRow } from './obj.ts'
 import type { GltfDocument } from './gltf-types.ts'
@@ -155,6 +157,10 @@ export const modelScenes = {
   crates,
   // Hero, the robot of every example's character: its model as modelled, its clips written in code.
   hero: writeHero,
+  // The marble bust four times, each copy's finest level keeping a smaller share of its triangles.
+  'kept-triangles': writeKeptTriangles,
+  // An island of seventeen models placed as actors by a world file (`.t3dworld`), written in code.
+  'a-world-from-a-world-file': writeIslandWorld,
   ...codeScenes,
 }
 

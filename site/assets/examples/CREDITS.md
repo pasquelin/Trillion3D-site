@@ -16,7 +16,7 @@ ignored by git, before a cook or a build reads it (`scripts/docs/examples/librar
 
 | Model | Folder | Author | Source and licence | Used by |
 | --- | --- | --- | --- | --- |
-| Marble Bust 01 | `models/marble-bust/` | Rico Cilliers | [Poly Haven](https://polyhaven.com/a/marble_bust_01), CC0, 1k textures | `bust` |
+| Marble Bust 01 | `models/marble-bust/` | Rico Cilliers | [Poly Haven](https://polyhaven.com/a/marble_bust_01), CC0, 1k textures | `bust`; `kept-triangles` (four copies on pedestals, each mesh keeping a smaller share of its triangles at its finest level, `kept-triangles.ts`) |
 | Street lamp | `models/lantern/` | W. Sitters | [Elements-3D](https://github.com/pasquelin/Elements-3D), CC BY 3.0 or GPL v2+ | `street-corner` (scale 0.033) |
 | Crate | `models/crate/` | W. Sitters | [Elements-3D](https://github.com/pasquelin/Elements-3D), CC BY 3.0 or GPL v2+ | `crates` (scale 0.01, three copies) |
 | Hero, the robot of Trillion3D | `models/hero/` | Alban Pasquelin | Modelled for Trillion3D, its editor and AI Desktop Studio; PolyForm Noncommercial 1.0.0, as this site. The 60,000-triangle model, its container written as `.gltf` and `.bin`, unchanged otherwise | `hero` (every example's character) |
@@ -36,14 +36,17 @@ scene of the lessons.
 
 ## Scenes modelled in code
 
-Fifteen scenes are modelled in code for their example and released under
+Thirty-two scenes are modelled in code for their example and released under
 [CC0](https://creativecommons.org/publicdomain/zero/1.0/): nothing in them was taken from another
 work. Each has a writer under `scripts/docs/examples/`, seeded so the same code writes the same
 bytes on every machine, and is rebuilt, source and cache, by
 `node scripts/docs/examples-assets.ts <folder>` with the same compiler arguments as the model
 scenes above (`full`, 2 threads, 256 MB, `qem-endpoints`, the default `bc7` texture family);
-`long-district` adds its HLOD (`DISTRICT_HLOD`) and `particles-responsive` its responsive materials
-(`SPARKS_RESPONSIVE`, `SPARKS_MATERIALS`), each written beside its writer (`scripts/site-caches.ts`).
+`long-district` adds its HLOD (`DISTRICT_HLOD`), `particles-responsive` its responsive materials
+(`SPARKS_RESPONSIVE`, `SPARKS_MATERIALS`), `a-room-lit-in-advance` its volumetric lightmap bake
+(`ROOM_BAKE`, `lightmapBake`) and `a-world-from-a-world-file` its HLOD and its partition's grids
+(`ISLAND_HLOD`, `ISLAND_PARTITION`), cooked on 4 threads, each written beside its writer
+(`scripts/site-caches.ts`).
 
 | Folder | Writer | Source |
 | --- | --- | --- |
@@ -62,7 +65,19 @@ scenes above (`full`, 2 threads, 256 MB, `qem-endpoints`, the default `bc7` text
 | `long-district/` | `district.ts` | `district.gltf`: a street two kilometres long in metres, a bus shelter, shop windows, cars, flats with glazed windows, glass towers and a lake, a few models placed many times, each node marked for its HLOD group (`extras.hlod`) |
 | `particles-responsive/` | `sparks.ts` | `sparks.gltf`: two swarms of 150 glowing sparks whirling over a floor, one clip; the left swarm's materials keep a responsive temporal history |
 | `mannequin/` | `mannequin.ts` | `mannequin.gltf`: an artist's mannequin of 1.83 m skinned to Unreal's mannequin skeleton, a shell a bone and ball joints, and three clips: a standing breath and the two ways up from the floor; the compiler fits its ragdoll |
-| `hero/` | `hero.ts` | `hero.gltf` and `clips.bin`: the library's Hero (`models/hero/`, its `hero.bin` placed beside), a `Root` joint on the floor added above its hips, and seven clips written in code, no motion capture: a standing breath, a walk and a run that carry it forward at its feet, a wave, a greeting, and the two ways up from the floor, each key of those resting its lowest part on the floor; the compiler fits its ragdoll |
+| `hero/` | `hero.ts` | `hero.gltf` and `clips.bin`: the library's Hero (`models/hero/`, its `hero.bin` placed beside), a `Root` joint on the floor added above its hips, and seventeen clips written in code, no motion capture: a standing breath, a walk, a jog and a run that carry it forward at its feet, the walk in seven more directions (back, to each side, on each slant), two quarter turns on the spot that turn `Root`, a wave, a greeting, and the two ways up from the floor, each key of those resting its lowest part on the floor; the compiler fits its ragdoll |
+| `a-head-of-hair/` | `head-of-hair.ts` | `head-of-hair.usda`: one USD text layer in tenths of a millimetre, a mannequin's bust with a wig maker's smooth head (a signed distance meshed by surface nets) and its long wavy hair, a `BasisCurves` of 49,781 strands in two groups that the compiler writes into `hairStrands.bin` |
+| `a-room-lit-in-advance/` | `room-lit-in-advance.ts` | `room.gltf` and `oak.png`: a gallery of 6 by 9 metres under beams, three tall west windows, a red and a teal wall, plaster forms on plinths, a terrace and a hedge outside, and its sun (`KHR_lights_punctual`); its job bakes a volumetric lightmap (`ROOM_BAKE`, `lightmapBake`) |
+| `reflections-from-the-scene/` | `mirror-room.ts` | `gallery.gltf`: a gallery of 10 by 10 metres closed on every side, a teal, a red and an ochre wall and a white one hung with three canvases, a polished stone floor, a mirror ball on a drum, a tall wall mirror, a slatted lantern and plaster forms on plinths |
+| `a-model-with-its-details-baked/` | `details-baked.ts` | `courtyard.gltf`, six drawn images and `wall-washer.ies`: a sandstone wall turning a corner on a floor of granite setts, twice over — one copy whose meshes name their height maps, which the compiler bakes into their triangles (`extras.displacementMaps`, `trimmedError`), one flat —, each with its colour and normal maps, and three wall-washers wearing a photometric profile written in code, no measurement, which the compiler cooks (`extras.iesProfile`) |
+| `hand-made-mip-levels/` | `hand-made-mips.ts` | `plaza.gltf`, `tiles.dds` and `tiles-hand-made.dds` (BC1, written by `image-files.ts`): a plaza of cream and terracotta tiles 800 metres wide and 670 long, a stone strip and its posts; one file stores its full-size level alone, the other ten levels, nine of them painted by hand, each a colour and its number |
+| `pictures-the-compiler-reads/` | `cafe-front.ts` | `cafe.gltf` and six drawn pictures written byte by byte by `image-files.ts`: a brick wall as a BC1 DDS, sandstone paving as a KTX 2.0 of BC7 blocks under Zstandard, ivy as a run-length TGA cut out by its alpha, a sunset poster as a deflated TIFF, a chalkboard as a Photoshop document of two layers and their composite, and a neon sign as an OpenEXR of half floats up to thirty times white; the café front at nightfall they dress, its shop window opening on a lit interior (counter, coffee machine, shelves of cups, pendant lamps), its door, curtained windows, A-frame sign and lantern |
+| `kept-triangles/` | `kept-triangles.ts` | `geometry.gltf` and `setting.bin`: the library's Marble Bust (credited above, its `marble_bust_01.bin` and textures placed beside) four times in a row, each mesh naming the share of its triangles its finest level keeps (`extras.keptTriangles`: 1, 0.25, 0.06, 0.015), on dark stone pedestals in a plaster gallery of a floor, a back wall and two return walls, written in code |
+| `cushion/` | `cushion.ts` | `cushion.gltf`: a velvet cushion of 56 cm (`KHR_materials_sheen`), one mesh of two morph targets that move its positions and its normals — pressed in its middle by a hand, wrung about the vertical —, and a clip of six seconds moving their weights |
+| `two-materials-one-mesh/` | `glazed-vase.ts` | `vase.gltf`: a potter's vase dipped in glaze, one mesh of two primitives — the glazed top and the bare clay foot, cut along a glaze line with ten seeded drips —, on a turned pedestal |
+| `a-road-bent-by-the-compiler/` | `bent-road.ts` | `circuit.gltf` and its two drawn images, asphalt and mown grass: a race circuit of 409 metres with a 14 m hairpin and a chicane on a field ringed with pines, its road 102 copies of one straight 4 m tile, its rail 102 copies of one straight piece and its grass verges 73 copies of one straight piece a side, each node naming the curve, the banking, the offset and the scale the compiler bends it along (`extras.splineMesh`), one more tile, unbent, on the grass inside the hairpin, and empty nodes marking the centre line |
+| `a-world-from-a-world-file/` | `island-world.ts` | `island.t3dworld` and sixteen glTF models under `models/`: an island 1.4 km across — its ground in tiles, a village and its church, farms and their fields, three windmills whose sails turn in a clip, a lighthouse, oaks and spruces whose far levels are voxels (the spruce's where its voxels beat its triangles, the oak's from its second level, `voxelLevel`), dry-stone walls built as assemblies of three stones, rocks, bales, a pier and boats, and six villagers, `hero/`, the Hero of `hero.ts` playing their clips on the GPU (its `hero.bin` placed beside) — placed as 1,600 actors by the world file, each with its object settings; its job cuts three grids and builds three HLOD levels (`ISLAND_PARTITION`, `ISLAND_HLOD`) |
+| `interchange-fbx/`, `interchange-maya/`, `interchange-blend/`, `interchange-alembic/`, `interchange-unity/` | `interchange.ts`, `interchange-text.ts`, `interchange-binary.ts` | one toy rocket — a turned hull and nose, a chrome band, a porthole, three fins placed from one, a nozzle, five paints — written in each format by script, none converted from another, and none opened in the tool it stands for (the `.blend` and the `.abc` have only been read by this compiler): `rocket.fbx` (ASCII FBX 7.4 in centimetres, Phong materials), `rocket.ma` (Maya ASCII in centimetres, `standardSurface` shaders, the fins one shape instanced by `parent -add`; it writes its smooth surfaces' normals per point and leaves out the `-ch` count, where Maya writes per-corner normals and the count, see `interchange-text.ts`), `rocket.blend` (a Blender 4 file standing Z up, from the format's own description: its blocks and a `DNA1` block of the structures it holds, `Principled BSDF` node trees), `rocket.abc` (an Alembic archive on Ogawa, in metres, face sets naming the paints) and a Unity project (`Assets/`: the FBX and its `.meta`, five Standard-shader `.mat` files, the scene `LaunchPad.unity` placing the FBX as a prefab instance and painting it) |
 
 ## Public animation samples
 
@@ -115,6 +130,7 @@ it as a user would read their own file.
 | `printable-parts/` | `gear.stl`, `vase.ply`, `bolt.amf`, `knot.3mf` | an 18-tooth involute spur gear (binary STL), a twisted nine-lobed vase with vertex colours (binary PLY), an M10 bolt and its nut in two materials (zipped AMF), a trefoil knot tube (3MF package) |
 | `voxel-models/` | `lighthouse.vox`, `castle.vox`, `balloon.vox` | three MagicaVoxel models, format version 150 (`SIZE`, `XYZI`, `RGBA`) |
 | `a-toolpath-in-lines/` | `star-tower.gcode` | a twisted six-point star tower with a round bore, sliced for a 220 mm Marlin printer: walls, infill, skins, skirt, retractions, arcs, Cura-style `;LAYER:` and `;TYPE:` comments |
+| `a-lamp-with-a-profile/` | `narrow-spot.ies`, `wide-wash.ies`, `batwing.ies`, `faceted-reflector.ies` | four downlights' IES photometric files (IESNA LM-63-2002, type C, absolute candela), their distributions written as functions of the angle by `scripts/docs/examples/ies-profiles.ts`, no measurement: a 12° spot, a wash cut at 44°, a batwing whose two wings lie in its 90° plane (half a lamp, mirrored), a faceted reflector's hot core in three striations |
 | `light-that-bounces/` | `source/room.gltf`, `source/room.bin` | a room for bounced light, cooked with `qem-endpoints` from `COMMITTED_SOURCES` (`scripts/site-caches.ts`) |
 
 `compressed-mesh-input/source/` holds Marble Bust 01 by Rico Cilliers
@@ -134,3 +150,5 @@ downloads), unchanged, from [Poly Haven](https://polyhaven.com/license), CC0:
 | `plains.hdr` | [Rosendal Plains 2](https://polyhaven.com/a/rosendal_plains_2) | Dimitrios Savva (photography), Jarod Guest (processing) |
 | `sunset.hdr` | [Venice Sunset](https://polyhaven.com/a/venice_sunset) | Greg Zaal |
 | `harbour.hdr` | [Golden Bay](https://polyhaven.com/a/golden_bay) | Greg Zaal |
+
+`refraction-through-a-cube-map` reads the same three images, as the cube of its sky light.

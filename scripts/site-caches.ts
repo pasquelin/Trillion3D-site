@@ -20,7 +20,11 @@ import { basename, resolve } from 'node:path'
 import { firstNewer } from '#engine/packages/sdk-node/src/compiler/freshness.mts'
 import { resolveHlod } from '#engine/packages/sdk-core/src/contracts/hlodOptions.ts'
 import { materialJob } from '#engine/packages/sdk-core/src/contracts/materialOptions.ts'
+import { lightmapBakeJob } from '#engine/packages/sdk-core/src/contracts/lightmapBakeOptions.ts'
+import { partitionJobFields } from '#engine/packages/sdk-core/src/contracts/partitionOptions.ts'
 import { DISTRICT_HLOD } from './docs/examples/district.ts'
+import { ISLAND_HLOD, ISLAND_PARTITION } from './docs/examples/island-world.ts'
+import { ROOM_BAKE } from './docs/examples/room-lit-in-advance.ts'
 import { SPARKS_MATERIALS, SPARKS_RESPONSIVE } from './docs/examples/sparks.ts'
 import { MODEL_LIBRARY, placeLibraryFiles } from './docs/examples/library.ts'
 import { modelScenes } from './docs/examples/models.ts'
@@ -52,6 +56,8 @@ export interface CookedScene extends Pick<
   | 'temporalAntialiasing'
   | 'responsive'
   | 'materials'
+  | 'lightmapBake'
+  | 'partition'
   | 'stdio'
   | 'threads'
   | 'ramMb'
@@ -109,6 +115,17 @@ export const COOKED_SCENES: Record<string, CookedScene> = {
     responsive: SPARKS_RESPONSIVE,
     materials: SPARKS_MATERIALS,
   },
+  // The room's volumetric lightmap is baked by the compiler as its example's code names it
+  // (`ROOM_BAKE`).
+  'a-room-lit-in-advance': { ...example('a-room-lit-in-advance'), lightmapBake: ROOM_BAKE },
+  // The island's world file is cut into the grids and built into the HLOD its writer names
+  // (`island-world.ts`).
+  'a-world-from-a-world-file': {
+    ...example('a-world-from-a-world-file'),
+    hlod: ISLAND_HLOD,
+    partition: ISLAND_PARTITION,
+    threads: 4,
+  },
   'terrain-tiles-none': {
     ...example('terrain-tiles'),
     cache: 'cache-none',
@@ -165,7 +182,7 @@ const stampPath = (scene: CookedScene, root = ROOT) =>
   resolve(root, scene.directory, cacheOf(scene), 'compiled-with.json')
 const stampOf = (scene: CookedScene, root = ROOT) => {
   const { source, simplification = 'none', hlod, download } = scene
-  const { temporalAntialiasing, responsive, materials } = scene
+  const { temporalAntialiasing, responsive, materials, lightmapBake, partition = {} } = scene
   const files = download
     ? [download.sha256]
     : readdirSync(sourceOf(scene, root), { recursive: true }).map(String).sort()
@@ -173,6 +190,10 @@ const stampOf = (scene: CookedScene, root = ROOT) => {
   const wire = hlod === undefined ? undefined : resolveHlod(hlod)
   // The temporal anti-aliasing options likewise, each absent for a scene naming none.
   const named = materialJob.fields({ temporalAntialiasing, responsive, materials })
+  // The lightmap's bake as the compiler reads it, absent for a scene naming none.
+  const baked = lightmapBakeJob.fields({ lightmapBake })
+  // The partition's grids likewise, absent for a scene naming none.
+  const grids = partitionJobFields(partition)
   return JSON.stringify({
     source,
     simplification,
@@ -180,6 +201,8 @@ const stampOf = (scene: CookedScene, root = ROOT) => {
     files,
     hlod: wire,
     ...named,
+    ...baked,
+    ...grids,
     implementation: compilerIdentity(),
   })
 }
