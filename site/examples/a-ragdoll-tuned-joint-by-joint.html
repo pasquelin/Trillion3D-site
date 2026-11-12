@@ -90,7 +90,9 @@
       // constraints' swing and twist limits, scaled from the asset), and the spring that slows a
       // limb into the end of its range (`softLimits`, Unreal's soft constraint limits). The joints'
       // own two are set in place on the live joints by `ragdoll.perform(id, params)`: no property
-      // holds them.
+      // holds them. A margin of 0 gives each joint back its own soft limit, as its asset has it,
+      // in place too — the least lane's, when the margin is spread: what the other two are set
+      // against.
       //
       // And what fits the body beyond them: its parts' friction, scaled by an act held
       // (`ragdoll.act('friction', { value })`: a greased body slides on, one caked in mud stops
@@ -203,8 +205,9 @@
           const guides = helper.ragdoll(ragdoll);
           guides.visible = false;
           world.scene.add(guides);
-          // The asset as made, put back after a row that changed its joints in place.
-          return { ...lane, model, actions, playing: actions.idle.play(), ragdoll, guides, original: ragdoll.asset, limited: false, heard: [], params: {}, track: null, result: null, tunedBefore: 0 };
+          // The asset as made: its parts' masses, its tuning. `limited`: the joints a row set, to
+          // give back in place before the next.
+          return { ...lane, model, actions, playing: actions.idle.play(), ragdoll, guides, original: ragdoll.asset, limited: null, heard: [], params: {}, track: null, result: null, tunedBefore: 0 };
         }),
       );
       // Every lane on the same clip, cross-faded: the parts follow whatever it poses.
@@ -382,14 +385,21 @@
       };
 
       // WHAT A ROW PLAYS ON. Before each row every lane is put back as its ragdoll was made: its
-      // settings, its reflexes, every part's muscle and blend, its joints (a row of limits sets
-      // them in place: `setAsset` with the asset as made makes them again), no act held
-      // (`act(name, null)` lets go of each one `acting` names: a friction scaled, given back), no
-      // arm aimed (`aim(null)`: both arms back to the clip) and its tuning as its asset holds it
-      // (`resetTuning`); its clip restarted so that the push lands on the same pose on all three.
+      // settings, its reflexes, every part's muscle and blend, its joints (a row of the joints'
+      // settings sets them in place, and the same row gives them back in place, no asset given
+      // anew: the role it scaled at a scale of 1 — scaled from the asset as made —, the soft
+      // limits at a margin of 0 — each joint's own again), no act held (`act(name, null)` lets go
+      // of each one `acting` names: a friction scaled, given back), no arm aimed (`aim(null)`:
+      // both arms back to the clip) and its tuning as its asset holds it (`resetTuning`); its
+      // clip restarted so that the push lands on the same pose on all three.
       const REFLEXES = Object.fromEntries(Object.entries(RAGDOLL_REFLEXES).map(([name, spec]) => [name, spec.default]));
       const DAMPING = Object.fromEntries(Object.entries(RAGDOLL_DAMPING).map(([name, spec]) => [name, spec.default]));
-      const JOINT_SETTINGS = new Set(['limits', 'softLimits']);
+      // The joints' settings (`trigger.path`), each with the params that give its joints back as
+      // the asset has them, from the params it was shown with.
+      const JOINT_SETTINGS = {
+        limits: ({ role }) => ({ role, scale: 1 }),
+        softLimits: () => ({ margin: 0 }),
+      };
       const restore = (body) => {
         const { ragdoll } = body;
         ragdoll.strength = RAGDOLL_CONTROLS.strength.default;
@@ -400,8 +410,8 @@
           part.strength = RAGDOLL_CONTROLS.partStrength.default;
           part.blend = RAGDOLL_CONTROLS.blend.default;
         }
-        if (body.limited) ragdoll.setAsset(body.original);
-        body.limited = false;
+        if (body.limited) ragdoll.perform(body.limited.id, body.limited.params);
+        body.limited = null;
         for (const name of RAGDOLL_ACT_NAMES) if (ragdoll.acting(name)) ragdoll.act(name, null);
         ragdoll.aim(null);
         body.bead.visible = body.stand.visible = false;
@@ -640,7 +650,7 @@
             tune(body.ragdoll, row);
             body.tunedBefore = tunedOff(body.ragdoll);
             body.track = trackFrom(body, row);
-            if (row.trigger.kind === 'setting' && JOINT_SETTINGS.has(row.trigger.path)) body.limited = true;
+            if (row.trigger.kind === 'setting' && Object.hasOwn(JOINT_SETTINGS, row.trigger.path)) body.limited = { id: row.id, params: JOINT_SETTINGS[row.trigger.path](body.params) };
           }
           elapsed = 0;
           listening = true;

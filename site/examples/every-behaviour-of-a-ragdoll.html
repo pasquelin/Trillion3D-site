@@ -58,7 +58,7 @@
       <a href="https://polyformproject.org/licenses/noncommercial/1.0.0/">PolyForm Noncommercial 1.0.0</a>.
     </p>
     <script type="module">
-      import { RAGDOLL_ACT_NAMES, RAGDOLL_BEHAVIOURS, RAGDOLL_EVENTS, RAGDOLL_FAMILIES, RAGDOLL_REFLEXES, RAGDOLL_STATES, RAGDOLL_TUNING, animation, createWorld, geometry, helper, joint, light, material, math, object, texture, wrap } from '../runtime/engine.js';
+      import { RAGDOLL_ACT_NAMES, RAGDOLL_BEHAVIOURS, RAGDOLL_EVENTS, RAGDOLL_FAMILIES, RAGDOLL_REFLEXES, RAGDOLL_ROLES, RAGDOLL_STATES, RAGDOLL_STIMULI, RAGDOLL_TUNING, RAGDOLL_WAYS, animation, createWorld, geometry, helper, joint, light, material, math, object, texture, wrap } from '../runtime/engine.js';
       import { controls, readout, stage, words } from '../runtime/kit.js';
       const say = words();
 
@@ -75,8 +75,11 @@
       // need (`RAGDOLL_NEEDS`) is built here — a roof's edge, a garden wall, a bar on posts, a
       // swinging lantern, a weapon in its hand, a drop, a flight of stairs going down from a
       // landing, a fixed bar over its head, the surface of the water it is in —, and what a row's
-      // act is about is drawn where its point is: a rope's pulley, ring or pin, each rope drawn as
-      // the module holds it; a heavy bag or a door to strike; a ball thrown at it to guard against.
+      // act is about is drawn where its point is: a rope's pulley, ring or pin, each rope drawn to
+      // where the module ties it while it holds; a heavy bag or a door to strike; a ball thrown at
+      // it to guard against. What the row then does to the body — its `stimulus`: nothing, a
+      // shove, a tip past its feet, a hit on a part — the panel can give in its place
+      // (`ragdoll.show(id, params, stimulus)`), the row's promise judged all the same.
       const ROWS = RAGDOLL_FAMILIES.flatMap((family) => RAGDOLL_BEHAVIOURS.filter((row) => row.family === family));
       const BY_ID = new Map(RAGDOLL_BEHAVIOURS.map((row) => [row.id, row]));
       // The rows two starts are made by, as the engine defines them (`RAGDOLL_STARTS`): gripping
@@ -432,15 +435,18 @@
       }
 
       // ---------------------------------------------------------------- ropes
-      // A pull ties a rope (`act('drag' | 'lift', { at, part, twin })`, `RAGDOLL_ACTS`): from the
-      // row's point to its part — the module ties it at the part's centre of mass, its capsule's
-      // middle —, reeled in at the act's speed, or at no speed holding the part where it is; with
-      // `twin`, a rope of its own to the same part of the other side (both wrists, both ankles).
-      // Each is drawn every frame where the module holds it (`drawRopes`), and its point as what
-      // would hold such a rope: a pulley under a gantry for a point over its head, a pin out of a
-      // post behind it for a rope never reeled in, a ring on a post before it for one that is. (A
-      // yank's rope lasts `tuning.pull.time` and goes by itself, `'once'`: none of its rows has a
-      // point, and it is not drawn.)
+      // A pull ties a rope (`act('drag' | 'lift', { at, part, twin })`, `RAGDOLL_ACTS`) from the
+      // row's point to its part, where a rope goes on a limb — a hand or a forearm at the wrist, a
+      // foot or a calf at the ankle; any other part at its middle —, reeled in at the act's speed,
+      // or at no speed holding the part where it is; with `twin`, a rope of its own to the same
+      // part of the other side (both wrists, both ankles). The rope is stiff: taut, its length is
+      // the way from its knot to the point, within a centimetre. Each is drawn every frame from
+      // the point to its knot while a rope holds (`ragdoll.is('pulled')`, `drawRopes`), and its
+      // point as what would hold such a rope: a pulley under a gantry for a point over its head,
+      // a pin out of a post behind it for a rope never reeled in, a ring on a post before it for
+      // one that is. (A yank's rope holds for `tuning.pull.time` and goes by itself, `'once'`:
+      // none of its rows has a point, and it is not drawn — the state line tells it while it
+      // holds.)
       const PULLS = new Set(['drag', 'lift']);
       const pulls = (row) => row.trigger.kind === 'act' && PULLS.has(row.trigger.act) && 'at' in row.params;
       // The gantry astride the body: its beam `RIG_OVER` over the point, a block hung under it on
@@ -510,20 +516,41 @@
       const strands = [0, 1].map(() => object.mesh(cord, hemp));
       function rope(row, scene) {
         const { role, side } = row.params;
-        const sided = ragdoll.parts.some((part) => part.role === role.default && part.side !== 0);
-        const on = sided ? ragdoll.part(role.default, side.default) : ragdoll.part(role.default);
+        const on = sided(role.default) ? ragdoll.part(role.default, side.default) : ragdoll.part(role.default);
         const parts = [on];
         const twin = scene.params.twin && ragdoll.parts.find((part) => on.side !== 0 && part.role === on.role && part.side === -on.side);
         if (twin) parts.push(twin);
         tied = { point: scene.params.at, ropes: parts.map((part, k) => ({ strand: place(strands[k]), part })) };
         drawRopes();
       }
-      // Each rope a cord from the point to its part's centre now: stretched, turned and set
-      // between the two.
+      // Where the module ties a rope on `part`: on an arm or a leg, at the joint its forearm or
+      // calf ends in — the wrist, the ankle: the hand's or the foot's own joint
+      // (`ragdoll.asset.parts[k].joint.position`, in its bone's frame, where that part now stands),
+      // or the lower part's far end where no hand or foot hangs from it —; on any other part, its
+      // capsule's middle.
+      const LIMB_END = { lowerArm: 'hand', calf: 'foot' };
+      function knotOf(part) {
+        const spec = ragdoll.asset.parts;
+        const above = ragdoll.parts[spec[part.index].parent];
+        const lower = Object.hasOwn(LIMB_END, part.role) ? part : above && LIMB_END[above.role] === part.role ? above : null;
+        if (!lower) return capsuleOf(part).centre;
+        const end = ragdoll.parts.find((each) => spec[each.index].parent === lower.index && each.role === LIMB_END[lower.role]);
+        if (!end) return capsuleOf(lower).tip;
+        return math
+          .vector3(...spec[end.index].joint.position)
+          .applyQuaternion(end.quaternion)
+          .add(end.position);
+      }
+      // Each rope a cord from the point to its knot now, stretched, turned and set between the
+      // two — drawn while a rope of the act holds a part of it (`ragdoll.is('pulled')`): not
+      // before the module has tied it, nor once it is let go.
       const way = math.vector3();
       function drawRopes() {
+        const holds = ragdoll.is('pulled');
         for (const { strand, part } of tied.ropes) {
-          const end = capsuleOf(part).centre;
+          strand.visible = holds;
+          if (!holds) continue;
+          const end = knotOf(part);
           way.subVectors(end, tied.point);
           const length = way.length();
           strand.position.lerpVectors(tied.point, end, 0.5);
@@ -680,11 +707,14 @@
 
       // One row: the scene and the body made ready, put in the state it starts from, shown, then
       // judged on its own terms. Answers whether it kept its promise; `null` when another was
-      // asked for meanwhile.
-      async function play(id) {
+      // asked for meanwhile. What is done to it once started is the panel's stimulus for the row
+      // the panel picked (`stimulusAsked`: `undefined` for the row's own), the row's own on a
+      // tour.
+      async function play(id, touring = false) {
         const turn = ++running;
         const row = BY_ID.get(id);
-        describe(row);
+        const stimulus = !touring && id === ui.behaviour && row.trigger.kind !== 'joint' ? stimulusAsked() : undefined;
+        describe(row, stimulus);
         letGo();
         restore();
         const scene = build(row);
@@ -734,7 +764,9 @@
             ragdoll.reflexes = row.reflexes;
             hold();
           } else {
-            ragdoll.show(id, scene.params);
+            // The row whole, then what is done to it: the panel's stimulus in the row's place,
+            // checked before anything changes, or — left out, `undefined` — the row's own.
+            ragdoll.show(id, scene.params, stimulus);
             // Shown: the ball thrown at it, the ropes its pull now holds drawn.
             if (scene.muzzle) launch(scene);
             if (pulls(row)) rope(row, scene);
@@ -747,15 +779,19 @@
         }
         if (!(await wait(row.within + 0.25))) return null;
         // Its promise: every event it names, in its order (others may come between), and the
-        // state it ends in.
+        // state it ends in — `'animated'` for `recover` and `stop`, the animation's alone once no
+        // recovery still blends. The promise is made for what the row does to the body: with the
+        // panel's stimulus in its place, the verdict says so.
         let next = 0;
         for (const event of heard) if (event === row.events[next]) next++;
         const passed = next === row.events.length && ragdoll.is(row.ends);
-        verdict(say(passed ? 'passed' : 'failed', { ends: say(row.ends), events: `${next}/${row.events.length}` }));
+        const told = say(passed ? 'passed' : 'failed', { ends: say(row.ends), events: `${next}/${row.events.length}` });
+        verdict(stimulus ? `${told} · ${say('otherStimulus')}` : told);
         return passed;
       }
 
-      // All of them, family by family, each line of the list a row and how it went.
+      // All of them, family by family, each with its own stimulus, each line of the list a row
+      // and how it went.
       const list = document.getElementById('tour');
       async function tour() {
         list.replaceChildren();
@@ -763,7 +799,7 @@
           played = 0;
         tally(say('tally', { passed, played, total: ROWS.length }));
         for (const row of ROWS) {
-          const result = await play(row.id);
+          const result = await play(row.id, true);
           if (result === null) return;
           played++;
           if (result) passed++;
@@ -851,15 +887,44 @@
           })
           .join(' · ') || '—';
 
+      // What is done to the body once a row is started (`row.stimulus`, `RagdollStimulus`):
+      // nothing more; a shove on its trunk along a way of its own frame (`RAGDOLL_WAYS`), at a
+      // speed in its legs a second; a tip, the shove that carries its weight `past` legs beyond
+      // its soles' front, the same lean on any build; or a hit on the part of a role
+      // (`RAGDOLL_ROLES`, those this body has), on the side asked where it has two. The panel's
+      // stimulus starts at the row's own — at a shove that makes a body step, a tip just past its
+      // toes and a hit on its chest for a row that does nothing more —; its "row's own" leaves
+      // it out.
+      const ROLES = RAGDOLL_ROLES.filter((role) => ragdoll.parts.some((part) => part.role === role));
+      const sided = (role) => ragdoll.parts.some((part) => part.role === role && part.side !== 0);
+      const FIRST = { toward: 'front', speed: 0.65, past: 0.04, role: ROLES.includes('chest') ? 'chest' : ROLES[0], side: 1 };
+      function stimulusAsked() {
+        const kind = ui.stimulus,
+          toward = ui.stimulusToward,
+          speed = ui.stimulusSpeed;
+        if (kind === 'own') return undefined;
+        if (kind === 'none') return { kind };
+        if (kind === 'shove') return { kind, toward, speed };
+        if (kind === 'tip') return { kind, toward, past: ui.stimulusPast };
+        const role = ui.stimulusRole;
+        return sided(role) ? { kind, role, side: Number(ui.stimulusSide), toward, speed } : { kind, role, toward, speed };
+      }
+      // A stimulus as the page writes it.
+      const literal = (stimulus) => `{ ${Object.entries(stimulus)
+        .map(([key, value]) => `${key}: ${typeof value === 'number' ? number(value) : `'${value}'`}`)
+        .join(', ')} }`;
+
       // The row's own words: what it does, its family, the state it starts from, what starts it,
-      // and what it is given.
-      const describe = (row) => {
+      // what it is given and what is done to it then — its own stimulus, or the panel's in its
+      // place (none for a row of a joint of the world's, which `show` does not play).
+      const describe = (row, stimulus) => {
         summary(say(`summary-${row.id}`));
         family(say(`family-${row.family}`));
         const drop = row.needs.find((need) => need.kind === 'drop');
         start(say(`from-${row.from}`, { metres: drop ? (drop.height * height).toFixed(2) : '0' }));
         trigger(startedBy(row));
         given(paramsOf(row.params));
+        stimulusShown(row.trigger.kind === 'joint' ? '—' : `${literal(stimulus ?? row.stimulus)} · ${say(stimulus ? 'stimulus-given' : 'stimulus-own')}`);
       };
 
       // The tuning that fits each behaviour to a body (`ragdoll.tuning`, `RAGDOLL_TUNING`): every
@@ -887,41 +952,104 @@
       }
       const rowTuning = (group) => ROWS.find((row) => row.tuning.includes(group));
 
-      const ui = controls(
-        {
-          behaviour: ROWS.map(({ id }) => id),
-          show: () => play(ui.behaviour),
-          playAll: () => tour(),
-          tuningWord: TUNING_WORDS,
-          tuningValue: [0, 1, 0.5, 0.01],
-          twin: true,
-          capsules: false,
-        },
-        (values, key) => {
-          if (key === 'behaviour' || (key === 'twin' && 'twin' in BY_ID.get(values.behaviour).params)) {
+      // The panel: the row, playing it and every row, a tuning value, `twin`, then the stimulus —
+      // its kind (`RAGDOLL_STIMULI`, after the row's own), its way, its speed or how far past its
+      // feet, the part a hit is on and its side.
+      const SPECS = {
+        behaviour: ROWS.map(({ id }) => id),
+        show: () => play(ui.behaviour),
+        playAll: () => tour(),
+        tuningWord: TUNING_WORDS,
+        tuningValue: [0, 1, 0.5, 0.01],
+        twin: true,
+        aboutStimulus: 'ragdoll.show(id, params, stimulus)',
+        stimulus: ['own', ...RAGDOLL_STIMULI],
+        stimulusToward: [...RAGDOLL_WAYS],
+        stimulusSpeed: [0, 6, FIRST.speed, 0.01],
+        stimulusPast: [0, 1, FIRST.past, 0.01],
+        stimulusRole: ROLES,
+        stimulusSide: ['1', '-1'],
+        capsules: false,
+      };
+      const ui = controls(SPECS, (values, key) => {
+        // A row picked starts at its own stimulus; a stimulus changed plays the row with it.
+        if (key === 'behaviour' || key?.startsWith('stimulus')) fit(BY_ID.get(values.behaviour), key === 'behaviour');
+        if (key === 'behaviour' || key?.startsWith('stimulus') || (key === 'twin' && 'twin' in BY_ID.get(values.behaviour).params)) {
+          list.replaceChildren();
+          tally('');
+          play(values.behaviour);
+        } else if (key === 'tuningWord' || key === 'tuningValue') {
+          tune(values.tuningWord, key === 'tuningWord' ? null : values.tuningValue);
+          const row = rowTuning(values.tuningWord.split('.')[0]);
+          if (row) {
             list.replaceChildren();
             tally('');
-            play(values.behaviour);
-          } else if (key === 'tuningWord' || key === 'tuningValue') {
-            tune(values.tuningWord, key === 'tuningWord' ? null : values.tuningValue);
-            const row = rowTuning(values.tuningWord.split('.')[0]);
-            if (row) {
-              list.replaceChildren();
-              tally('');
-              play(row.id);
-            }
+            play(row.id);
           }
-          guides.visible = values.capsules;
-        },
-      );
+        }
+        guides.visible = values.capsules;
+      });
       // `twin` as a row's param takes it (`options: [0, 1]`): 1 the panel's toggle on.
       const twinned = () => (ui.twin ? 1 : 0);
+
+      // The panel's rows, one per declared control in their order, in the kit's overlay (its
+      // shadow root): shown for the row and the stimulus picked, and set to a row's own stimulus
+      // without running the change again.
+      const layer = [...document.querySelectorAll('[data-example-overlay]')].find((element) => element.shadowRoot)?.shadowRoot;
+      const fields = layer?.querySelector('[data-rows]');
+      const KEYS = Object.keys(SPECS);
+      const field = (key) => fields?.children[KEYS.indexOf(key)];
+      const showField = (key, shown) => {
+        const row = field(key);
+        if (row) row.style.display = shown ? '' : 'none';
+      };
+      const setField = (key, value) => {
+        ui[key] = value;
+        const input = field(key)?.querySelector('input, select');
+        if (!input) return;
+        input.value = String(value);
+        // A slider's number beside it, as the kit prints it for a step of 0.01.
+        const output = field(key).querySelector('output');
+        if (output) output.textContent = input.valueAsNumber.toFixed(2);
+      };
+      // A long panel scrolls inside itself, never past the frame.
+      const panel = fields?.closest('details');
+      if (panel) Object.assign(panel.style, { maxHeight: 'calc(100% - 1.5rem)', overflowY: 'auto' });
+      // The stimulus part for the row picked: set to the row's own (`own`), and showing the fields
+      // its kind takes — a way, then a speed or how far past its feet, for a hit the part and its
+      // side where the body has two —, none for a row `show` does not play; `twin` for a row that
+      // takes it.
+      function fit(row, own) {
+        if (own) {
+          const begin = row.stimulus.kind === 'none' ? FIRST : { ...FIRST, ...row.stimulus };
+          setField('stimulus', 'own');
+          setField('stimulusToward', begin.toward);
+          setField('stimulusSpeed', begin.speed);
+          setField('stimulusPast', begin.past);
+          setField('stimulusRole', ROLES.includes(begin.role) ? begin.role : FIRST.role);
+          setField('stimulusSide', String(begin.side));
+        }
+        const shown = row.trigger.kind !== 'joint',
+          kind = ui.stimulus,
+          moves = shown && kind !== 'own' && kind !== 'none';
+        showField('twin', 'twin' in row.params);
+        showField('aboutStimulus', shown);
+        showField('stimulus', shown);
+        showField('stimulusToward', moves);
+        showField('stimulusSpeed', moves && kind !== 'tip');
+        showField('stimulusPast', moves && kind === 'tip');
+        showField('stimulusRole', moves && kind === 'hit');
+        showField('stimulusSide', moves && kind === 'hit' && sided(ui.stimulusRole));
+      }
+      fit(BY_ID.get(ui.behaviour), true);
+
       // The readouts, under the panel's controls (the kit lays them there, so the panel comes first).
       const summary = readout('summary'),
         family = readout('family'),
         start = readout('start'),
         trigger = readout('trigger'),
         given = readout('params'),
+        stimulusShown = readout('stimulus'),
         shownEvents = readout('events'),
         stateShown = readout('state'),
         actsShown = readout('acts'),

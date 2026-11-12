@@ -146,9 +146,12 @@
       // take the posture nothing weighs on. The page builds the row's scene (`needs`) in a test
       // hangar, puts Hero in the state the row starts from (`from`), plays the row whole
       // (`ragdoll.show(id, params)`) and checks its promise: the events it tells (`events`, in
-      // their order) and the state it is in `within` seconds (`ragdoll.is(row.ends)`). What causes
-      // the act — a winch, a crane, a charge, a fan, a field, a tank of water — is drawn by the
-      // page as a cue only: the act alone moves the body.
+      // their order), the state it is in `within` seconds (`ragdoll.is(row.ends)`), and for a pull
+      // its rope as `ragdoll.is('pulled')` tells it — a yank's let go after `tuning.pull.time`, a
+      // drag's or a lift's held until the act is let go. What causes the act — a winch, a crane, a
+      // charge, a fan, a field, a tank of water — is drawn by the page as a cue only: the act alone
+      // moves the body; each rope is drawn to where the engine ties it (a wrist, an ankle, a
+      // part's middle).
       //
       // The family's rows as the catalogue holds them today: a row the engine adds to the family is
       // listed, built, played and judged here as these are.
@@ -665,6 +668,37 @@
       const sided = (role) => ragdoll.parts.some((part) => part.role === role && part.side !== 0);
       const partOf = (role, side) => ragdoll.part(role, sided(role) ? side : undefined);
       const partName = (part) => (part.side ? say('sided', { side: say(part.side > 0 ? 'right' : 'left'), part: say(`role-${part.role}`) }) : say(`role-${part.role}`));
+      // WHERE A PULL'S ROPE IS TIED on a part, as the engine ties it (`RagdollActOptions.part`,
+      // `ragdollActs.cpp` tieOf): on a hand or a forearm, the wrist — the joint at the forearm's far
+      // end, the hand's own (`ragdoll.asset.parts[k].joint.position`, in its bone's frame, where the
+      // part stands now) —; on a foot or a calf, the ankle, the foot's joint; on any other part, its
+      // middle. With no hand or foot under it, the forearm's or the calf's far end. A yank's, a
+      // drag's and a lift's rope is drawn there.
+      const LIMB_ENDS = { hand: ['lowerArm', 'hand', 'wrist'], lowerArm: ['lowerArm', 'hand', 'wrist'], foot: ['calf', 'foot', 'ankle'], calf: ['calf', 'foot', 'ankle'] };
+      const ROPE_TIES = ragdoll.parts.map((part) => {
+        const [near, far, kind] = LIMB_ENDS[part.role] ?? [];
+        const limb = near && ragdoll.parts.find((each) => each.role === near && each.side === part.side);
+        if (!limb) return { kind: 'middle', on: part.index, end: -1 };
+        const end = ragdoll.parts.find((each) => each.role === far && SPEC[each.index].parent === limb.index);
+        return { kind, on: limb.index, end: end ? end.index : -1 };
+      });
+      const farAxis = math.vector3();
+      function tieOf(part, into = math.vector3()) {
+        const tie = ROPE_TIES[part.index];
+        if (tie.kind === 'middle') return centreOf(part.index, into);
+        const end = ragdoll.parts[tie.end];
+        if (end) return into.fromArray(SPEC[end.index].joint.position).applyQuaternion(end.quaternion).add(end.position);
+        // The limb's capsule end away from its joint, out by its radius.
+        centreOf(tie.on, into);
+        axisOf(tie.on, farAxis);
+        if (farAxis.dot(math.vector3().subVectors(into, ragdoll.parts[tie.on].position)) < 0) farAxis.negate();
+        return into.addScaledVector(farAxis, SPEC[tie.on].halfHeight + SPEC[tie.on].radius);
+      }
+      // Where it is tied, in the reader's words: its right wrist, its left ankle, its chest.
+      const tieName = (part) => {
+        const { kind } = ROPE_TIES[part.index];
+        return kind === 'middle' ? partName(part) : say('sided', { side: say(part.side > 0 ? 'right' : 'left'), part: say(kind) });
+      };
       // Where the front of its soles stands ahead of its model, facing +z: a row's ledge is measured
       // from there (its feet's capsule ends, as the engine finds them for a tip).
       const SOLE = ragdoll.parts.some((part) => part.role === 'foot') ? 'foot' : 'calf';
@@ -1026,13 +1060,29 @@
         const shownParams = Object.entries(given).map(([name, value]) => `${name}: ${written(value)}`);
         return `ragdoll.show('${row.id}'${shownParams.length ? `, { ${shownParams.join(', ')} }` : ''})`;
       };
-      let shown = { row: null, steps: [], end: null, extra: null, verdict: null, code: null, held: null, matched: 0, others: [] };
+      // A pull's rope, as `ragdoll.is('pulled')` tells it: a lift's or a drag's holds until the act
+      // is let go — still at the verdict —, a yank's lets go once `tuning.pull.time` is over.
+      const PULLS = new Set(['yank', 'drag', 'lift']);
+      const ropeLasts = (row) => (row.trigger.kind === 'act' && PULLS.has(row.trigger.act) ? RAGDOLL_ACTS[row.trigger.act].lasts : null);
+      let shown = { row: null, steps: [], end: null, rope: null, tied: null, freed: null, extra: null, verdict: null, code: null, held: null, matched: 0, others: [] };
       function promise(row) {
         const list = el('ol');
         const steps = row.events.map((event) => list.appendChild(step(say(`event-${event}`))));
         const end = list.appendChild(step(say('ends', { state: say(`state-${row.ends}`), seconds: number(row.within) })));
-        shown = { row, steps, end, extra: el('div', 'extra'), verdict: el('div', 'verdict watching', say('gettingReady')), code: el('code', '', callOf(row, {})), held: el('div', 'held'), matched: 0, others: [] };
+        const lasts = ropeLasts(row);
+        const rope = lasts ? list.appendChild(step(lasts === 'once' ? say('ropeEnds', { time: fixed(ragdoll.tuning.pull.time) }) : say('ropeHolds', { seconds: number(row.within) }))) : null;
+        shown = { row, steps, end, rope, tied: null, freed: null, extra: el('div', 'extra'), verdict: el('div', 'verdict watching', say('gettingReady')), code: el('code', '', callOf(row, {})), held: el('div', 'held'), matched: 0, others: [] };
         card.replaceChildren(el('div', 'title', titleOf(row)), el('div', 'summary', summaryOf(row)), shown.code, el('div', 'label', say('promise')), list, shown.extra, shown.verdict, shown.held);
+      }
+      // Each frame of a pull's row: when its rope was first told holding, and when it let go — a
+      // yank's ticked then.
+      function watchRope() {
+        if (!shown.rope || judging !== shown.row) return;
+        const pulled = ragdoll.is('pulled');
+        if (pulled && shown.tied === null) shown.tied = now - started;
+        if (pulled || shown.tied === null || shown.freed !== null) return;
+        shown.freed = now - started;
+        if (ropeLasts(shown.row) === 'once') mark(shown.rope, 'heard', seconds(shown.freed));
       }
 
       // Every event the ragdoll tells, timed from the moment the row was shown.
@@ -1055,7 +1105,16 @@
         shown.steps.forEach((item, k) => k >= shown.matched && mark(item, 'missed'));
         const ends = ragdoll.is(row.ends);
         mark(shown.end, ends ? 'heard' : 'missed', seconds(row.within));
-        const kept = shown.matched === row.events.length && ends;
+        // Its rope: a yank's let go after it held; a held pull's still holding now — or held until
+        // the page let go of it, a drag reeled in to its winch.
+        let roped = true;
+        if (shown.rope) {
+          const once = ropeLasts(row) === 'once';
+          const reeled = !once && cue?.reeledIn !== undefined && shown.tied !== null;
+          roped = once ? shown.freed !== null : ragdoll.is('pulled') || reeled;
+          if (!once || !roped) mark(shown.rope, roped ? 'heard' : 'missed', !roped ? '' : reeled ? say('reeledIn', { time: seconds(cue.reeledIn) }) : seconds(row.within));
+        }
+        const kept = shown.matched === row.events.length && ends && roped;
         shown.verdict.className = `verdict ${kept ? 'kept' : 'broken'}`;
         shown.verdict.textContent = `${say(kept ? 'kept' : 'broken')} — ${say(atDefaults(row) ? 'atDefaults' : 'withYours')}`;
         // An act that lasts is still held after the verdict: it goes on until Reset lets go of it.
@@ -1147,7 +1206,7 @@
         c.time = 0;
         cue = c;
         if ((c.act === 'yank' || c.act === 'drag') && c.part && c.way && !winch.visible) {
-          placeWinch(centreOf(c.part.index, centre), c.way, c.act === 'yank' ? YANK_REACH : DRAG_REACH);
+          placeWinch(tieOf(c.part, centre), c.way, c.act === 'yank' ? YANK_REACH : DRAG_REACH);
           if (row.from === 'lying' && !again) frameAlong(c.way, c.act);
         }
         if (c.act === 'lift' && c.part) {
@@ -1171,7 +1230,6 @@
         const c = cue;
         if (!c) return;
         c.time += dt;
-        const pull = ragdoll.tuning.pull;
         if (c.act === 'force' && c.part) {
           // The arrow where the push bears, on the side it comes from, as long as it is held — on
           // its twin too.
@@ -1188,17 +1246,21 @@
             arrow.position.copy(centre).addScaledVector(towards, -(SPEC[part.index].radius + 1.28 * size));
           });
         } else if ((c.act === 'yank' || c.act === 'drag') && c.part) {
-          // The winch's rope taut to the part — and one to its twin —: a yank for its moment
-          // (`tuning.pull.time`), a drag as long as it is held. A drag reeled in to the winch is
-          // over: the page lets go of it there.
-          const pulling = c.act === 'yank' ? c.time < pull.time + 0.15 : ragdoll.acting('drag');
+          // The winch's rope taut to where it is tied on the part (`tieOf`: the wrist, the ankle,
+          // the middle) — and one to its twin's —, while the engine tells a rope holds
+          // (`ragdoll.is('pulled')`): a yank's for its moment (`tuning.pull.time`), a drag's as long
+          // as it is held. A drag reeled in to the winch is over: the page lets go of it there.
+          const pulling = ragdoll.is('pulled');
           [c.part, c.twin].forEach((part, k) => {
             ropes[k].visible = pulling && Boolean(part);
-            if (ropes[k].visible) stick(ropes[k], centreOf(part.index, from), ropeEnd(), 0.013);
+            if (ropes[k].visible) stick(ropes[k], tieOf(part, from), ropeEnd(), 0.013);
           });
           if (!pulling) return;
-          centreOf(c.part.index, from);
-          if (c.act === 'drag' && Math.hypot(from.x - winch.position.x, from.z - winch.position.z) < 0.9) ragdoll.act('drag', null);
+          tieOf(c.part, from);
+          if (c.act === 'drag' && ragdoll.acting('drag') && Math.hypot(from.x - winch.position.x, from.z - winch.position.z) < 0.9) {
+            ragdoll.act('drag', null);
+            c.reeledIn = now - started;
+          }
         } else if (c.act === 'blast' && c.point) {
           // The flash swells and fades, the shock ring runs out along the floor, the light dies.
           const t = c.time;
@@ -1273,8 +1335,10 @@
       }
       const twinAt = math.vector3(),
         between = math.vector3();
+      // The crane over what its rope holds while the engine tells one holds (`ragdoll.is('pulled')`),
+      // its straps down to where the rope is tied (`tieOf`).
       function drawCrane(dt) {
-        const lifting = crane.part && ragdoll.acting('lift');
+        const lifting = crane.part && ragdoll.is('pulled');
         let x = PARK.x,
           z = PARK.z,
           hookY = PARK.hook;
@@ -1282,9 +1346,9 @@
         // Lifted by a part and its twin, the hook over the two.
         const twin = part ? crane.twin : null;
         if (part) {
-          centreOf(part.index, centre);
+          tieOf(part, centre);
           between.copy(centre);
-          if (twin) between.lerp(centreOf(twin.index, twinAt), 0.5);
+          if (twin) between.lerp(tieOf(twin, twinAt), 0.5);
           x = between.x;
           z = between.z;
           hookY = Math.max(centre.y, twin ? twinAt.y : centre.y) + 0.95;
@@ -1319,12 +1383,24 @@
       }
 
       // ── WHAT THE PANEL TELLS of the row: how it is started, what its scene holds, what its act asks
-      // in the body's metres and newtons, the states it is in now, and what it did to the body.
-      const triggerShown = readout('trigger'),
-        sceneShown = readout('scene'),
-        actShown = readout('act'),
-        stateShown = readout('state'),
-        measuredShown = readout('measured');
+      // in the body's metres and newtons, the states it is in now (`RAGDOLL_STATES`, `'pulled'`
+      // among them), a pull's rope, and what it did to the body. Each readout a row of the panel
+      // after its controls (the kit's overlay): the rope's shown for a pull's row alone.
+      const READOUTS = ['trigger', 'scene', 'act', 'state', 'rope', 'measured'];
+      const [triggerShown, sceneShown, actShown, stateShown, ropeShown, measuredShown] = READOUTS.map((key) => readout(key));
+      const showReadout = (key, visible) => {
+        const row = fields?.children[KEYS.length + READOUTS.indexOf(key)];
+        if (row) row.style.display = visible ? '' : 'none';
+      };
+      // The rope as the engine tells it (`ragdoll.is('pulled')`; it reads out no rope's length):
+      // where it is tied and how long it has held — a yank's for `tuning.pull.time` —, or when it
+      // let go.
+      const tiesOf = (c) => (c?.twin ? say('both', { a: tieName(c.part), b: tieName(c.twin) }) : c?.part ? tieName(c.part) : '—');
+      const ropeLine = () => {
+        if (!shown.rope || shown.tied === null) return '—';
+        if (ragdoll.is('pulled')) return say('ropeTied', { ties: tiesOf(cue), time: seconds(now - started - shown.tied) });
+        return shown.freed !== null ? say('ropeLet', { time: seconds(shown.freed) }) : say('ropeNone');
+      };
       const triggerOf = ({ trigger: t }) =>
         t.kind === 'act' ? `ragdoll.act('${t.act}', …)` : t.kind === 'tuning' ? `ragdoll.tuning.${t.group}` : t.kind === 'reflex' ? `ragdoll.reflexes.${t.key}` : t.kind === 'setting' ? `ragdoll.${t.path}` : t.kind === 'call' ? `ragdoll.${t.method}()` : t.kind === 'shot' ? `ragdoll.shot(…, { ${t.key} })` : say('joint');
       const CUE_WORDS = new Set(['force', 'yank', 'drag', 'lift', 'blast', 'stream', 'weightless']);
@@ -1355,15 +1431,18 @@
         const value = (name) => Number(ui[keyOf(row, name)]);
         const w = Object.hasOwn(row.params, 'weight') ? value('weight') : 1;
         const v = t.value ? value(t.value) : undefined;
-        const part = row.params.role ? partName(partOf(String(ui.role), Number(ui.side))) : '';
+        const chosen = row.params.role ? partOf(String(ui.role), Number(ui.side)) : null;
+        // A force on the part; a pull by its rope, named where it is tied (its wrist, its ankle).
+        const part = chosen ? partName(chosen) : '';
+        const tied = chosen ? tieName(chosen) : '';
         const metres = (speed) => fixed(speed * leg, 1);
         const tuning = ragdoll.tuning;
         const most = number(tuning.pull.force * w * WEIGHT, 0);
         if (t.act === 'force') return say('act-force', { share: number(v * w), newtons: number(v * w * WEIGHT, 0), part });
-        if (t.act === 'yank') return say('act-yank', { part, speed: metres(v), time: fixed(tuning.pull.time), most });
-        if (t.act === 'drag') return say('act-drag', { part, speed: metres(v), most });
+        if (t.act === 'yank') return say('act-yank', { part: tied, speed: metres(v), time: fixed(tuning.pull.time), most });
+        if (t.act === 'drag') return say('act-drag', { part: tied, speed: metres(v), most });
         // A lift at no speed reels nothing in: its rope holds the part where it is, pinned.
-        if (t.act === 'lift') return v > 0 ? say('act-lift', { part, speed: metres(v), rise: fixed(tuning.pull.lift * height), most }) : say('act-liftHeld', { part, most });
+        if (t.act === 'lift') return v > 0 ? say('act-lift', { part: tied, speed: metres(v), rise: fixed(tuning.pull.lift * height), most }) : say('act-liftHeld', { part: tied, most });
         if (t.act === 'blast') return say('act-blast', { speed: metres(v), reach: fixed(tuning.blast.reach * height, 1), up: number(tuning.blast.lift * 100, 0), stun: fixed(tuning.blast.stun, 1) });
         if (t.act === 'stream') return say('act-stream', { speed: metres(v), density: number(tuning.stream.density, 1), pressure: number(0.5 * tuning.stream.density * (v * leg) ** 2, 0) });
         if (t.act === 'weightless') return say(w >= 0.5 ? 'act-weightless' : 'act-weightlessHeavy', { share: number(w * 100, 0) });
@@ -1558,6 +1637,7 @@
         showSide(row);
         for (const group of GROUPS) showField(`about-${group}`, row.tuning.includes(group));
         for (const { key, group } of TUNING) showField(key, row.tuning.includes(group));
+        showReadout('rope', Boolean(ropeLasts(row)));
         triggerShown(triggerOf(row));
         sceneShown(sceneOf(row));
         actShown(actLine(row));
@@ -1582,6 +1662,7 @@
         drawField(delta);
         drawWater(delta);
         drawCrane(delta);
+        watchRope();
         measure(delta);
         // The charge's light blinks while it waits.
         const blink = Math.sin(time * 6) > 0 ? 6 : 0.3;
@@ -1589,6 +1670,7 @@
         if (guides.visible) guides.update();
         if ((since += delta) < 0.1) return;
         since = 0;
+        ropeShown(ropeLine());
         stateShown(
           RAGDOLL_STATES.filter((state) => ragdoll.is(state))
             .map((state) => say(`state-${state}`))
