@@ -46,6 +46,23 @@ export const ROOM_BAKE = {
   ],
 } as const satisfies LightmapBakeOption
 
+/**
+ * The same bake made coarse, cooked from the same source into a cache of its own (`cache-coarse`,
+ * `site-caches.ts`), for the page to set beside the fine one: a sample every metre in place of every
+ * 25 cm (`detailCellSize`, sixty-four times fewer samples where the bricks are finest), 64 paths a
+ * sample in place of 2048 (`giSamples` × `qualityMultiplier`), two levels of bricks in place of three
+ * (`maxRefinementLevels`) and an irradiance cache built in 32 passes in place of 256
+ * (`irradianceCacheQuality`). The bounce blurs and blotches, and its file shrinks.
+ */
+export const ROOM_BAKE_COARSE = {
+  ...ROOM_BAKE,
+  detailCellSize: 1,
+  giSamples: 64,
+  qualityMultiplier: 1,
+  irradianceCacheQuality: 32,
+  maxRefinementLevels: 2,
+} as const satisfies LightmapBakeOption
+
 /** The windows of the west wall (x = -3): each its centre along the room, all of one size. */
 const WINDOWS = [-3.4, -0.5, 2.4]
 const WINDOW = { width: 1.3, sill: 0.55, head: 3 } as const
@@ -106,7 +123,11 @@ export async function writeRoomLitInAdvance(directory: string) {
   const shell = (piece: Mesh, material: number) => [piece, material] as const
 
   // The west wall around its windows: under the sills, over the heads, and the piers between.
-  const edges = [back - WALL, ...WINDOWS.flatMap((z) => [z - WINDOW.width / 2, z + WINDOW.width / 2]), front + WALL]
+  const edges = [
+    back - WALL,
+    ...WINDOWS.flatMap((z) => [z - WINDOW.width / 2, z + WINDOW.width / 2]),
+    front + WALL,
+  ]
   const west: Mesh[] = [
     slab([-x - WALL, 0, back - WALL], [-x, WINDOW.sill, front + WALL]),
     slab([-x - WALL, WINDOW.head, back - WALL], [-x, height, front + WALL]),
@@ -116,9 +137,15 @@ export async function writeRoomLitInAdvance(directory: string) {
   // Each window's frame: a mullion and a transom, so its patch of sun is a window's picture.
   const frames: Mesh[] = WINDOWS.flatMap((z) => [
     slab([-x - 0.2, WINDOW.sill, z - 0.035], [-x - 0.12, WINDOW.head, z + 0.035]),
-    slab([-x - 0.2, 2.2 - 0.035, z - WINDOW.width / 2], [-x - 0.12, 2.2 + 0.035, z + WINDOW.width / 2]),
+    slab(
+      [-x - 0.2, 2.2 - 0.035, z - WINDOW.width / 2],
+      [-x - 0.12, 2.2 + 0.035, z + WINDOW.width / 2],
+    ),
     // A deep sill on the room side.
-    slab([-x - WALL, WINDOW.sill - 0.05, z - WINDOW.width / 2 - 0.08], [-x + 0.06, WINDOW.sill, z + WINDOW.width / 2 + 0.08]),
+    slab(
+      [-x - WALL, WINDOW.sill - 0.05, z - WINDOW.width / 2 - 0.08],
+      [-x + 0.06, WINDOW.sill, z + WINDOW.width / 2 + 0.08],
+    ),
   ])
   const walls = gltf.mesh('walls', [
     shell(merge(west), plaster),
@@ -129,7 +156,14 @@ export async function writeRoomLitInAdvance(directory: string) {
     shell(merge(frames), frame),
   ])
   const floor = gltf.mesh('floor', [
-    shell(moved(box(2 * x + 2 * WALL, 0.2, front - back + 2 * WALL, 0.5), [0, -0.1, (back + front) / 2]), oak),
+    shell(
+      moved(box(2 * x + 2 * WALL, 0.2, front - back + 2 * WALL, 0.5), [
+        0,
+        -0.1,
+        (back + front) / 2,
+      ]),
+      oak,
+    ),
   ])
   // Skirting along the three plain walls, and beams across the ceiling every two metres.
   const skirting = merge([
@@ -155,7 +189,10 @@ export async function writeRoomLitInAdvance(directory: string) {
   // its centre shifted by half its lean in x and sunk 2 mm into the stone so no light shows under it.
   const KNOT = { x: 1.95, z: -1.7, plinth: 0.9, top: 0.8, radius: 0.24, low: 0.192 } as const
   const forms = [
-    moved(icosphere(4, () => 0.42), [-1.8, 1.02, -3.9]),
+    moved(
+      icosphere(4, () => 0.42),
+      [-1.8, 1.02, -3.9],
+    ),
     moved(box(0.6, 0.6, 0.6), [0.5, 0.3, -4.2]),
     moved(fromGeometry(geometry.cylinder(0.16, 0.24, 2.1, 48)), [2.1, 1.15, -4.3]),
     moved(torusKnot([2, 3], KNOT.radius, 0.3 * KNOT.radius, [192, 24]), [
@@ -211,13 +248,16 @@ export async function writeRoomLitInAdvance(directory: string) {
   // Its -Z turned to (cos h, 0, sin h) about +Y: a turn of -(π/2 + h).
   const yawTurn = turn([0, 1, 0], -(Math.PI / 2 + heading)),
     pitchTurn = turn([1, 0, 0], -elevation),
-    rotation = Array.from(multiplyQuaternion(new Float64Array(4), yawTurn, pitchTurn), (v) =>
-      Math.round(snap(v) * 1e6) / 1e6,
+    rotation = Array.from(
+      multiplyQuaternion(new Float64Array(4), yawTurn, pitchTurn),
+      (v) => Math.round(snap(v) * 1e6) / 1e6,
     )
   gltf.document.extensionsUsed = [...(gltf.document.extensionsUsed ?? []), 'KHR_lights_punctual']
   gltf.document.extensions = {
     KHR_lights_punctual: {
-      lights: [{ name: 'sun', type: 'directional', color: [1, 0.86, 0.68], intensity: ROOM_SUN.lux }],
+      lights: [
+        { name: 'sun', type: 'directional', color: [1, 0.86, 0.68], intensity: ROOM_SUN.lux },
+      ],
     },
   }
   children.push(

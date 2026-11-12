@@ -22,9 +22,11 @@
     <canvas id="view"></canvas>
     <script type="module">
       import { createWorld, geometry, material, object, light, texture, math, side } from '../runtime/engine.js';
-      import { controls, leafTexture, seeded } from '../runtime/kit.js';
+      import { controls, leafTexture, readout, seeded, words } from '../runtime/kit.js';
+      const say = words();
 
-      const world = createWorld('view', { controls: 'orbit' });
+      // The physics runs for the flag beside the tree, a cloth (below); nothing else here has a body.
+      const world = createWorld('view', { controls: 'orbit', physics: true });
       world.exposure = 1;
       world.scene.background = math.color('#a9c4dc');
       const ground = object.mesh(geometry.cylinder(3.2, 3.2, 0.2, 64), material.meshStandard({ color: '#5b6b3a', roughness: 0.95 }));
@@ -78,14 +80,46 @@
       world.camera.lookAt(0, 2.4, 0);
       world.controls.target.set(0, 2.4, 0);
 
-      controls({ branches: [1, 5, 5, 1], leaves: [0, 1, 0.8], cutoff: [0.05, 0.95, 0.5], sun: [-180, 180, 40, 1] }, (values) => {
+      // The flag beside the tree (below) wears a material the page made: changed live
+      // (`world.setMaterial`, a `SceneMaterialPatch`), the same cutoff as the leaves, and its
+      // picture repeated (`tiling`, across and up) so that each leaf stays square on a flag half
+      // again as wide as it is tall; then read back as the engine holds it (`world.material`).
+      let banner = null, flagRead = null;
+      const dressFlag = ({ cutoff, rows }) => {
+        if (!banner) return;
+        world.setMaterial(banner.id, { alphaCutoff: cutoff, tiling: [rows * 1.5, rows] });
+        const { alphaCutoff, tiling } = world.material(banner.id);
+        flagRead(say('flagRead', { cutoff: alphaCutoff.toFixed(2), across: tiling[0], up: tiling[1] }));
+      };
+
+      const ui = controls({ branches: [1, 5, 5, 1], leaves: [0, 1, 0.8], cutoff: [0.05, 0.95, 0.5], sun: [-180, 180, 40, 1], rows: [1, 6, 2, 1] }, (values, key) => {
         for (const { mesh, level } of branches) mesh.visible = level <= values.branches;
         for (const { mesh, level, rank } of leaves) mesh.visible = level <= values.branches && rank < values.leaves;
         leafMaterial.alphaTest = values.cutoff;
+        if (key === 'cutoff' || key === 'rows') dressFlag(values);
         const turn = math.degToRad(values.sun);
         sun.position.set(Math.sin(turn) * 8, 9, Math.cos(turn) * 8);
         world.invalidate();
       });
+
+      // THE SAME CUT, ON A MATERIAL MADE AT RUN TIME. A compiled model stands beside the tree: a
+      // flag on its pole, a cloth cooked with it that sags once the physics runs (its lawn
+      // hidden). A compiled model's materials are the ones a page reads and sets by id
+      // (`world.materials()`); the page makes one more (`world.createMaterial`) from the same leaf
+      // picture, masked (`alphaMode: 'mask'`) at a cutoff (`alphaCutoff`) — a pixel whose alpha is
+      // under it is thrown away, as `alphaTest` does on the tree's own material —, and gives it to
+      // the flag's primitive, the one a cloth draws (`world.assignMaterial('mesh/primitive', id)`).
+      const flag = await world.scene.load('../assets/examples/flag/cache/native/full/manifest.json');
+      flag.getObjectByName('lawn').visible = false;
+      flag.position.set(-2.6, 0, 0.8);
+      flag.rotation.y = Math.PI;
+      await world.awaitPages();
+      const cloth = flag.metadata.primitives.find((primitive) => primitive.deformation?.softKind);
+      const picture = await createImageBitmap(leafMaterial.map.image, { premultiplyAlpha: 'none', colorSpaceConversion: 'none' });
+      banner = await world.createMaterial({ map: picture, alphaMode: 'mask', alphaCutoff: ui.cutoff, metalness: 0, roughness: 0.6 });
+      world.assignMaterial(`${cloth.mesh}/${cloth.primitive}`, banner.id);
+      flagRead = readout('flag');
+      dressFlag(ui);
     </script>
   </body>
 </html>

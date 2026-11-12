@@ -56,8 +56,10 @@
       // The pass, off until its focus distance is above 0. Its diaphragm's widest opening
       // (`minAperture`) at 0 keeps the blades straight at every f-stop, so the bokeh keeps the
       // polygon of the blades; above 0, the blades are rounded the more the nearer the f-stop is to
-      // that opening, and a circle at it, as on a real lens.
-      const pass = effect.depthOfField({ minAperture: 0 });
+      // that opening, and a circle at it, as on a real lens. Its depth blur, a blur that grows with
+      // distance whatever the focus (the panel's Depth blur, `depthBlurRadius`), reaches half its
+      // radius at 40 m (`depthBlurAmount`, in kilometres: 1 by default, made for landscapes).
+      const pass = effect.depthOfField({ minAperture: 0, depthBlurAmount: 0.04 });
       world.effects.add(pass);
 
       // The lens: the engine's cine camera (`camera.cine`, Unreal's Cine Camera) — a focal length
@@ -96,6 +98,7 @@
         if (pass.aperture !== lens.aperture) pass.aperture = lens.aperture;
         if (pass.bladeCount !== lens.bladeCount) pass.bladeCount = lens.bladeCount;
         if (pass.sensorWidth !== lens.sensorWidth) pass.sensorWidth = lens.sensorWidth;
+        if (pass.squeezeFactor !== lens.squeezeFactor) pass.squeezeFactor = lens.squeezeFactor;
       };
       handLens();
 
@@ -331,31 +334,54 @@
           blades: [4, 16, 6, 1],
           focalLength: [24, 135, 85, 1],
           swirl: [-3, 3, 0, 0.1],
+          swirlFalloff: [0, 4, 1, 0.1],
+          squeeze: [1, 2, 1, 0.05],
+          barrel: [0, 30, 0, 1],
+          depthBlur: [0, 30, 0, 1],
           quality: ['max', 'cinematic', 'fine', 'balanced'],
           rackFocus,
           wave,
         },
         (values, key) => {
+          // An anamorphic lens squeezes the scene's width onto the film by its ratio
+          // (`squeezeFactor`, 1 to 2 on the cine camera), and the picture is stretched back. The film
+          // keeps its height and narrows by the squeeze (`sensorWidth`), so the frame and the focal
+          // length stay; `handLens` gives the pass the same squeeze (`DepthOfField.squeezeFactor`),
+          // and the bokeh turns to tall ovals, as an anamorphic lens draws them.
+          lens.sensorWidth = FILM / values.squeeze;
+          lens.squeezeFactor = values.squeeze;
           lens.aperture = values.aperture;
           lens.bladeCount = values.blades;
           lens.focalLength = values.focalLength;
           handLens();
           // A Petzval lens' swirl, the pass's own: the bokeh drawn out round the middle of the
-          // image, the more toward its edges, as an old portrait lens does.
+          // image, the more toward its edges, as an old portrait lens does. It grows as
+          // `1 + swirl · d^falloff`, d the distance from the middle (`petzvalFalloff`): 0 swirls
+          // the whole image alike, 4 only its edges. Drawn at Max and Cinematic.
           pass.petzvalBokeh = values.swirl;
+          pass.petzvalFalloff = values.swirlFalloff;
+          // The lens barrel, a tube in front of the diaphragm (`barrelLength`, centimetres, 0 for
+          // none; `barrelRadius` 5 cm by default): it cuts off the slanting light that reaches the
+          // lens from the edges of the image, and the bokeh there is clipped into cat's eyes, the
+          // more the longer the tube. Drawn on the scattered highlights, at Max and Cinematic.
+          pass.barrelLength = values.barrel;
+          // The depth blur's radius (`depthBlurRadius`, pixels of a 1920-pixel image): far things
+          // blur whatever the focus, as through a haze. Stop the lens down to f/16 to see it alone.
+          pass.depthBlurRadius = values.depthBlur;
           if (!key || key === 'quality') world.depthOfField = BLUR[values.quality];
         },
       );
 
       // What the lens does now: the distance in focus, the lens, and the circle a lamp at infinity
       // spreads to by the engine's own model — `f² / (N · (d − f))` on the sensor, its radius as a
-      // share of the film's width — against the largest circle the quality lets the pass draw.
+      // share of the film's width stretched back by the squeeze — against the largest circle the
+      // quality lets the pass draw.
       const focusShown = readout('focus'),
         lensShown = readout('lens'),
         circleShown = readout('infinity');
       const circleAtInfinity = (focus) => {
         const f = lens.focalLength / 1000;
-        return focus <= f ? Infinity : ((f * f) / (lens.aperture * (focus - f)) / 2 / (lens.sensorWidth / 1000)) * world.canvas.width;
+        return focus <= f ? Infinity : ((f * f) / (lens.aperture * (focus - f)) / 2 / ((lens.sensorWidth * lens.squeezeFactor) / 1000)) * world.canvas.width;
       };
 
       let clock = 0, waved = 0;

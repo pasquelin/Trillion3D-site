@@ -1,0 +1,176 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Fitting a creature</title>
+    <meta name="thumbnail" content="4" />
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #cfd6de;
+      }
+      canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+    <script type="module">
+      import { animation, createWorld, geometry, helper, light, material, math, object, ragdoll as ragdolls, ragdollBehaviour, texture, wrap } from '../runtime/engine.js';
+      import { controls, language, onClick, readout, stage, words } from '../runtime/kit.js';
+      const say = words();
+
+      // One idea: how far a creature's joints bend is a setting of its fit. The compiler gave the
+      // horse its legs' and its tail's ranges (a Labrador's by default: `hindLegMiddleLimits`, the
+      // stifle, 10° to 140°…). The same fit runs in the page (`ragdoll.refit`, the compiler's
+      // WebAssembly module on the horse's own files) with other ranges: stiff joints, or loose ones.
+      // Each new asset is swapped in where the horse stands (`setAsset`); its cones show the change,
+      // and let go (the row `otherSkeletons`) it falls stiff or folds flat.
+      const KIND = ragdollBehaviour('otherSkeletons');
+      // Each a joint's range in degrees — its bend least and most, its turn aside, its twist —, each
+      // holding the horse's own rest: its hip forward 35°, its stifle bent 68°, its hock 36°, its
+      // shoulder back 35°, its elbow 37°, its knee 3°. `null`: the ranges it was compiled with.
+      const RANGES = {
+        compiled: null,
+        stiff: {
+          tailLimits: [-8, 8, -8, 8, -4, 4],
+          hindLegRootLimits: [25, 45, -4, 4, -4, 4],
+          hindLegMiddleLimits: [55, 80, -4, 4, -3, 3],
+          hindLegLowerLimits: [25, 45, -3, 3, -3, 3],
+          foreLegRootLimits: [-45, -25, -4, 4, -4, 4],
+          foreLegMiddleLimits: [25, 50, -3, 3, -3, 3],
+          foreLegLowerLimits: [-5, 10, -3, 3, -3, 3],
+        },
+        loose: {
+          tailLimits: [-60, 60, -60, 60, -20, 20],
+          hindLegRootLimits: [-80, 100, -30, 60, -30, 30],
+          hindLegMiddleLimits: [0, 170, -15, 15, -20, 20],
+          hindLegLowerLimits: [0, 170, -15, 15, -20, 20],
+          foreLegRootLimits: [-90, 80, -20, 50, -30, 30],
+          foreLegMiddleLimits: [0, 170, -15, 15, -30, 30],
+          foreLegLowerLimits: [-30, 170, -15, 15, -15, 15],
+        },
+      };
+
+      const world = createWorld('view', { controls: 'orbit', physics: true });
+      world.exposure = 1;
+      stage(world, { geometry, light, material, math, object, texture, wrap }, { width: 10, depth: 8 });
+
+      // The horse, cooked from `animals/source/horse.gltf`, breathing (`idle`), turned to show the eye
+      // its left side; its ragdoll the one the compiler fitted, active; its capsules and joint cones
+      // always drawn.
+      const HORSE = '../assets/examples/animals';
+      const model = await world.scene.load(`${HORSE}/cache-horse/native/full/manifest.json`);
+      animation.createMixer(model).clipAction(model.animations.find((each) => each.name === 'idle')).play();
+      model.rotation.y = -Math.PI / 2;
+      const ragdoll = await model.ragdoll();
+      ragdoll.mode = 'active';
+      const compiled = ragdoll.asset;
+      const guides = helper.ragdoll(ragdoll);
+      world.scene.add(guides);
+
+      // The files the horse was compiled from, read once: the fit in the page reads its skin there.
+      let files = null;
+      const source = async () => {
+        files ??= new Map(await Promise.all(['horse.gltf', 'horse.bin'].map(async (name) => [name, new Uint8Array(await (await fetch(`${HORSE}/source/${name}`)).arrayBuffer())])));
+        return { files, main: 'horse.gltf' };
+      };
+
+      // Waits `seconds` of the world's own time (`onFrame`'s `time`).
+      const after = (seconds) =>
+        new Promise((done) => {
+          let end;
+          const stop = world.onFrame(({ time }) => {
+            if (time >= (end ??= time + seconds)) {
+              stop();
+              done();
+            }
+          });
+        });
+
+      // THE PANEL: the joints' ranges, chosen; the fall; the reset.
+      const ui = controls({ ranges: ['compiled', 'stiff', 'loose'], fall: () => fall(), reset: () => reset() }, (values, key) => key === 'ranges' && fit(values.ranges));
+      const line = readout('now'),
+        spans = readout('joints');
+      const tell = (key, values) => line(say(key, values));
+      // How far its joints swing in the asset it has now (each joint's cone about its plane axis, its
+      // bend, twice its half): the stifle's and the hock's of its left hind leg, its tail's root.
+      const degrees = (part) => Math.round(((part.joint.planeHalfCone * 2) / Math.PI) * 180).toLocaleString(language());
+      const showSpans = () => {
+        const bone = (name) => ragdoll.asset.parts.find((part) => part.boneName === name);
+        spans(say('spans', { stifle: degrees(bone('Gaskin.L')), hock: degrees(bone('HindCannon.L')), tail: degrees(bone('Tail1')) }));
+      };
+
+      // A FIT: the ranges asked, fitted by the compiler in the page (`refit`, its `ragdoll` settings),
+      // or the compiled asset back; swapped in where the horse stands, as it stands. A fit refused
+      // (a setting past its bounds, files that would not load) leaves the horse as it was.
+      let fits = 0;
+      async function fit(choice) {
+        const mine = ++fits;
+        tell('fitting');
+        try {
+          const asset = RANGES[choice] ? await ragdolls.refit(model, { source: await source(), ragdoll: RANGES[choice] }) : compiled;
+          if (mine !== fits) return;
+          if (!asset) throw new RangeError(say('noFit'));
+          ragdoll.setAsset(asset);
+          showSpans();
+          tell(choice);
+        } catch (error) {
+          if (mine === fits) tell('refused', { why: error.message });
+        }
+      }
+
+      // LET GO: the row shown (`show`): `fall()`, every muscle let go; it falls with the joints it has.
+      let played = false;
+      const fall = () => {
+        played = true;
+        if (ragdoll.mode === 'limp') return;
+        ragdoll.show(KIND.id);
+        tell('falls');
+      };
+      // UP AGAIN: its pose eased onto its clip's (`recover`), then active.
+      let resets = 0;
+      async function reset() {
+        const mine = ++resets;
+        ragdoll.recover(0.5);
+        tell(ui.ranges);
+        await after(0.5);
+        if (mine === resets) ragdoll.mode = 'active';
+      }
+      ragdoll.on('settled', () => ragdoll.mode === 'limp' && tell('down'));
+      world.onFrame(() => guides.update());
+
+      // A click on the horse, or Space, lets it fall; R stands it up.
+      onClick(world.canvas, async (event) => {
+        const hit = await world.raycast({ x: event.offsetX, y: event.offsetY }, { exact: true, objectTypes: ['physicsBody'] });
+        if (hit?.object === model) fall();
+      });
+      addEventListener('keydown', (event) => {
+        if (event.repeat) return;
+        if (event.code === 'Space') {
+          event.preventDefault();
+          fall();
+        } else if (event.code === 'KeyR') reset();
+      });
+
+      // From its left side, a little toward its tail: its legs and their cones whole.
+      world.camera.position.set(0.8, 1.6, 4.4);
+      world.controls.target.set(0, 0.9, 0);
+      world.controls.minDistance = 1.5;
+      world.controls.maxDistance = 10;
+      world.controls.maxPolarAngle = Math.PI / 2 - 0.05;
+      addEventListener('pagehide', () => world.dispose(), { once: true });
+
+      // Once by itself, a moment in: let go with the ranges it was compiled with. Then it waits.
+      showSpans();
+      tell('compiled');
+      await after(1.5);
+      if (!played) fall();
+    </script>
+  </body>
+</html>

@@ -131,12 +131,14 @@
       // Jolt's HeightFieldShape), made with it and taken away with it. Four painted layers, as
       // Unreal's landscape layers, each name what their quads are made of where they dominate
       // (`physicalMaterial`): the height field reads it quad by quad, so the ball grips the grass,
-      // bounces off the rock and slides on the snow.
+      // bounces off the rock and slides on the snow. The snow takes a quad only where it weighs
+      // 70 % of it or more (`minimumWeight`, Unreal's minimum collision relevance weight): a
+      // dusting rolls as the layer under it.
       const layers = [
         { name: 'grass', physicalMaterial: { name: 'grass', friction: 0.9, restitution: 0.1 } },
         { name: 'rock', blend: 'height', physicalMaterial: { name: 'rock', friction: 0.6, restitution: 0.45 } },
         { name: 'earth', physicalMaterial: { name: 'earth', friction: 1.1, restitution: 0.02 } },
-        { name: 'snow', physicalMaterial: { name: 'snow', friction: 0.08, restitution: 0.02 } },
+        { name: 'snow', minimumWeight: 0.7, physicalMaterial: { name: 'snow', friction: 0.08, restitution: 0.02 } },
       ];
       const land = await terrain.create(world, {
         components: [COMPONENTS, COMPONENTS],
@@ -199,6 +201,41 @@
         }
       const whole = { x: 0, z: 0, width: SAMPLES, depth: SAMPLES };
       painted.forEach((weights, layer) => land.writeWeights(layer, whole, weights));
+
+      // A patch of snow round a point, painted over a region (`TerrainRegion`: its first sample
+      // along x and z, its width and depth in samples), read and written back
+      // (`land.readWeights`, `land.writeWeights`): a dusting, snow at 60 %, round a core of deep
+      // snow, the other layers lowered as much, so each sample still sums to one. The height field
+      // takes the paint at once: the ball slides on the core and grips on the dusting, under the
+      // snow's least weight. One lies on the autopilot's first leg; N lays one under the ball.
+      const PATCH = 8;
+      const paintSnow = (px, pz) => {
+        const ci = Math.round(px / QUAD),
+          cj = Math.round(pz / QUAD);
+        const x = Math.max(0, ci - PATCH),
+          z = Math.max(0, cj - PATCH);
+        const region = { x, z, width: Math.min(SAMPLES, ci + PATCH + 1) - x, depth: Math.min(SAMPLES, cj + PATCH + 1) - z };
+        const weights = layers.map((_, layer) => land.readWeights(layer, region));
+        for (let k = 0; k < region.width * region.depth; k++) {
+          const d = Math.hypot(x + (k % region.width) - ci, z + Math.floor(k / region.width) - cj),
+            s = 0.6 * smooth(PATCH, 0.7 * PATCH, d) + 0.4 * smooth(0.45 * PATCH, 0.3 * PATCH, d);
+          weights.forEach((w, layer) => (w[k] = layer === 3 ? w[k] + s * (1 - w[k]) : w[k] * (1 - s)));
+        }
+        weights.forEach((w, layer) => land.writeWeights(layer, region, w));
+      };
+      paintSnow(1100, 595);
+
+      // Each component the streaming loads or lets go, heard as it happens (`land.onStreaming`, a
+      // `TerrainStreamingEvent`: its place on the grid, and whether it is now loaded — drawn and
+      // solid — or let go): counted, and flashed on the map, green as it comes, red as it goes.
+      const streamed = { loaded: 0, letGo: 0 },
+        flashedAt = new Float64Array(COMPONENTS * COMPONENTS).fill(-Infinity),
+        flashedIn = new Uint8Array(COMPONENTS * COMPONENTS);
+      land.onStreaming(({ x, z, loaded }) => {
+        streamed[loaded ? 'loaded' : 'letGo']++;
+        flashedAt[z * COMPONENTS + x] = performance.now();
+        flashedIn[z * COMPONENTS + x] = loaded ? 1 : 0;
+      });
 
       // The height of the land under a point, between its four samples.
       const groundAt = (x, z) => {
@@ -401,7 +438,8 @@
       // The panel, and its keys: V flies the camera between the ball and the sky, P hands the ball to
       // the autopilot or back to the keys (a key of the move takes it back too), H leaves out the
       // component under the ball (`land.setComponent`, Unreal's deleted landscape component) and puts
-      // it back: neither drawn nor solid, it costs nothing until it is present again.
+      // it back: neither drawn nor solid, it costs nothing until it is present again; N lays a patch
+      // of snow round the ball (`paintSnow`).
       const fly = () => (view = view === 'ball' ? 'drone' : 'ball');
       const autopilot = () => (piloting = !piloting);
       let leftOut = null;
@@ -415,11 +453,16 @@
         }
         world.invalidate();
       };
+      const laySnow = () => {
+        if (componentAt(ball.position.x, ball.position.z)) paintSnow(ball.position.x, ball.position.z);
+        world.invalidate();
+      };
       const ui = controls(
         {
           fly,
           autopilot,
           leaveOut,
+          laySnow,
           ballIsSource: true,
           loadingRange: [128, 768, 384, 16],
           pixelError: [0.5, 12, 2, 0.5],
@@ -440,6 +483,7 @@
         if (event.code === 'KeyV') fly();
         else if (event.code === 'KeyP') autopilot();
         else if (event.code === 'KeyH') leaveOut();
+        else if (event.code === 'KeyN') laySnow();
       });
 
       // ── EACH FRAME: the camera's flight, the ball's state — waiting for its ground, rolling, or
@@ -478,13 +522,17 @@
       // ── WHAT THE PAGE SHOWS OF IT: the components loaded out of 256, how many stand at each level
       // of detail (`land.levelOf`, 0 the finest), the physics' bodies — a height field a component
       // loaded, and the ball —, what the ball rolls on (`land.surfaceAt`, the layer dominating the
-      // quad under it) and its speed; and the map, each component coloured by its level, one left
-      // out hatched (`land.hasComponent`), the reach of the ball and of the eye (dashed).
+      // quad under it, its friction and bounce) and its speed; and the map, each component coloured
+      // by its level, one left out hatched (`land.hasComponent`), the reach of the ball and of the
+      // eye (dashed).
       const camera = readout('camera'),
         rolledBy = readout('rolledBy'),
         loadedOut = readout('loaded'),
         byLevel = readout('levels'),
+        streamedOut = readout('streamed'),
         rollingOn = readout('rollingOn'),
+        grip = readout('grip'),
+        paint = readout('paint'),
         speed = readout('speed');
       physicsReadouts(world, ['bodies']);
       const map = document.getElementById('map').getContext('2d');
@@ -496,6 +544,7 @@
           scale = cell / CELL,
           toMap = (x, z) => [pad + x * scale, pad + z * scale];
         map.clearRect(0, 0, width, map.canvas.height);
+        const now = performance.now();
         // The legend: a chip a level, the finest first.
         const chip = (width - 2 * pad) / LEVEL_COLOURS.length;
         map.font = '600 20px system-ui';
@@ -515,6 +564,13 @@
               [x0, y0] = [pad + cx * cell + 1, pad + cz * cell + 1];
             map.fillStyle = level >= 0 ? LEVEL_COLOURS[level] : 'rgb(255 255 255 / 0.06)';
             map.fillRect(x0, y0, cell - 2, cell - 2);
+            // Streamed in the last second and a half: its edge flashed, fading.
+            const since = (now - flashedAt[cz * COMPONENTS + cx]) / 1500;
+            if (since < 1) {
+              map.strokeStyle = flashedIn[cz * COMPONENTS + cx] ? `rgb(74 222 128 / ${1 - since})` : `rgb(248 113 113 / ${1 - since})`;
+              map.lineWidth = 3;
+              map.strokeRect(x0 + 1.5, y0 + 1.5, cell - 5, cell - 5);
+            }
             if (!land.hasComponent(cx, cz)) {
               map.strokeStyle = 'rgb(255 255 255 / 0.7)';
               map.lineWidth = 2;
@@ -562,6 +618,7 @@
         const levels = [];
         counts.forEach((count, level) => count && levels.push(`${level}: ${count.toLocaleString(locale)}`));
         byLevel(levels.join(' · ') || '—');
+        streamedOut(say('streamed', { loaded: streamed.loaded.toLocaleString(locale), letGo: streamed.letGo.toLocaleString(locale) }));
       };
       world.onFrame(() => {
         drawMap();
@@ -569,8 +626,22 @@
         rolledBy(say(piloting ? 'autopilot' : 'keys'));
         const surface = land.surfaceAt(ball.position.x, ball.position.z);
         const under = componentAt(ball.position.x, ball.position.z);
-        const held = under && land.levelOf(under[0], under[1]) >= 0;
-        rollingOn(waiting ? '—' : surface && held && grounded ? say(surface.name ?? 'grass') : say('air'));
+        const held = under && land.levelOf(under[0], under[1]) >= 0,
+          on = !waiting && surface && held && grounded;
+        // The paint of that quad, read over its four samples (a region of 2 × 2) as the physics
+        // weighs it: each layer's mean weight, the heaviest named when under its `minimumWeight`.
+        const region = surface && { x: surface.quad[0], z: surface.quad[1], width: 2, depth: 2 };
+        const means = region ? land.layers.map((_, l) => land.readWeights(l, region).reduce((sum, w) => sum + w, 0) / 4) : [];
+        const heaviest = means.indexOf(Math.max(...means)),
+          least = land.layers[heaviest]?.minimumWeight ?? 0;
+        const name = surface && say(surface.name ?? 'grass');
+        rollingOn(waiting ? '—' : !on ? say('air') : means[heaviest] < least - 1e-4 ? say('underLeast', { name, layer: say(land.layers[heaviest].name), least: Math.round(least * 100) }) : name);
+        // What the quad is made of (`physicalMaterial`), the world's 0.7 and 0 where it names none.
+        const matter = surface?.physicalMaterial;
+        grip(on ? `${(matter?.friction ?? 0.7).toFixed(2)} · ${(matter?.restitution ?? 0).toFixed(2)}` : '—');
+        const shares = means.map((mean, l) => [mean, l]).filter(([mean]) => mean >= 0.01);
+        shares.sort((a, b) => b[0] - a[0]);
+        paint(shares.map(([mean, l]) => say('weight', { layer: say(land.layers[l].name), percent: Math.round(mean * 100) })).join(' · ') || '—');
         const v = ball.physics.type === 'dynamic' ? ball.physics.velocity : null;
         speed(v ? `${Math.hypot(v.x, v.z).toFixed(1)} m/s` : '—');
       });

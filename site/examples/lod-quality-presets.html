@@ -1,0 +1,154 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Three detail presets</title>
+    <meta name="thumbnail" content="10" />
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #cfd6de;
+      }
+      canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+      }
+      p {
+        position: absolute;
+        bottom: 0;
+        margin: 0.5rem;
+        color: white;
+        font: 12px system-ui;
+      }
+      a {
+        color: inherit;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+    <p>
+      Hero © Alban Pasquelin —
+      <a href="https://polyformproject.org/licenses/noncommercial/1.0.0/">PolyForm Noncommercial 1.0.0</a>.
+    </p>
+    <script type="module">
+      import { LOD_QUALITY, animation, createWorld, geometry, light, material, math, object, texture, wrap } from '../runtime/engine.js';
+      import { controls, language, onClick, readout, stage, words } from '../runtime/kit.js';
+      const say = words();
+
+      // One idea: the engine's named detail presets (`LOD_QUALITY`). Each is a screen error the cut
+      // picks its clusters by: `source` keeps every triangle (0 px), `high` draws none the eye can
+      // tell from the source (1 px, the engine's own default) and `balanced` lets a coarser level
+      // stray 4 px, for speed. A preset is applied by handing its `pixelError` to the world.
+      const PRESETS = Object.keys(LOD_QUALITY);
+
+      const world = createWorld('view', { controls: 'orbit' });
+      world.exposure = 1;
+      // A long hall: the stage's tiled floor runs 130 m, its wall far behind the last Hero.
+      stage(world, { geometry, light, material, math, object, texture, wrap }, { width: 20, depth: 130 });
+
+      // Five Heroes down the hall, each twice as far from the eye as the one before: 3.5, 7, 14,
+      // 28 and 56 m, a little to each side so that none hides another. The same model, loaded
+      // five times, each at ease on its own idle breath and turned to face the camera.
+      const EYE = [0.4, 1.3, 1];
+      const PLACES = [[3.5, -0.36], [7, 0.22], [14, -0.12], [28, 0.07], [56, -0.04]]; // metres, radians off the view
+      const heroes = await Promise.all(PLACES.map(() => world.scene.load('../assets/examples/hero/cache/native/full/manifest.json')));
+      PLACES.forEach(([distance, angle], i) => {
+        const hero = heroes[i];
+        const x = EYE[0] + distance * Math.sin(angle), z = EYE[2] - distance * Math.cos(angle);
+        hero.position.set(x, 0, z);
+        hero.rotation.y = Math.atan2(EYE[0] - x, EYE[2] - z);
+        const idle = hero.animations.find(({ name }) => name === 'idle');
+        if (!idle) throw new Error('Hero must keep its idle clip');
+        animation.createMixer(hero).clipAction(idle).play().seek(i * 0.7);
+      });
+      // Every triangle the five hold, read from their compiled manifest (`model.metadata`).
+      const all = heroes.length * heroes[0].metadata.sourceTriangles;
+
+      // The eye a little below a man's height, looking down the hall.
+      const LOOK = [0, 0.8, -14];
+      const home = () => {
+        world.camera.position.set(...EYE);
+        world.controls.target.set(...LOOK);
+        world.controls.update();
+      };
+      home();
+      world.controls.minDistance = 1;
+      world.controls.maxDistance = 40;
+      world.controls.maxPolarAngle = Math.PI / 2 - 0.05;
+
+      // The panel's own list, set when a key, a click or the tour picks a preset: it shows the
+      // preset the readouts describe.
+      const presetList = () => {
+        const lists = document.querySelector('[data-example-overlay]')?.shadowRoot?.querySelectorAll('select') ?? [];
+        return [...lists].find((select) => [...select.options].some((option) => option.value === PRESETS[0]));
+      };
+
+      // A preset chosen: its `pixelError` handed to the world (`world.pixelError`), read by the
+      // next frame's cut. (`lodQuality(id)`, in the SDK's core, is this same lookup by name.)
+      function choose(id) {
+        ui.preset = id;
+        const list = presetList();
+        if (list) list.value = id;
+        world.pixelError = LOD_QUALITY[id].pixelError;
+        pixelLine(LOD_QUALITY[id].pixelError.toLocaleString(language()));
+        world.invalidate();
+      }
+
+      // The tour: every triangle first, then each preset of the table in its order, 2 s apart; a
+      // hand on the preset, a click or a key ends it, R plays it again with the camera back home.
+      const STEP = 2;
+      let touring = true, clock = 0;
+      const next = () => {
+        touring = false;
+        choose(PRESETS[(PRESETS.indexOf(ui.preset) + 1) % PRESETS.length]);
+      };
+      const reset = () => {
+        home();
+        clock = 0;
+        touring = true;
+        choose(PRESETS[0]);
+      };
+
+      // `edges` lays every drawn triangle's edges over the lit image (`world.diagnostic.meshEdges`):
+      // the triangles the preset keeps, seen. A far Hero thins out first.
+      const ui = controls({ preset: PRESETS, edges: true, next, reset }, (values, key) => {
+        world.diagnostic.meshEdges = values.edges && { color: '#101418', opacity: 0.6 };
+        if (key === 'preset') {
+          touring = false;
+          choose(values.preset);
+        }
+        world.invalidate();
+      });
+      const pixelLine = readout('pixelError'), drawn = readout('trianglesDrawn'), share = readout('share');
+      choose(PRESETS[0]);
+
+      // The triangles the cut drew this frame, of the five's whole (`metrics.selectedTriangles`).
+      world.onFrame(({ metrics, realDelta }) => {
+        const selected = metrics.selectedTriangles;
+        drawn(selected == null ? say('notCounted') : say('drawnOf', { drawn: selected.toLocaleString(language()), all: all.toLocaleString(language()) }));
+        share(selected == null ? '—' : `${((100 * selected) / all).toLocaleString(language(), { maximumFractionDigits: 1 })} %`);
+        if (!touring) return;
+        clock += Math.min(realDelta, 0.1);
+        const step = Math.min(PRESETS.length - 1, Math.floor(clock / STEP));
+        if (PRESETS[step] !== ui.preset) choose(PRESETS[step]);
+        touring = step < PRESETS.length - 1;
+        world.invalidate();
+      });
+
+      // A click on the view, or Space, picks the next preset; R resets.
+      onClick(world.canvas, next);
+      addEventListener('keydown', (event) => {
+        if (event.repeat) return;
+        if (event.code === 'Space') {
+          event.preventDefault();
+          next();
+        } else if (event.code === 'KeyR') reset();
+      });
+      addEventListener('pagehide', () => world.dispose(), { once: true });
+    </script>
+  </body>
+</html>

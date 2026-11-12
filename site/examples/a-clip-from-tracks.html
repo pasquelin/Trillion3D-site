@@ -1,0 +1,206 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>A clip from tracks</title>
+    <meta name="thumbnail" content="2.2" />
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #cfd6de;
+      }
+      canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+    <script type="module">
+      import { animation, buffer, createWorld, geometry, light, material, math, object, texture, wrap } from '../runtime/engine.js';
+      import { controls, onClick, readout, stage, words } from '../runtime/kit.js';
+      const say = words();
+
+      // One idea: a clip written in code, track by track. A track is a list of key times and the
+      // values at them (`Track`: its `name`, the `node.field` it writes; its `kind`, a `TrackKind`;
+      // its `times` and `values`). `animation.track` makes one of plain numbers,
+      // `animation.colorTrack` one of colours, three numbers a key; `animation.clip` plays them
+      // together. Here, a ball thrown across the floor: two number tracks move it, one colour
+      // track paints it a new colour at each landing — each track with keys of its own.
+
+      const world = createWorld('view', { controls: 'orbit' });
+      world.exposure = 1;
+      stage(world, { geometry, light, material, math, object, texture, wrap });
+
+      // The bounce, worked out once: dropped from 2 m, each bounce keeping 49% of its height. Each
+      // key of the height is [time (s), height (m), slope arriving, slope leaving (m/s)]: the top
+      // of the drop, then each landing and the top of the next bounce, then the ball at rest.
+      const G = 9.81, R = 0.25, DROP = 2, KEEP = 0.49;
+      const tops = Array.from({ length: 6 }, (_, k) => DROP * KEEP ** k);
+      const keys = [[0, DROP, 0, 0]], landings = [];
+      let clock = 0;
+      tops.forEach((top, k) => {
+        const fall = Math.sqrt((2 * top) / G), next = tops[k + 1], rise = next ? Math.sqrt((2 * next) / G) : 0;
+        clock += fall;
+        landings.push(clock);
+        keys.push([clock, 0, -G * fall, G * rise]);
+        if (next) keys.push([(clock += rise), next, 0, 0]);
+      });
+      const LANDED = clock, END = LANDED + 1.2;
+      keys.push([END, 0, 0, 0]);
+      const times = keys.map(([time]) => time);
+
+      // The way across (`animation.track`, a number track on `.position.x` — the empty node is the
+      // mixer's root, the ball): four keys only, at a steady pace while it bounces, then a short
+      // roll and a stop.
+      const ACROSS = animation.track('.position.x', [0, LANDED, LANDED + 0.8, END], [-4.5, 3, 3.5, 3.5]);
+
+      // The height (`animation.track` on `.position.y`), three ways from one key to the next: in a
+      // straight line, what the track does unless told (`interpolation` left out: `'linear'`); the
+      // earlier key held (`'step'`); or glTF's cubic spline (`'cubic'`), whose keys carry the
+      // slope arriving and the slope leaving around each value — the speeds of the fall and of the
+      // rebound, so that each bounce is a true arc.
+      const heights = keys.map(([, height]) => R + height);
+      const HEIGHT = {
+        cubic: { ...animation.track('.position.y', times, keys.flatMap(([, height, arriving, leaving]) => [arriving, R + height, leaving])), interpolation: 'cubic' },
+        linear: animation.track('.position.y', times, heights),
+        step: { ...animation.track('.position.y', times, heights), interpolation: 'step' },
+      };
+
+      // The colour (`animation.colorTrack` on `.material.color`, the ball's material's colour):
+      // one at the start, then one at each landing, each three linear numbers (`color.toArray`).
+      // Blended between keys, or each held until the next landing (`'step'`).
+      const COLOURS = ['#e4572e', '#f3a712', '#8fbf3f', '#29a39a', '#3e6fd8', '#8e5bd8', '#d6457f'];
+      const colourTimes = [0, ...landings];
+      const painted = animation.colorTrack('.material.color', colourTimes, COLOURS.flatMap((hex) => math.color(hex).toArray()));
+      const COLOUR = { linear: painted, step: { ...painted, interpolation: 'step' } };
+
+      // A clip for each pair of choices, made the first time it is asked: the same way across,
+      // one of the heights, one of the colours (`animation.clip`, its length in seconds).
+      const clips = new Map();
+      const clipOf = (height, colour) => {
+        const name = `${height}/${colour}`;
+        if (!clips.has(name)) clips.set(name, animation.clip(name, END, [ACROSS, HEIGHT[height], COLOUR[colour]]));
+        return clips.get(name);
+      };
+
+      // The ball, and its mixer (`animation.createMixer`): the clip's tracks find their fields
+      // under it by their names.
+      const ball = object.mesh(geometry.sphere(R, 48, 24), material.meshStandard({ color: COLOURS[0], roughness: 0.35 }));
+      ball.castShadow = true;
+      world.scene.add(ball);
+      const mixer = animation.createMixer(ball);
+
+      // Where each height takes the ball, read from its own track: a probe off the scene plays the
+      // way across and that height, posed at 320 moments (`action.seek`, a pose written now,
+      // whether it plays or not), and its places are drawn as a line. Its last moment is the
+      // clip's end, held there (`loop = 'once'`), not wrapped back to its start.
+      const probe = object.group(), probing = animation.createMixer(probe);
+      const ink = material.line({ color: '#3a4150', linewidth: 2 });
+      const at = (action, time) => (action.seek(time), [probe.position.x, probe.position.y, 0]);
+      const PATHS = {};
+      for (const [mode, track] of Object.entries(HEIGHT)) {
+        const action = probing.clipAction(animation.clip(mode, END, [ACROSS, track]));
+        action.loop = 'once';
+        const points = new Float32Array(Array.from({ length: 321 }, (_, k) => at(action, (k / 320) * END)).flat());
+        PATHS[mode] = object.line(geometry.createBuffer({ position: buffer.float32(points, 3) }), ink);
+        world.scene.add(PATHS[mode]);
+      }
+      // The keys: the height's as dark beads on the line, the colour's as discs of their colour
+      // on the floor, where the ball takes them.
+      const keyed = probing.clipAction(animation.clip('keys', END, [ACROSS, HEIGHT.linear]));
+      keyed.loop = 'once';
+      const bead = geometry.sphere(0.045, 16, 10), beadPaint = material.meshStandard({ color: '#20242c', roughness: 0.5 });
+      for (const time of times) {
+        const one = object.mesh(bead, beadPaint);
+        one.position.set(...at(keyed, time));
+        world.scene.add(one);
+      }
+      const disc = geometry.cylinder(0.16, 0.16, 0.012, 40);
+      colourTimes.forEach((time, k) => {
+        const one = object.mesh(disc, material.meshStandard({ color: COLOURS[k], roughness: 0.6 }));
+        one.position.set(at(keyed, time)[0], 0.006, 0);
+        world.scene.add(one);
+      });
+      // Done with the probe: its mixer stops and leaves the world's walk (`mixer.stopAll`).
+      probing.stopAll();
+
+      // What the clip holds, told from its tracks' kinds (`track.kind`) and their keys.
+      const counted = clipOf('cubic', 'linear').tracks;
+
+      // The action that plays: the clip of the panel's choices. A change of choice plays the new
+      // clip from the same moment and stops the one before (`action.time`, `action.stop`); its
+      // speed is `action.timeScale`, 0 while paused.
+      let action = null, paused = false;
+      const ui = controls(
+        {
+          height: ['cubic', 'linear', 'step'],
+          colour: ['linear', 'step'],
+          speed: [0.1, 2, 1, 0.05],
+          pause: () => pause(),
+          reset: () => restart(),
+        },
+        (values) => {
+          const next = mixer.clipAction(clipOf(values.height, values.colour));
+          if (next !== action) {
+            const time = action?.time ?? 0;
+            action?.stop();
+            next.play();
+            next.time = time;
+            action = next;
+          }
+          action.timeScale = paused ? 0 : values.speed;
+          for (const [mode, path] of Object.entries(PATHS)) path.visible = mode === values.height;
+          world.invalidate();
+        },
+      );
+      const now = readout('now'), held = readout('tracks');
+      held(
+        say('tracks', {
+          numbers: counted.filter(({ kind }) => kind === 'number').length,
+          colours: counted.filter(({ kind }) => kind === 'color').length,
+          keys: counted.reduce((sum, { times: each }) => sum + each.length, 0),
+        }),
+      );
+
+      // Space or a click pauses and plays; R plays the clip from its start.
+      function pause() {
+        paused = !paused;
+        action.timeScale = paused ? 0 : ui.speed;
+        world.invalidate();
+      }
+      function restart() {
+        paused = false;
+        action.timeScale = ui.speed;
+        action.time = 0;
+        world.invalidate();
+      }
+      onClick(world.canvas, () => pause());
+      addEventListener('keydown', (event) => {
+        if (event.repeat) return;
+        if (event.code === 'Space') {
+          event.preventDefault();
+          pause();
+        } else if (event.code === 'KeyR') restart();
+      });
+
+      // Each frame: where the clip stands (`action.clipTime`), the height and the colour it wrote.
+      world.onFrame(() => {
+        const values = { time: action.clipTime().toFixed(2), height: (ball.position.y - R).toFixed(2), colour: ball.material.color.getStyle() };
+        now(say(paused ? 'paused' : 'now', values));
+      });
+
+      // The whole throw framed from the front, a little above the highest bounce.
+      world.camera.position.set(-0.4, 1.8, 8.4);
+      world.controls.target.set(-0.4, 1, 0);
+      world.controls.minDistance = 3;
+      world.controls.maxDistance = 16;
+      world.controls.maxPolarAngle = Math.PI / 2 - 0.05;
+      addEventListener('pagehide', () => world.dispose(), { once: true });
+    </script>
+  </body>
+</html>

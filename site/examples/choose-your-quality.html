@@ -182,8 +182,12 @@
       // `Dynamic` hands the scale to the frame budget between explicit bounds (`world.renderScale =
       // { min, max }`): the coarsest mode's third of the display and the whole of it. The engine's
       // own `'auto'` keeps it between its floor — half the display on a 720-pixel-high canvas — and
-      // the display's default share, too little room for this square on a small GPU.
+      // the display's default share, too little room for this square on a small GPU. Every other
+      // choice goes through `world.quality.resolution`: a mode, or the native one with a `scale` of
+      // its own (the slider), `standard` the display's default share (`Display`), each fixed or
+      // fitted to the frame budget between half of it and it (`dynamic`, `Fitted`).
       const DYNAMIC = { min: LOWEST_SCALE, max: 1 };
+      const MODES = Object.keys(RESOLUTION);
 
       const haze = math.color('#e8d2b6');
       world.scene.background = haze;
@@ -345,7 +349,8 @@
 
       // A pool, and a canopy of coloured glass beside it: its shadow falls coloured on the stone
       // (`transparentShadow`: a blended pane casts a shadow as dark as it is opaque, tinted). The
-      // panes cast it at every fixed resolution and none on `Dynamic`: in this engine version the
+      // panes cast it at every fixed resolution and none where the budget moves the scale
+      // (`Dynamic`, `Fitted`): in this engine version the
       // pass that draws such shadows ('Trillion3D capsule shadows local layers') gives the GPU
       // timer timestamps it cannot read, and the dynamic resolution skips every image that has
       // one, so its scale would never move. The option changes at run time (the scene is laid
@@ -464,8 +469,11 @@
 
       // ── The settings, the engine's switches, and the panel ─────────────────────────────────
       const groups = GROUPS;
-      // The page's word for the scale: a mode's share, or `auto` for `Dynamic`.
-      const state = { scale: 'auto' };
+      // The page's word for the scale: a mode's share or the slider's, `standard` for `Display`,
+      // `auto` for `Dynamic`; and whether it is fitted to the frame budget.
+      const state = { scale: 'auto', fitted: false };
+      /** Whether the frame budget moves the scale now: `Dynamic`, or a choice fitted to it. */
+      const dynamicNow = () => state.scale === 'auto' || state.fitted;
       let castsColour = null;
       /** Each group's level, as the engine draws it. */
       const levelsNow = () => Object.fromEntries(groups.map((group) => [group, world.quality.get(group)]));
@@ -473,16 +481,19 @@
       const levelsSet = () => (world.quality.preset === 'custom' ? levelsNow() : world.quality.preset);
 
       /** Writes `levels` — a preset's name, every group following it, or a level a group — and
-       *  `scale` into the world; the canopy's coloured shadow follows the scale (above). */
-      function apply({ levels, scale }) {
+       *  `scale` into the world, fitted or not; the canopy's coloured shadow follows (above). */
+      function apply({ levels, scale, fitted = false }) {
         if (typeof levels === 'string') {
           for (const group of groups) world.quality.set(group, 'preset');
           world.quality.preset = levels;
         } else for (const group of groups) world.quality.set(group, levels[group]);
-        state.scale = scale;
-        world.renderScale = scale === 'auto' ? DYNAMIC : scale;
-        if (castsColour !== (scale !== 'auto')) {
-          castsColour = scale !== 'auto';
+        Object.assign(state, { scale, fitted: scale !== 'auto' && fitted });
+        const mode = MODES.find((name) => RESOLUTION[name] === scale);
+        if (scale === 'auto') world.renderScale = DYNAMIC;
+        else if (scale === 'standard') world.quality.resolution = { mode: 'native', standard: true, dynamic: state.fitted };
+        else world.quality.resolution = mode ? { mode, dynamic: state.fitted } : { mode: 'native', scale, dynamic: state.fitted };
+        if (castsColour !== !dynamicNow()) {
+          castsColour = !dynamicNow();
           for (const pane of panes) pane.transparentShadow = castsColour;
         }
         world.invalidate();
@@ -494,9 +505,9 @@
         const now = Object.values(levelsNow());
         return now.every((level) => level === now[0]) ? (LEVELS.find((name) => name === now[0]) ?? null) : null;
       }
-      const choose = (levels, scale) => {
+      const choose = (levels, scale, fitted = state.fitted) => {
         shown = null;
-        apply({ levels, scale });
+        apply({ levels, scale, fitted });
       };
       const usePreset = (name) =>
         name === 'auto'
@@ -533,15 +544,32 @@
       const presets = PRESETS.map((name) => button(say(`preset.${name}`), () => usePreset(name), () => presetOf() === name));
       presets.at(-1).title = say('autoTitle');
       row(panel, say('quality'), ...presets);
+      // `Fitted` turns the chosen resolution over to the frame budget, or back to a fixed one.
+      const fitted = button(say('mode.fitted'), () => choose(levelsSet(), state.scale === 'auto' ? RESOLUTION.native : state.scale, !state.fitted), () => state.fitted);
+      fitted.title = say('fittedTitle');
       row(panel, say('resolution'), ...Object.entries(RESOLUTION).map(([name, scale]) =>
         button(`${say(`mode.${name}`)} ${percentOf(scale)}`, () => choose(levelsSet(), scale), () => state.scale === scale),
-      ), button(say('mode.dynamic'), () => choose(levelsSet(), 'auto'), () => state.scale === 'auto'));
+      ), button(say('mode.standard'), () => choose(levelsSet(), 'standard'), () => state.scale === 'standard'),
+      button(say('mode.dynamic'), () => choose(levelsSet(), 'auto'), () => state.scale === 'auto'), fitted);
       const slider = Object.assign(document.createElement('input'), { type: 'range', min: Math.round(LOWEST_SCALE * 100), max: 100, step: 1 });
       const percent = document.createElement('output');
       // A drag shows the scale; its release asks it of the engine, which makes its images again.
       slider.oninput = () => (percent.textContent = percentOf(slider.valueAsNumber / 100));
       slider.onchange = () => (choose(levelsSet(), slider.valueAsNumber / 100), slider.blur());
       row(panel, say('renderScale'), slider, percent);
+      // The resolution as the engine reads it back (`world.quality.resolution`) and the size in
+      // pixels its last image was drawn at, before it was rebuilt to the display (`renderSize`).
+      const asked = Object.assign(document.createElement('p'), { className: 'reading' });
+      panel.append(asked);
+      const tellAsked = () => {
+        const { mode, scale, dynamic, standard } = world.quality.resolution, size = world.quality.renderSize;
+        asked.textContent = say('asked', {
+          mode: say(standard ? 'mode.standard' : `mode.${mode}`),
+          scale: percentOf(scale ?? (standard ? world.renderScale : RESOLUTION[mode])),
+          range: say(dynamic ? 'range.fitted' : 'range.fixed'),
+          size: size ? say('size', { width: size.width, height: size.height }) : '—',
+        });
+      };
       rule();
       const details = document.createElement('details'), summary = document.createElement('summary');
       summary.textContent = say('groups');
@@ -553,6 +581,36 @@
           button(say(`preset.${level}`), () => choose({ ...levelsNow(), [group]: level }, state.scale),
             () => world.quality.get(group) === level),
         ));
+
+      // ── This machine: the hardware benchmark (`world.quality.hardware`, `benchmark`) ───────
+      // `Auto` reads what the benchmark found on this adapter, kept from an earlier visit or run
+      // once before the first image: a processor index from tests in a worker and a graphics one
+      // timed on the GPU (`null` without timestamps), each test's own index, the work they ran at,
+      // and each group's level the indices give. `benchmark({ workScale })` runs it again — a few
+      // seconds of the device's work, 10 by default, more for a steadier reading —, keeps it for
+      // this adapter and draws it: the preset becomes `Auto`.
+      const machine = document.createElement('details'), machineTitle = document.createElement('summary');
+      machineTitle.textContent = say('machine');
+      machine.append(machineTitle);
+      machine.open = innerWidth > 640 && innerHeight > 860;
+      panel.append(machine);
+      let work = 10, measuring = false, refused = false;
+      const measure = async () => {
+        [measuring, refused] = [true, false];
+        show();
+        await world.quality.benchmark({ workScale: work }).then(() => (shown = null), () => (refused = true));
+        measuring = false;
+        show();
+      };
+      row(machine, say('work'), ...[1, 10, 30].map((n) => button(say('workTimes', { n }), () => ((work = n), show()), () => work === n)),
+        button(say('measure'), () => measuring || measure(), () => measuring));
+      const [found, tests, gives] = [0, 1, 2].map(() => machine.appendChild(Object.assign(document.createElement('p'), { className: 'reading' })));
+      const tellMachine = () => {
+        const hardware = world.quality.hardware, index = (value) => (value == null ? '—' : number(value));
+        found.textContent = measuring ? say('measuring') : refused ? say('refused') : hardware ? say('found', { gpu: index(hardware.gpuIndex), cpu: index(hardware.cpuIndex), work: hardware.workScale, gpuWork: hardware.gpuWorkScale }) : say('notMeasured');
+        tests.textContent = hardware ? say('tests', { gpu: hardware.gpuSteps.map(index).join(' · ') || '—', cpu: hardware.cpuSteps.map(index).join(' · ') || '—' }) : '';
+        gives.textContent = hardware?.groups ? GROUPS.map((group) => `${say(`group.${group}`)} ${say(`preset.${hardware.groups[group]}`)}`).join(' · ') : '';
+      };
       rule();
 
       // ── The frame budget: the dynamic resolution (`world.dynamicResolution`) ───────────────
@@ -564,13 +622,24 @@
       // changes the scale at most every `dynamicResolutionChangePeriod` times, never by less than
       // its threshold, a rise only part of the way; a run of images over budget forgets the
       // history and drops the scale at once. The budget, 0 by default, is the display's refresh.
+      // Its other settings, in the order it reads them: a ceiling the scale stays under while
+      // throttled (`dynamicResolutionThrottlingMaxPercent`, 0 none), the share of the budget an
+      // image must pass to be over it, the weight of each reading back, how far a rise goes at once
+      // (`dynamicResolutionIncreaseAmortization`), the images over budget past which the history is
+      // forgotten, and whether an image the CPU held up is excused (`…UseCpuTimeLogic`).
       const BUDGET = {
         budget: ['dynamicResolutionFrameTimeBudgetMs', 0, 40, 0.5],
+        throttle: ['dynamicResolutionThrottlingMaxPercent', 0, 100, 1],
         headroom: ['dynamicResolutionHeadroomPercent', 0, 50, 1],
+        overBudget: ['dynamicResolutionOverBudgetHeadroomPercent', 0, 50, 1],
         history: ['dynamicResolutionHistorySize', 1, 64, 1],
+        weight: ['dynamicResolutionFrameWeightExponent', 0.5, 1, 0.01],
         period: ['dynamicResolutionChangePeriod', 0, 32, 1],
+        rise: ['dynamicResolutionIncreaseAmortization', 0, 1, 0.05],
         threshold: ['dynamicResolutionChangePercentThreshold', 0, 20, 0.5],
+        overFrames: ['dynamicResolutionMaxOverBudgetFrames', 2, 16, 1],
       };
+      const ZERO = { budget: 'refresh', throttle: 'noCeiling' };
       const budgetBox = document.createElement('details'), budgetTitle = document.createElement('summary');
       budgetTitle.textContent = say('frameBudget');
       budgetBox.append(budgetTitle);
@@ -581,7 +650,7 @@
         const input = Object.assign(document.createElement('input'), { type: 'range', min, max, step, value: world.dynamicResolution[field] });
         const shown = document.createElement('output');
         shown.className = 'wide';
-        const show = () => (shown.textContent = key === 'budget' && input.valueAsNumber === 0 ? say('refresh') : say(`unit.${key}`, { n: number(input.valueAsNumber, 1) }));
+        const show = () => (shown.textContent = ZERO[key] && input.valueAsNumber === 0 ? say(ZERO[key]) : say(`unit.${key}`, { n: number(input.valueAsNumber, step < 0.05 ? 2 : 1) }));
         input.oninput = show;
         // Written, a setting applies from the engine's next GPU time; the others stay as they are.
         input.onchange = () => {
@@ -592,6 +661,12 @@
         budgetSliders[key] = input;
         row(budgetBox, say(`budget.${key}`), input, shown);
       }
+      const cpuExcuses = (on) => {
+        world.dynamicResolution = { dynamicResolutionUseCpuTimeLogic: on };
+        show();
+      };
+      row(budgetBox, say('budget.cpu'), ...[true, false].map((on) =>
+        button(say(on ? 'on' : 'off'), () => cpuExcuses(on), () => world.dynamicResolution.dynamicResolutionUseCpuTimeLogic === on)));
       // The graph: each GPU time the engine read back, newest on the right, as a bar, its height in
       // milliseconds up to two and a half budgets, a longer one cut at the top and marked; those
       // the history still holds in colour, fading with their weight; the budget dashed, the target
@@ -655,7 +730,7 @@
       const kept = { A: null, B: null };
       let shown = null;
       const keep = (name) => {
-        kept[name] = { levels: levelsSet(), scale: state.scale };
+        kept[name] = { levels: levelsSet(), scale: state.scale, fitted: state.fitted };
         shown = name;
         show();
       };
@@ -677,11 +752,13 @@
        *  frame budget's settings, which act while the scale is the budget's. */
       function show() {
         for (const [element, pressed] of buttons) element.setAttribute('aria-pressed', String(pressed()));
-        const auto = state.scale === 'auto';
-        slider.disabled = auto;
-        if (!auto) slider.value = String(Math.round(state.scale * 100));
-        percent.textContent = auto ? say('auto') : percentOf(state.scale);
-        for (const input of Object.values(budgetSliders)) input.disabled = !auto;
+        const own = typeof state.scale === 'number';
+        slider.disabled = !own;
+        if (own) slider.value = String(Math.round(state.scale * 100));
+        percent.textContent = own ? percentOf(state.scale) : say(state.scale === 'auto' ? 'auto' : 'mode.standard');
+        for (const input of Object.values(budgetSliders)) input.disabled = !dynamicNow();
+        tellAsked();
+        tellMachine();
       }
 
       // Each GPU time the engine reads back (`metrics.gpuFrameMs`, every few images), paired, as
@@ -709,12 +786,13 @@
         const budget = settings.dynamicResolutionFrameTimeBudgetMs > 0 ? settings.dynamicResolutionFrameTimeBudgetMs : refresh;
         const target = budget * (1 - settings.dynamicResolutionHeadroomPercent / 100);
         drawGraph(budget, target, settings);
-        // On the budget's scale, the slider follows the scale the engine chose.
-        if (state.scale === 'auto') {
+        // Where the engine chose the scale, the slider follows it.
+        if (typeof state.scale !== 'number') {
           slider.value = String(Math.round(world.renderScale * 100));
           percent.textContent = percentOf(world.renderScale);
         }
         reading.textContent = say('reading', { gpu: ms(gpu), budget: ms(budget), target: ms(target), scale: percentOf(world.renderScale) });
+        tellAsked();
       });
       function drawGraph(budget, target, settings) {
         const ratio = devicePixelRatio || 1, width = graph.clientWidth, height = graph.clientHeight;
@@ -727,7 +805,7 @@
         // The top: two and a half budgets at most, so one long image does not flatten the rest.
         const top = Math.min(budget * 2.5, Math.max(budget * 1.6, ...samples.map((sample) => sample.gpu)));
         const y = (value) => height - (Math.min(value, top) / top) * height;
-        const bar = width / SAMPLES, held = state.scale === 'auto' ? settings.dynamicResolutionHistorySize : 0;
+        const bar = width / SAMPLES, held = dynamicNow() ? settings.dynamicResolutionHistorySize : 0;
         samples.forEach((sample, k) => {
           const back = samples.length - 1 - k, weight = back < held ? settings.dynamicResolutionFrameWeightExponent ** back : 0;
           pen.fillStyle = weight > 0 ? `rgba(96, 165, 250, ${0.35 + 0.65 * weight})` : 'rgba(148, 163, 184, 0.35)';
@@ -754,12 +832,15 @@
         pen.stroke();
         // The scale's own axis, none of the display at the foot, all of it at the top: the floor
         // and the ceiling `Dynamic` asks, dotted, while it is on, then the scale of each image.
+        // A fitted choice keeps it between half its scale and it; a throttle caps the ceiling.
         const level = (scale) => height - scale * (height - 4) - 2;
-        if (state.scale === 'auto') {
+        const [floor, ceiling] = state.scale === 'auto' ? [DYNAMIC.min, DYNAMIC.max] : [Math.max(state.scale / 2, LOWEST_SCALE), state.scale];
+        const cap = settings.dynamicResolutionThrottlingMaxPercent / 100;
+        if (dynamicNow() && typeof ceiling === 'number') {
           pen.strokeStyle = '#fdba74';
           pen.lineWidth = 1;
           pen.setLineDash([2, 3]);
-          for (const bound of [DYNAMIC.min, DYNAMIC.max]) {
+          for (const bound of [floor, cap > 0 ? Math.min(cap, ceiling) : ceiling]) {
             pen.beginPath();
             pen.moveTo(0, level(bound));
             pen.lineTo(width, level(bound));

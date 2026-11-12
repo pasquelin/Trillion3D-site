@@ -50,13 +50,22 @@
         color: #d6d0c4;
         font-variant-numeric: tabular-nums;
       }
+      .label canvas {
+        width: 44px;
+        height: 44px;
+        margin-top: 4px;
+        border-radius: 3px;
+      }
+      .label.refused small {
+        color: #ff9b8a;
+      }
     </style>
   </head>
   <body>
     <canvas id="view"></canvas>
     <div id="labels" data-example-overlay></div>
     <script type="module">
-      import { createWorld, geometry, light, material, math, object, side, texture } from '../runtime/engine.js';
+      import { capture, createWorld, geometry, light, material, math, object, side, texture } from '../runtime/engine.js';
       import { controls, readout, words } from '../runtime/kit.js';
 
       // FIVE OUTPUTS OF A MATERIAL GRAPH. A surface graph (`material.graph('surface')`) is wired
@@ -189,19 +198,29 @@
       // light's shadow map alike, so the lamp's light passes through the holes onto the floor
       // and the wall. The mask is read by the passes that decide which pixels a surface covers:
       // it may read the first texture set, the textures and the time, no world position.
+      // The brass and the lamp's glow on its inside are two slabs of a closure tree, written node
+      // by node (`graph.addClosureNode`, the call `graph.slab` makes): their sum (`addClosures`),
+      // blended into one closure (its `blend`, true) — the add sums what gives light, the glow,
+      // and the brass's albedo and reflectance with the glow's, none —, made the surface's tree
+      // (`setClosureRoot`: what `graph.closures` does once it has measured the tree against the
+      // closures a pixel holds). The tree owns those outputs, the mask stays the graph's: key 6
+      // wires the glow on the graph as well, beside the tree, a mistake the check below refuses.
       const lantern = object.mesh(geometry.sphere(0.4, 96, 48), material.meshStandard({ side: side.double }));
       lantern.position.set(0, TOP + 0.46, 0);
       const lamp = light.point({ color: '#ffb35c', intensity: 9, intensityUnits: 'candelas', distance: 9, radius: 0.02, castShadow: true });
       lamp.position.copy(lantern.position);
       stands[2].add(lamp);
+      let mistake = false;
       exhibit('opacityMask', 2, (on) => {
         const g = material.graph('surface');
-        g.output('baseColor', g.constant(0.86, 0.62, 0.3));
-        g.output('metallic', g.constant(1));
-        g.output('roughness', g.constant(0.32));
+        const brass = g.addClosureNode({ kind: 'slab', attributes: { baseColor: g.constant(0.86, 0.62, 0.3), metallic: g.constant(1), roughness: g.constant(0.32) } });
         // A faint glow of the lamp on the lantern's inside: there its normal turns from the eye.
         const inside = g.saturate(g.multiply(g.dot(g.vertexNormal(), g.cameraVector()), -4));
-        g.output('emissive', g.multiply(g.constant(1.2, 0.55, 0.18), inside));
+        const glow = g.multiply(g.constant(1.2, 0.55, 0.18), inside);
+        // Black and without reflectance, as rough as the brass: the add mixes the roughnesses.
+        const lit = g.addClosureNode({ kind: 'slab', attributes: { baseColor: g.constant(0, 0, 0), specular: g.constant(0), roughness: g.constant(0.32), emissive: glow } });
+        g.setClosureRoot(g.addClosures(brass, lit, true));
+        if (mistake) g.output('emissive', glow);
         if (!on) return g;
         const cells = g.multiply(g.texCoord(0), g.constant(24, 12));
         const offset = g.subtract(g.frac(cells), g.constant(0.5, 0.5));
@@ -272,30 +291,78 @@
       for (const stand of stands) world.scene.add(stand);
 
       // The labels before the plinths: the output's name, crossed out when the button takes it
-      // off, and what its graph costs, read from the compiled program (`material.cost`): the
-      // instructions of the stage that places the vertices and of the one that shades the pixels.
+      // off; what its graph costs; and its output's node previewed.
+      const SHOT = 96;
       const layer = document.getElementById('labels');
       for (const entry of exhibits) {
         const tag = document.createElement('div'), name = document.createElement('code'), what = document.createElement('span'), cost = document.createElement('small');
+        const shot = Object.assign(document.createElement('canvas'), { width: SHOT, height: SHOT }), range = document.createElement('small');
         tag.className = 'label';
         name.textContent = say(`${entry.output}Name`);
         what.textContent = say(entry.output);
-        tag.append(name, what, cost);
+        tag.append(name, what, cost, shot, range);
         layer.append(tag);
-        entry.tag = { element: tag, cost, place: '', shown: true };
+        entry.tag = { element: tag, cost, shot, range, place: '', shown: true };
       }
+      // Each graph is checked before it is worn (`material.check`): a refusal names the node refused
+      // (`GraphProblem.node`) and the output compiled when it was found, if any (`output`); a graph
+      // refused is not worn, the last that compiled stays, and its label names the node. Then what
+      // it costs, read from the compiled program (`material.cost`, `GraphCost`): the instructions
+      // and texture reads of the stage that places the vertices and of the one that shades the
+      // pixels, and the samplers and textures it binds against the most there may be.
+      let checked = () => {}, budget = () => {};
       const dress = (entry, again) => {
         const graph = again ? entry.build(wired[entry.output]) : entry.look.graph;
-        entry.look.graph = graph;
+        entry.asked = graph;
         entry.tag.element.classList.toggle('off', !wired[entry.output]);
-        material.cost(graph, entry.reading).then(({ vertex, pixel }) => {
-          if (entry.look.graph === graph) entry.tag.cost.textContent = say('cost', { vertex: vertex.instructions, pixel: pixel.instructions });
+        material.check(graph, entry.reading).then(async (problems) => {
+          if (entry.asked !== graph) return;
+          entry.refused = problems.length > 0;
+          entry.tag.element.classList.toggle('refused', entry.refused);
+          checked();
+          if (entry.refused) {
+            const [{ node, output }] = problems;
+            return void (entry.tag.cost.textContent = say(output ? 'refusedAt' : 'refused', { node, output }));
+          }
+          if (entry.look.graph !== graph) entry.look.graph = graph;
+          const cost = await material.cost(graph, entry.reading);
+          if (entry.asked !== graph) return;
+          entry.cost = cost;
+          entry.tag.cost.textContent = say('cost', { vertex: cost.vertex.instructions, pixel: cost.pixel.instructions });
+          budget();
         });
       };
       for (const entry of exhibits) dress(entry, false);
 
+      // THE NODE PREVIEWS: in each label, the node its output reads, alone and with no world
+      // (`capture.graphNode`, Unreal's node preview): its value over a unit square, u right and v
+      // down, at the world's time — drawn from its display bytes (`GraphNodePreview.data`, held to
+      // 0–1) — and the least and the most of its first number as computed (`values`): the glass's
+      // index, 1 to 1.9; the shading models' numbers, 0 to 8. Taken again twice a second; a node
+      // the previews cannot draw keeps its square empty.
+      const shoot = async (entry, time) => {
+        const pin = entry.look.graph.outputs[entry.output];
+        for (const part of [entry.tag.shot, entry.tag.range]) part.style.visibility = pin ? '' : 'hidden';
+        if (!pin || entry.blind) return;
+        const shot = await capture.graphNode(entry.look.graph, pin, { width: SHOT, height: SHOT, time }).catch(() => (entry.blind = true));
+        if (entry.blind) return;
+        entry.tag.shot.getContext('2d').putImageData(new ImageData(new Uint8ClampedArray(shot.data.buffer, shot.data.byteOffset, shot.data.byteLength), SHOT, SHOT), 0, 0);
+        let low = Infinity, high = -Infinity;
+        for (let k = 0; k < shot.values.length; k += 4) (low = Math.min(low, shot.values[k])), (high = Math.max(high, shot.values[k]));
+        entry.tag.range.textContent = say('range', { low: low.toFixed(2), high: high.toFixed(2) });
+      };
+      let shotAt = -Infinity, shooting = false;
+      const shootAll = async (time) => {
+        shooting = true;
+        for (const entry of exhibits) await shoot(entry, time);
+        shooting = false;
+      };
+
       // The panel: a button an output, and the keys 1 to 5, each taking its output off its graph
-      // or wiring it again; the labels say which are wired.
+      // or wiring it again; the labels say which are wired. The sixth button, and the key 6, wire
+      // the lantern's mistake or take it back. Below, the graphs the check refuses, and what the
+      // five read of textures: their reads, the most samplers and textures one binds, against the
+      // most there may be — none here, every graph is arithmetic.
       // Filled once the panel is declared: the kit lays a readout under the panel's controls.
       let shown = () => {};
       const flip = (entry) => {
@@ -304,13 +371,27 @@
         shown(`${Object.values(wired).filter(Boolean).length} / 5`);
         world.invalidate();
       };
-      controls(Object.fromEntries(exhibits.map((entry) => [entry.output, () => flip(entry)])));
+      const blunder = () => {
+        mistake = !mistake;
+        dress(exhibits[2], true);
+      };
+      controls({ ...Object.fromEntries(exhibits.map((entry) => [entry.output, () => flip(entry)])), mistake: blunder });
       addEventListener('keydown', (event) => {
         const entry = exhibits[Number(event.key) - 1];
-        if (!event.repeat && entry) flip(entry);
+        if (event.repeat) return;
+        if (event.key === '6') blunder();
+        else if (entry) flip(entry);
       });
       shown = readout('wired');
       shown('5 / 5');
+      const refusedShown = readout('refused'), texturesShown = readout('textures');
+      checked = () => refusedShown(`${exhibits.filter((entry) => entry.refused).length} / 5`);
+      budget = () => {
+        const costs = exhibits.map((entry) => entry.cost).filter(Boolean);
+        const most = (count) => Math.max(...costs.map((cost) => count(cost).used));
+        const reads = costs.reduce((sum, { vertex, pixel }) => sum + vertex.textureReads + pixel.textureReads, 0);
+        texturesShown(`${reads} · ${most((cost) => cost.samplers)} / ${costs[0].samplers.max} · ${most((cost) => cost.textures)} / ${costs[0].textures.max}`);
+      };
 
       // Where a world point lands on the page, for the labels: the camera's own frame, then its
       // field of view, over the canvas — where it stands on the page and the size it is shown at.
@@ -327,7 +408,8 @@
         return x > left - 60 && x < left + width + 60 && y > top - 20 && y < top + height ? { x, y } : null;
       };
       // The graphs read the time: the world draws on.
-      world.onFrame(() => {
+      world.onFrame(({ time }) => {
+        if (!shooting && time - shotAt >= 0.5) shootAll((shotAt = time));
         for (const { foot, tag } of exhibits) {
           const seen = onScreen(foot);
           if (tag.shown !== (seen !== null)) tag.element.style.display = (tag.shown = seen !== null) ? '' : 'none';

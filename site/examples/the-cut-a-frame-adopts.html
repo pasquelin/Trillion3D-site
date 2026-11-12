@@ -29,8 +29,8 @@
     <canvas id="view"></canvas>
     <p data-words="credit"></p>
     <script type="module">
-      import { createWorld, light, math } from '../runtime/engine.js';
-      import { controls, readout, words, language, circling } from '../runtime/kit.js';
+      import { createWorld, geometry, light, material, math, object } from '../runtime/engine.js';
+      import { controls, readout, words, language, circling, seeded } from '../runtime/kit.js';
       const say = words();
 
       const world = createWorld('view', { controls: 'orbit' });
@@ -52,26 +52,79 @@
       world.controls.target.set(0, -0.2, 0);
       world.controls.update();
 
+      // A haze of ice grains past the outer band: three thousand placements of one small shape, one
+      // instanced mesh (`object.instanced`). Each grain is drawn only within 12 m of the eye
+      // (`maxDrawDistance`), tested at its own centre: the near side of the haze shows, the far side
+      // does not.
+      const GRAINS = 3000,
+        REACH = 12,
+        random = seeded(5);
+      const grains = object.instanced(geometry.sphere(0.025, 8, 6), material.meshStandard({ color: '#cfe0f5', roughness: 0.5 }), GRAINS);
+      const placed = new Float32Array(GRAINS * 16);
+      for (let k = 0; k < GRAINS; k++) {
+        const r = 5.6 + 1.2 * random(),
+          angle = random() * Math.PI * 2;
+        placed.set([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, r * Math.cos(angle), (random() - 0.5) * 0.4, r * Math.sin(angle), 1], k * 16);
+      }
+      grains.setMatrices(placed);
+      grains.maxDrawDistance = REACH;
+      grains.castShadow = false;
+      world.scene.add(grains);
+
+      // THE CUT'S OWN CULLS (`world.cut`, `CutOptions`), each on by default, one turned off at a
+      // time here: written `false`, the others given back to the quality preset (`null`).
+      // - `cutFrustumCulling`: what lies outside the view is dropped (come close to see it count);
+      // - `cutOcclusionCulling` and `cutTwoPassOcclusion`: what the depth already drawn hides is
+      //   dropped, tested against the last image's depth, then again against what this one drew.
+      //   This engine runs that test in its two passes or not at all: either switch off, nothing
+      //   is hidden;
+      // - `cutMinLodCulling`: a leaf of the hierarchy whose finest cluster is too coarse for the
+      //   pixel error even at its nearest is dropped, a finer leaf drawing that place; off, it is
+      //   kept anyway and its pages stream in: the image is the same, the memory is not;
+      // - `cutDrawDistanceCulling`: an instance out of its draw distance is dropped; off, every
+      //   grain is drawn at every distance. An object of its own keeps its distance either way.
+      // `cutViewDistanceScale` multiplies every draw distance of the view (the quality presets
+      // write it: 0.4 at smooth, 1 at max): at 0 no grain is drawn, at 2 the whole haze.
+      const CULLS = { frustum: 'cutFrustumCulling', occlusion: 'cutOcclusionCulling', twoPass: 'cutTwoPassOcclusion', minLod: 'cutMinLodCulling', drawDistance: 'cutDrawDistanceCulling' };
+      let showReach = () => {};
+
       // The turn, in radians a second: the faster the camera goes round, the more clusters enter
       // and leave the cut each frame. At 0 the view stands still, its image holds, and no frame is
       // drawn. A finer pixel error makes a longer cut; what changes in it is what costs.
       let turn = null;
-      controls({ turn: [0, 0.4, 0.08, 0.02], pixelError: [0.5, 8, 1, 0.5] }, (values, changed) => {
-        world.pixelError = values.pixelError;
-        if (changed !== 'pixelError') {
-          turn?.dispose();
-          turn = values.turn ? circling(world, values.turn) : null;
-        }
-        world.invalidate();
-      });
+      const ui = controls(
+        { turn: [0, 0.4, 0.08, 0.02], pixelError: [0.5, 8, 1, 0.5], cullOff: ['none', ...Object.keys(CULLS)], viewDistanceScale: [0, 2, 1, 0.05] },
+        (values, changed) => {
+          world.pixelError = values.pixelError;
+          world.cut = {
+            ...Object.fromEntries(Object.entries(CULLS).map(([key, field]) => [field, key === values.cullOff ? false : null])),
+            cutViewDistanceScale: values.viewDistanceScale,
+          };
+          if (changed === undefined || changed === 'turn') {
+            turn?.dispose();
+            turn = values.turn ? circling(world, values.turn) : null;
+          }
+          showReach();
+          world.invalidate();
+        },
+      );
       // The hand leads while it holds the camera; the turn goes on from where it lets go.
       addEventListener('pointerup', () => turn?.restart());
       const adopt = readout('adoptCut'),
         total = readout('engineCpu'),
-        drawn = readout('trianglesDrawn');
+        drawn = readout('trianglesDrawn'),
+        hidden = readout('hiddenByDepth'),
+        held = readout('pagesHeld'),
+        reach = readout('grainsWithin');
+      showReach = () => reach(ui.cullOff === 'drawDistance' ? say('everyDistance') : `${(REACH * ui.viewDistanceScale).toFixed(1)} m`);
+      showReach();
+      // Counted every frame: the triangles the cut drew, what the depth hid in its first pass
+      // (`metrics.occluded`: cells, nodes and clusters) and the geometry pages held in memory.
+      const count = (value) => (value == null ? say('notCounted') : value.toLocaleString(language()));
       world.onFrame(({ metrics }) => {
-        const selected = metrics.selectedTriangles;
-        drawn(selected == null ? say('notCounted') : selected.toLocaleString(language()));
+        drawn(count(metrics.selectedTriangles));
+        hidden(count(metrics.occluded));
+        held(count(metrics.residentPages));
       });
 
       // A CPU step window of the page's own: each read sums up the frames drawn since the last one,

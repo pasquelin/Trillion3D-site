@@ -1,12 +1,14 @@
 import { writeFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
 import { clampLowWins } from '#engine/packages/math/src/scalar/reals.ts'
+import { geometry } from '#engine/packages/sdk-core/src/world/geometry/index.ts'
+import type { MeshBuildSettings } from '#engine/packages/sdk-core/src/contracts/meshBuildOptions.ts'
 import { smoothstep } from '../../../site/maths.ts'
 import { SceneGltf, turn } from './gltf-scene.ts'
 import type { Mesh } from './mesh.ts'
-import { merge, moved } from './mesh.ts'
+import { fromGeometry, merge, moved } from './mesh.ts'
 import { blur, normalMap, png, raster, valueNoise, type Raster } from './raster.ts'
-import { randomStream, snap, type RandomStream } from './random.ts'
+import { randomStream, snap, type RandomStream, type Vec3 } from './random.ts'
 import { box } from './solids.ts'
 
 /** Texels a side of every map: one tile is 2 m, so a texel is about 2 mm. */
@@ -26,6 +28,108 @@ const TRIMMED_ERROR = 0.035
 /** The wall: 8 m long along x, 3.2 m high, 0.6 m thick, its face toward +z at z = 0; at its west
  *  end it turns a corner and runs 5 m toward +z, so the yard is closed on two sides. */
 const WALL = { length: 8, height: 3.2, thickness: 0.6, return: 5 } as const
+
+/** The bench in the yard: a block of polished granite, 1.6 m long, 0.45 m high and 0.5 m deep, its
+ *  foot at `at`, its arrises bevelled 3.5 cm, and on its top a ball of the same stone, 0.2 m in
+ *  radius, cut in 24 meridians and 16 parallels. */
+const BENCH = { at: [1.2, 0, 1.8], size: [1.6, 0.45, 0.5], bevel: 0.035, ball: 0.2 } as const
+
+/**
+ * How the compiler builds the normals of each copy of the bench, named in its mesh's own `extras`
+ * (`meshBuild`'s settings, read from the mesh itself, `MeshBuildSettings`): `rebuilt`, every normal
+ * rebuilt from the triangles, each triangle counted alike (`recomputeNormals`, the default);
+ * `weighted`, each triangle weighed by its area times its angle at the vertex
+ * (`computeWeightedNormals`); `kept`, the normals the model was written with
+ * (`recomputeNormals: false`). A normal is the compiler's: nothing of it changes at run time.
+ */
+const BENCH_NORMALS = {
+  rebuilt: { recomputeNormals: true, computeWeightedNormals: false },
+  weighted: { recomputeNormals: true, computeWeightedNormals: true },
+  kept: { recomputeNormals: false },
+} as const satisfies Record<string, MeshBuildSettings>
+
+/**
+ * A block `sx` by `sy` by `sz` on the origin, each arris bevelled `bevel` wide, all of it one smooth
+ * surface: each corner has three vertices, one on each face it meets, shared by that face, its two
+ * bevels and the corner's triangle, so a rebuild of the normals averages across all of them. The
+ * normals written are each vertex's face's — a broad face flat to its edge, a bevel turning from one
+ * face to the next —, the ones a modeller of hard surfaces writes. No texture coordinates.
+ */
+function bevelledBlock([sx, sy, sz]: Vec3, bevel: number): Mesh {
+  const half = [sx / 2, sy / 2, sz / 2]
+  const mesh: Mesh = { positions: [], normals: [], uvs: [], indices: [] },
+    made = new Map<string, number>()
+  // The vertex of the corner of `signs` on the face across `axis`.
+  const at = (signs: readonly number[], axis: number) => {
+    const key = `${signs.join()}|${axis}`
+    if (!made.has(key)) {
+      made.set(key, mesh.positions.length / 3)
+      signs.forEach((s, a) => {
+        mesh.positions.push(s * (a === axis ? half[a] : half[a] - bevel))
+        mesh.normals.push(a === axis ? s : 0)
+      })
+    }
+    return made.get(key)!
+  }
+  const point = (v: number) => mesh.positions.slice(v * 3, v * 3 + 3)
+  // A polygon as a fan, wound to face away from the middle (the block is convex about it).
+  const polygon = (corners: number[]) => {
+    const [a, b, c] = corners.slice(0, 3).map(point),
+      u = b.map((x, k) => x - a[k]),
+      w = c.map((x, k) => x - a[k]),
+      n = [u[1] * w[2] - u[2] * w[1], u[2] * w[0] - u[0] * w[2], u[0] * w[1] - u[1] * w[0]]
+    const outward = n[0] * a[0] + n[1] * a[1] + n[2] * a[2] > 0
+    const wound = outward ? corners : [...corners].reverse()
+    for (let k = 1; k + 1 < wound.length; k++) mesh.indices.push(wound[0], wound[k], wound[k + 1])
+  }
+  const SIGNS = [-1, 1]
+  const AROUND = [
+    [-1, -1],
+    [1, -1],
+    [1, 1],
+    [-1, 1],
+  ]
+  for (let axis = 0; axis < 3; axis++) {
+    const [b, c] = [(axis + 1) % 3, (axis + 2) % 3]
+    // The broad face across `axis`, on either side.
+    for (const s of SIGNS)
+      polygon(
+        AROUND.map(([u, v]) => at(Object.assign([0, 0, 0], { [axis]: s, [b]: u, [c]: v }), axis)),
+      )
+    // The bevels along `c`, between the faces across `axis` and across `b`.
+    for (const s of SIGNS)
+      for (const t of SIGNS) {
+        const corner = (v: number) => Object.assign([0, 0, 0], { [axis]: s, [b]: t, [c]: v })
+        polygon([at(corner(-1), axis), at(corner(1), axis), at(corner(1), b), at(corner(-1), b)])
+      }
+  }
+  // The corners' triangles, each joining its three faces' vertices.
+  for (const x of SIGNS)
+    for (const y of SIGNS)
+      for (const z of SIGNS) polygon([0, 1, 2].map((axis) => at([x, y, z], axis)))
+  return mesh
+}
+
+/**
+ * The bench's two parts, its foot at the origin: the bevelled block, and the ball on its top,
+ * sdk-core's latitude–longitude sphere. The sphere's texture coordinates cut its vertices in two
+ * along one meridian, its seam, and in 24 at each pole; its own normals run smooth across both. The
+ * ball is tipped 40° and turned so its seam and its north pole face the page's opening view, from
+ * (3.4, 1.2, 5.6): the sphere's seam lies on its +x meridian, tipped toward +x, then turned about
+ * +y until +x points at that view's ground direction from the ball, (1.75, 3.8).
+ */
+function bench() {
+  const [, height] = BENCH.size
+  const block = moved(bevelledBlock(BENCH.size, BENCH.bevel), [0, height / 2, 0])
+  const ball = fromGeometry(
+    geometry
+      .sphere(BENCH.ball, 24, 16)
+      .rotateZ(-0.7)
+      .rotateY(Math.atan2(-3.8, 1.75))
+      .translate(0.45, height + BENCH.ball, 0),
+  )
+  return { block, ball }
+}
 
 /** A height field in [0, 1], one value a texel, with the lattice noise `valueNoise` draws. */
 type Field = Float64Array
@@ -51,7 +155,7 @@ function courses(
   let block = 0
   for (let row = 0; row < rows; row++) {
     const cuts: number[] = []
-    for (let x = 0; x < SIZE - shortest; ) {
+    for (let x = 0; x < SIZE - shortest;) {
       cuts.push(x)
       x += Math.round(random.uniform(shortest, longest))
     }
@@ -64,7 +168,12 @@ function courses(
         let k = cuts.length - 1
         while (cuts[k] > along) k--
         const end = k + 1 < cuts.length ? cuts[k + 1] : SIZE
-        const edge = Math.min(along - cuts[k], end - along, y - row * height, (row + 1) * height - y)
+        const edge = Math.min(
+          along - cuts[k],
+          end - along,
+          y - row * height,
+          (row + 1) * height - y,
+        )
         paint(x, y, first + k, edge, along - cuts[k], y - row * height)
       }
   }
@@ -168,8 +277,7 @@ function setts(): Maps {
     const stone = stones[s % stones.length],
       face = clampLowWins((edge - joint) / dome, 0, 1),
       domed = Math.sqrt(face * (2 - face)),
-      top =
-        stone.rise * 0.78 + (rough[y * SIZE + x] - 0.5) * 0.14 + stone.tilt * (u / 51 - 1),
+      top = stone.rise * 0.78 + (rough[y * SIZE + x] - 0.5) * 0.14 + stone.tilt * (u / 51 - 1),
       sand = 0.18 + (speckle[y * SIZE + x] - 0.5) * 0.08
     height[y * SIZE + x] = clampLowWins(edge < joint ? sand : sand + (top - sand) * domed, 0, 1)
     const grey = granites[stone.hue].map(
@@ -177,7 +285,9 @@ function setts(): Maps {
       ),
       grit = [92, 80, 62].map((v) => v * (0.85 + 0.3 * rough[y * SIZE + x]))
     ;[0, 1, 2].forEach(
-      (k) => (colour.data[(y * SIZE + x) * 3 + k] = edge < joint ? grit[k] : grit[k] + (grey[k] - grit[k]) * Math.min(1, domed * 3)),
+      (k) =>
+        (colour.data[(y * SIZE + x) * 3 + k] =
+          edge < joint ? grit[k] : grit[k] + (grey[k] - grit[k]) * Math.min(1, domed * 3)),
     )
   })
   return maps(height, colour, RELIEF.ground.magnitude)
@@ -228,7 +338,8 @@ function wallWasher() {
  * (`displace`), so the relief is in their triangles — silhouettes, cast shadows, parallax. The
  * `flat` copy names none and keeps its twelve triangles. Three wall-washers at the wall's foot wear
  * a photometric profile the compiler reads from an IES file beside the scene and cooks into the
- * cache (`extras.iesProfile`, `light_profile`).
+ * cache (`extras.iesProfile`, `light_profile`). A bench of polished granite stands in the yard three
+ * times over, each copy's normals built another way (`BENCH_NORMALS`).
  */
 export async function writeDetailsBaked(directory: string) {
   const gltf = new SceneGltf()
@@ -262,7 +373,11 @@ export async function writeDetailsBaked(directory: string) {
   }
   // Every face of the wall in metres over a 2 m tile; the ground a slab whose top is at zero.
   const wall: Mesh = merge([
-    moved(box(WALL.length, WALL.height, WALL.thickness, 1 / TILE), [0, WALL.height / 2, -WALL.thickness / 2]),
+    moved(box(WALL.length, WALL.height, WALL.thickness, 1 / TILE), [
+      0,
+      WALL.height / 2,
+      -WALL.thickness / 2,
+    ]),
     moved(box(WALL.thickness, WALL.height, WALL.return, 1 / TILE), [
       -WALL.length / 2 + WALL.thickness / 2,
       WALL.height / 2,
@@ -288,14 +403,42 @@ export async function writeDetailsBaked(directory: string) {
       {
         name: baked ? 'baked' : 'flat',
         children: [
-          gltf.node({ name: `wall ${baked ? 'baked' : 'flat'}`, mesh: mesh('wall', 'wall', baked) }),
-          gltf.node({ name: `ground ${baked ? 'baked' : 'flat'}`, mesh: mesh('ground', 'ground', baked) }),
+          gltf.node({
+            name: `wall ${baked ? 'baked' : 'flat'}`,
+            mesh: mesh('wall', 'wall', baked),
+          }),
+          gltf.node({
+            name: `ground ${baked ? 'baked' : 'flat'}`,
+            mesh: mesh('ground', 'ground', baked),
+          }),
         ],
       },
       true,
     )
   copy(true)
   copy(false)
+
+  // THE BENCH, three copies at one place, the same triangles and the same normals written, each
+  // mesh naming how the compiler builds its normals (`BENCH_NORMALS`): the page shows one.
+  const polished = gltf.material('polished granite', [0.3, 0.28, 0.26], { roughness: 0.22 })
+  const { block, ball } = bench()
+  for (const [name, extras] of Object.entries(BENCH_NORMALS)) {
+    const index = gltf.mesh(`bench ${name}`, [
+      [block, polished],
+      [ball, polished],
+    ])
+    ;(gltf.document.meshes[index] as { extras?: object }).extras = extras
+    // A parent of its own, as `baked` and `flat` have: the compile keeps a node with children by
+    // its name, so the page finds each bench and hides the two it does not show.
+    gltf.node(
+      {
+        name: `bench ${name}`,
+        translation: BENCH.at,
+        children: [gltf.node({ name: `bench ${name} granite`, mesh: index })],
+      },
+      true,
+    )
+  }
 
   // THE WALL-WASHERS: point lights 30 cm out from the wall's foot, each node's -Z aimed up the wall
   // and 8 degrees into it; the profile is read about that axis (`extras.iesProfile`).

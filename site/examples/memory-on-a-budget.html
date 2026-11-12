@@ -22,9 +22,14 @@
     <canvas id="view"></canvas>
     <script type="module">
       import { createWorld, light, pose } from '../runtime/engine.js';
-      import { controls } from '../runtime/kit.js';
+      import { controls, language, readout, words } from '../runtime/kit.js';
+      const say = words();
 
-      const world = createWorld('view', { controls: 'orbit' });
+      // The world opens with its geometry pool already at the slider's first value, in bytes
+      // (`WorldOptions.geometryPoolBytes`; `texturePoolBytes` beside it): its first frames are
+      // drawn within it, never within the default share and then cut down.
+      const KiB = 1024, MiB = KiB * KiB, START = 768;
+      const world = createWorld('view', { controls: 'orbit', geometryPoolBytes: START * KiB });
       // The scene's own sun lights it with 2400 lux: an incident meter reading E asks for
       // EV100 = log2(E × 100 / 250), the exposure fixed for it, as `light-in-real-units` reads its sun.
       const ev100 = Math.log2((2400 * 100) / 250);
@@ -46,10 +51,32 @@
       // `world.budget.geometryPool` is a fixed size in bytes, never read from the machine; the
       // slider counts it in KiB. The engine keeps what fits and draws the rest coarser, raising
       // the screen error until the view fits.
-      const KiB = 1024;
-      controls({ memory: [64, 2560, 768, 64] }, (values) => {
+      controls({ memory: [64, 2560, START, 64] }, (values) => {
         world.budget.geometryPool = values.memory * KiB;
         world.invalidate();
+      });
+
+      // WHAT THE ENGINE HOLDS after each change, as the next frames publish it (`onFrame`'s
+      // `metrics`; the session's own report of a change, `MemoryBudgetsReport`, stays inside
+      // `world.budget`): the pool it drew from the bytes asked (`geometryPoolAllocatedBytes`,
+      // `geometryPoolSlots` pages, each the widest page's size, the coarsest level's pages beside
+      // them, which the budget never pays for); why it holds other than asked
+      // (`geometryPoolClamp`); the pages resident and those the view asked past it
+      // (`residentPages`, `geometryPoolSaturated`). And the largest pools a world may ask
+      // (`world.budget.geometryPoolCeiling`, `texturePoolCeiling`): a write past one is brought
+      // back to it, and to what the GPU total leaves beside the other pool. The texture pool is
+      // written the same way (`world.budget.texturePool`), but the court has no picture: no tile
+      // to keep.
+      const number = (value) => value.toLocaleString(language());
+      const pool = readout('pool'), limit = readout('limit'), pages = readout('pages');
+      const { geometryPoolCeiling, texturePoolCeiling } = world.budget;
+      readout('ceilings')(say('ceilings', { geometry: number(geometryPoolCeiling / MiB), textures: number(texturePoolCeiling / MiB) }));
+      world.onFrame(({ metrics }) => {
+        const { geometryPoolAllocatedBytes: bytes, geometryPoolSlots: slots, geometryPoolClamp: clamp } = metrics;
+        if (bytes == null) return;
+        pool(say('pool', { held: number(Math.round(bytes / KiB)), pages: number(slots ?? 0) }));
+        limit(say(`clamp-${clamp ?? 'none'}`));
+        pages(`${number(metrics.residentPages ?? 0)} · ${number(metrics.geometryPoolSaturated ?? 0)}`);
       });
       world.invalidate();
     </script>

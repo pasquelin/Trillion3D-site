@@ -276,15 +276,34 @@
       world.controls.maxAzimuthAngle = 0.58;
       world.controls.enablePan = false;
 
-      // THE PANEL: how many lamps are lit, how far each reaches, their colours, and a chase of
-      // light down the strings.
+      // THE SAMPLED LIGHTING (`world.sampledLights`), Unreal's MegaLights. In place of walking
+      // every lamp its cell holds, a pixel draws a few of them, each by the light it would give
+      // (four samples for each block of 2 × 2 pixels: `sampledLightsSamplesPerPixel`,
+      // `sampledLightsDownsample`), traces one shadow ray toward each, and the image is denoised
+      // over time and space: what a pixel costs no longer follows the lamps that reach it, and
+      // every lamp may cast a shadow. A lamp's ray is traced only where its `castShadow` is set:
+      // the page sets it on all ten thousand while the sampled lighting is on, and takes it off
+      // with it — under the grid alone the shadow maps hold 64 lights at most, the rest lit
+      // without one. How the rays are shadowed (`sampledLightsShadowMethod`): 'rayTracing',
+      // marched through the image's depth, then through the global distance field;
+      // 'virtualShadowMap', through the shadow map of each lamp that holds one, the others by rays.
+      function lightWith(mode) {
+        const sampled = mode !== 'grid';
+        world.sampledLights = { sampledLights: sampled, sampledLightsShadowMethod: sampled ? mode : null };
+        if (lamps[0].lamp.castShadow !== sampled) for (const { lamp } of lamps) lamp.castShadow = sampled;
+      }
+
+      // THE PANEL: how many lamps are lit, how far each reaches, their colours, a chase of light
+      // down the strings, and the lighting: the grid's, or sampled.
       let lit = COUNT;
       const ui = controls({
         lit: [0, COUNT, COUNT, 100],
         reach: [1, 5, 4.5, 0.1],
         palette: Object.keys(PALETTES),
         chase: false,
+        lighting: ['grid', 'rayTracing', 'virtualShadowMap'],
       }, (values, key) => {
+        if (key === undefined || key === 'lighting') lightWith(values.lighting);
         if (key === undefined || key === 'palette') paint(values.palette);
         if (key === undefined || key === 'reach') for (const { lamp } of lamps) lamp.distance = values.reach;
         if (key === undefined || key === 'lit') {
@@ -316,9 +335,12 @@
       // pass timings that `world.diagnostic.time.open` asks the device for, here one image in
       // four, read a few images late): the entries its light grid asked of the pool, whether the
       // pool was full (`tileLightPoolOverflowed`: lamps past it would be dropped from their
-      // cells), and the GPU's time on the light grid, on the lighting and on the whole image.
+      // cells), and the GPU's time on the light grid, on the lighting and on the whole image. The
+      // sampled lighting's own passes are counted in the whole image alone. And how many lamps
+      // cast a shadow: every one lit, while the lighting is sampled.
       const timer = await world.diagnostic.time.open({ every: 4 });
       const shownLit = readout('lit'),
+        shownShadowed = readout('shadowed'),
         shownEntries = readout('entries'),
         shownFull = readout('full'),
         shownLists = readout('lists'),
@@ -345,6 +367,7 @@
         if ((since += delta) < 0.5) return;
         since = 0;
         shownLit(count(lit));
+        shownShadowed(count(ui.lighting === 'grid' ? 0 : lit));
         if (metrics.tileLightPoolReserved != null) shownEntries(`${(metrics.tileLightPoolReserved / 1e6).toFixed(2)} M / ${(metrics.tileLightPoolCapacity / 1e6).toFixed(2)} M`);
         if (metrics.tileLightPoolOverflowed != null) shownFull(say(metrics.tileLightPoolOverflowed ? 'yes' : 'no'));
         shownLists(ms(timed?.lists));

@@ -12,6 +12,7 @@ import { writeDistrict } from './district.ts'
 import { writeFlag } from './flag.ts'
 import { writeForest } from './forest.ts'
 import { writeGlazedVase } from './glazed-vase.ts'
+import { writeHamlets } from './hamlets.ts'
 import { writeHandMadeMips } from './hand-made-mips.ts'
 import { interchangeScenes } from './interchange.ts'
 import { writeMirrorRoom } from './mirror-room.ts'
@@ -50,6 +51,8 @@ export const codeScenes = {
   'pictures-the-compiler-reads': inCode(writeCafeFront),
   'two-materials-one-mesh': inCode(writeGlazedVase),
   'a-road-bent-by-the-compiler': inCode(writeBentRoad),
+  // One hamlet three times over, each copy stood in for far away by another HLOD layer.
+  'hlod-layers': inCode(writeHamlets),
   // A velvet cushion of two morph targets, pressed and wrung, and the clip of their weights.
   cushion: inCode(writeCushion),
   // One rocket in five files, FBX, Maya ASCII, .blend, Alembic, a Unity project: one scene each.

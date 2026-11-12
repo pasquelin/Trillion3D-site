@@ -36,13 +36,15 @@
     </p>
     <script type="module">
       import { animation, createWorld, geometry, light, material, math, object, texture, wrap } from '../runtime/engine.js';
-      import { controls, readout, stage } from '../runtime/kit.js';
+      import { controls, readout, stage, words } from '../runtime/kit.js';
+      const say = words();
 
       // The engine's character seen from outside, as Unreal's third-person template sees it: the
       // camera on a spring arm behind its eye (`armLength`, `armOffset` over a shoulder,
       // `armLagSpeed` for a pivot that follows a little late), shortened where a wall stands
       // between (`armCollision`), and a walk the game hands it in place of the keys
-      // (`world.controls.input`, Unreal's AddMovementInput) — here an autopilot round a ring.
+      // (`world.controls.input`, Unreal's AddMovementInput) — here an autopilot round a ring —,
+      // on a floor, in water or in the air.
       const world = createWorld('view', { controls: 'character', physics: true });
       world.exposure = 1;
       stage(world, { geometry, light, material, math, object, texture, wrap }, { width: 20, depth: 16 });
@@ -60,6 +62,15 @@
         block(geometry.cylinder(0.35, 0.35, 3, 24), [Math.cos(turn) * 5, 1.5, Math.sin(turn) * 5]);
       }
       block(geometry.box(6, 1.2, 0.4), [0, 0.6, -6.5]);
+
+      // Water over the whole floor, 1.3 m deep, when the panel floods it: an option of the physics
+      // (`world.physics.water`, still: no waves), drawn as a pane of glassy blue at its level.
+      const LEVEL = 1.3;
+      const flood = object.mesh(geometry.plane(20, 16), material.meshStandard({ color: '#2b7ea6', roughness: 0.08, transparent: true, opacity: 0.55, depthWrite: false, side: 'double' }));
+      flood.rotation.x = -Math.PI / 2;
+      flood.position.y = LEVEL;
+      flood.visible = false;
+      world.scene.add(flood);
 
       // The body the arm looks at: Hero, the robot of Trillion3D, drawn where the character stands
       // (`world.controls.feet`), turned the way it walks. Its keys walk it at its run's pace,
@@ -89,15 +100,19 @@
         ],
       });
 
-      // The arm: 4 m behind the eye, half a metre over the right shoulder, its pivot lagging.
-      Object.assign(world.controls, { armLength: 4, armOffset: [0.5, 0.3, 0], armLagSpeed: 10 });
+      // The arm: 4 m behind the eye, half a metre over the right shoulder, its pivot lagging
+      // (`armLag`, catching up at `armLagSpeed` a second), its lag drawn (`armDrawLagMarkers`): a
+      // green dot where it hangs, a yellow one where the lag holds it. Flying keeps the run's pace.
+      Object.assign(world.controls, { armLength: 4, armOffset: [0.5, 0.3, 0], armLag: true, armLagSpeed: 10, armDrawLagMarkers: true, flySpeed: 2.4 });
       world.camera.position.set(0, 1.52, 8);
 
       // The autopilot: the game's own walk, a ring of 3 m round the middle, written into the
       // input the controls read in place of the keys; off, the keys walk again.
-      const input = { wishX: 0, wishZ: 0 };
-      let piloting = false;
-      const autopilot = () => {
+      const input = { wishX: 0, wishZ: 0, up: 0 };
+      // `handed`: the reader chose, by a key or the panel, and the page leaves it to them.
+      let piloting = false, handed = false;
+      const autopilot = (byHand = true) => {
+        handed ||= byHand;
         piloting = !piloting;
         world.controls.input = piloting ? input : null;
       };
@@ -109,6 +124,8 @@
         const out = Math.hypot(x, z) || 1, pull = (RING - out) / RING;
         input.wishX = (-z / out) + (x / out) * pull;
         input.wishZ = (x / out) + (z / out) * pull;
+        // Flying, it climbs to 2 m and keeps there (`up`, read swimming and flying alone).
+        input.up = world.controls.flying ? Math.max(-1, Math.min(1, 2 - world.controls.feet.y)) : 0;
       });
 
       // The panel's sliders and buttons, and their keys: P the autopilot, T a top view.
@@ -117,20 +134,45 @@
         top = !top;
         world.controls.armPitch = top ? -Math.PI / 3 : null;
       };
-      controls({ armLength: [0, 8, 4, 0.1], lag: [0, 20, 10, 1], collision: true, autopilot, topView }, (values) => {
+      // The lag at 0 is no lag at all (`armLag` off, its markers gone). The collision test
+      // (`armCollision`) sweeps a sphere of `armProbeRadius` from the eye to the camera, which
+      // stops where it meets a pillar: a larger probe stops it farther off, and sooner.
+      // Where it moves sets the body's mode (`CharacterMode`): on the floor it walks, or falls
+      // when nothing holds it up; in water deep enough to cover its middle it swims; `flying`, free
+      // of gravity, it flies — Space rises and C sinks in both, and back on the floor it falls.
+      controls({ armLength: [0, 8, 4, 0.1], lag: [0, 20, 10, 1], collision: true, probe: [0.05, 1, 0.12, 0.01], moves: ['floor', 'water', 'air'], autopilot: () => autopilot(), topView }, (values, key) => {
         world.controls.armLength = values.armLength;
+        world.controls.armLag = values.lag > 0;
         world.controls.armLagSpeed = values.lag;
+        world.controls.armDrawLagMarkers = values.lag > 0;
         world.controls.armCollision = values.collision;
+        world.controls.armProbeRadius = values.probe;
+        if (key !== 'moves') return;
+        world.physics.water = values.moves === 'water' ? { level: LEVEL, waves: [] } : null;
+        flood.visible = values.moves === 'water';
+        world.controls.flying = values.moves === 'air';
       });
+      // A walking key takes the body back from the autopilot.
       addEventListener('keydown', (event) => {
         if (event.repeat) return;
-        if (event.code === 'KeyP') autopilot();
+        if (/^(Key[WASD]|Arrow)/.test(event.code)) {
+          handed = true;
+          if (piloting) autopilot();
+        } else if (event.code === 'KeyP') autopilot();
         else if (event.code === 'KeyT') topView();
       });
 
       // How far the camera stands from the eye — the arm's length unless a wall shortens it —,
       // the body's speed, and who walks it.
-      const reach = readout('reach'), speed = readout('speed'), walker = readout('walker');
+      const reach = readout('reach'), speed = readout('speed'), walker = readout('walker'), moving = readout('mode');
+      // The body's mode as the engine works it out each tick (`modeOf`): `world.controls` hands on
+      // whether the feet are on a floor, not the mode itself, so it is read the same way here.
+      const modeOf = (feet) => {
+        const body = world.controls, top = world.physics.water?.level;
+        if (body.flying) return 'flying';
+        if (top !== undefined && body.canSwim && feet.y + body.capsuleHeight / 2 < top) return 'swimming';
+        return body.onGround ? 'walking' : 'falling';
+      };
       const eye = math.vector3();
       // Hero faces +z, turned at first the way the eye looks (−z); it turns toward where it goes,
       // the shorter way, quickly but not at once.
@@ -147,8 +189,19 @@
         reach(`${world.camera.position.distanceTo(eye).toFixed(2)} m`);
         speed(`${Math.hypot(v.x, v.z).toFixed(1)} m/s`);
         walker(piloting ? 'P' : 'W A S D');
+        moving(say(modeOf(feet)));
       });
       addEventListener('pagehide', () => world.dispose(), { once: true });
+
+      // Once by itself, a moment after it stands: the game walks it round the ring, unless the
+      // reader took it first.
+      let start;
+      const wait = world.onFrame(({ time }) => {
+        start ??= time;
+        if (time < start + 1.5) return;
+        wait();
+        if (!handed) autopilot(false);
+      });
     </script>
   </body>
 </html>

@@ -113,7 +113,9 @@
       }
       const tipOf = ({ direction: [x, y, z] }) => [(-x / y) * OBELISK, (-z / y) * OBELISK];
 
-      const sun = light.directional({ castShadow: true });
+      // `distanceFieldShadows: false`: the garden has no distance fields, and a sun that asks for
+      // their cascade has its classic shadow fade out at that cascade's end (512 m), never drawn.
+      const sun = light.directional({ castShadow: true, distanceFieldShadows: false });
       const sky = light.hemisphere({ groundColor: '#5b6b3a', intensity: 0.8 });
       world.scene.add(sun, sky);
       world.camera.position.set(0, 60, 30);
@@ -135,13 +137,43 @@
         shown.bearing(say('bearing', { point: COMPASS[Math.round(bearing / 45) % 8], degrees: Math.round((bearing + 180) % 360) }));
         shown.length(now.height > 0.01 ? `${Math.hypot(...tipOf(now)).toFixed(1)} m` : '—');
       };
+      // THE CASCADES. By default the sun's shadow is drawn into virtual pages, as sharp far off as
+      // near (`world.shadows.shadowVirtualEnable`, on). Off, it is drawn the classic way: a few
+      // shadow maps of one size laid one after the other along the view's depth, from the camera's
+      // near plane to the sun's `shadowDistance`, each `shadowCascadeExponent` times as deep as the
+      // one before — the near ones fine, the far ones coarse. The sun's own properties shape them,
+      // read the next frame; the virtual pages place their own:
+      // - `shadowCascades`, how many maps; `shadowCascadeTransition`, the share of its depth each
+      //   overlaps into the next, the two blended there;
+      // - `shadowDistanceFadeoutFraction`, the share of the distance over whose end the shadow
+      //   fades out rather than stopping at a line;
+      // - `shadowBias` and `shadowSlopeBias`, factors on how far the casters are pushed back in a
+      //   map: too little and a surface shadows itself in stripes, too much and a shadow leaves
+      //   its foot; `shadowSharpen`, the filtered soft edge narrowed, eight times at 1.
+      const SHADOW_OF = {
+        reach: 'shadowDistance', cascades: 'shadowCascades', growth: 'shadowCascadeExponent', overlap: 'shadowCascadeTransition',
+        fadeOut: 'shadowDistanceFadeoutFraction', bias: 'shadowBias', slopeBias: 'shadowSlopeBias', sharpen: 'shadowSharpen',
+      };
       const ui = controls({
         hour: [4, 21, 16.5, 0.05],
         day: Object.keys(DAYS),
         latitude: [-60, 70, 48, 1],
         sails: true,
+        maps: ['virtual', 'cascades'],
+        reach: [10, 150, 60, 1],
+        cascades: [1, 10, 4, 1],
+        growth: [1, 6, 3, 0.1],
+        overlap: [0, 1, 0.1, 0.01],
+        fadeOut: [0, 1, 0.1, 0.01],
+        bias: [0, 4, 0.5, 0.05],
+        slopeBias: [0, 4, 0.5, 0.05],
+        sharpen: [0, 1, 0, 0.05],
       }, (values, key) => {
         if (key === 'sails') return world.invalidate();
+        if (key === 'maps') world.shadows = { shadowVirtualEnable: values.maps === 'virtual' };
+        // Each written alone when its own control changes: a sun whose cascades change is made again.
+        for (const name of key === undefined ? Object.keys(SHADOW_OF) : key in SHADOW_OF ? [key] : []) sun[SHADOW_OF[name]] = values[name];
+        if (key === 'maps' || key in SHADOW_OF) return world.invalidate();
         const day = DAYS[values.day];
         now = sunAt(values.hour, day, values.latitude);
         // The sun is moved here, when a control changes, and never frame by frame.
@@ -181,6 +213,53 @@
         turn += Math.min(delta, 0.05) * 0.9;
         sails.rotation.set(0, 0, turn);
         world.invalidate();
+      });
+
+      // Where each cascade ends, as the engine lays them (`cascadeSplits.ts`): from the camera's
+      // near plane to the shadow distance times the view's `shadowDistanceScale` (the quality
+      // preset's), the k-th cascade `growth`^k times as deep as the first.
+      function endsOf(scale) {
+        const near = world.camera.near, spans = Array.from({ length: ui.cascades }, (_, k) => ui.growth ** k);
+        const total = spans.reduce((sum, span) => sum + span);
+        let before = 0;
+        return spans.map((span) => near + ((before += span) / total) * (ui.reach * scale - near));
+      }
+      // Drawn across the lawn while the cascades draw the shadow (`world.guides.lines`). Depth is
+      // `dot(forward, P − eye)`, so each end is a straight line on the ground: yellow where a
+      // cascade ends, darker where its overlap into the next ends, red where the shadow starts to
+      // fade out and where it is gone. They follow the camera.
+      const endsShown = readout('cascadeEnds'), look = math.vector3();
+      let lines = null, drawnFor = '', view = {}, readAt = -1;
+      world.onFrame(({ time }) => {
+        const eye = world.camera.position, on = ui.maps === 'cascades';
+        // The view's settings, resolved over the quality preset, read four times a second.
+        if (on && time - readAt > 0.25) [view, readAt] = [world.shadows, time];
+        const { shadowDistanceScale: scale, shadowCsmTransitionScale: blend } = view;
+        look.subVectors(world.controls.target, eye).normalize();
+        const seen = [on, scale, blend, eye.x, eye.y, eye.z, look.x, look.y, look.z, ui.reach, ui.cascades, ui.growth, ui.overlap, ui.fadeOut].join();
+        if (seen === drawnFor) return;
+        drawnFor = seen;
+        const ends = on ? endsOf(scale) : [], flat = Math.hypot(look.x, look.z), positions = [], colors = [];
+        endsShown(on ? `${ends.map((end) => Number(end.toPrecision(2))).join(' · ')} m` : say('noCascades'));
+        // The ground's line at view depth `depth` (gx·x + gz·z = off, 10 cm up), cut at the lawn's edge.
+        const across = (depth, colour) => {
+          const [gx, gz] = [look.x / flat, look.z / flat], off = (depth + look.y * (eye.y - 0.1) + look.x * eye.x + look.z * eye.z) / flat;
+          const half = Math.sqrt(Math.max(0, 26 ** 2 - off ** 2));
+          if (!half) return;
+          for (const side of [-1, 1]) positions.push(gx * off - gz * half * side, 0.1, gz * off + gx * half * side);
+          colors.push(...colour, ...colour);
+        };
+        if (on && flat > 0.05) {
+          ends.slice(0, -1).forEach((end, k) => {
+            across(end, [1, 0.75, 0.1]);
+            if (ui.overlap > 0) across(end + (end - (ends[k - 1] ?? world.camera.near)) * ui.overlap * blend, [0.45, 0.3, 0.05]);
+          });
+          if (ui.fadeOut > 0) across(ends.at(-1) * (1 - ui.fadeOut), [1, 0.15, 0.05]);
+          across(ends.at(-1), [1, 0.15, 0.05]);
+        }
+        if (!positions.length) return lines?.setVisible(false);
+        if (!lines) lines = world.guides.lines({ positions, colors, width: 2 });
+        else lines.setPositions(positions).setColors(colors).setVisible(true);
       });
     </script>
   </body>

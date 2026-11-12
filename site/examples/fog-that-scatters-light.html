@@ -53,7 +53,35 @@
       // density per metre; `particleColor` is the share of the light each channel scatters (its
       // albedo) and `anisotropy` the phase function's g — 0 every way alike, toward 1 onward along
       // the light's way, toward −1 back toward the lamp. Past the volume's `reach`, the analytic fog.
-      const FALLOFF = 0.12;
+      const FALLOFF = 0.12, NIGHT = [0.006, 0.009, 0.016];
+      // A second layer (`secondLayer`, the panel's Mist layer): a mist off the water, added to the
+      // first along every ray and in the volume's cells. Its own density at its own base
+      // (`heightShift` from the first's: the water, 1.3 m down) and its own falloff, halving every
+      // 5 m (0.2, the most a run lets it) where the first halves every 8: thicker low, thinner high.
+      const MIST = { falloff: 0.2, heightShift: -1.3 };
+      // The moon's lobe in the fog (`directional`): the light of the fog's sun — the first
+      // directional light, the moon — scattered toward the eye as `max(0, ray · moon)^exponent`,
+      // times `color` and the moon's luminance, from `startDistance` on (100 m by default; 0 here,
+      // so the lobe starts where the volume ends). The volume scatters the moon itself; the lobe
+      // carries it past the volume and over the sky, up and right, over the water.
+      const MOON_LOBE = { color: math.color('#8ea6d8').toArray().map((c) => c * 14), exponent: 3, startDistance: 0 };
+      // A cubemap the fog takes its colour from by direction (`cubemap`), in place of its `color`
+      // and its lobe: 16 texels a face, the faces `+x, −x, +y, −y, +z, −z` row by row from the top
+      // left, each texel looking along the direction a WebGPU cube gives it. The night's blue, and
+      // ahead and to the left, beyond the warehouse, the orange of a town's lamps on the fog, at the
+      // horizon. A ray reads the faces' mean colours up to `averageUntil` and the picture from
+      // `sharpFrom` on: the far quay the town's glow, the sky the picture itself.
+      const SIDE = 16, picture = new Float32Array(6 * SIDE * SIDE * 3);
+      const FACES = [(s, t) => [1, -t, -s], (s, t) => [-1, -t, s], (s, t) => [s, 1, t], (s, t) => [s, -1, -t], (s, t) => [s, -t, 1], (s, t) => [-s, -t, -1]];
+      const TOWN = [-0.51, 0, -0.86], TOWN_GLOW = [0.06, 0.024, 0.006];
+      for (let face = 0, at = 0; face < 6; face++)
+        for (let row = 0; row < SIDE; row++)
+          for (let column = 0; column < SIDE; column++) {
+            const [x, y, z] = FACES[face](((column + 0.5) / SIDE) * 2 - 1, ((row + 0.5) / SIDE) * 2 - 1), length = Math.hypot(x, y, z);
+            const glow = Math.max(0, (x * TOWN[0] + z * TOWN[2]) / length) ** 3 * (1 - Math.abs(y) / length) ** 2;
+            for (let c = 0; c < 3; c++) picture[at++] = NIGHT[c] + glow * TOWN_GLOW[c];
+          }
+      const AROUND = { size: SIDE, texels: picture, averageUntil: 45, sharpFrom: 150 };
       const air = (v) =>
         (world.scene.sky = {
           atmosphere: false,
@@ -61,10 +89,18 @@
           skyLight: false,
           clouds: false,
           heightFog: {
-            color: [0.006, 0.009, 0.016],
+            color: NIGHT,
             baseDensity: v.density,
             falloff: FALLOFF,
             baseHeight: 0,
+            secondLayer: { ...MIST, baseDensity: v.mist },
+            ...(v.light === 'moon' && { directional: MOON_LOBE }),
+            ...(v.light === 'around' && { cubemap: AROUND }),
+            // The fog's screen-space scattering (`screenSpaceScattering`, the panel's Halo): the fog
+            // and a share of the lit image behind it blurred in the plane of the screen, the wider
+            // the thicker the fog between, for the light it scatters more than once — a halo round
+            // every lamp. `spreadScale` (0.1 by default) widens it; 0 turns it off here.
+            screenSpaceScattering: v.halo > 0 && { spreadScale: v.halo },
             volumetric: { anisotropy: v.forward, particleColor: math.color(v.particles).toArray(), reach: 45 },
           },
         });
@@ -190,14 +226,19 @@
       const moon = light.directional({ color: '#8ea6d8', intensity: 0.25, castShadow: false, position: [6, 9, -12] });
       world.scene.add(moon, light.hemisphere({ color: '#1b2438', groundColor: '#0c0b0a', intensity: 0.15 }));
 
-      // The panel: the fog's density, its phase, its particles' colour; how much the fog scatters of
-      // the lamps and the lanterns' colour; their shadows in the fog (S); the volume's grid.
+      // The panel: the fog's density, its phase, its particles' colour; its mist layer, where its
+      // colour comes from, its halo; how much the fog scatters of the lamps and the lanterns'
+      // colour; their shadows in the fog (S); the volume's grid.
       const QUALITIES = ['high', 'ultra', 'low'];
+      const AIR = ['density', 'forward', 'particles', 'mist', 'light', 'halo'];
       const ui = controls(
         {
           density: [0, 0.4, 0.1, 0.01],
           forward: [-0.9, 0.9, 0.75, 0.01],
           particles: '#e6ecf5',
+          mist: [0, 0.4, 0, 0.01],
+          light: ['own', 'moon', 'around'],
+          halo: [0, 0.5, 0, 0.01],
           lampScattering: [0, 4, 1, 0.05],
           lampColour: '#ffb46b',
           shadows: true,
@@ -205,7 +246,7 @@
         },
         (v, key) => {
           // The sky is written again only when the fog's own settings change, never as the lamps'.
-          if (key === undefined || key === 'density' || key === 'forward' || key === 'particles') air(v);
+          if (key === undefined || AIR.includes(key)) air(v);
           for (const lamp of lamps) {
             lamp.shadowsFog = v.shadows;
             lamp.color.set(v.lampColour);
@@ -224,11 +265,11 @@
       });
 
       // How far one sees at Hero's eye height: the distance over which the fog leaves 5 % of a
-      // contrast, 3 over its extinction — half the density there, by the volume's law. And the
-      // share of a lamp's light the fog takes on its way across the quay, 6 m.
+      // contrast, 3 over its extinction — half the two layers' density there, by the volume's law.
+      // And the share of a lamp's light the fog takes on its way across the quay, 6 m.
       const seen = readout('visibility'), lost = readout('across');
       world.onFrame(() => {
-        const extinction = 0.5 * ui.density * 2 ** (-FALLOFF * 1.6);
+        const extinction = 0.5 * (ui.density * 2 ** (-FALLOFF * 1.6) + ui.mist * 2 ** (-MIST.falloff * (1.6 - MIST.heightShift)));
         seen(extinction > 0 ? `${Math.round(3 / extinction)} m` : '∞');
         lost(`${Math.round((1 - Math.exp(-6 * extinction)) * 100)} %`);
       });

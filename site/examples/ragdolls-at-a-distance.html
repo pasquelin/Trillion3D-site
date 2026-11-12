@@ -1,0 +1,226 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Ragdolls at a distance</title>
+    <meta name="thumbnail" content="10" />
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #cfd6de;
+      }
+      canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+      }
+      p {
+        position: absolute;
+        bottom: 0;
+        margin: 0.5rem;
+        color: white;
+        font: 12px system-ui;
+      }
+      a {
+        color: inherit;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+    <p>
+      Hero © Alban Pasquelin —
+      <a href="https://polyformproject.org/licenses/noncommercial/1.0.0/">PolyForm Noncommercial 1.0.0</a>.
+    </p>
+    <script type="module">
+      import { animation, createWorld, geometry, light, material, math, object, ragdollBehaviour, texture, wrap } from '../runtime/engine.js';
+      import { controls, language, readout, stage, words } from '../runtime/kit.js';
+      const say = words();
+
+      // One idea: the ragdolls' level of detail. Of the ragdolls asked to simulate ('active' or
+      // 'limp'), the physics runs the nearest `world.budget.physics.ragdolls` to the eye, within
+      // `world.physics.simulationRange`; the others are let go (`ragdoll.demoted`): an 'active' one
+      // is moved by its clip, a 'limp' one sleeps where it lies — it costs nothing — until the eye
+      // comes near again. Sixteen Heros felled by a blast, then the eye moves away.
+      const BLAST = ragdollBehaviour('blast');
+      const COLUMNS = 4,
+        ROWS = 4,
+        GAP = 2.4;
+
+      // The budget raised to the whole field, so that the blast reaches every one (a ragdoll let go
+      // takes no blow); the range then decides alone, as the eye moves.
+      const world = createWorld('view', { controls: 'orbit', physics: { budget: { ragdolls: COLUMNS * ROWS } } });
+      world.exposure = 1;
+      stage(world, { geometry, light, material, math, object, texture, wrap }, { width: 30, depth: 50 });
+
+      // Under each Hero, a ring that follows its hips, coloured by what the level of detail does
+      // with it: green simulated, blue asleep where it lies, grey moved by its clip. Drawn only.
+      const glow = (color) => material.meshStandard({ color: '#000000', emissive: color, emissiveIntensity: 2.5, roughness: 1 });
+      const LOOK = { simulated: glow('#3fd47a'), asleep: glow('#4d8dff'), clip: glow('#9aa1ab') };
+      const ringShape = geometry.ring(0.38, 0.5, 32);
+
+      // The field: four by four, 2.4 m apart, each turned a little, their breaths out of step.
+      const HERO = '../assets/examples/hero/cache/native/full/manifest.json';
+      const models = await Promise.all(Array.from({ length: COLUMNS * ROWS }, () => world.scene.load(HERO)));
+      const field = await Promise.all(
+        models.map(async (model, i) => {
+          const home = math.vector3(((i % COLUMNS) - (COLUMNS - 1) / 2) * GAP, 0, (Math.floor(i / COLUMNS) - (ROWS - 1) / 2) * GAP);
+          const turn = Math.sin(i * 2.3) * 0.5;
+          model.position.copy(home);
+          model.rotation.y = turn;
+          const clip = (name) => model.animations.find((each) => each.name === name);
+          animation.createMixer(model).clipAction(clip('idle')).play().seek((i * 0.37) % 4);
+          const ragdoll = await model.ragdoll();
+          ragdoll.mode = 'active';
+          ragdoll.getUpClips = { faceUp: clip('getUpFaceUp'), faceDown: clip('getUpFaceDown') };
+          const ring = object.mesh(ringShape, LOOK.simulated);
+          ring.rotation.x = -Math.PI / 2;
+          ring.castShadow = false;
+          world.scene.add(ring);
+          return { model, ragdoll, home, turn, ring };
+        }),
+      );
+
+      // The charge, a red canister in the middle of the field: it goes off from a point as high as
+      // the row's own (its `at`, in Hero's heights).
+      const { height } = field[0].ragdoll.measures;
+      const CHARGE = math.vector3(0, BLAST.params.at.default.up * height, 0);
+      const canister = object.mesh(geometry.cylinder(0.08, 0.08, 0.22, 20), material.meshStandard({ color: '#b3261e', roughness: 0.45 }));
+      canister.position.set(0, 0.11, 0);
+      // Its flash and its light, drawn only: the act alone moves the bodies.
+      const flashLook = material.meshStandard({
+        color: '#000000',
+        emissive: '#ffc078',
+        emissiveIntensity: 14,
+        transparent: true,
+        opacity: 0.85,
+        depthWrite: false,
+      });
+      const flash = object.mesh(geometry.sphere(1, 24, 16), flashLook);
+      flash.castShadow = false;
+      flash.visible = false;
+      flash.position.copy(CHARGE);
+      const bang = light.point({ color: '#ffb066', intensity: 0, intensityUnits: 'candelas', distance: 20, castShadow: false, position: [0, 1, 0] });
+      world.scene.add(canister, flash, bang);
+      let since = Infinity;
+
+      // THE BLAST, the catalogue's row played on each Hero the physics simulates (`ragdoll.show`):
+      // its reflexes (it stays down), then its act — every part thrown away from the charge at the
+      // row's speed, in Hero's legs a second, twice the row's own here: felt weaker the farther
+      // (`tuning.blast.reach` away, half of it), so the corners, 5 m off, still feel a third. One
+      // let go by the level of detail takes none: it stays on its feet, on its clip.
+      let knocked = false,
+        recovering = 0;
+      const blast = () => {
+        if (knocked || recovering > 0) return;
+        knocked = true;
+        for (const { ragdoll } of field) if (!ragdoll.demoted) ragdoll.show(BLAST.id, { at: CHARGE, speed: 2 * BLAST.params.speed.default });
+        canister.visible = false;
+        since = 0;
+      };
+
+      // Each one back on its feet on its spot: eased onto its clip over `RECOVER` seconds
+      // ('animated', which the level of detail leaves alone), then 'active' again.
+      const RECOVER = 0.5;
+      const reset = () => {
+        for (const { model, ragdoll, home, turn } of field) {
+          model.position.copy(home);
+          model.rotation.set(0, turn, 0);
+          ragdoll.recover(RECOVER);
+        }
+        recovering = RECOVER;
+        knocked = false;
+        canister.visible = true;
+      };
+
+      // The eye glides along its line to the field, nearer or farther, the reader's own orbit kept:
+      // as it moves away, the ragdolls past the range are let go, the farthest first.
+      const NEAR = 11,
+        FAR = 20;
+      let goal = NEAR,
+        gliding = false;
+      const away = () => {
+        goal = goal === NEAR ? FAR : NEAR;
+        gliding = true;
+      };
+      const offset = math.vector3();
+      world.beforeFrame(({ delta }) => {
+        if (!gliding) return;
+        offset.subVectors(world.camera.position, world.controls.target);
+        const now = offset.length(),
+          next = now + (goal - now) * Math.min(1, delta * 1.5);
+        world.camera.position.copy(world.controls.target).addScaledVector(offset, next / now);
+        gliding = Math.abs(goal - next) > 0.02;
+      });
+
+      // The panel: the simulation's range in metres, the blast, the eye's way, and Reset.
+      controls(
+        {
+          range: [4, 40, 18, 1],
+          blast: () => blast(),
+          away: () => away(),
+          reset: () => reset(),
+        },
+        (values) => (world.physics.simulationRange = values.range),
+      );
+      // The keys the banner names: Space sets the charge off, F moves the eye, R stands them up.
+      addEventListener('keydown', (event) => {
+        if (event.repeat) return;
+        if (event.code === 'Space') {
+          event.preventDefault();
+          blast();
+        } else if (event.code === 'KeyF') away();
+        else if (event.code === 'KeyR') reset();
+      });
+
+      // One line: how many the physics simulates, how many sleep, how many follow their clip.
+      const line = readout('now');
+      const count = (value) => value.toLocaleString(language());
+      let played = 0;
+      world.onFrame(({ delta, time }) => {
+        // On load, once by itself: the blast at 1.5 s, the eye moving away at 4 s.
+        if (played === 0 && time > 1.5) {
+          played = 1;
+          blast();
+        } else if (played === 1 && time > 4) {
+          played = 2;
+          if (goal === NEAR) away();
+        }
+        // Eased onto their clip, they are 'active' again.
+        if (recovering > 0 && (recovering -= delta) <= 0)
+          for (const { ragdoll } of field) if (ragdoll.mode === 'animated') ragdoll.mode = 'active';
+        const seen = { simulated: 0, asleep: 0, clip: 0 };
+        for (const { ragdoll, ring } of field) {
+          // Down, it is knocked out: limp (`fall()`). Let go, a limp body sleeps where it lies; an
+          // active one would be handed back to its clip, and stand up.
+          if (knocked && ragdoll.mode === 'active' && ragdoll.fallen) ragdoll.fall();
+          // What the level of detail does with it now; one on its clip ('animated') it leaves be.
+          let kind = 'simulated';
+          if (ragdoll.demoted) kind = ragdoll.mode === 'limp' ? 'asleep' : 'clip';
+          else if (ragdoll.mode === 'animated') kind = 'clip';
+          seen[kind]++;
+          if (ring.material !== LOOK[kind]) ring.material = LOOK[kind];
+          const hips = ragdoll.parts[0].position;
+          ring.position.set(hips.x, 0.012, hips.z);
+        }
+        line(say('count', { simulated: count(seen.simulated), asleep: count(seen.asleep), clip: count(seen.clip) }));
+        // The flash swells and fades; its light dies away.
+        since += delta;
+        flash.visible = since < 0.45;
+        flash.scale.setScalar(0.2 + 3 * Math.min(1, since / 0.3));
+        flashLook.opacity = Math.max(0, 0.85 * (1 - since / 0.45));
+        bang.intensity = 4000 * Math.exp(-9 * since);
+      });
+
+      // From the front and above: the whole field, the charge in its middle.
+      world.controls.target.set(0, 0.6, 0);
+      world.camera.position.set(0.3, 0.42, 0.86).normalize().multiplyScalar(NEAR).add(world.controls.target);
+      world.controls.minDistance = 3;
+      world.controls.maxDistance = 45;
+      world.controls.maxPolarAngle = Math.PI / 2 - 0.05;
+      addEventListener('pagehide', () => world.dispose(), { once: true });
+    </script>
+  </body>
+</html>

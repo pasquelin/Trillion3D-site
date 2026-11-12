@@ -1,0 +1,267 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>How far a sound carries</title>
+    <meta name="thumbnail" content="4" />
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #0d1320;
+      }
+      canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+      }
+      p {
+        position: absolute;
+        bottom: 0;
+        margin: 0.5rem;
+        color: white;
+        font: 12px system-ui;
+      }
+      a {
+        color: inherit;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+    <p>
+      Hero © Alban Pasquelin —
+      <a href="https://polyformproject.org/licenses/noncommercial/1.0.0/">PolyForm Noncommercial 1.0.0</a>.
+    </p>
+    <script type="module">
+      import { animation, createWorld, geometry, light, material, math, object, texture } from '../runtime/engine.js';
+      import { controls, onClick, pointerOnPlane, readout, seeded, words } from '../runtime/kit.js';
+      const say = words();
+
+      // One idea: a sound's attenuation (`sound.attenuation`, a `SoundAttenuation`): the shape it is
+      // heard in at full level, then how its level falls over its falloff past that shape's edge,
+      // along one of six curves. The listener is Hero, not the camera: the world hears from a node
+      // carried at the height of its ears (`world.listener.node`), so what you hear is what reaches
+      // Hero as it walks. The ground is painted with the level left at that height, by the rules
+      // the engine's attenuation reads each shape and curve with.
+      const world = createWorld('view', { controls: 'orbit' });
+      world.exposure = 1;
+      world.scene.background = math.color('#0d1320');
+      world.scene.sky = { atmosphere: false, sun: false, skyLight: false, clouds: false };
+      world.scene.add(
+        light.directional({ color: '#fff1dc', intensity: 3, castShadow: true, position: [-8, 16, 10] }),
+        light.hemisphere({ color: '#d6e4ff', groundColor: '#3a3530', intensity: 1 }),
+      );
+
+      // The horn on its pole, its mouth toward +x, and the sound at its mouth's height (1.6 m, as
+      // Hero's ears): the ground's picture is the level at that height.
+      const EAR = 1.6, iron = material.meshStandard({ color: '#2b2f36', metalness: 0.6, roughness: 0.4 });
+      const pole = object.mesh(geometry.cylinder(0.06, 0.08, EAR, 12), iron);
+      pole.position.y = EAR / 2;
+      const horn = object.mesh(geometry.cylinder(0.45, 0.12, 0.7, 24).rotateZ(-Math.PI / 2), iron);
+      horn.position.set(0.3, EAR, 0);
+      world.scene.add(pole, horn);
+
+      // What it plays: two seconds that loop, bright notes and a tick of noise on each, so the air's
+      // filter is heard taking their trebles.
+      const RATE = 44100, random = seeded(7), loop = new AudioBuffer({ numberOfChannels: 1, length: 2 * RATE, sampleRate: RATE }), out = loop.getChannelData(0);
+      [0, 4, 7, 12, 7, 4, 0, -5].forEach((step, n) => {
+        const f = 330 * 2 ** (step / 12);
+        for (let k = 0; k < 0.24 * RATE; k++) {
+          const t = k / RATE;
+          let tone = 0;
+          for (let h = 1; h <= 12; h++) tone += Math.sin(2 * Math.PI * f * h * t) / h;
+          out[n * 0.25 * RATE + k] = 0.2 * Math.exp(-t / 0.12) * tone + (t < 0.03 ? (random() - 0.5) * 0.4 * Math.exp(-t / 0.008) : 0);
+        }
+      });
+      const sound = object.sound(loop, { loop: true });
+      sound.position.y = EAR;
+      world.scene.add(sound);
+
+      // The four shapes, each turned on the sound's node: a sphere of 2 m; a capsule lying across
+      // the horn, 6 m from its centre to each end (`halfHeight`, along the node's up); a box of half
+      // sizes 5 × 3 × 2 m (`extent`); a cone along the horn (the node's −z turned to +x), 3 m long,
+      // heard in full within 25° and fading out over 20° more.
+      const SHAPES = {
+        sphere: { fields: { shape: 'sphere', radius: 2 }, turn: [0, 0, 0] },
+        capsule: { fields: { shape: 'capsule', radius: 1.5, halfHeight: 6 }, turn: [Math.PI / 2, 0, 0] },
+        box: { fields: { shape: 'box', extent: [5, 3, 2] }, turn: [0, 0, 0] },
+        cone: { fields: { shape: 'cone', radius: 3, coneAngle: 25, coneFalloffAngle: 20 }, turn: [0, -Math.PI / 2, 0] },
+      };
+      // The custom curve's points: the share of the falloff, then the level there — a shelf at
+      // full level, a drop, a long plateau, the last fade.
+      const CUSTOM = [0, 1, 0.2, 1, 0.3, 0.4, 0.7, 0.35, 1, 0];
+      // The air's filter, when asked: open 1 m past the shape's edge, down to 300 Hz 14 m past it,
+      // along the frequencies' log scale.
+      const AIR = { lpfDistanceMin: 1, lpfDistanceMax: 14, lpfFrequencyAtMin: 20000, lpfFrequencyAtMax: 300, logFrequencyScaling: true };
+
+      // The level the attenuation leaves `d` past its edge over a falloff of `span` (a curve of the
+      // engine's attenuation: `curve`, its `customCurve`, the natural one's `dbAtMax` and
+      // `falloffMode`), from 0 to 1.
+      const clamp01 = (v) => Math.min(1, Math.max(0, v));
+      function curveAt(a, d, span, least = 0.01) {
+        span = Math.max(span, least);
+        const share = d / span, p = a.customCurve;
+        if (a.curve === 'logarithmic') return clamp01(-0.5 * Math.log(Math.max(d, 1e-6) / span));
+        if (a.curve === 'inverse') return clamp01(0.02 / (Math.max(d, 1e-6) / span));
+        if (a.curve === 'logReverse') return d > span ? 0 : clamp01(1 + 0.5 * Math.log(Math.max(1 - share, 1e-6)));
+        if (a.curve === 'naturalSound') {
+          const along = a.falloffMode === 'continues' ? share : clamp01(share);
+          return a.falloffMode === 'silent' && along >= 1 ? 0 : clamp01(10 ** ((along * Math.min(a.dbAtMax, 0)) / 20));
+        }
+        if (a.curve === 'custom') {
+          if (share <= p[0]) return clamp01(p[1]);
+          for (let k = 2; k + 1 < p.length; k += 2) if (share <= p[k]) return clamp01(p[k] > p[k - 2] ? p[k - 1] + ((p[k + 1] - p[k - 1]) * (share - p[k - 2])) / (p[k] - p[k - 2]) : p[k + 1]);
+          return clamp01(p[p.length - 1]);
+        }
+        return clamp01(1 - share);
+      }
+      // The level at `(dx, dy, dz)` from the sound, its node's world matrix `m`: how far past the
+      // shape the point stands, read along the node's own axes.
+      function levelAt(a, m, dx, dy, dz) {
+        const along = (k) => (dx * m[k] + dy * m[k + 1] + dz * m[k + 2]) / (Math.hypot(m[k], m[k + 1], m[k + 2]) || 1);
+        const reach = Math.hypot(dx, dy, dz);
+        if (a.shape === 'box') {
+          const past = Math.hypot(...[0, 4, 8].map((k, axis) => Math.max(Math.abs(along(k)) - a.extent[axis], 0)));
+          return past < a.falloffDistance ? curveAt(a, past, a.falloffDistance) : 0;
+        }
+        if (a.shape === 'capsule') {
+          const up = Math.max(-(a.halfHeight - a.radius), Math.min(a.halfHeight - a.radius, along(4))), size = Math.hypot(m[4], m[5], m[6]) || 1;
+          return curveAt(a, Math.hypot(dx - (m[4] / size) * up, dy - (m[5] / size) * up, dz - (m[6] / size) * up) - a.radius, a.falloffDistance);
+        }
+        const level = curveAt(a, Math.max(reach - a.radius, 0), a.falloffDistance);
+        if (a.shape !== 'cone' || !(level > 0) || reach < 1e-6) return level;
+        // The cone's angle off its forward (−z), past its full-level angle, faded on the same curve.
+        const angle = (Math.acos(Math.max(-1, Math.min(1, -along(8) / reach))) * 180) / Math.PI - a.coneAngle;
+        return level * curveAt(a, angle, a.coneFalloffAngle, 1);
+      }
+      // The air's cutoff in hertz at `distance` from the sound: past the shape's first extent, from
+      // `lpfDistanceMin` to `lpfDistanceMax`, between its two frequencies on their log scale.
+      const firstExtent = (a) => (a.shape === 'capsule' ? a.halfHeight : a.shape === 'box' ? a.extent[0] : a.radius);
+      const airAt = (a, distance) => {
+        const t = clamp01((Math.max(distance - firstExtent(a), 0) - a.lpfDistanceMin) / (a.lpfDistanceMax - a.lpfDistanceMin));
+        return Math.exp(Math.log(a.lpfFrequencyAtMin) + t * (Math.log(a.lpfFrequencyAtMax) - Math.log(a.lpfFrequencyAtMin)));
+      };
+
+      // The ground, 40 m a side, painted with the level: dark where silent, teal at half, gold at
+      // full, a darker line every tenth.
+      const SIDE = 40, N = 128, texels = new Uint8Array(N * N * 4), heat = texture.data(texels, N, N, 'rgba');
+      heat.colorSpace = 'srgb';
+      const ground = object.mesh(geometry.plane(SIDE, SIDE), material.meshStandard({ map: heat, roughness: 1 }));
+      ground.rotation.x = -Math.PI / 2;
+      world.scene.add(ground);
+      const RAMP = [[18, 26, 44], [30, 140, 150], [255, 209, 102]];
+      function paint() {
+        sound.updateMatrixWorld(true);
+        const m = sound.matrixWorld.elements, a = sound.attenuation;
+        for (let j = 0; j < N; j++)
+          for (let i = 0; i < N; i++) {
+            const x = -SIDE / 2 + ((i + 0.5) * SIDE) / N, z = SIDE / 2 - ((j + 0.5) * SIDE) / N;
+            const level = levelAt(a, m, x - m[12], EAR - m[13], z - m[14]);
+            const line = level > 0.02 && level < 0.98 && (level * 10) % 1 < 0.05 ? 0.7 : 1;
+            const [low, high, t] = level < 0.5 ? [RAMP[0], RAMP[1], level * 2] : [RAMP[1], RAMP[2], level * 2 - 1];
+            for (let c = 0; c < 3; c++) texels[(j * N + i) * 4 + c] = (low[c] + (high[c] - low[c]) * t) * line;
+            texels[(j * N + i) * 4 + 3] = 255;
+          }
+        heat.needsUpdate = true;
+        world.invalidate();
+      }
+
+      // The panel: the shape, the curve, the falloff's metres, the natural curve's decibels at its
+      // end and what it does past it, and the air's filter. Each change is the sound's whole
+      // attenuation written again, heard at the next frame.
+      const ui = controls(
+        {
+          shape: Object.keys(SHAPES),
+          curve: ['linear', 'logarithmic', 'inverse', 'logReverse', 'naturalSound', 'custom'],
+          falloff: [2, 30, 14, 1],
+          dbAtMax: [-60, 0, -24, 1],
+          pastTheEnd: ['continues', 'silent', 'hold'],
+          air: false,
+        },
+        (values) => {
+          const { fields, turn } = SHAPES[values.shape];
+          sound.rotation.set(...turn);
+          sound.attenuation = { ...fields, ...AIR, falloffDistance: values.falloff, curve: values.curve, customCurve: CUSTOM, dbAtMax: values.dbAtMax, falloffMode: values.pastTheEnd, airAbsorption: values.air };
+          paint();
+        },
+      );
+      const heard = readout('heard'),
+        filter = readout('air');
+
+      // Hero walks a round that passes behind the horn, near, and before it, far; the ears ride
+      // with it, turned as it faces (a listener's −z is ahead, Hero faces +z).
+      const hero = await world.scene.load('../assets/examples/hero/cache/native/full/manifest.json');
+      const clip = (name) => hero.animations.find((each) => each.name === name);
+      const mixer = animation.createMixer(hero);
+      mixer.rootBone = 'Root';
+      const walk = mixer.clipAction(clip('walk')), idle = mixer.clipAction(clip('idle'));
+      walk.rootMotion = idle.rootMotion = true;
+      walk.play();
+      const ears = object.group();
+      world.scene.add(ears);
+      world.listener.node = ears;
+      const CENTRE = 3, RING = 7, PACE = 0.8, FADE = 0.4;
+      const roundAt = (angle) => [CENTRE + RING * Math.cos(angle), RING * Math.sin(angle)];
+      // `round` walks the ring; `there` walks to a point clicked and stands; `back` returns to the ring.
+      let angle = Math.PI, state = 'round', goal = null;
+      function walkTo(point, then) {
+        if (state === 'standing') idle.crossFadeTo(walk, FADE);
+        goal = point;
+        state = then;
+      }
+      onClick(world.canvas, (event) => {
+        const point = pointerOnPlane(world, event);
+        if (point && Math.abs(point[0]) < SIDE / 2 - 1 && Math.abs(point[1]) < SIDE / 2 - 1) walkTo(point, 'there');
+      });
+      addEventListener('keydown', (event) => !event.repeat && event.code === 'KeyR' && walkTo(roundAt(angle), 'back'));
+
+      world.beforeFrame(({ delta }) => {
+        const step = Math.min(delta, 0.05);
+        if (state === 'round') {
+          angle += (PACE * step) / RING;
+          const [x, z] = roundAt(angle);
+          hero.position.set(x, 0, z);
+          hero.rotation.y = Math.atan2(-Math.sin(angle), Math.cos(angle));
+        } else if (goal) {
+          const dx = goal[0] - hero.position.x, dz = goal[1] - hero.position.z, left = Math.hypot(dx, dz);
+          if (left > PACE * step) {
+            hero.rotation.y = Math.atan2(dx, dz);
+            hero.position.x += (dx / left) * PACE * step;
+            hero.position.z += (dz / left) * PACE * step;
+          } else {
+            hero.position.set(goal[0], 0, goal[1]);
+            goal = null;
+            if (state === 'back') state = 'round';
+            else {
+              state = 'standing';
+              walk.crossFadeTo(idle, FADE);
+            }
+          }
+        }
+        ears.position.set(hero.position.x, EAR, hero.position.z);
+        ears.rotation.y = hero.rotation.y + Math.PI;
+        world.invalidate();
+      });
+
+      // What reaches Hero's ears of the horn, by the same rules as the ground: its level, in
+      // percent and decibels, its distance, and the air's cutoff.
+      world.onFrame(() => {
+        const m = sound.matrixWorld.elements, a = sound.attenuation;
+        const dx = ears.position.x - m[12], dy = ears.position.y - m[13], dz = ears.position.z - m[14], distance = Math.hypot(dx, dy, dz);
+        const level = levelAt(a, m, dx, dy, dz), metres = distance.toFixed(1);
+        heard(level > 1e-3 ? say('heard', { pct: Math.round(level * 100), db: (20 * Math.log10(level)).toFixed(1), m: metres }) : say('silence', { m: metres }));
+        filter(ui.air ? say('cutoff', { hz: Math.round(airAt(a, distance)) }) : say('open'));
+      });
+
+      // From above the horn's side, the whole round and the shape's edge in view.
+      world.camera.position.set(-4, 14, 16);
+      world.controls.target.set(2, 0, 0);
+      world.controls.minDistance = 4;
+      world.controls.maxDistance = 45;
+      world.controls.maxPolarAngle = Math.PI / 2 - 0.05;
+      addEventListener('pagehide', () => world.dispose(), { once: true });
+    </script>
+  </body>
+</html>
