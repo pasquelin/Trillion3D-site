@@ -22,6 +22,12 @@ import {
   type ResponsiveOption,
   type TemporalAntialiasingOption,
 } from '#engine/packages/sdk-core/src/contracts/materialOptions.ts'
+import type { LightmapBakeOption } from '#engine/packages/sdk-core/src/contracts/lightmapBakeAbi.ts'
+import { lightmapBakeJob } from '#engine/packages/sdk-core/src/contracts/lightmapBakeOptions.ts'
+import {
+  partitionFlags,
+  type PartitionJobOptions,
+} from '#engine/packages/sdk-core/src/contracts/partitionOptions.ts'
 
 /** The triangle budget of a `full` cache, the one every published and measured scene uses. */
 export const TRIANGLE_BUDGET = '150000'
@@ -60,6 +66,12 @@ export interface FullCompile {
   responsive?: ResponsiveOption
   /** Settings by material name (`resolveMaterials`); none when left out. */
   materials?: MaterialsOption
+  /** The volumetric lightmap the compiler bakes (`lightmapBakeJob`): `true` its defaults, or its
+   *  settings; none when left out. */
+  lightmapBake?: LightmapBakeOption
+  /** The partition's scheme and grids (`partitionFlags`): its cells' size and loading range, or
+   *  several named grids; the reference's main grid when left out. */
+  partition?: PartitionJobOptions
   stdio?: StdioOptions
   /** The compiler to run: the engine's by default (`nativeCompiler`). */
   executable?: string
@@ -78,6 +90,8 @@ export function compileFullCache({
   temporalAntialiasing,
   responsive,
   materials,
+  lightmapBake,
+  partition = {},
   stdio = 'inherit',
   executable = nativeCompiler(),
 }: FullCompile) {
@@ -86,6 +100,8 @@ export function compileFullCache({
     [
       ...(hlod === undefined ? [] : [`${HLOD_OPTION}${JSON.stringify(resolveHlod(hlod))}`]),
       ...materialJob.flags({ temporalAntialiasing, responsive, materials }),
+      ...lightmapBakeJob.flags({ lightmapBake }),
+      ...partitionFlags(partition),
       source,
       cache,
       'full',
