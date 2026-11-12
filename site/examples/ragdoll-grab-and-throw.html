@@ -1,0 +1,191 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Grab and throw</title>
+    <meta name="thumbnail" content="4" />
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #cfd6de;
+      }
+      canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+      }
+      p {
+        position: absolute;
+        bottom: 0;
+        margin: 0.5rem;
+        color: white;
+        font: 12px system-ui;
+      }
+      a {
+        color: inherit;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+    <p>
+      Hero © Alban Pasquelin —
+      <a href="https://polyformproject.org/licenses/noncommercial/1.0.0/">PolyForm Noncommercial 1.0.0</a>.
+    </p>
+    <script type="module">
+      import { animation, createWorld, geometry, light, material, math, object, ragdollBehaviour, texture, wrap } from '../runtime/engine.js';
+      import { controls, language, onClick, readout, stage, words } from '../runtime/kit.js';
+      const say = words();
+      const metres = (value) => value.toLocaleString(language(), { minimumFractionDigits: 1, maximumFractionDigits: 1 });
+
+      // One idea: one ragdoll throws another. The engine's row 'grabAndThrow' seizes the other by
+      // its collar and belt, pulls it off its feet as its hips turn back, turns through with a step
+      // and lets go as the other's momentum goes its way: the other is thrown and falls as a thrown
+      // body falls — a body too heavy for its strength is only shoved. Both bodies are simulated
+      // whole; the row (`RAGDOLL_BEHAVIOURS`, read by `ragdollBehaviour`) holds what its scene needs.
+      const ROW = ragdollBehaviour('grabAndThrow');
+      const NEED = ROW.needs.find((each) => each.kind === 'character');
+
+      const world = createWorld('view', { controls: 'orbit', physics: true });
+      world.exposure = 1;
+      stage(world, { geometry, light, material, math, object, texture, wrap }, { width: 12, depth: 10 });
+      // A dojo: tatami flush on the floor, a mat of 1 m by 2 m, two shades, each a static body
+      // (stone, as the stage's floor); dark posts on the wall.
+      const straw = ['#a3ad6c', '#c8b98a'].map((color) => material.meshStandard({ color, roughness: 0.85, physics: 'stone' }));
+      for (let i = 0; i < 6; i++)
+        for (let j = 0; j < 2; j++) {
+          const tatami = object.mesh(geometry.box(0.98, 0.012, 1.96), straw[(i + j) % 2]);
+          tatami.position.set(i - 2.5, 0.006, j * 2 - 1);
+          tatami.castShadow = false;
+          tatami.physics = 'static';
+          world.scene.add(tatami);
+        }
+      const wood = material.meshStandard({ color: '#5a3b24', roughness: 0.7 });
+      for (let x = -5; x <= 5; x += 2.5) {
+        const post = object.mesh(geometry.box(0.2, 5, 0.12), wood);
+        post.position.set(x, 2.5, -4.94);
+        world.scene.add(post);
+      }
+
+      // Two Heros, each its own model, clip and ragdoll: Hero, who throws, and the other. Each stays
+      // on its clip (`'animated'`, as made) until both stand on their marks.
+      const HERO = '../assets/examples/hero/cache/native/full/manifest.json';
+      async function body() {
+        const model = await world.scene.load(HERO);
+        const clip = (name) => model.animations.find((each) => each.name === name);
+        animation.createMixer(model).clipAction(clip('idle')).play();
+        const ragdoll = await model.ragdoll();
+        ragdoll.getUpClips = { faceUp: clip('getUpFaceUp'), faceDown: clip('getUpFaceDown') };
+        return { model, ragdoll };
+      }
+      const [hero, other] = await Promise.all([body(), body()]);
+      const { leg } = hero.ragdoll.measures;
+
+      // Hero's mark, facing +x (its right toward +z). The other where the row's need puts it:
+      // `ahead` legs before Hero's place and `aside` legs to its right, turned to face Hero.
+      const YAW = Math.PI / 2;
+      const HOME = math.vector3(-0.5, 0, 0);
+      const FRONT = math.vector3(Math.sin(YAW), 0, Math.cos(YAW)),
+        RIGHT = math.vector3(-Math.cos(YAW), 0, Math.sin(YAW));
+      const THERE = HOME.clone().addScaledVector(FRONT, NEED.ahead * leg).addScaledVector(RIGHT, NEED.aside * leg);
+      const FACING = Math.atan2(HOME.x - THERE.x, HOME.z - THERE.z);
+
+      // Waits `seconds` of the world's own time (`onFrame`'s `time`).
+      const after = (seconds) =>
+        new Promise((done) => {
+          let end;
+          const stop = world.onFrame(({ time }) => {
+            end ??= time + seconds;
+            if (time >= end) {
+              stop();
+              done();
+            }
+          });
+        });
+
+      // Both on their marks at once: each one's hands let go, its bodies put on its clip where its
+      // model now stands (`'animated'`), then active again a moment later.
+      let turn = 0,
+        phase = 'ready';
+      async function reset() {
+        const mine = ++turn;
+        phase = 'ready';
+        for (const [one, at, yaw] of [[hero, HOME, YAW], [other, THERE, FACING]]) {
+          one.ragdoll.release();
+          one.model.position.copy(at);
+          one.model.rotation.set(0, yaw, 0);
+          one.ragdoll.mode = 'animated';
+        }
+        await after(0.3);
+        if (mine !== turn) return false;
+        hero.ragdoll.mode = other.ragdoll.mode = 'active';
+        await after(0.5);
+        return mine === turn;
+      }
+
+      // THE THROW, played whole (`ragdoll.show`): its act, about the other's part the need names —
+      // its chest, collar and belt —, turning through toward the side asked.
+      const start = math.vector3();
+      async function play() {
+        if (!(await reset())) return;
+        const mine = turn;
+        start.copy(other.ragdoll.parts[0].position);
+        hero.ragdoll.show(ROW.id, { side: ui.side === 'left' ? -1 : 1, object: other.ragdoll.part(NEED.about, NEED.side) });
+        phase = 'reaching';
+        // Judged when the row's time is up (`within`): the other thrown down, or only shoved.
+        await after(ROW.within);
+        if (mine === turn && !other.ragdoll.fallen) phase = 'shoved';
+      }
+
+      // The panel: the side it throws to, Hero's strength — every muscle at once (`strength`) —,
+      // and the throw.
+      const ui = controls(
+        {
+          side: ['right', 'left'],
+          strength: [0.3, 2, 1, 0.1],
+          throw: () => play(),
+          reset: () => reset(),
+        },
+        (values) => (hero.ragdoll.strength = values.strength),
+      );
+
+      // What each does, told as it does it (`ragdoll.on`): Hero's grip taken and let go, the
+      // other's fall and its getting up by itself.
+      hero.ragdoll.on('grabbed', () => phase === 'reaching' && (phase = 'seized'));
+      hero.ragdoll.on('released', () => phase === 'seized' && (phase = 'thrown'));
+      other.ragdoll.on('fallen', () => phase !== 'ready' && (phase = 'down'));
+      other.ragdoll.on('gotUp', () => phase === 'down' && (phase = 'again'));
+      const line = readout('now');
+      world.onFrame(() => {
+        const hips = other.ragdoll.parts[0].position;
+        line(say(phase, { far: metres(Math.hypot(hips.x - start.x, hips.z - start.z)) }));
+      });
+
+      // A click anywhere, or Space, throws; R resets.
+      onClick(world.canvas, () => play());
+      addEventListener('keydown', (event) => {
+        if (event.repeat) return;
+        if (event.code === 'Space') {
+          event.preventDefault();
+          play();
+        } else if (event.code === 'KeyR') reset();
+      });
+
+      // From the mats' side, the pair across the view.
+      world.camera.position.set(-1.2, 2.1, 5.4);
+      world.controls.target.set(0, 0.8, 0.4);
+      world.controls.minDistance = 1.5;
+      world.controls.maxDistance = 12;
+      world.controls.maxPolarAngle = Math.PI / 2 - 0.05;
+      addEventListener('pagehide', () => world.dispose(), { once: true });
+
+      // Both on their marks; once by itself, a moment after they stand; then it waits for you.
+      reset();
+      const first = turn;
+      await after(1.5);
+      if (turn === first) play();
+    </script>
+  </body>
+</html>

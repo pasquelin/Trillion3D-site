@@ -1,0 +1,245 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>A creature</title>
+    <meta name="thumbnail" content="4" />
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #cfd6de;
+      }
+      canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+      }
+      p {
+        position: absolute;
+        bottom: 0;
+        margin: 0.5rem;
+        color: white;
+        font: 12px system-ui;
+      }
+      a {
+        color: inherit;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+    <p>
+      Hero © Alban Pasquelin —
+      <a href="https://polyformproject.org/licenses/noncommercial/1.0.0/">PolyForm Noncommercial 1.0.0</a>.
+    </p>
+    <script type="module">
+      import { animation, buffer, createWorld, geometry, helper, light, material, math, object, ragdoll as ragdolls, ragdollBehaviour, texture, wrap } from '../runtime/engine.js';
+      import { controls, onClick, readout, stage, words } from '../runtime/kit.js';
+      const say = words();
+
+      // One idea: a ragdoll that is no person. Any skeleton takes a ragdoll (`ragdoll.make(root,
+      // asset)`), and its parts' roles tell the engine what kind of body it is: a dog's legs
+      // (`'foreLeg'`, `'hindLeg'`) and its tail (`'tail'`) are read by no reflex of a person's.
+      // Let go, it falls as its own kind (the catalogue's row `otherSkeletons`): its hocks and
+      // elbows bend the way a dog's do, its tail whips, and it neither braces nor gets up. Hero
+      // beside it is let go the same way (`relax`), and falls as a person: it braces with its hands.
+      const KIND = ragdollBehaviour('otherSkeletons');
+      const PERSON = ragdollBehaviour('relax');
+
+      const world = createWorld('view', { controls: 'orbit', physics: true });
+      world.exposure = 1;
+      stage(world, { geometry, light, material, math, object, texture, wrap }, { width: 12, depth: 9 });
+      // A farmyard: a barn's red boards on the back wall, a fence, two bales of hay. Drawn only.
+      const add = (shape, look, x, y, z) => {
+        const mesh = object.mesh(shape, look);
+        mesh.position.set(x, y, z);
+        mesh.castShadow = true;
+        world.scene.add(mesh);
+        return mesh;
+      };
+      const pine = material.meshStandard({ color: '#a77b4f', roughness: 0.85 });
+      add(geometry.box(12, 3.2, 0.06), material.meshStandard({ color: '#8e2f25', roughness: 0.8 }), 0, 1.6, -4.45);
+      for (const x of [-3.6, -2.4, -1.2]) add(geometry.box(0.1, 1.1, 0.1), pine, x, 0.55, -2.6);
+      for (const y of [0.45, 0.9]) add(geometry.box(2.6, 0.08, 0.04), pine, -2.4, y, -2.56);
+      const hay = material.meshStandard({ color: '#d8b75a', roughness: 0.95 });
+      for (const [x, y] of [[3.3, 0.25], [3.5, 0.75]]) add(geometry.box(1.1, 0.5, 0.55), hay, x, y, -2.4);
+
+      // HERO, on the left, facing the eye, breathing in its idle clip.
+      const model = await world.scene.load('../assets/examples/hero/cache/native/full/manifest.json');
+      const clip = (name) => model.animations.find((each) => each.name === name);
+      animation.createMixer(model).clipAction(clip('idle')).play();
+      model.position.x = -0.7;
+      const hero = await model.ragdoll();
+      hero.mode = 'active';
+      hero.getUpClips = { faceUp: clip('getUpFaceUp'), faceDown: clip('getUpFaceDown') };
+
+      // THE DOG, built here: some 25 kg, its hips 0.56 m high, its joints moving as a Labrador's
+      // do — its hips forward 70° and back 50°, its stifles bending back to 140°, its hocks and its
+      // elbows forward —, with a tail of three cones. Each bone a node and a capsule part: its
+      // name, its parent, its place in its parent, its role, side, the way it points, its length,
+      // radius and mass (m, kg), and its joint's limits (a cone every way, or a hinge, degrees).
+      const DEG = Math.PI / 180;
+      const cone = (half, twist = 10) => ({ planeHalfCone: half * DEG, normalHalfCone: half * DEG, twistMin: -twist * DEG, twistMax: twist * DEG });
+      const hinge = (from, to) => ({ ...cone(5), planeHalfCone: ((to - from) / 2) * DEG, planeCentre: ((from + to) / 2) * DEG });
+      const TRUNK = cone(30, 15);
+      // A way a part points from its bone: its capsule's turn (its y onto that way), its twist axis
+      // along it, its plane axis — a turn about it swings a part pointing down forward.
+      const S = Math.SQRT1_2;
+      const WAYS = {
+        down: { turn: [1, 0, 0, 0], twist: [0, -1, 0], plane: [1, 0, 0] },
+        front: { turn: [-S, 0, 0, S], twist: [0, 0, -1], plane: [1, 0, 0] },
+        back: { turn: [S, 0, 0, S], twist: [0, 0, 1], plane: [1, 0, 0] },
+      };
+      // A pair of legs of three parts from the bone `from`, the left then the right.
+      const legs = (role, from, masses, joints) =>
+        [-1, 1].flatMap((side) => [0, 1, 2].map((k) => [`${role}${k}${side}`, k ? `${role}${k - 1}${side}` : from, k ? [0, -0.17, 0] : [side * 0.08, -0.05, 0], role, side, 'down', 0.17, [0.045, 0.035, 0.03][k], masses[k], joints[k]]));
+      const BONES = [
+        ['hips', null, [0, 0.56, 0.25], 'other', 0, 'front', 0.25, 0.09, 5, TRUNK],
+        ['spine', 'hips', [0, 0, -0.25], 'other', 0, 'front', 0.25, 0.1, 5, TRUNK],
+        ['chest', 'spine', [0, 0, -0.25], 'other', 0, 'front', 0.15, 0.11, 5, TRUNK],
+        ['neck', 'chest', [0, 0.05, -0.15], 'other', 0, 'front', 0.15, 0.05, 1, TRUNK],
+        ['head', 'neck', [0, 0.05, -0.15], 'other', 0, 'front', 0.2, 0.07, 1.5, TRUNK],
+        ...[0, 1, 2].map((k) => [`tail${k}`, k ? `tail${k - 1}` : 'hips', [0, k ? 0 : 0.02, 0.12], 'tail', 0, 'back', 0.12, 0.025 - 0.005 * k, [0.15, 0.1, 0.05][k], cone(30)]),
+        ...legs('hindLeg', 'hips', [1.2, 0.6, 0.3], [hinge(-50, 70), hinge(-140, 1), hinge(-1, 140)]),
+        ...legs('foreLeg', 'chest', [1, 0.5, 0.25], [hinge(-60, 50), hinge(-1, 145), hinge(-145, 15)]),
+      ];
+      // Its bones, nodes under its root, which stands on the right turned to face Hero (-x).
+      const dogRoot = object.group();
+      dogRoot.position.set(1.3, 0, 0.1);
+      dogRoot.rotation.y = Math.PI / 2;
+      world.scene.add(dogRoot);
+      const nodes = new Map();
+      for (const [name, parent, [x, y, z]] of BONES) {
+        const node = object.group();
+        node.position.set(x, y, z);
+        (parent ? nodes.get(parent) : dogRoot).add(node);
+        nodes.set(name, node);
+      }
+      const bones = [...nodes.values()];
+      dogRoot.updateMatrixWorld(true);
+      // Its skin, one mesh: each bone's capsule laid where the bone stands now — the bind pose —
+      // and bound to that bone alone (`skinIndex`, `skinWeight`), so its bones bend it on the GPU.
+      const position = [],
+        index = [],
+        joints = [],
+        weights = [];
+      BONES.forEach(([, , , , , way, length, radius], k) => {
+        const shape = geometry.capsule(radius, Math.max(0, length - 2 * radius), 4, 10);
+        const points = shape.getAttribute('position'),
+          first = position.length / 3;
+        const turn = math.quaternion(...WAYS[way].turn),
+          along = math.vector3(...WAYS[way].twist).multiplyScalar(length / 2);
+        for (let v = 0; v < points.count; v++) {
+          const at = math.vector3().fromArray(points.array, v * 3).applyQuaternion(turn).add(along).applyMatrix4(bones[k].matrixWorld);
+          position.push(at.x, at.y, at.z);
+          joints.push(k, 0, 0, 0);
+          weights.push(1, 0, 0, 0);
+        }
+        for (const i of shape.index.array) index.push(first + i);
+      });
+      const skinShape = geometry.createBuffer({ position: buffer.float32(position, 3), index: buffer.uint16(index, 1) });
+      skinShape.computeVertexNormals();
+      skinShape.setAttribute('skinIndex', buffer.uint16(joints, 4));
+      skinShape.setAttribute('skinWeight', buffer.float32(weights, 4));
+      const skin = object.mesh(skinShape, material.meshStandard({ color: '#b07a45', roughness: 0.8 }));
+      skin.castShadow = true;
+      skin.skeleton = animation.skeleton(bones);
+      dogRoot.add(skin);
+      // Its ragdoll: a part a bone (`bone`, its rank in the skeleton), its capsule along the way it
+      // points, its joint at its bone's origin in that way's frame.
+      const dog = await ragdolls.make(dogRoot, {
+        parts: BONES.map(([, parent, , role, side, way, length, radius, mass, limits], k) => ({
+          bone: k,
+          parent: parent ? BONES.findIndex(([name]) => name === parent) : -1,
+          role,
+          side,
+          center: WAYS[way].twist.map((v) => (v * length) / 2),
+          rotation: WAYS[way].turn,
+          radius,
+          halfHeight: Math.max(0, length / 2 - radius),
+          mass,
+          joint: { position: [0, 0, 0], twistAxis: WAYS[way].twist, planeAxis: WAYS[way].plane, ...limits },
+        })),
+      });
+      // Active: its muscles hold it as it was built, on its four feet.
+      dog.mode = 'active';
+      // Its capsules and joint cones, as the Physics Asset editor draws them, on demand.
+      const guides = helper.ragdoll(dog);
+      guides.visible = false;
+      world.scene.add(guides);
+
+      // Waits `seconds` of the world's own time (`onFrame`'s `time`).
+      const after = (seconds) =>
+        new Promise((done) => {
+          let end;
+          const stop = world.onFrame(({ time }) => {
+            if (time >= (end ??= time + seconds)) {
+              stop();
+              done();
+            }
+          });
+        });
+
+      // THE PANEL: let both fall, and the dog's capsules and joint cones shown or not.
+      controls({ drop: () => dropBoth(), joints: false, reset: () => reset() }, (values) => (guides.visible = values.joints));
+      const line = readout('now');
+      const tell = (key) => line(say(key));
+
+      // LET GO: each body's row shown whole (`show`): the same call, `fall()`, every muscle let go —
+      // the dog falls as a dog, Hero as a person, its fall's reflexes its own.
+      let played = false;
+      const dropDog = () => ((played = true), dog.show(KIND.id), tell('dogFalls'));
+      const dropHero = () => ((played = true), hero.show(PERSON.id), tell('heroFalls'));
+      const dropBoth = () => (dropDog(), dropHero(), tell('bothFall'));
+      // Up again: each one's pose eased onto its own (`recover`, `'animated'`), then active.
+      let resets = 0;
+      async function reset() {
+        const mine = ++resets;
+        model.position.set(-0.7, 0, 0);
+        model.rotation.set(0, 0, 0);
+        for (const body of [hero, dog]) body.recover(0.5);
+        tell('ready');
+        await after(0.5);
+        if (mine === resets) for (const body of [hero, dog]) body.mode = 'active';
+      }
+
+      // What each tells as it falls (`on`): the dog at rest once let go (a dog standing still is
+      // at rest too), Hero's hands braced on the ground.
+      dog.on('settled', () => dog.mode === 'limp' && tell('dogDown'));
+      hero.on('braced', () => tell('heroBraced'));
+      world.onFrame(() => {
+        if (guides.visible) guides.update();
+      });
+
+      // A click lets go of the body the ray meets: its model names it (`hit.object`).
+      onClick(world.canvas, async (event) => {
+        const hit = await world.raycast({ x: event.offsetX, y: event.offsetY }, { exact: true, objectTypes: ['physicsBody'] });
+        if (hit?.object === dog.model) dropDog();
+        else if (hit?.object === model) dropHero();
+      });
+      // The keys the banner names: Space lets both fall, R stands them up.
+      addEventListener('keydown', (event) => {
+        if (event.repeat) return;
+        if (event.code === 'Space') {
+          event.preventDefault();
+          dropBoth();
+        } else if (event.code === 'KeyR') reset();
+      });
+
+      // From the front, a little from the dog's side: both whole.
+      world.camera.position.set(0.6, 1.3, 3.6);
+      world.controls.target.set(0.3, 0.6, 0);
+      world.controls.minDistance = 1.2;
+      world.controls.maxDistance = 9;
+      world.controls.maxPolarAngle = Math.PI / 2 - 0.05;
+      addEventListener('pagehide', () => world.dispose(), { once: true });
+
+      // Once by itself, a moment in: both let go together. Then they wait.
+      tell('ready');
+      await after(1.5);
+      if (!played) dropBoth();
+    </script>
+  </body>
+</html>

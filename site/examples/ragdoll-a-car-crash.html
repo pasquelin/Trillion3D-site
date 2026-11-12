@@ -1,0 +1,256 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>A car crash</title>
+    <meta name="thumbnail" content="10" />
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #cfd6de;
+      }
+      canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+      }
+      p {
+        position: absolute;
+        bottom: 0;
+        margin: 0.5rem;
+        color: white;
+        font: 12px system-ui;
+      }
+      a {
+        color: inherit;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+    <p>
+      Hero © Alban Pasquelin —
+      <a href="https://polyformproject.org/licenses/noncommercial/1.0.0/">PolyForm Noncommercial 1.0.0</a>.
+    </p>
+    <script type="module">
+      import { RAGDOLL_BEHAVIOURS, animation, createWorld, geometry, light, material, math, object, texture, vehicle, wrap } from '../runtime/engine.js';
+      import { controls, language, onClick, readout, stage, words } from '../runtime/kit.js';
+      const say = words();
+      const number = (value, digits = 1) => value.toLocaleString(language(), { minimumFractionDigits: digits, maximumFractionDigits: digits });
+
+      // One idea: a car crash, belted or not. Hero rides seated in a car (`act('ride')`) driven into
+      // a wall. Strapped in by a lap and a shoulder belt (`act('belt')`: the row `seatBelt`), its
+      // straps hold its hips and chest in the seat while its head and arms whip forward; unstrapped
+      // (the row `ejected`), it goes on as it moved and is thrown out over the front. Both rows
+      // start seated (`from: 'riding'`) and ask the same car and wall (`needs`).
+      const BELTED = RAGDOLL_BEHAVIOURS.find((row) => row.id === 'seatBelt'),
+        UNBELTED = RAGDOLL_BEHAVIOURS.find((row) => row.id === 'ejected');
+      const CRASH = BELTED.needs.find((need) => need.kind === 'vehicle');
+
+      const world = createWorld('view', { controls: 'orbit', physics: true });
+      world.exposure = 1;
+      stage(world, { geometry, light, material, math, object, texture, wrap }, { width: 16, depth: 60 });
+      const look = (color, roughness = 0.6, metalness = 0) => material.meshStandard({ color, roughness, metalness });
+      const put = (mesh, x, y, z, parent = world.scene) => (mesh.position.set(x, y, z), parent.add(mesh), mesh);
+
+      // HERO on its idle clip, facing down the road (−z), held on its clip until it is seated; its
+      // measures (`ragdoll.measures`, metres): the catalogue counts the car's speed, the wall's
+      // distance and the cabin in its legs.
+      const WHEEL = 0.33,
+        PLATE = 0.1,
+        START = 22,
+        STAND = WHEEL + 0.02 + PLATE;
+      const model = await world.scene.load('../assets/examples/hero/cache/native/full/manifest.json');
+      const clip = (name) => model.animations.find((each) => each.name === name);
+      animation.createMixer(model).clipAction(clip('idle')).play();
+      model.position.set(0, STAND, START);
+      model.rotation.y = Math.PI;
+      const ragdoll = await model.ragdoll();
+      ragdoll.getUpClips = { faceUp: clip('getUpFaceUp'), faceDown: clip('getUpFaceDown') };
+      const { leg } = ragdoll.measures;
+      const HEAD = ragdoll.part('head');
+
+      // THE CAR, as the engine's own staging of these rows builds it: an open cabin about its
+      // seat's point — where Hero's hips sit, a thigh behind its feet: the car's origin, what
+      // `act('ride')` seats it on —, sized by Hero's legs (`CABIN`): a floor its feet stand on, a
+      // cushion, a seat back, a dashboard before its knees, a bonnet, sills at its sides. One body
+      // of 1,470 kg (`object.mesh`, its pieces children, each a box of its compound shape) on the
+      // engine's vehicle constraint (`vehicle.car`), on four wheels 0.33 m in radius.
+      const CABIN = { floor: 0.56, cushion: 0.22, back: 0.15, edge: 0.4, shoulders: 0.6, dash: 0.72, dashTop: 0.17, sill: 0.5, sillTop: 0.11, wide: 0.55 };
+      const c = Object.fromEntries(Object.entries(CABIN).map(([key, legs]) => [key, legs * leg]));
+      const [NOSE, TAIL, floor] = [-2.2, 1.0, -c.floor];
+      const SEAT = math.vector3(0, STAND + c.floor, START + 0.5 * leg);
+      const paint = look('#e0531f', 0.35, 0.3),
+        dark = look('#2a2d33', 0.7),
+        cloth = look('#15171b', 0.9);
+      const parts = [];
+      let car = null;
+      const solid = (low, high, colour) => {
+        const size = low.map((v, k) => high[k] - v),
+          at = low.map((v, k) => (v + high[k]) / 2);
+        parts.push({ type: 'box', halfExtents: size.map((side) => side / 2), position: at });
+        const mesh = object.mesh(car ? geometry.box(...size) : geometry.box(...size).translate(...at), colour);
+        mesh.castShadow = true;
+        return car ? put(mesh, ...at, car) : mesh;
+      };
+      car = solid([-c.wide, floor - PLATE, NOSE], [c.wide, floor, TAIL], dark);
+      solid([-c.sill, floor, -c.edge], [c.sill, -c.cushion, c.back], cloth);
+      solid([-c.sill, floor, c.back], [c.sill, c.shoulders, c.back + PLATE], cloth);
+      solid([-c.wide, floor, -c.dash - 0.2], [c.wide, c.dashTop, -c.dash], dark);
+      solid([-c.wide, floor, NOSE], [c.wide, floor + 0.3, -c.dash - 0.2], paint);
+      for (const s of [-1, 1]) solid([s < 0 ? -c.sill - PLATE : c.sill, floor, -c.dash], [s < 0 ? -c.sill : c.sill + PLATE, c.sillTop, c.back + PLATE], paint);
+      const tyre = look('#1b1c1f', 0.9);
+      const wheels = [-1.8, 0.6].flatMap((z) =>
+        [-0.8, 0.8].map((x) => {
+          const wheel = put(object.mesh(geometry.cylinder(WHEEL, WHEEL, 0.25, 24), tyre), x, WHEEL - SEAT.y, z, car);
+          wheel.rotation.z = Math.PI / 2;
+          return wheel;
+        }),
+      );
+      const driver = vehicle.car(car, { wheels, wheelRadius: WHEEL, wheelWidth: 0.25 });
+      // Parked at its start, level and still: setting `physics` again makes the body, and the
+      // vehicle with it, afresh.
+      const park = () => {
+        car.position.copy(SEAT);
+        car.quaternion.identity();
+        car.physics = { mass: 1470, shape: { type: 'compound', parts } };
+      };
+      park();
+      world.scene.add(car);
+      world.physics.add(driver);
+
+      // THE WALL across the road, `CRASH.ahead` of Hero's legs before the car's front: a static
+      // block 0.6 m high — as high as the bonnet, lower than Hero seated —, striped as a barrier.
+      // The road runs to it from behind the car; past it, the floor's metre lines.
+      const NEAR = SEAT.z + NOSE - CRASH.ahead * leg,
+        LONG = SEAT.z + TAIL + 2 - NEAR;
+      put(object.mesh(geometry.box(6, 0.6, 1), look('#9a9890', 0.9)), 0, 0.3, NEAR - 0.5).physics = 'static';
+      for (let k = 0; k < 6; k++) put(object.mesh(geometry.box(1, 0.25, 0.02), look(k % 2 ? '#1d1f22' : '#e0b21c')), k - 2.5, 0.35, NEAR + 0.01);
+      put(object.mesh(geometry.box(3.2, 0.002, LONG), look('#3b3f46', 0.85)), 0, 0.001, NEAR + LONG / 2).castShadow = false;
+      for (const x of [-1.5, 1.5]) put(object.mesh(geometry.box(0.1, 0.003, LONG), look('#e8e6df', 0.7)), x, 0.0015, NEAR + LONG / 2).castShadow = false;
+
+      // The panel: the belt, and the speed it strikes the wall at — at first the rows' own,
+      // `CRASH.speed` of Hero's legs a second.
+      const ui = controls(
+        {
+          belt: false,
+          speed: [10, 60, Math.min(60, Math.round(CRASH.speed * leg * 3.6)), 1],
+          drive: () => drive(),
+          reset: () => seat(),
+        },
+        (values, key) => key === 'belt' && drive(),
+      );
+
+      // THE DRIVER, as the engine's staging drives the car: held still while Hero sits down; then
+      // full throttle up to the speed asked and held there; struck — its speed gone under half of
+      // the most it had —, it brakes. The pedals are written when they change.
+      let driving = false,
+        top = 0,
+        crashed = false,
+        pedal = -1;
+      world.beforeFrame(() => {
+        const most = ui.speed / 3.6,
+          speed = driver.speed;
+        top = driving ? Math.max(top, speed) : 0;
+        crashed ||= top > 2 && speed < top / 2;
+        const now = !driving ? 3 : crashed ? 2 : speed < most ? 1 : 0;
+        if (now !== pedal) driver.drive({ throttle: now === 1 ? 1 : 0, brake: now === 2 ? 1 : 0, steer: 0, handbrake: now === 3 });
+        pedal = now;
+      });
+
+      // Waits `seconds` of the world's own time, or until `done` holds: whether the turn is still
+      // the latest.
+      let turn = 0;
+      const after = (seconds, mine, done = () => false) =>
+        new Promise((resolve) => {
+          let end;
+          const stop = world.onFrame(({ time }) => {
+            end ??= time + seconds;
+            if (mine === turn && time < end && !done()) return;
+            stop();
+            resolve(mine === turn);
+          });
+        });
+
+      // SEATED, as both rows start: every act let go of, the car parked afresh, Hero put at once on
+      // its clip on the car's floor before its seat (`'animated'`), active, then asked to ride in
+      // the car (`act('ride', { object })`): it lets itself down into the seat.
+      let phase = 'sitting';
+      async function seat() {
+        const mine = ++turn;
+        driving = crashed = false;
+        phase = 'sitting';
+        ragdoll.act('belt', null);
+        ragdoll.act('ride', null);
+        park();
+        model.position.set(0, STAND, START);
+        model.rotation.set(0, Math.PI, 0);
+        ragdoll.mode = 'animated';
+        if (!(await after(0.3, mine))) return false;
+        ragdoll.mode = 'active';
+        if (!(await after(0.5, mine))) return false;
+        ragdoll.act('ride', { object: car });
+        if (!(await after(3, mine, () => ragdoll.is('seated')))) return false;
+        phase = ragdoll.is('seated') ? 'seated' : 'missed';
+        return phase === 'seated';
+      }
+
+      // A RUN: the row the belt asks for shown whole on the car (`ragdoll.show(id, { object })`) —
+      // belted, its straps buckled where it sits; unbelted, its ride as relaxed as the row's, no
+      // get-up after —, and the car set off toward the wall.
+      async function drive() {
+        if (!(await seat())) return;
+        ragdoll.show((ui.belt ? BELTED : UNBELTED).id, { object: car });
+        driving = true;
+        phase = 'driving';
+      }
+
+      onClick(world.canvas, () => drive());
+      addEventListener('keydown', (event) => {
+        if (event.repeat) return;
+        if (event.code === 'Space') {
+          event.preventDefault();
+          drive();
+        } else if (event.code === 'KeyR') seat();
+      });
+
+      // Each frame: the view rides along with the car; one line of what happens — its speed, then
+      // how far its head whipped forward in its belt, or how far from its seat it was thrown.
+      const status = readout('status');
+      const centre = (part) => math.vector3().fromArray(ragdoll.asset.parts[part.index].center).applyQuaternion(part.quaternion).add(part.position);
+      let headAt = 0,
+        whip = 0,
+        carZ = SEAT.z;
+      world.onFrame(() => {
+        const dz = car.position.z - carZ;
+        carZ = car.position.z;
+        world.camera.position.z += dz;
+        world.controls.target.z += dz;
+        if (phase !== 'driving') return status(say(phase));
+        // How far ahead of the seat (along −z) its head stands.
+        const head = car.position.z - centre(HEAD).z;
+        if (!crashed) {
+          [headAt, whip] = [head, 0];
+          return status(say('driving', { kmh: number(Math.abs(driver.speed) * 3.6, 0) }));
+        }
+        const hips = ragdoll.parts[0].position;
+        if (!ragdoll.is('seated')) return status(say('thrown', { m: number(Math.hypot(hips.x - car.position.x, hips.z - car.position.z)) }));
+        whip = Math.max(whip, head - headAt);
+        status(say(ui.belt ? 'held' : 'impact', { m: number(whip), kmh: ui.speed }));
+      });
+
+      // From the road's side, a little behind the car, looking ahead to where it strikes.
+      world.camera.position.set(6.5, 2.6, SEAT.z + 3.5);
+      world.controls.target.set(0, 0.8, SEAT.z - 3);
+      world.controls.minDistance = 2;
+      world.controls.maxDistance = 30;
+      world.controls.maxPolarAngle = Math.PI / 2 - 0.05;
+      addEventListener('pagehide', () => world.dispose(), { once: true });
+
+      // Once by itself, a moment in: unbelted, into the wall.
+      if (await after(1.5, 0)) drive();
+    </script>
+  </body>
+</html>

@@ -14,7 +14,6 @@ import { writeForest } from './forest.ts'
 import { writeGlazedVase } from './glazed-vase.ts'
 import { writeHandMadeMips } from './hand-made-mips.ts'
 import { interchangeScenes } from './interchange.ts'
-import { writeMannequin } from './mannequin.ts'
 import { writeMirrorRoom } from './mirror-room.ts'
 import { writeOneTree } from './one-tree.ts'
 import { writeRing } from './ring.ts'
@@ -44,7 +43,6 @@ export const codeScenes = {
   'cooked-blocks': inCode(writeCookedBlocks),
   'long-district': inCode(writeDistrict),
   'particles-responsive': inCode(writeSparks),
-  mannequin: inCode(writeMannequin),
   'a-room-lit-in-advance': inCode(writeRoomLitInAdvance),
   'reflections-from-the-scene': inCode(writeMirrorRoom),
   'a-model-with-its-details-baked': inCode(writeDetailsBaked),

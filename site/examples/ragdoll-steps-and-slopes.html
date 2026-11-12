@@ -1,0 +1,218 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Steps and slopes</title>
+    <meta name="thumbnail" content="5" />
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #cfd6de;
+      }
+      canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+      }
+      p {
+        position: absolute;
+        bottom: 0;
+        margin: 0.5rem;
+        color: white;
+        font: 12px system-ui;
+      }
+      a {
+        color: inherit;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+    <p>
+      Hero © Alban Pasquelin —
+      <a href="https://polyformproject.org/licenses/noncommercial/1.0.0/">PolyForm Noncommercial 1.0.0</a>.
+    </p>
+    <script type="module">
+      import { animation, createWorld, geometry, light, material, math, object, ragdollBehaviour, texture, wrap } from '../runtime/engine.js';
+      import { controls, onClick, readout, stage, words } from '../runtime/kit.js';
+      const say = words();
+
+      // One idea: ground that is not flat, under a body pushed into a step. Shoved toward a low lip
+      // it did not look for (`tripLow`), its foot is caught and set down behind it, and its other
+      // foot answers with a quick high step over the lip. Shoved toward a kerb (`stepUp`), it lifts
+      // a foot over the riser onto the top. On a slope (`slopeAndStep`), its feet lie on the ground
+      // at their ankles, its trunk upright, and shoved up it steps onto the slope. Three behaviours
+      // of the engine's catalogue (`RAGDOLL_BEHAVIOURS`), each on the ground its row asks for.
+      const ROWS = ['tripLow', 'stepUp', 'slopeAndStep'].map(ragdollBehaviour);
+      const need = (id, kind) => ROWS.find((row) => row.id === id).needs.find((each) => each.kind === kind);
+
+      const world = createWorld('view', { controls: 'orbit', physics: true });
+      world.exposure = 1;
+      stage(world, { geometry, light, material, math, object, texture, wrap });
+
+      // Hero facing +x, its idle clip and its get-up clips; its measures (`ragdoll.measures`,
+      // metres), what the catalogue gives a step's height and depth in: its heights, its legs.
+      const SPOTS = { tripLow: -5, stepUp: -1.2, slopeAndStep: 3.6 };
+      const model = await world.scene.load('../assets/examples/hero/cache/native/full/manifest.json');
+      const clip = (name) => model.animations.find((each) => each.name === name);
+      animation.createMixer(model).clipAction(clip('idle')).play();
+      model.position.x = SPOTS.tripLow;
+      model.rotation.y = Math.PI / 2;
+      const ragdoll = await model.ragdoll();
+      ragdoll.getUpClips = { faceUp: clip('getUpFaceUp'), faceDown: clip('getUpFaceDown') };
+      const { leg, height } = ragdoll.measures;
+
+      // Waits `seconds` of the world's own time (`onFrame`'s `time`), or until `test` holds.
+      const after = (seconds, test = () => false) =>
+        new Promise((done) => {
+          let end;
+          const stop = world.onFrame(({ time }) => {
+            end ??= time + seconds;
+            if (time >= end || test()) {
+              stop();
+              done();
+            }
+          });
+        });
+
+      // Where the front of its soles stands ahead of its model (+x): each foot's capsule end
+      // (`asset.parts[k]`, turned as its part stands), as the engine counts a step's distance from
+      // its toes. Measured once, standing on its clip.
+      await after(5, () => ragdoll.parts[0].position.y > height * 0.3);
+      const SOLE = ragdoll.parts.some((part) => part.role === 'foot') ? 'foot' : 'calf';
+      let toes = -Infinity;
+      ragdoll.asset.parts.forEach((part, k) => {
+        if (part.role !== SOLE) return;
+        const { position, quaternion } = ragdoll.parts[k];
+        const middle = math.vector3().fromArray(part.center).applyQuaternion(quaternion).add(position);
+        const axis = math.vector3(0, part.halfHeight, 0).applyQuaternion(math.quaternion(...part.rotation)).applyQuaternion(quaternion);
+        toes = Math.max(toes, middle.x + Math.abs(axis.x) + part.radius);
+      });
+      const TOES = toes - model.position.x;
+
+      // A STREET, one spot a row, each a static body of the world's physics, its shape the box it is
+      // drawn as: a doorway's raised threshold (the low lip, `rise` heights high, `run` legs deep,
+      // `ahead` legs before its toes) under a door frame drawn only; the kerb of a pavement; a ramp
+      // rising `angle` radians toward its front through where it stands, low end on the ground.
+      const put = (shape, color, [x, y, z], solid = true) => {
+        const mesh = object.mesh(shape, material.meshStandard({ color, roughness: 0.85 }));
+        mesh.position.set(x, y, z);
+        mesh.castShadow = true;
+        if (solid) mesh.physics = 'static';
+        world.scene.add(mesh);
+        return mesh;
+      };
+      const step = (id, color) => {
+        const { rise, run, ahead } = need(id, 'step');
+        const edge = SPOTS[id] + TOES + ahead * leg;
+        put(geometry.box(run * leg, rise * height, 2.4), color, [edge + (run * leg) / 2, (rise * height) / 2, 0]);
+        return { edge };
+      };
+      const lip = step('tripLow', '#e0b23a');
+      for (const z of [-0.9, 0.9]) put(geometry.box(0.1, 2.1, 0.1), '#6b4a2f', [lip.edge, 1.05, z], false);
+      put(geometry.box(0.1, 0.1, 1.9), '#6b4a2f', [lip.edge, 2.15, 0], false);
+      const kerb = step('stepUp', '#a7a49c');
+      put(geometry.box(2.5, 0.01, 2.4), '#3b3f45', [kerb.edge - 1.25, 0.005, 0], false);
+      const ANGLE = need('slopeAndStep', 'slope').angle,
+        SPAN = 1.5,
+        RISE = SPAN * Math.sin(ANGLE);
+      const ramp = put(geometry.box(2 * SPAN, 1, 2.4), '#b9b2a4', [SPOTS.slopeAndStep + 0.5 * Math.sin(ANGLE), RISE - 0.5 * Math.cos(ANGLE), 0]);
+      ramp.rotation.z = ANGLE;
+
+      // The view framed on the spot at `x`, once each time the spot changes.
+      let framed = null;
+      function frame(x) {
+        if (x === framed) return;
+        framed = x;
+        world.controls.target.set(x + 0.8, 0.8, 0);
+        world.camera.position.set(x + 1.4, 1.6, 4.6);
+      }
+
+      // Hero on the spot of the chosen row, its bodies put on its clip at once (`'animated'`) —
+      // on the ramp, as high as its toes clear it —, active again a moment later.
+      let turn = 0,
+        shown = null,
+        now = 0;
+      const current = () => ROWS.find((row) => row.id === ui.ground);
+      async function place() {
+        const mine = ++turn,
+          row = current(),
+          x = SPOTS[row.id];
+        shown = null;
+        model.position.set(x, row.id === 'slopeAndStep' ? RISE + TOES * Math.tan(ANGLE) : 0, 0);
+        frame(x);
+        ragdoll.mode = 'animated';
+        await after(0.2);
+        if (mine !== turn) return false;
+        ragdoll.mode = 'active';
+        await after(1);
+        return mine === turn;
+      }
+
+      // The behaviour shown whole (`ragdoll.show`): its trigger — the balance reflex, or its
+      // footing's numbers for a step caught (`trip`) —, then its own shove forward, toward the lip,
+      // the kerb or up the ramp. Judged when its time is up (`within`).
+      async function play() {
+        if (!(await place())) return;
+        const mine = turn,
+          row = current();
+        ragdoll.show(row.id);
+        shown = { row, fell: false, done: false };
+        tell('shoved');
+        await after(row.within);
+        if (mine === turn) shown.done = true;
+      }
+
+      const ui = controls(
+        {
+          ground: ROWS.map((row) => row.id),
+          go: () => play(),
+          reset: () => place(),
+        },
+        (values, key) => key === 'ground' && play(),
+      );
+
+      // One line: what it tells as it does it (`ragdoll.on`) for a moment, else how it ended — over
+      // the lip, a foot up on the kerb's top past its edge, standing on the ramp, or down.
+      const line = readout('now');
+      let note = '',
+        until = 0;
+      const tell = (key) => ((note = key), (until = now + 1.5));
+      const ENDS = { tripLow: 'overLip', stepUp: 'onKerb', slopeAndStep: 'onSlope' };
+      ragdoll.on('stumbled', () => shown && tell(shown.row.id));
+      ragdoll.on('lostBalance', () => (tell('lost'), shown && (shown.fell = true)));
+      ragdoll.on('gotUp', () => tell('up'));
+      world.onFrame(({ time }) => {
+        now = time;
+        if (time < until) return line(say(note));
+        if (ragdoll.is('fallen')) return line(say('down'));
+        if (!shown) return line(say('ready'));
+        if (!shown.done) return line(say('stepping'));
+        if (shown.fell) return line(say(shown.row.id === 'tripLow' ? 'tripped' : 'fellAgain'));
+        const upOnKerb = [-1, 1].some((side) => ragdoll.part(SOLE, side).position.x > kerb.edge);
+        line(say(shown.row.id === 'stepUp' && !upOnKerb ? 'kept' : ENDS[shown.row.id]));
+      });
+
+      // A click anywhere, or Space, shoves it toward its step; R puts it back on its spot.
+      onClick(world.canvas, () => play());
+      addEventListener('keydown', (event) => {
+        if (event.repeat) return;
+        if (event.code === 'Space') {
+          event.preventDefault();
+          play();
+        } else if (event.code === 'KeyR') place();
+      });
+      world.controls.minDistance = 1.5;
+      world.controls.maxDistance = 14;
+      world.controls.maxPolarAngle = Math.PI / 2 - 0.05;
+      addEventListener('pagehide', () => world.dispose(), { once: true });
+
+      // Once by itself, a moment after it stands; then it waits for you.
+      frame(SPOTS.tripLow);
+      await after(1.5);
+      if (turn === 0) play();
+    </script>
+  </body>
+</html>

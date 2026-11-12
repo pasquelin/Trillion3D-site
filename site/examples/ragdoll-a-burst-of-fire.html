@@ -1,0 +1,202 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>A burst of fire</title>
+    <meta name="thumbnail" content="3" />
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #cfd6de;
+      }
+      canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+      }
+      p {
+        position: absolute;
+        bottom: 0;
+        margin: 0.5rem;
+        color: white;
+        font: 12px system-ui;
+      }
+      a {
+        color: inherit;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+    <p>
+      Hero © Alban Pasquelin —
+      <a href="https://polyformproject.org/licenses/noncommercial/1.0.0/">PolyForm Noncommercial 1.0.0</a>.
+    </p>
+    <script type="module">
+      import { animation, createWorld, geometry, light, material, math, object, ragdollBehaviour, texture, wrap } from '../runtime/engine.js';
+      import { controls, onClick, readout, seeded, stage, words } from '../runtime/kit.js';
+      const say = words();
+
+      // One idea: a burst adds up. The engine's row 'bullets' tunes what each bullet does past its
+      // small push (`tuning.bullet`): the struck part and what hangs from it give, then gather again;
+      // a bone jerks harder than flesh; it flinches from where the shots came; and each hit lands on a
+      // body the ones before left weaker, until its legs give. The row (`RAGDOLL_BEHAVIOURS`, read by
+      // `ragdollBehaviour`) holds the defaults and the push of one pistol bullet.
+      const ROW = ragdollBehaviour('bullets');
+
+      const world = createWorld('view', { controls: 'orbit', physics: true });
+      world.exposure = 1;
+      stage(world, { geometry, light, material, math, object, texture, wrap }, { width: 10, depth: 14, height: 4 });
+      const random = seeded(7);
+      const add = (shape, look, x, y, z) => {
+        const mesh = object.mesh(shape, look);
+        mesh.position.set(x, y, z);
+        world.scene.add(mesh);
+        return mesh;
+      };
+      // A firing range: a lane painted on the floor, a dark backstop and a wall of sandbags behind
+      // Hero, the gun on its stand at the near end. Drawn only.
+      const paint = material.meshStandard({ color: '#d4ad21', roughness: 0.55 });
+      for (const x of [-1.1, 1.1]) add(geometry.box(0.06, 0.004, 9), paint, x, 0.002, 0.5).castShadow = false;
+      add(geometry.box(4, 3.2, 0.1), material.meshStandard({ color: '#2a2e33', roughness: 0.95 }), 0, 1.6, -6.4);
+      const sand = material.meshStandard({ color: '#9c8a64', roughness: 0.95 });
+      for (let row = 0; row < 4; row++) for (let k = -3; k <= 3; k++) add(geometry.capsule(0.13, 0.42, 4, 12).rotateZ(Math.PI / 2), sand, k * 0.62 + (row % 2) * 0.31, 0.13 + row * 0.24, -5.9);
+      const steel = material.meshStandard({ color: '#3a3e44', metalness: 0.75, roughness: 0.45 });
+      const MUZZLE = math.vector3(0.4, 1.35, 4.6);
+      add(geometry.cylinder(0.03, 0.05, MUZZLE.y - 0.1, 12), steel, MUZZLE.x, (MUZZLE.y - 0.1) / 2, MUZZLE.z + 0.35);
+      add(geometry.box(0.1, 0.14, 0.5), steel, MUZZLE.x, MUZZLE.y, MUZZLE.z + 0.3);
+      add(geometry.cylinder(0.015, 0.015, 0.3, 10).rotateX(Math.PI / 2), steel, MUZZLE.x, MUZZLE.y + 0.02, MUZZLE.z - 0.05);
+
+      // Hero at the far end, facing the gun (+z), on its idle clip; its get-up clips.
+      const model = await world.scene.load('../assets/examples/hero/cache/native/full/manifest.json');
+      const clip = (name) => model.animations.find((each) => each.name === name);
+      animation.createMixer(model).clipAction(clip('idle')).play();
+      model.position.set(0, 0, -3);
+      const ragdoll = await model.ragdoll();
+      ragdoll.mode = 'active';
+      ragdoll.getUpClips = { faceUp: clip('getUpFaceUp'), faceDown: clip('getUpFaceDown') };
+      // One bullet's push, N·s: the row's own (a speed in Hero's legs a second, `speed × leg × mass`).
+      const mass = ragdoll.asset.parts.reduce((sum, part) => sum + part.mass, 0);
+      const PUSH = ROW.stimulus.speed * ragdoll.measures.leg * mass;
+
+      // Each shot drawn a tenth of a second: its tracer from the muzzle, a spark where it lands.
+      const flash = material.meshStandard({ color: '#000000', emissive: '#ffcf7a', emissiveIntensity: 40 });
+      const tracer = add(geometry.cylinder(0.004, 0.004, 1, 6).rotateX(Math.PI / 2).translate(0, 0, 0.5), flash, 0, 0, 0);
+      const spark = add(geometry.sphere(0.022, 12, 8), flash, 0, 0, 0);
+      tracer.castShadow = spark.castShadow = tracer.visible = spark.visible = false;
+      let flashing = 0;
+      const draw = (to) => {
+        tracer.position.copy(MUZZLE);
+        tracer.scale.set(1, 1, MUZZLE.distanceTo(to));
+        tracer.lookAt(to);
+        spark.position.copy(to);
+        tracer.visible = spark.visible = true;
+        flashing = 0.06;
+      };
+
+      // Waits `seconds` of the world's own time (`onFrame`'s `time`).
+      const after = (seconds) =>
+        new Promise((done) => {
+          let end;
+          const stop = world.onFrame(({ time }) => {
+            end ??= time + seconds;
+            if (time >= end) {
+              stop();
+              done();
+            }
+          });
+        });
+
+      // THE BURST at `part`, ten rounds a second. First the row's trigger (`ragdoll.perform`): its
+      // tuning group set from its params — how far a wound gives, a bone's jerk, the startle —, at its
+      // defaults but the panel's: whether hits add up (`adds`) and how much of the whole body's
+      // muscle each one takes (`wear`). Then each bullet (`ragdoll.shot`): the row's push along the
+      // line from the muzzle, on the very part, at its capsule's face a little off its middle, and
+      // the body's own shot reactions (snap, turn, a hand to the wound, its head to the gun).
+      let turn = 0,
+        hits = 0,
+        downAt = 0,
+        fired = 0;
+      async function burst(part) {
+        if (ragdoll.mode !== 'active') return;
+        const mine = ++turn;
+        hits = downAt = 0;
+        fired = ui.rounds;
+        ragdoll.perform(ROW.id, { adds: ui.adds ? 1 : 0, wear: ui.wear / 100 });
+        for (let k = 0; k < fired && mine === turn && ragdoll.mode === 'active'; k++) {
+          const { center, radius } = ragdoll.asset.parts[part.index];
+          const middle = math.vector3().fromArray(center).applyQuaternion(part.quaternion).add(part.position);
+          middle.x += (random() - 0.5) * 0.08;
+          middle.y += (random() - 0.5) * 0.08;
+          const way = math.vector3().subVectors(middle, MUZZLE).normalize();
+          const point = middle.addScaledVector(way, -radius);
+          ragdoll.shot(point, way.clone().multiplyScalar(PUSH), undefined, part);
+          draw(point);
+          hits++;
+          await after(0.1);
+        }
+      }
+
+      // Back on its mark: its pose eased onto its clip (`recover`, `'animated'`), then active again.
+      async function reset() {
+        ++turn;
+        hits = downAt = fired = 0;
+        model.position.set(0, 0, -3);
+        model.rotation.set(0, 0, 0);
+        ragdoll.recover(0.5);
+        await after(0.5);
+        ragdoll.mode = 'active';
+      }
+
+      // The panel: rounds in a burst, whether hits add up, how much each one wears (the row's own
+      // value first), and the trigger.
+      const ui = controls({
+        rounds: [1, 10, 5, 1],
+        adds: ROW.params.adds.default > 0,
+        wear: [0, 50, Math.round(ROW.params.wear.default * 100), 5],
+        fire: () => burst(ragdoll.part('chest')),
+        reset: () => reset(),
+      });
+
+      // A click on Hero fires at the part the ray met (`hit.part`, on its physics capsules).
+      onClick(world.canvas, async (event) => {
+        const hit = await world.raycast({ x: event.offsetX, y: event.offsetY }, { exact: true, objectTypes: ['physicsBody'] });
+        if (hit?.object === model && hit.part) burst(hit.part);
+      });
+      // The keys the banner names: Space fires at its chest, R resets.
+      addEventListener('keydown', (event) => {
+        if (event.repeat) return;
+        if (event.code === 'Space') {
+          event.preventDefault();
+          burst(ragdoll.part('chest'));
+        } else if (event.code === 'KeyR') reset();
+      });
+
+      // One line: hits so far, and whether it stands. Its fall is told as it comes (`ragdoll.on`).
+      const line = readout('now');
+      ragdoll.on('fallen', () => (downAt ||= hits));
+      ragdoll.on('gotUp', () => (fired = downAt = 0));
+      world.onFrame(({ delta }) => {
+        if (flashing > 0 && (flashing -= delta) <= 0) tracer.visible = spark.visible = false;
+        if (ragdoll.mode === 'animated') return line(say('gettingUp'));
+        if (!fired) return line(say('ready'));
+        if (downAt) return line(say('down', { hits: downAt }));
+        line(say(hits < fired ? 'firing' : 'standing', { hits, rounds: fired }));
+      });
+
+      // From behind the gun's shoulder, down the range.
+      world.camera.position.set(2.2, 2, 6.4);
+      world.controls.target.set(0, 1, -2.4);
+      world.controls.minDistance = 1.5;
+      world.controls.maxDistance = 14;
+      world.controls.maxPolarAngle = Math.PI / 2 - 0.05;
+      addEventListener('pagehide', () => world.dispose(), { once: true });
+
+      // Once by itself, a moment after it stands; then it waits for you.
+      await after(1.5);
+      if (turn === 0) burst(ragdoll.part('chest'));
+    </script>
+  </body>
+</html>

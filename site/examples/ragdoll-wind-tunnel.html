@@ -1,0 +1,182 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Wind tunnel</title>
+    <meta name="thumbnail" content="5" />
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #cfd6de;
+      }
+      canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+      }
+      p {
+        position: absolute;
+        bottom: 0;
+        margin: 0.5rem;
+        color: white;
+        font: 12px system-ui;
+      }
+      a {
+        color: inherit;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+    <p>
+      Hero © Alban Pasquelin —
+      <a href="https://polyformproject.org/licenses/noncommercial/1.0.0/">PolyForm Noncommercial 1.0.0</a>.
+    </p>
+    <script type="module">
+      import { animation, createWorld, geometry, light, material, math, object, ragdollBehaviour, texture, wrap } from '../runtime/engine.js';
+      import { controls, readout, seeded, stage, words } from '../runtime/kit.js';
+      const say = words();
+
+      // One feature: a stream of air pushing the ragdoll. The engine's behaviour 'pushStream' pushes
+      // each part as a wind flowing past it does — by the area of its side and the square of the
+      // wind's speed (½·ρ·A·v², ρ the air's 1.2 kg/m³, `ragdoll.tuning.stream.density`) —, and the
+      // body leans into it while its feet hold; past that, the wind carries it.
+      const STREAM = ragdollBehaviour('pushStream');
+
+      const world = createWorld('view', { controls: 'orbit', physics: true });
+      world.exposure = 1;
+      stage(world, { geometry, light, material, math, object, texture, wrap }, { width: 15, depth: 6, height: 4 });
+      const random = seeded(7);
+
+      // The fan, upstream at the tunnel's left end, blowing along +x: a drum, its blades turning,
+      // on a plinth. Drawn only: the act alone pushes the body.
+      const steel = material.meshStandard({ color: '#3d4b59', roughness: 0.45, metalness: 0.7 });
+      const fan = object.group();
+      const drum = object.mesh(geometry.cylinder(1.5, 1.5, 0.8, 48, 1, true), material.meshStandard({ color: '#4a5a66', roughness: 0.45, metalness: 0.55, side: 'double' }));
+      drum.rotation.x = Math.PI / 2;
+      const blades = object.group();
+      const bladeLook = material.meshStandard({ color: '#c9ced3', roughness: 0.35, metalness: 0.7 });
+      for (let k = 0; k < 6; k++) {
+        const arm = object.group();
+        const blade = object.mesh(geometry.box(0.34, 1.15, 0.03), bladeLook);
+        blade.position.y = 0.75;
+        blade.rotation.y = 0.4;
+        arm.add(blade);
+        arm.rotation.z = (k * Math.PI * 2) / 6;
+        blades.add(arm);
+      }
+      const hub = object.mesh(geometry.cylinder(0.24, 0.24, 0.3, 24), steel);
+      hub.rotation.x = Math.PI / 2;
+      const plinth = object.mesh(geometry.box(1.6, 0.12, 1.2), steel);
+      plinth.position.y = -1.54;
+      fan.add(drum, blades, hub, plinth);
+      fan.position.set(-5.6, 1.6, 0);
+      fan.rotation.y = Math.PI / 2;
+      world.scene.add(fan);
+      // The safety net downstream: what the wind carries Hero into, a solid body.
+      const net = object.mesh(geometry.box(0.08, 3.2, 6), material.meshStandard({ color: '#2b2f35', roughness: 0.6, transparent: true, opacity: 0.35, depthWrite: false }));
+      net.position.set(6.2, 1.6, 0);
+      net.physics = 'static';
+      world.scene.add(net);
+      // The wind, drawn as streaks of air flowing past at its speed while the fan runs.
+      const streakLook = material.meshStandard({ color: '#000000', emissive: '#cfe6ff', emissiveIntensity: 2.5, transparent: true, opacity: 0.45, depthWrite: false });
+      const streakShape = geometry.box(0.6, 0.012, 0.012);
+      const streaks = Array.from({ length: 60 }, () => {
+        const streak = object.mesh(streakShape, streakLook);
+        streak.position.set(-5 + random() * 11, 0.15 + random() * 2.7, (random() - 0.5) * 5);
+        streak.castShadow = false;
+        streak.visible = false;
+        world.scene.add(streak);
+        return streak;
+      });
+
+      // Hero in the middle of the tunnel, facing the fan (−x), on its idle clip.
+      const model = await world.scene.load('../assets/examples/hero/cache/native/full/manifest.json');
+      const clip = (name) => model.animations.find((each) => each.name === name);
+      animation.createMixer(model).clipAction(clip('idle')).play();
+      model.rotation.y = -Math.PI / 2;
+      const ragdoll = await model.ragdoll();
+      ragdoll.mode = 'active';
+      ragdoll.getUpClips = { faceUp: clip('getUpFaceUp'), faceDown: clip('getUpFaceDown') };
+      // A speed of the catalogue is counted in the body's legs a second: Hero's leg, in metres.
+      const { leg } = ragdoll.measures;
+
+      // THE WIND: the row's act (`STREAM.trigger.act`, 'stream') held while the fan runs, let go
+      // (`null`) when it stops. Its way is the tunnel's, in the world, rather than the row's
+      // 'back' — a way of the body's own, which turns with it once it is blown over —; its flow is
+      // the panel's, from km/h to Hero's legs a second. Asked again as the panel changes, the act
+      // held takes the new speed.
+      const WIND = math.vector3(1, 0, 0);
+      let blowing = false;
+      const blow = (on) => {
+        blowing = on;
+        if (on) ragdoll.act(STREAM.trigger.act, { toward: WIND, value: ui.wind / 3.6 / leg });
+        else ragdoll.act(STREAM.trigger.act, null);
+      };
+
+      // Hero back on its spot, eased onto its clip over `RECOVER` seconds (`'animated'`), active
+      // again after; the fan stopped.
+      const RECOVER = 0.5;
+      let recovering = 0;
+      const reset = () => {
+        blow(false);
+        model.position.set(0, 0, 0);
+        ragdoll.recover(RECOVER);
+        recovering = RECOVER;
+      };
+
+      // The panel: the fan, the wind's speed — the row's default to start, from Hero's legs a
+      // second to km/h —, and Reset.
+      const ui = controls(
+        {
+          fan: () => blow(!blowing),
+          wind: [0, 200, Math.round((STREAM.params.speed.default * leg * 3.6) / 5) * 5, 5],
+          reset: () => reset(),
+        },
+        (values, key) => key === 'wind' && blowing && blow(true),
+      );
+      // The keys the banner names: Space runs or stops the fan, R resets.
+      addEventListener('keydown', (event) => {
+        if (event.repeat) return;
+        if (event.code === 'Space') {
+          event.preventDefault();
+          blow(!blowing);
+        } else if (event.code === 'KeyR') reset();
+      });
+
+      // One line: whether it leans into the wind or was blown over.
+      const state = readout('state');
+      let played = false;
+      world.onFrame(({ delta, time }) => {
+        // On load, the fan starts once by itself.
+        if (!played && time > 1.5) {
+          played = true;
+          blow(true);
+        }
+        if (recovering > 0 && (recovering -= delta) <= 0 && ragdoll.mode === 'animated') ragdoll.mode = 'active';
+        // The blades turn and the air streaks past at the wind's speed, m/s.
+        const flow = blowing ? ui.wind / 3.6 : 0;
+        blades.rotation.z += delta * Math.min(25, flow * 1.2);
+        for (const streak of streaks) {
+          streak.visible = blowing && flow > 0;
+          streak.position.x += Math.min(30, flow) * delta;
+          if (streak.position.x > 6) streak.position.x -= 11;
+        }
+        const kmh = Math.round(ui.wind);
+        if (ragdoll.mode === 'animated') state(say('gettingUp'));
+        else if (!blowing) state(say(ragdoll.fallen ? 'lying' : 'still'));
+        else state(say(ragdoll.fallen ? 'blownOver' : 'leaning', { kmh }));
+      });
+
+      // From the side: the fan on the left, Hero facing it, the net on the right.
+      world.camera.position.set(1.5, 1.9, 8.2);
+      world.controls.target.set(-0.8, 1.1, 0);
+      world.controls.minDistance = 2;
+      world.controls.maxDistance = 20;
+      world.controls.maxPolarAngle = Math.PI / 2 - 0.05;
+      addEventListener('pagehide', () => world.dispose(), { once: true });
+    </script>
+  </body>
+</html>

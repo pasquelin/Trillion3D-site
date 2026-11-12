@@ -1,0 +1,292 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Aim and fire</title>
+    <meta name="thumbnail" content="5" />
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #cfd6de;
+      }
+      canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+      }
+      p {
+        position: absolute;
+        bottom: 0;
+        margin: 0.5rem;
+        color: white;
+        font: 12px system-ui;
+      }
+      a {
+        color: inherit;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+    <p>
+      Hero © Alban Pasquelin —
+      <a href="https://polyformproject.org/licenses/noncommercial/1.0.0/">PolyForm Noncommercial 1.0.0</a>.
+    </p>
+    <script type="module">
+      import { RAGDOLL_BEHAVIOURS, animation, createWorld, geometry, joint, light, material, math, object, texture, wrap } from '../runtime/engine.js';
+      import { canvasRay, controls, onClick, readout, stage, words } from '../runtime/kit.js';
+      const say = words();
+
+      // One idea: Hero points its arm at a spot — its bare hand, or the line of fire of its pistol
+      // — and fires, the kick lifting the arm and the arm bringing it back. Four rows of the
+      // engine's catalogue: 'aim' (`ragdoll.aim`), 'weapon' (`ragdoll.weapon`: what a hand holds,
+      // where it fires), 'recoil' (`ragdoll.act('recoil')`), 'aimSettings' (`ragdoll.tuning.aim`).
+      const row = (id) => RAGDOLL_BEHAVIOURS.find((each) => each.id === id);
+      const [AIM, WEAPON, RECOIL, SETTINGS] = ['aim', 'weapon', 'recoil', 'aimSettings'].map(row);
+      const world = createWorld('view', { controls: 'orbit', physics: true });
+      world.exposure = 1;
+      stage(world, { geometry, light, material, math, object, texture, wrap }, { width: 8, depth: 12 });
+      const v3 = (x = 0, y = 0, z = 0) => math.vector3(x, y, z);
+      const box = (w, h, d, matter, x, y, z, parent = world.scene) => {
+        const mesh = object.mesh(geometry.box(w, h, d), matter);
+        mesh.position.set(x, y, z);
+        parent.add(mesh);
+        return mesh;
+      };
+      const gunmetal = material.meshStandard({ color: '#2b2f35', metalness: 0.85, roughness: 0.35 });
+      const polymer = material.meshStandard({ color: '#1c1e21', roughness: 0.7 });
+      const timber = material.meshStandard({ color: '#a8743f', roughness: 0.6 });
+
+      // Hero at the firing line, facing +z down its lane (its right is −x).
+      const model = await world.scene.load('../assets/examples/hero/cache/native/full/manifest.json');
+      const clip = (name) => model.animations.find((each) => each.name === name);
+      animation.createMixer(model).clipAction(clip('idle')).play();
+      const ragdoll = await model.ragdoll();
+      ragdoll.mode = 'active';
+      ragdoll.getUpClips = { faceUp: clip('getUpFaceUp'), faceDown: clip('getUpFaceDown') };
+      const { height, leg, arm } = ragdoll.measures;
+      const mass = ragdoll.asset.parts.reduce((sum, each) => sum + each.mass, 0);
+
+      // The range, sized on the weapon row's own point (a `RagdollBodyPoint` in Hero's heights: to
+      // its right, up, ahead): a paper target there on a backstop, a berm, a booth, a bench.
+      const { right, up, front } = WEAPON.params.at.default;
+      const TARGET = v3(-right * height, up * height, front * height);
+      const FACE = TARGET.z; // the backstop's face, toward Hero
+      box(3, 2.2, 0.04, timber, 0, 1.25, FACE + 0.02);
+      box(8, 3.4, 0.8, material.meshStandard({ color: '#4a3a2c', roughness: 1 }), 0, 1.7, FACE + 1);
+      box(0.6, 0.6, 0.004, material.meshStandard({ color: '#efe8d6', roughness: 0.95 }), TARGET.x, TARGET.y, FACE - 0.002);
+      [[0.25, 0.29, '#18181a'], [0.15, 0.19, '#18181a'], [0, 0.07, '#c8322b']].forEach(([inner, outer, color]) => {
+        const ring = object.mesh(inner ? geometry.ring(inner, outer, 48) : geometry.circle(outer, 48), material.meshStandard({ color, roughness: 0.9 }));
+        ring.position.set(TARGET.x, TARGET.y, FACE - 0.005);
+        ring.rotation.y = Math.PI; // facing −z, toward the shooter
+        world.scene.add(ring);
+      });
+      for (const side of [-1, 1]) box(0.05, 1.9, 1.5, material.meshStandard({ color: '#5d6672', roughness: 0.8 }), side * 1.45, 0.95, -0.15);
+      box(2.8, 0.004, 0.06, material.meshStandard({ color: '#e8c33a', roughness: 0.6 }), 0, 0.002, 0.45);
+      const bench = box(0.5, 0.04, 0.4, timber, 0.85, 0.9, 0.2);
+      for (const [x, z] of [[-0.22, -0.17], [0.22, -0.17], [-0.22, 0.17], [0.22, 0.17]]) box(0.04, 0.88, 0.04, gunmetal, x, -0.46, z, bench);
+
+      // The pistol: a simulated body (`object.mesh`, its pieces children), its bore along its own +z
+      // through its origin — the line of fire `ragdoll.weapon` takes by default. `GRIP`: where the
+      // hand closes on it. It waits on the bench, static.
+      const pistol = object.mesh(geometry.box(0.032, 0.034, 0.19), gunmetal);
+      box(0.03, 0.105, 0.048, polymer, 0, -0.062, -0.052, pistol).rotation.x = -0.28;
+      box(0.006, 0.03, 0.05, polymer, 0, -0.032, 0.005, pistol);
+      const GRIP = [0, -0.07, -0.05], MUZZLE = 0.1;
+      const onBench = () => {
+        pistol.position.set(0.85, 0.94, 0.2);
+        pistol.quaternion.setFromAxisAngle(v3(0, 0, 1), Math.PI / 2);
+        pistol.physics = 'static';
+      };
+      onBench();
+      world.scene.add(pistol);
+
+      // A hand's capsule as it stands (`ragdoll.asset.parts[k]`): its middle, its axis off the wrist.
+      function capsuleOf(part) {
+        const spec = ragdoll.asset.parts[part.index];
+        const centre = v3(...spec.center).multiplyScalar(model.scale.x).applyQuaternion(part.quaternion).add(part.position);
+        const axis = v3(0, 1, 0).applyQuaternion(math.quaternion(...spec.rotation)).applyQuaternion(part.quaternion);
+        if (axis.dot(v3().subVectors(centre, part.position)) < 0) axis.negate();
+        return { centre, axis };
+      }
+      // The pistol put in the hand — its grip in the palm, its bore along the hand, its top on the
+      // thumb's side — and welded there by a joint of the world (`joint.fixed(part, object,
+      // { collide: false })`, Unreal's attached object): it passes through the body that holds it.
+      const SIDE = WEAPON.params.side.default;
+      let weld = null;
+      function holdPistol() {
+        if (weld) return;
+        const hand = capsuleOf(ragdoll.part('hand', SIDE));
+        const thumb = v3(0, 0, 1).addScaledVector(hand.axis, -hand.axis.z).normalize();
+        const across = v3().crossVectors(thumb, hand.axis);
+        const { x: a, y: b, z: c } = hand.axis;
+        pistol.quaternion.setFromRotationMatrix(math.matrix4().set(across.x, thumb.x, a, 0, across.y, thumb.y, b, 0, across.z, thumb.z, c, 0, 0, 0, 0, 1));
+        pistol.position.copy(hand.centre).sub(v3(...GRIP).applyQuaternion(pistol.quaternion));
+        pistol.physics = { type: 'dynamic', mass: 0.9 };
+        weld = joint.fixed(ragdoll.part('hand', SIDE), pistol, { collide: false });
+        world.physics.add(weld);
+      }
+      // Put down: the hand told it holds nothing (`ragdoll.weapon(side, null)`), the weld undone.
+      function putDown() {
+        aimed = false;
+        ragdoll.weapon(SIDE, null);
+        if (weld) world.physics.remove(weld);
+        weld = null;
+        onBench();
+      }
+
+      // The world's own seconds, what its physics steps: the page's waits count them.
+      let clock = 0;
+      const waits = [];
+      const after = (seconds) => new Promise((done) => waits.push({ at: clock + seconds, done }));
+      world.beforeFrame(({ delta }) => {
+        clock += delta;
+        for (let k = waits.length - 1; k >= 0; k--) if (waits[k].at <= clock) waits.splice(k, 1)[0].done();
+      });
+
+      // A shot: the muzzle's flash for a twentieth of a second, a hole where the line of fire meets
+      // the backstop, and the kick — the row 'recoil' (`ragdoll.show('recoil', { side, speed })`):
+      // the hand's weapon pushed back along its line of fire and up, the arm giving, then coming
+      // back. Its push is a speed in Hero's legs a second; the panel gives it in N·s.
+      const flash = object.mesh(geometry.cone(0.035, 0.12, 12), material.meshBasic({ color: '#ffd27a', transparent: true, opacity: 0.95, blending: 'additive', depthWrite: false }));
+      flash.visible = flash.castShadow = false;
+      world.scene.add(flash);
+      const holeLook = material.meshStandard({ color: '#111111', roughness: 1 });
+      const holes = [];
+      const boreOf = () => v3(0, 0, 1).applyQuaternion(pistol.quaternion);
+      let fired = null; // when, and the line's rise then
+      let aimed = false; // the pistol up on its spot
+      function fire() {
+        if (!weld || !aimed) return;
+        const bore = boreOf();
+        const muzzle = pistol.position.clone().addScaledVector(bore, MUZZLE);
+        flash.position.copy(muzzle).addScaledVector(bore, 0.06);
+        flash.quaternion.setFromUnitVectors(v3(0, 1, 0), bore);
+        flash.visible = true;
+        after(0.05).then(() => (flash.visible = false));
+        const at = muzzle.addScaledVector(bore, (FACE - 0.006 - muzzle.z) / bore.z);
+        if (bore.z > 0.2 && Math.abs(at.x) < 1.5 && Math.abs(at.y - 1.25) < 1.1) {
+          const hole = holes.length < 16 ? object.mesh(geometry.circle(0.012, 12), holeLook) : holes.shift();
+          hole.position.copy(at);
+          hole.rotation.y = Math.PI;
+          hole.visible = true;
+          world.scene.add(hole);
+          holes.push(hole);
+        }
+        const speed = Math.min(RECOIL.params.speed.maximum, ui.kick / (leg * mass));
+        ragdoll.show(RECOIL.id, { side: SIDE, speed });
+        fired = { at: clock, rise: Math.asin(bore.y), climb: 0 };
+      }
+
+      // Aiming at `spot`: the pistol's row ('weapon': `ragdoll.weapon(side, { object })`, then
+      // `ragdoll.aim(spot, side)`) or the bare arm's ('aim': its hand pointed). The kick's row starts
+      // from an aim (`RECOIL.from`, 'aiming'): it fires once the aim row's `within` has passed.
+      const spot = TARGET.clone();
+      let turn = 0, pointed = false;
+      async function aimAt(point) {
+        if (ui.holds === 'pistol' && !weld) return; // the pistol still on its bench
+        const mine = ++turn;
+        [aimed, pointed] = [false, true];
+        spot.copy(point);
+        if (ui.holds === 'nothing') return ragdoll.show(AIM.id, { at: spot.clone(), side: AIM.params.side.default });
+        ragdoll.show(WEAPON.id, { at: spot.clone(), side: SIDE, object: pistol });
+        await after(AIM.within);
+        if (mine !== turn) return;
+        aimed = true;
+        fire();
+      }
+
+      // A click on the backstop — a press released where it was made, not an orbit's drag
+      // (`onClick`): the camera's ray through the pointer, met by the backstop's face.
+      const backstop = math.plane(v3(0, 0, -1), FACE);
+      onClick(world.canvas, (event) => {
+        const ray = canvasRay(world, event.offsetX, event.offsetY);
+        const reach = ray?.distanceToPlane(backstop) ?? null;
+        if (reach === null) return;
+        const at = ray.at(reach, v3());
+        if (Math.abs(at.x) < 1.5 && Math.abs(at.y - 1.25) < 1.1) aimAt(at);
+      });
+
+      // R: the holes taken down, the arm let go (`ragdoll.aim(null)`), the spot back on the target.
+      const reset = () => {
+        [turn, aimed, pointed, fired] = [turn + 1, false, false, null];
+        for (const hole of holes) hole.visible = false;
+        ragdoll.aim(null);
+        spot.copy(TARGET);
+      };
+
+      // The panel: what the hand holds, then the arm's own numbers — the row 'aimSettings',
+      // `ragdoll.perform('aimSettings', values)` setting `ragdoll.tuning.aim` (how fast it sweeps,
+      // radians a second; how far out the hand is held, in arms) —, and the kick.
+      const DEGREES = 180 / Math.PI;
+      const tuned = ragdoll.tuning.aim;
+      const { reach } = SETTINGS.params;
+      const ui = controls(
+        {
+          holds: ['pistol', 'nothing'],
+          sweep: [10, 1000, Math.min(1000, Math.round(tuned.speed * DEGREES)), 1],
+          out: [Math.round(reach.minimum * arm * 100), Math.round(reach.maximum * arm * 100), Math.round(tuned.reach * arm * 100), 1],
+          kick: [0, 40, Math.round(RECOIL.params.speed.default * leg * mass * 2) / 2, 0.5],
+          reset: () => reset(),
+        },
+        async (values, key) => {
+          if (key === 'sweep' || key === 'out') {
+            const out = Math.min(reach.maximum, Math.max(reach.minimum, values.out / 100 / arm));
+            ragdoll.perform(SETTINGS.id, { ...ragdoll.tuning.aim, speed: values.sweep / DEGREES, reach: out });
+          }
+          if (key !== 'holds') return;
+          if (values.holds === 'nothing') putDown();
+          else holdPistol();
+          await after(0.3);
+          aimAt(spot);
+        },
+      );
+      addEventListener('keydown', (event) => {
+        if (event.repeat) return;
+        if (event.code === 'KeyR') reset();
+        if (event.code !== 'Space') return;
+        event.preventDefault();
+        if (aimed) fire();
+        else aimAt(spot);
+      });
+
+      // One line: how far the line of fire — or the pointing arm, shoulder to fingertips — is off
+      // the spot; after a shot, how far the kick lifted the line before the arm brought it back.
+      const status = readout('status');
+      const angle = (a, b) => Math.round(Math.acos(Math.min(1, Math.max(-1, a.dot(b) / (a.length() * b.length() || 1)))) * DEGREES);
+      world.onFrame(() => {
+        if (!pointed) return status(say('ready'));
+        if (ui.holds === 'nothing') {
+          const shoulder = ragdoll.part('upperArm', AIM.params.side.default).position;
+          const hand = capsuleOf(ragdoll.part('hand', AIM.params.side.default));
+          const off = angle(v3().subVectors(hand.centre, shoulder), v3().subVectors(spot, shoulder));
+          return status(off <= 4 ? say('pointing') : say('pointingOff', { degrees: off }));
+        }
+        const bore = boreOf();
+        if (fired && clock - fired.at < 1.5) {
+          fired.climb = Math.max(fired.climb, Math.asin(bore.y) - fired.rise);
+          return status(say('fired', { degrees: Math.round(fired.climb * DEGREES) }));
+        }
+        const off = angle(bore, v3().subVectors(spot, pistol.position));
+        status(off <= 2 ? say('onTarget') : say('aiming', { degrees: off }));
+      });
+
+      // From behind its right shoulder, between the booth's walls: the arm and the pistol — the
+      // kick lifting them —, and the lane to the target.
+      world.camera.position.set(-1.15, 1.95, -2.0);
+      world.controls.target.set(-0.15, 1.25, 1.2);
+      world.controls.minDistance = 1.2;
+      world.controls.maxDistance = 12;
+      world.controls.maxPolarAngle = Math.PI / 2 - 0.05;
+      addEventListener('pagehide', () => world.dispose(), { once: true });
+
+      // The pistol taken from the bench, then the rows played by themselves: an aim, and a shot.
+      await after(0.4);
+      if (ui.holds === 'pistol') holdPistol();
+      await after(1);
+      if (turn === 0) aimAt(TARGET);
+    </script>
+  </body>
+</html>

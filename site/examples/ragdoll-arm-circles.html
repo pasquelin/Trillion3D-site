@@ -1,0 +1,196 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Arm circles</title>
+    <meta name="thumbnail" content="4" />
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #cfd6de;
+      }
+      canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+      }
+      p {
+        position: absolute;
+        bottom: 0;
+        margin: 0.5rem;
+        color: white;
+        font: 12px system-ui;
+      }
+      a {
+        color: inherit;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+    <p>
+      Hero © Alban Pasquelin —
+      <a href="https://polyformproject.org/licenses/noncommercial/1.0.0/">PolyForm Noncommercial 1.0.0</a>.
+    </p>
+    <script type="module">
+      import { RAGDOLL_BEHAVIOURS, animation, createWorld, geometry, light, material, math, object, texture, wrap } from '../runtime/engine.js';
+      import { controls, onClick, readout, stage, words } from '../runtime/kit.js';
+      const say = words();
+
+      // One idea: Hero warms up — it circles its arms, both or one, forward or back, whatever else
+      // its body does (the catalogue's row 'circleArms', `ragdoll.act('circleArms')`) — and keeps
+      // its hands out of its own body (the row 'selfAvoidance', `ragdoll.act('avoid')`), seen best
+      // when a hand is asked to reach into its chest.
+      const row = (id) => RAGDOLL_BEHAVIOURS.find((each) => each.id === id);
+      const [CIRCLE, AVOID] = ['circleArms', 'selfAvoidance'].map(row);
+      const world = createWorld('view', { controls: 'orbit', physics: true });
+      world.exposure = 1;
+      stage(world, { geometry, light, material, math, object, texture, wrap }, { width: 9, depth: 7 });
+      const v3 = (x = 0, y = 0, z = 0) => math.vector3(x, y, z);
+      const piece = (shape, matter, x, y, z) => {
+        const mesh = object.mesh(shape, matter);
+        mesh.position.set(x, y, z);
+        world.scene.add(mesh);
+        return mesh;
+      };
+
+      // The warm-up corner: a foam mat, a static body Hero stands on (stone, as the stage's
+      // floor), two kettlebells and a foam roller out of an arm's reach, and wall bars against the
+      // back wall.
+      const foam = material.meshStandard({ color: '#2f5c9a', roughness: 0.92 });
+      const iron = material.meshStandard({ color: '#2b2f35', metalness: 0.85, roughness: 0.35 });
+      const wood = material.meshStandard({ color: '#c89a62', roughness: 0.6 });
+      const mat = piece(geometry.box(2.2, 0.012, 2.2), material.meshStandard({ color: '#2f5c9a', roughness: 0.92, physics: 'stone' }), 0, 0.006, 0.2);
+      mat.castShadow = false;
+      mat.physics = 'static';
+      for (const [x, z, size] of [[1.7, -0.9, 0.1], [1.95, -0.62, 0.085]]) {
+        piece(geometry.sphere(size, 24, 16), iron, x, size, z);
+        piece(geometry.torus(size * 0.62, size * 0.16, 10, 28), iron, x, size * 1.95, z);
+      }
+      piece(geometry.cylinder(0.075, 0.075, 0.9, 24), foam, -1.8, 0.075, 1.1).rotation.z = Math.PI / 2;
+      for (const x of [-1.2, -0.4, 0.4, 1.2]) piece(geometry.box(0.06, 2.6, 0.06), wood, x, 1.3, -3.35);
+      for (let k = 1; k <= 10; k++) piece(geometry.cylinder(0.018, 0.018, 2.4, 12), wood, 0, k * 0.24, -3.35).rotation.z = Math.PI / 2;
+
+      // Hero in the middle of the mat, facing +z (its right is −x), `'active'`: its muscles drive
+      // each part toward its idle clip and its reflexes keep its balance.
+      const model = await world.scene.load('../assets/examples/hero/cache/native/full/manifest.json');
+      const clip = (name) => model.animations.find((each) => each.name === name);
+      animation.createMixer(model).clipAction(clip('idle')).play();
+      const ragdoll = await model.ragdoll();
+      ragdoll.mode = 'active';
+      ragdoll.getUpClips = { faceUp: clip('getUpFaceUp'), faceDown: clip('getUpFaceDown') };
+
+      // A part's capsule as it stands (`ragdoll.asset.parts[k]`, in its part's frame): its middle,
+      // its axis, its half length and its radius, metres.
+      function capsuleOf(part) {
+        const spec = ragdoll.asset.parts[part.index], size = model.scale.x;
+        const centre = v3(...spec.center).multiplyScalar(size).applyQuaternion(part.quaternion).add(part.position);
+        const axis = v3(0, 1, 0).applyQuaternion(math.quaternion(...spec.rotation)).applyQuaternion(part.quaternion);
+        return { centre, axis, half: spec.halfHeight * size, radius: spec.radius * size };
+      }
+      // How far apart two capsules' surfaces are (below 0, one inside the other), from five points
+      // along the first's axis.
+      function gapOf(a, b) {
+        let least = Infinity;
+        for (let k = -2; k <= 2; k++) {
+          const to = v3().subVectors(a.centre.clone().addScaledVector(a.axis, (k / 2) * a.half), b.centre);
+          const along = Math.min(b.half, Math.max(-b.half, to.dot(b.axis)));
+          least = Math.min(least, to.addScaledVector(b.axis, -along).length() - b.radius - a.radius);
+        }
+        return least;
+      }
+
+      // The move: the arms circling, the row shown with the panel's rate and side
+      // (`ragdoll.show('circleArms', { rate, side })`: an act held until let go of,
+      // `ragdoll.act('circleArms', null)`); or the right hand asked into its chest — pointed at the
+      // chest's middle each frame as it breathes (`ragdoll.aim(point, 1)`, a point nearer than the
+      // hand drawing it in), as the engine's own test of 'selfAvoidance' does.
+      const TURN = Math.PI * 2;
+      const RATE = CIRCLE.params.rate;
+      let going = false, reaching = false;
+      const rate = () => Math.min(RATE.maximum, Math.max(RATE.minimum, (ui.turns * TURN) / ragdoll.tuning.circle.rate));
+      function start() {
+        going = true;
+        if (ui.hands === 'chest') reaching = true;
+        else ragdoll.show(CIRCLE.id, { rate: rate(), side: Number(ui.hands) });
+      }
+      function stop() {
+        going = reaching = false;
+        if (ragdoll.acting('circleArms')) ragdoll.act('circleArms', null);
+        ragdoll.aim(null, 1);
+      }
+      const toggle = () => (going ? stop() : start());
+
+      // The world's own seconds, what its physics steps: the page's waits count them.
+      let clock = 0;
+      const waits = [];
+      const after = (seconds) => new Promise((done) => waits.push({ at: clock + seconds, done }));
+      world.beforeFrame(({ delta }) => {
+        clock += delta;
+        for (let k = waits.length - 1; k >= 0; k--) if (waits[k].at <= clock) waits.splice(k, 1)[0].done();
+        if (reaching) ragdoll.aim(capsuleOf(ragdoll.part('chest')).centre, 1);
+      });
+
+      // The panel: which hands (the row's sides, its default first, and the hand to the chest), how
+      // many turns a second — the act's own number is a multiple of `ragdoll.tuning.circle.rate`,
+      // radians a second; below 0 the arms circle backward —, and the hands kept off the body: the
+      // row 'selfAvoidance' shown (`ragdoll.show`), or its act let go of (`ragdoll.act('avoid', null)`).
+      const SIDE = CIRCLE.params.side;
+      const ui = controls(
+        {
+          hands: [...[SIDE.default, ...SIDE.options.filter((each) => each !== SIDE.default)].map(String), 'chest'],
+          turns: [-3, 3, Math.min(3, Math.round((RATE.default * ragdoll.tuning.circle.rate * 10) / TURN) / 10), 0.1],
+          avoid: false,
+          reset: () => reset(),
+        },
+        (values, key) => {
+          if (key === 'avoid') return values.avoid ? ragdoll.show(AVOID.id) : ragdoll.act('avoid', null);
+          if (key === 'turns' && ragdoll.acting('circleArms')) ragdoll.perform(CIRCLE.id, { rate: rate(), side: Number(values.hands) });
+          if (key === 'hands' && going) {
+            stop();
+            start();
+          }
+        },
+      );
+      // R: arms at rest, and the clip eased back over half a second (`recover`), then `'active'`.
+      async function reset() {
+        stop();
+        ragdoll.recover(0.5);
+        await after(0.5);
+        if (ragdoll.mode === 'animated') ragdoll.mode = 'active';
+      }
+      onClick(world.canvas, toggle);
+      addEventListener('keydown', (event) => {
+        if (event.repeat) return;
+        if (event.code === 'Space') {
+          event.preventDefault();
+          toggle();
+        } else if (event.code === 'KeyR') reset();
+      });
+
+      // One line: what its arms do — how fast they circle, or how far the right hand is from its
+      // chest's surface, kept off it or not.
+      const status = readout('status');
+      world.onFrame(() => {
+        if (!going) return status(say('still'));
+        if (!reaching) return status(say(`circling${ui.hands}`, { turns: Math.abs(ui.turns).toFixed(1) }));
+        const gap = Math.round(gapOf(capsuleOf(ragdoll.part('hand', 1)), capsuleOf(ragdoll.part('chest'))) * 100);
+        status(gap <= 1 ? say('touching') : say('clear', { centimetres: gap }));
+      });
+
+      // From ahead and to its right, on the lit side, at chest height: both arms' circles.
+      world.camera.position.set(-2.3, 1.6, 3.1);
+      world.controls.target.set(0, 1.2, 0.1);
+      world.controls.minDistance = 1.2;
+      world.controls.maxDistance = 10;
+      world.controls.maxPolarAngle = Math.PI / 2 - 0.05;
+      addEventListener('pagehide', () => world.dispose(), { once: true });
+
+      // The row played by itself a moment after Hero stands: both arms circling.
+      await after(1.5);
+      if (!going) start();
+    </script>
+  </body>
+</html>

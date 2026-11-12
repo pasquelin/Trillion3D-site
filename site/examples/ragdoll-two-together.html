@@ -1,0 +1,247 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Two together</title>
+    <meta name="thumbnail" content="5" />
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #cfd6de;
+      }
+      canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+      }
+      p {
+        position: absolute;
+        bottom: 0;
+        margin: 0.5rem;
+        color: white;
+        font: 12px system-ui;
+      }
+      a {
+        color: inherit;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+    <p>
+      Hero © Alban Pasquelin —
+      <a href="https://polyformproject.org/licenses/noncommercial/1.0.0/">PolyForm Noncommercial 1.0.0</a>.
+    </p>
+    <script type="module">
+      import { animation, createWorld, geometry, light, material, math, object, ragdollBehaviour, texture, wrap } from '../runtime/engine.js';
+      import { controls, language, onClick, readout, stage, words } from '../runtime/kit.js';
+      const say = words();
+      const metres = (value) => value.toLocaleString(language(), { minimumFractionDigits: 1, maximumFractionDigits: 1 });
+
+      // One idea: a ragdoll with another body. Three rows of the engine's catalogue
+      // (`RAGDOLL_BEHAVIOURS`, read by `ragdollBehaviour`): 'holdHands' takes the hand of another
+      // standing at its side and keeps hold, both feeling the pull through the joined hands;
+      // 'carryBody' takes another lying before it by the wrists and drags it, walking backwards;
+      // 'carried' is borne lying on what moves — awake, it holds its head and draws its knees up;
+      // limp, its head and limbs swing. Each row's `needs` says where the other stands or lies.
+      const ROWS = Object.fromEntries(['holdHands', 'carryBody', 'carried'].map((id) => [id, ragdollBehaviour(id)]));
+      const need = (row, kind) => row.needs.find((each) => each.kind === kind);
+
+      const world = createWorld('view', { controls: 'orbit', physics: true });
+      world.exposure = 1;
+      stage(world, { geometry, light, material, math, object, texture, wrap }, { width: 16, depth: 12 });
+
+      // Two Heros, each its own model, clip and ragdoll: Hero, who acts, and the other. Each stays on
+      // its clip (`'animated'`, as made) until both stand on their marks.
+      const HERO = '../assets/examples/hero/cache/native/full/manifest.json';
+      async function body() {
+        const model = await world.scene.load(HERO);
+        const clip = (name) => model.animations.find((each) => each.name === name);
+        animation.createMixer(model).clipAction(clip('idle')).play();
+        const ragdoll = await model.ragdoll();
+        ragdoll.getUpClips = { faceUp: clip('getUpFaceUp'), faceDown: clip('getUpFaceDown') };
+        return { model, ragdoll };
+      }
+      const [hero, other] = await Promise.all([body(), body()]);
+      const { leg } = hero.ragdoll.measures;
+      const GET_UP = hero.ragdoll.reflexes.getUp;
+
+      // THE PLATFORM the 'carried' row's scene holds (`mover`): its top a tenth of a metre over the
+      // ground, kinematic — the page moves it, and it carries what lies on it. Once the row is shown
+      // it sets off along Hero's front, gathering `accel` legs a second each second up to `speed`
+      // legs a second, then brakes to a stop. Parked at the side while the others play.
+      const MOVER = need(ROWS.carried, 'mover');
+      const HOME = -4.4,
+        STOP = 2.6;
+      const deck = object.mesh(geometry.box(3.6, 0.1, 3), material.meshStandard({ color: '#6d7680', roughness: 0.6, metalness: 0.4 }));
+      for (const z of [-1.47, 1.47]) {
+        const edge = object.mesh(geometry.box(3.6, 0.02, 0.06), material.meshStandard({ color: '#e0b421', roughness: 0.5 }));
+        edge.position.set(0, 0.06, z);
+        deck.add(edge);
+      }
+      deck.position.set(HOME, 0.05, 0);
+      deck.physics = { type: 'kinematic' };
+      world.scene.add(deck);
+      let rolling = false,
+        speed = 0;
+
+      // Hero's mark, facing +z (its right toward −x): the other where the row's need puts it —
+      // `ahead` legs before Hero's place and `aside` legs to its right, facing Hero's way
+      // (`faces: 'ahead'`) or Hero. Carried, Hero stands on the platform facing its way (+x), the
+      // other at the side, watching.
+      function marksOf(row) {
+        if (row === ROWS.carried) return [{ at: math.vector3(HOME, 0.1, 0), yaw: Math.PI / 2 }, { at: math.vector3(-1, 0, -2.6), yaw: 0 }];
+        const c = need(row, 'character');
+        const at = math.vector3(-c.aside * leg, 0, c.ahead * leg);
+        return [{ at: math.vector3(), yaw: 0 }, { at, yaw: c.faces === 'body' ? Math.atan2(-at.x, -at.z) : 0 }];
+      }
+
+      // Waits `seconds` of the world's own time (`onFrame`'s `time`), or until `test` holds.
+      const after = (seconds, test = () => false) =>
+        new Promise((done) => {
+          let end;
+          const stop = world.onFrame(({ time }) => {
+            end ??= time + seconds;
+            if (time >= end || test()) {
+              stop();
+              done();
+            }
+          });
+        });
+
+      // Both on their marks for `row`: every act let go of and every grip released, each body put on
+      // its clip where its model now stands (`'animated'`), then active again, its own reflexes back.
+      let turn = 0,
+        phase = 'ready';
+      async function stageFor(row) {
+        const mine = ++turn;
+        rolling = false;
+        speed = 0;
+        deck.position.x = HOME;
+        [hero, other].forEach((one, k) => {
+          for (const act of ['holdHands', 'carryBody', 'carried', 'lean']) one.ragdoll.act(act, null);
+          one.ragdoll.release();
+          one.ragdoll.lookAt(null);
+          const { at, yaw } = marksOf(row)[k];
+          one.model.position.copy(at);
+          one.model.rotation.set(0, yaw, 0);
+          one.ragdoll.mode = 'animated';
+        });
+        await after(0.3);
+        if (mine !== turn) return false;
+        for (const one of [hero, other]) {
+          one.ragdoll.reflexes = { getUp: GET_UP };
+          one.ragdoll.mode = 'active';
+        }
+        await after(0.5);
+        return mine === turn;
+      }
+
+      // THE ROW, played whole (`ragdoll.show`). First the start it asks: Hero lying for 'carried'
+      // (`from`), the other lying for 'carryBody' (its need's `from`) — let fall, staying down, at
+      // rest. Then its act, about the other's part its need names (`object`): the other's left hand,
+      // its wrist; or, carried, as awake as the panel says while the platform sets off.
+      const start = math.vector3();
+      async function play() {
+        const row = ROWS[ui.together];
+        if (!(await stageFor(row))) return;
+        const mine = turn;
+        const c = need(row, 'character');
+        const lying = row.from === 'lying' ? hero : c?.from === 'lying' ? other : null;
+        if (lying) {
+          phase = 'lying';
+          lying.ragdoll.reflexes = { getUp: 0 };
+          lying.ragdoll.fall();
+          await after(4, () => lying.ragdoll.settled);
+          if (mine !== turn) return;
+        }
+        start.copy(other.ragdoll.parts[0].position);
+        if (row === ROWS.carried) {
+          hero.ragdoll.show(row.id, { awake: ui.awake / 100 });
+          rolling = true;
+          phase = 'rolling';
+        } else {
+          const object = other.ragdoll.part(c.about, c.side);
+          hero.ragdoll.show(row.id, row === ROWS.carryBody ? { speed: ui.pace / leg, object } : { object });
+          phase = row === ROWS.carryBody ? 'walking' : 'reaching';
+        }
+      }
+      // Both back on the marks of the row chosen, standing.
+      const reset = async () => (await stageFor(ROWS[ui.together])) && (phase = 'ready');
+
+      // The panel: what they do; how fast Hero drags (the row's own speed first, from Hero's legs a
+      // second to metres a second); how awake Hero is when carried (the row's own first).
+      const DRAG = ROWS.carryBody.params.speed,
+        AWAKE = ROWS.carried.params.awake;
+      const ui = controls(
+        {
+          together: Object.keys(ROWS),
+          pace: [0, Math.floor(DRAG.maximum * leg * 10) / 10, Math.round(DRAG.default * leg * 10) / 10, 0.1],
+          awake: [0, 100, Math.round(AWAKE.default * 100), 10],
+          play: () => play(),
+          reset: () => reset(),
+        },
+        (values, key) => key === 'together' && play(),
+      );
+
+      // Hero's grip taken (`'grabbed'`): on the wrists, the drag begins. Hand in hand, the other then
+      // leans away from Hero (`act('lean')`, held): its weight pulls through the joined hands, and
+      // Hero's arm gives as its balance leans against it.
+      hero.ragdoll.on('grabbed', async () => {
+        const mine = turn;
+        if (phase === 'walking') phase = 'dragging';
+        if (phase !== 'reaching') return;
+        phase = 'holding';
+        await after(0.6);
+        const away = math.vector3().subVectors(other.ragdoll.parts[0].position, hero.ragdoll.parts[0].position);
+        away.y = 0;
+        if (mine === turn) other.ragdoll.act('lean', { toward: away });
+      });
+
+      // Each frame: the platform's run, the other's eyes on Hero while it is carried, and one line.
+      const line = readout('now');
+      const head = hero.ragdoll.part('head');
+      world.beforeFrame(({ delta }) => {
+        if (!rolling) return;
+        const [gather, most] = [MOVER.accel * leg, MOVER.speed * leg];
+        const braking = deck.position.x >= STOP - (speed * speed) / (2 * gather);
+        speed = braking ? Math.max(0, speed - gather * delta) : Math.min(most, speed + gather * delta);
+        deck.position.x += speed * delta;
+        if (braking && speed === 0) rolling = false;
+      });
+      world.onFrame(() => {
+        if (phase === 'rolling') other.ragdoll.lookAt(head.position);
+        const hips = other.ragdoll.parts[0].position;
+        const far = metres(Math.hypot(hips.x - start.x, hips.z - start.z));
+        if (phase !== 'rolling') return line(say(phase, { far }));
+        line(say(hero.ragdoll.is('carried') ? (ui.awake >= 50 ? 'carriedAwake' : 'carriedLimp') : rolling ? 'setOff' : 'setDown'));
+      });
+
+      // A click anywhere, or Space, plays the row chosen; R resets.
+      onClick(world.canvas, () => play());
+      addEventListener('keydown', (event) => {
+        if (event.repeat) return;
+        if (event.code === 'Space') {
+          event.preventDefault();
+          play();
+        } else if (event.code === 'KeyR') reset();
+      });
+
+      // From the front right: the pair in the middle, the platform's run across the view.
+      world.camera.position.set(3.8, 2.8, 6.2);
+      world.controls.target.set(-0.8, 0.6, 0);
+      world.controls.minDistance = 2;
+      world.controls.maxDistance = 16;
+      world.controls.maxPolarAngle = Math.PI / 2 - 0.05;
+      addEventListener('pagehide', () => world.dispose(), { once: true });
+
+      // Both on their marks; once by itself, a moment after they stand; then it waits for you.
+      reset();
+      const first = turn;
+      await after(1.5);
+      if (turn === first) play();
+    </script>
+  </body>
+</html>

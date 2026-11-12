@@ -1,0 +1,224 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Pushed and yanked</title>
+    <meta name="thumbnail" content="5" />
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #cfd6de;
+      }
+      canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+      }
+      p {
+        position: absolute;
+        bottom: 0;
+        margin: 0.5rem;
+        color: white;
+        font: 12px system-ui;
+      }
+      a {
+        color: inherit;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+    <p>
+      Hero © Alban Pasquelin —
+      <a href="https://polyformproject.org/licenses/noncommercial/1.0.0/">PolyForm Noncommercial 1.0.0</a>.
+    </p>
+    <script type="module">
+      import { animation, createWorld, geometry, light, material, math, object, ragdollBehaviour, texture, wrap } from '../runtime/engine.js';
+      import { controls, language, onPress, readout, stage, words } from '../runtime/kit.js';
+      const say = words();
+      const number = (value, digits = 0) => value.toLocaleString(language(), { minimumFractionDigits: digits, maximumFractionDigits: digits });
+
+      // One idea: a force on one part of a standing body, as the engine's catalogue
+      // (`RAGDOLL_BEHAVIOURS`) holds it in two rows. 'force': a push held on a part for as long as
+      // it lasts — on its feet the body leans into it, as into the wind, and steps once it can lean
+      // no further. 'yanked': a jerk on a part for a moment, the limb giving and the body after it.
+      // Each is an act (`ragdoll.act`): 'force' counted in the body's weight, 'yank' in the speed
+      // the part is drawn at.
+      const world = createWorld('view', { controls: 'orbit', physics: true });
+      world.exposure = 1;
+      stage(world, { geometry, light, material, math, object, texture, wrap }, { width: 12, depth: 10 });
+      const paint = (color, roughness = 0.8, metalness = 0) => material.meshStandard({ color, roughness, metalness });
+      // A mesh put in the scene; `solid`, a static body of the physics, which Hero meets.
+      const put = (shape, look, x, y, z, solid = false) => {
+        const mesh = object.mesh(shape, look);
+        mesh.position.set(x, y, z);
+        mesh.castShadow = true;
+        if (solid) mesh.physics = 'static';
+        world.scene.add(mesh);
+        return mesh;
+      };
+      // A gym: a training mat flush on the floor, mats rolled up by the wall, a bench at the side.
+      const mat = put(geometry.box(4, 0.02, 4), paint('#2f6f8f', 0.7), 0, 0.01, 0);
+      mat.material.physics = 'stone'; // as the stage's floor
+      mat.physics = 'static';
+      for (const x of [-3.6, -2.9]) put(geometry.cylinder(0.3, 0.3, 1.6, 24), paint('#3f8f6f', 0.7), x, 0.3, -4.4, true).rotation.z = Math.PI / 2;
+      put(geometry.box(0.4, 0.45, 2), paint('#7a5a3c', 0.75), 4, 0.225, -1, true);
+
+      // Hero, the robot of Trillion3D: its idle clip drives its active ragdoll, and its get-up
+      // clips raise it from where it lies.
+      const model = await world.scene.load('../assets/examples/hero/cache/native/full/manifest.json');
+      const clip = (name) => model.animations.find((each) => each.name === name);
+      animation.createMixer(model).clipAction(clip('idle')).play();
+      const ragdoll = await model.ragdoll();
+      ragdoll.mode = 'active';
+      ragdoll.getUpClips = { faceUp: clip('getUpFaceUp'), faceDown: clip('getUpFaceDown') };
+      // Its legs' length, metres, and its weight, newtons — its mass under standard gravity: a yank
+      // counts its speed in the body's legs a second, a force its push in the body's weight.
+      const { leg } = ragdoll.measures;
+      const WEIGHT = ragdoll.asset.parts.reduce((sum, part) => sum + part.mass, 0) * 9.80665;
+
+      const FORCE = ragdollBehaviour('force'),
+        YANKED = ragdollBehaviour('yanked');
+      // The part of a role a row's act is on, on its side where the body has two.
+      const partOf = (role, side) => ragdoll.part(role, ragdoll.parts.some((part) => part.role === role && part.side) ? side : undefined);
+      const centreOf = (part) => math.vector3().fromArray(ragdoll.asset.parts[part.index].center).applyQuaternion(part.quaternion).add(part.position);
+      // A way across the ground for the body as it stands, as the engine finds it: its right from
+      // its left hip to its right one, level; its back, that right across up; its front, the other way.
+      const UP = math.vector3(0, 1, 0);
+      const wayOf = (toward) => {
+        const right = math.vector3().subVectors(ragdoll.part('thigh', 1).position, ragdoll.part('thigh', -1).position);
+        right.y = 0;
+        const back = math.vector3().crossVectors(right.normalize(), UP);
+        return toward === 'back' ? back : back.negate();
+      };
+
+      // The arrow drawn on the part: pointing into it while it is pushed, out of it as it is yanked.
+      const red = paint('#d03a2c', 0.5);
+      const arrow = object.group();
+      const head = object.mesh(geometry.cone(0.07, 0.16, 20), red);
+      head.position.y = -0.08;
+      const shaft = object.mesh(geometry.cylinder(0.025, 0.025, 0.5, 12), red);
+      shaft.position.y = -0.41;
+      arrow.add(head, shaft);
+      arrow.visible = false;
+      world.scene.add(arrow);
+      // What the arrow shows: the part, the way, whether it pulls, and the seconds a yank stays drawn.
+      let shown = null;
+
+      // A push held on `part` along `way`, until let go of: the act 'force', its number the share of
+      // the body's weight the panel's newtons are.
+      const push = (part, way) => {
+        ragdoll.act(FORCE.trigger.act, { part, toward: way, value: ui.push / WEIGHT });
+        shown = { part, way, pull: false, newtons: ui.push };
+      };
+      // A jerk on `part` along `way`: the act 'yank', over by itself, its number the panel's speed in
+      // the body's legs a second.
+      const yank = (part, way) => {
+        ragdoll.act(YANKED.trigger.act, { part, toward: way, value: ui.yank / leg });
+        shown = { part, way, pull: true, left: 1.5, speed: ui.yank };
+      };
+      const letGo = () => ragdoll.act(FORCE.trigger.act, null);
+      // The row itself (`ragdoll.perform`: its act with its own part and way): the push on its chest
+      // toward its back, the yank of its right hand toward its front.
+      function playRow() {
+        const row = ui.what === 'force' ? FORCE : YANKED;
+        const { role, side, toward } = row.params;
+        if (row === FORCE) ragdoll.perform(row.id, { force: ui.push / WEIGHT });
+        else ragdoll.perform(row.id, { speed: ui.yank / leg });
+        shown = { part: partOf(role.default, side.default), way: wayOf(toward.default), pull: row === YANKED, left: 1.5, newtons: ui.push, speed: ui.yank };
+      }
+
+      // Back on its spot: the push let go of and eased out (`tuning.body.ease`), its bodies put on the
+      // clip's pose (`'animated'`), then driven again (`'active'`).
+      const timers = new Set();
+      const after = (seconds) => new Promise((done) => timers.add({ left: seconds, done }));
+      let turn = 0;
+      async function reset() {
+        const mine = ++turn;
+        letGo();
+        await after(ragdoll.tuning.body.ease);
+        if (mine !== turn) return;
+        model.position.set(0, 0, 0);
+        model.rotation.set(0, 0, 0);
+        ragdoll.mode = 'animated';
+        await after(0.2);
+        if (mine === turn) ragdoll.mode = 'active';
+      }
+
+      const ui = controls({
+        what: ['force', 'yanked'],
+        // The push, newtons, up to the body's weight; the yank, m/s: each row's own to start.
+        push: [0, Math.round(WEIGHT / 10) * 10, Math.round((FORCE.params.force.default * WEIGHT) / 10) * 10, 10],
+        yank: [0.5, 10, Math.round(YANKED.params.speed.default * leg * 10) / 10, 0.1],
+        reset: () => reset(),
+      });
+      // Space: the row itself, the push held while the key is down. R: reset.
+      addEventListener('keydown', (event) => {
+        if (event.repeat) return;
+        if (event.code === 'Space') {
+          event.preventDefault();
+          playRow();
+        } else if (event.code === 'KeyR') reset();
+      });
+      addEventListener('keyup', (event) => event.code === 'Space' && letGo());
+      // A press on Hero: the part under the pointer, as the physics names it (`hit.part`), pushed away
+      // from the eye while the press lasts, or yanked toward it.
+      const canvas = document.getElementById('view');
+      onPress(canvas, async (event, stillDown) => {
+        const hit = await world.raycast({ x: event.offsetX, y: event.offsetY }, { exact: true, objectTypes: ['physicsBody'] });
+        if (hit?.object !== model || !hit.part || !stillDown()) return;
+        const way = math.vector3().subVectors(hit.point, world.camera.position);
+        way.y = 0;
+        way.normalize();
+        if (ui.what === 'force') push(hit.part, way);
+        else yank(hit.part, way.negate());
+      });
+      canvas.addEventListener('pointerup', letGo);
+
+      // What is done to it and how it takes it, in a line.
+      const status = readout('status');
+      const said = () => {
+        const standing = ragdoll.is('standing');
+        if (ragdoll.acting(FORCE.trigger.act)) return say(standing ? 'leaning' : 'pushedOver', { newtons: number(shown?.newtons ?? ui.push) });
+        if (shown?.pull) return say(standing ? 'keptFeet' : 'yankedOver', { speed: number(shown.speed, 1) });
+        if (ragdoll.mode === 'animated') return say('gettingUp');
+        return say(standing ? 'standing' : 'down');
+      };
+      world.onFrame(({ delta }) => {
+        for (const timer of timers)
+          if ((timer.left -= delta) <= 0) {
+            timers.delete(timer);
+            timer.done();
+          }
+        // A yank's arrow stays a moment after its jerk; a push's while the act is held.
+        if (shown?.pull && (shown.left -= delta) <= 0) shown = null;
+        arrow.visible = Boolean(shown) && (shown.pull || ragdoll.acting(FORCE.trigger.act));
+        if (arrow.visible) {
+          // Its tip on the part's capsule, on the side the push comes from; out of it for a pull.
+          const { part, way, pull } = shown;
+          const radius = ragdoll.asset.parts[part.index].radius;
+          arrow.position.copy(centreOf(part)).addScaledVector(way, pull ? radius + 0.66 : -radius);
+          arrow.quaternion.setFromUnitVectors(UP, way);
+        }
+        status(said());
+      });
+
+      // From the front and a little aside, as the pushes come.
+      world.camera.position.set(2.2, 1.5, 3.6);
+      world.controls.target.set(0, 0.95, 0);
+      world.controls.minDistance = 1.5;
+      world.controls.maxDistance = 10;
+      world.controls.maxPolarAngle = Math.PI / 2 - 0.05;
+      addEventListener('pagehide', () => world.dispose(), { once: true });
+      // It plays once by itself — the push on its chest, held 2.5 s —, then waits for the reader.
+      after(1.5)
+        .then(() => {
+          playRow();
+          return after(2.5);
+        })
+        .then(() => turn === 0 && letGo());
+    </script>
+  </body>
+</html>
