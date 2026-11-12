@@ -1,0 +1,330 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>A material of layers</title>
+    <meta name="thumbnail" content="3" />
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        overflow: hidden;
+        background: #121110;
+      }
+      canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+      }
+      #tree {
+        position: fixed;
+        right: 12px;
+        bottom: 12px;
+      }
+      #tree > div {
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+        padding: 10px 12px;
+        border-radius: 10px;
+        background: rgb(18 17 16 / 0.72);
+        color: #ece6dc;
+        font: 12px/1.3 system-ui, sans-serif;
+        pointer-events: none;
+        max-width: calc(100vw - 48px);
+      }
+      #tree .row {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        transition: opacity 0.25s;
+      }
+      #tree .row.off {
+        opacity: 0.25;
+      }
+      #tree .how {
+        margin-left: 12px;
+        color: #b9ae9d;
+        font-style: italic;
+      }
+      #tree canvas {
+        width: 44px;
+        height: 44px;
+        border-radius: 4px;
+        image-rendering: auto;
+      }
+      #tree figure {
+        margin: 0;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        gap: 2px;
+        font-size: 10px;
+        color: #b9ae9d;
+      }
+      #tree b {
+        min-width: 7.5em;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+    <div id="tree" data-example-overlay><div></div></div>
+    <script type="module">
+      import { buffer, capture, createWorld, geometry, light, material, math, object } from '../runtime/engine.js';
+      import { controls, readout, words } from '../runtime/kit.js';
+
+      // ONE MATERIAL MADE OF LAYERS, as Unreal's Substrate writes one: a graph whose surface is not
+      // one set of outputs but a tree of closures (`graph.slab`, `horizontalMix`, `verticalLayer`,
+      // `weightClosure`, then `graph.closures(root)`). Each slab is a whole surface of its own — a
+      // base colour, a metalness, a roughness, a clear coat — and the operators say how the slabs
+      // share a pixel: side by side by a share (`horizontalMix`), one lying over another, which it
+      // hides by its coverage (`verticalLayer`), a slab weighted by a mask (`weightClosure`). The
+      // engine flattens the tree into the closures a pixel keeps — four by default
+      // (`closuresPerPixel`), eight at most, a deeper tree simplified to fit — and lights each
+      // closure with its own lobes, then sums them by their weights.
+      const say = words();
+      const world = createWorld('view', { controls: 'orbit' });
+      world.exposure = 1;
+      world.scene.background = math.color('#121110');
+
+      // THE STUDIO: a floor curving up into the back wall, a dark round table, three softboxes whose
+      // white faces the copper mirrors and whose rectangle lights (`rectArea`) draw its highlights.
+      const put = (mesh, x, y, z, parent = world.scene) => (mesh.position.set(x, y, z), parent.add(mesh), mesh);
+      const cove = geometry.createBuffer((() => {
+        const profile = [[-6, 0]];
+        for (let k = 0; k <= 20; k++) {
+          const a = (k / 20) * (Math.PI / 2);
+          profile.push([2 + 2 * Math.sin(a), 2 - 2 * Math.cos(a)]);
+        }
+        profile.push([4, 6]);
+        const positions = [], index = [];
+        profile.forEach(([d, y]) => positions.push(-6, y, -d, 6, y, -d));
+        for (let k = 0; k + 1 < profile.length; k++) index.push(2 * k, 2 * k + 1, 2 * k + 2, 2 * k + 1, 2 * k + 3, 2 * k + 2);
+        return { position: buffer.float32(positions, 3), index: buffer.uint32(index, 1) };
+      })());
+      cove.computeVertexNormals();
+      put(object.mesh(cove, material.meshStandard({ color: '#2b2926', roughness: 0.92 })), 0, 0, 0);
+      const table = put(object.mesh(geometry.cylinder(1.05, 1.05, 0.08, 128), material.meshStandard({ color: '#15110f', roughness: 0.4 })), 0, 0.04, 0);
+      const face = material.meshStandard({ color: '#000000', emissive: '#fff4e6', emissiveIntensity: 6 });
+      const frame = material.meshStandard({ color: '#0e0e10', roughness: 0.6 });
+      // The rim's box, at the edge of the view, shows no face: its light alone draws the rims.
+      const softbox = (width, height, at, aim, intensity, shown = true) => {
+        const box = object.group();
+        if (shown) {
+          put(object.mesh(geometry.plane(width, height), face), 0, 0, 0, box);
+          put(object.mesh(geometry.box(width + 0.1, height + 0.1, 0.16), frame), 0, 0, -0.09, box);
+        }
+        // A light shines down its own −z: turned round, it faces the way the box's face does.
+        const lamp = light.rectArea({ color: '#fff4e6', intensity, intensityUnits: 'nits', width, height });
+        lamp.position.set(0, 0, 0.02);
+        lamp.rotation.y = Math.PI;
+        box.add(lamp);
+        box.position.set(...at);
+        box.lookAt(...aim);
+        world.scene.add(box);
+      };
+      softbox(1.6, 2.4, [-2.6, 2.2, 2.4], [0, 0.5, 0], 14);
+      softbox(3.2, 0.9, [0.3, 3.4, 0.4], [0, 0, 0], 10);
+      softbox(0.7, 2.6, [3.3, 1.7, -2.6], [0, 0.6, 0], 14, false);
+      world.scene.add(light.hemisphere({ color: '#bfc8d8', groundColor: '#2a2420', intensity: 0.35 }));
+      world.scene.add(light.directional({ color: '#ffe9d0', intensity: 1.2, position: [-3, 6, 3], castShadow: true }));
+
+      // What the metal mirrors is the studio's box capture (`object.reflectionCapture`, Unreal's Box
+      // Reflection Capture), drawn once; the pieces are left out of it, so that the layers taken
+      // away or put back are never seen in an old reflection.
+      const studio = object.reflectionCapture({ shape: 'box', boxTransitionDistance: 0.4, captureOffset: [0, -1.4, 0] });
+      studio.position.set(0, 2, 0);
+      studio.scale.set(6, 2.2, 4.2);
+      world.scene.add(studio);
+
+      // THE PIECES, all wearing the one material: an urn turned on a lathe (`geometry.lathe`), a
+      // ball on a stand and a low bowl, still: the masks below read the world position, as
+      // Unreal's world-aligned materials do. Their origins sit at their feet, which the patina reads.
+      const urnProfile = [
+        [0, 0], [0.13, 0], [0.14, 0.012], [0.125, 0.03], [0.1, 0.05], [0.11, 0.075], [0.16, 0.13], [0.21, 0.2],
+        [0.24, 0.27], [0.25, 0.33], [0.24, 0.4], [0.21, 0.46], [0.16, 0.52], [0.115, 0.56], [0.09, 0.6],
+        [0.082, 0.66], [0.088, 0.7], [0.11, 0.73], [0.124, 0.745], [0.118, 0.756], [0.1, 0.752], [0.078, 0.73], [0.07, 0.62],
+      ];
+      const bowlProfile = [[0, 0], [0.09, 0], [0.1, 0.01], [0.09, 0.025], [0.14, 0.05], [0.2, 0.1], [0.235, 0.15], [0.245, 0.17], [0.238, 0.178], [0.22, 0.16], [0.17, 0.1], [0.08, 0.06], [0, 0.055]];
+      const look = material.meshStandard();
+      // The pieces join the table once they wear their first graph (`rebuild`).
+      const pieces = object.group();
+      const urn = put(object.mesh(geometry.lathe(urnProfile, 160), look), 0.05, 0.04, -0.1, pieces);
+      const stand = put(object.mesh(geometry.lathe([[0, 0], [0.09, 0], [0.09, 0.02], [0.03, 0.04], [0.025, 0.2], [0.05, 0.22], [0, 0.22]], 64), material.meshStandard({ color: '#151312', roughness: 0.35 })), -0.62, 0.04, 0.2, pieces);
+      const ball = put(object.mesh(geometry.sphere(0.17, 128, 64), look), -0.62, 0.43, 0.2, pieces);
+      const bowl = put(object.mesh(geometry.lathe(bowlProfile, 128), look), 0.66, 0.04, 0.28, pieces);
+      pieces.traverse((node) => (node.visibleInReflections = false));
+      void [urn, stand, ball, bowl];
+
+      // THE TREE. The base is copper (`slab`): a metal, its colour and roughness varied by a slow
+      // noise of tarnish, and over it a clear varnish — the slab's own clear coat lobe (`clearCoat`,
+      // `clearCoatRoughness`, Unreal's Clear Coat), a second, sharper highlight over the metal's.
+      // Beside the copper, a crust of verdigris takes the pixels its mask gives it
+      // (`horizontalMix`): patches of noise, more of them toward the feet, where water stood. The
+      // crust is itself two slabs, one over the other (`verticalLayer`): grey dust lies on the
+      // green where it faces up, weighted by that (`weightClosure`), and hides what it covers; the
+      // varnished copper, wiped clean, holds none. Its share grows fast with how squarely the
+      // surface faces up, so the bowl's inside, the urn's shoulder and the ball's crown gather it
+      // first; a grain breaks it into the fluff of a shelf left alone.
+      //
+      // The copper stays the tree's first leaf, its primary closure — the one the passes that shade
+      // a single closure read. (In this engine a metal slab that is not the first closure loses its
+      // mirror-like reflection and reads pale: a defect reported to the engine.)
+      const amounts = { patina: 0.6, dust: 0.7 };
+      const built = { graph: null, previews: [], closures: 0, operators: 0 };
+      function layered({ varnish, patina, dust }) {
+        const g = material.graph('surface');
+        const previews = [];
+        const fine = (scale, levels) => g.noise({ scale, levels, turbulence: false, outputMin: 0, outputMax: 1 });
+        const tarnish = fine(2.5, 4);
+        const copperColour = g.lerp(g.constant(0.955, 0.638, 0.538), g.constant(0.5, 0.25, 0.16), g.multiply(tarnish, 0.75));
+        const copperRough = g.lerp(0.14, 0.4, tarnish);
+        const copperWires = { baseColor: copperColour, metallic: g.constant(1), roughness: copperRough };
+        if (varnish) Object.assign(copperWires, { clearCoat: g.constant(1), clearCoatRoughness: g.constant(0.03) });
+        const copper = g.slab(copperWires);
+        let root = copper, operators = 1, closures = 1;
+        previews.push({ layer: 'copper', label: 'colour', pin: copperColour }, { layer: 'copper', label: 'roughness', pin: copperRough });
+        if (patina) {
+          // Metres above the piece's foot: its point's height less its origin's.
+          const height = g.subtract(g.componentMask(g.worldPosition(), 'g'), g.componentMask(g.objectPosition(), 'g'));
+          const low = g.saturate(g.oneMinus(g.multiply(height, 2.2)));
+          const where = g.add(g.add(fine(5, 5), g.multiply(fine(24, 3), 0.35)), g.multiply(low, 0.3));
+          const threshold = g.subtract(1.4, g.multiply(g.scalarParameter('patina', amounts.patina), 0.8));
+          const mask = g.saturate(g.multiply(g.subtract(where, threshold), 5));
+          const green = g.lerp(g.constant(0.09, 0.27, 0.21), g.constant(0.3, 0.5, 0.42), fine(38, 3));
+          let crust = g.slab({ baseColor: green, metallic: g.constant(0), roughness: g.constant(0.88), specular: g.constant(0.35) });
+          operators++;
+          closures++;
+          previews.push({ layer: 'patina', label: 'mask', pin: mask }, { layer: 'patina', label: 'colour', pin: green });
+          if (dust) {
+            // How squarely the surface faces up, from a slope of 72° to flat.
+            const up = g.saturate(g.multiply(g.subtract(g.componentMask(g.vertexNormal(), 'g'), 0.3), 1.6));
+            const grain = fine(9, 4);
+            const settled = g.saturate(g.multiply(g.multiply(up, g.multiply(g.scalarParameter('dust', amounts.dust), 2.6)), g.add(0.55, grain)));
+            // A grey-brown powder, dull and darker than chalk: house dust under a studio's softboxes.
+            const powder = g.lerp(g.constant(0.075, 0.064, 0.05), g.constant(0.15, 0.13, 0.1), grain);
+            const layer = g.slab({ baseColor: powder, roughness: g.constant(1), specular: g.constant(0.2) });
+            crust = g.verticalLayer(g.weightClosure(layer, settled), crust);
+            operators += 3;
+            closures++;
+            previews.push({ layer: 'dust', label: 'grain', pin: grain }, { layer: 'dust', label: 'colour', pin: powder });
+          }
+          root = g.horizontalMix(copper, crust, mask);
+          operators++;
+        }
+        g.closures(root);
+        return { graph: g, previews, closures, operators };
+      }
+
+      // THE NODE PREVIEWS: each node a square of its own (`capture.graphNode`), computed with no
+      // world — Unreal's node previews in the material editor —, the square's texture coordinates
+      // its place and its world position (u, 1 − v, 0): one metre of the noises the layers read.
+      const tree = document.querySelector('#tree > div');
+      const rows = {};
+      for (const layer of ['dust', 'patina', 'copper']) {
+        const row = document.createElement('div');
+        row.className = 'row';
+        const name = document.createElement('b');
+        name.textContent = say(layer);
+        const how = document.createElement('span');
+        how.className = 'how';
+        how.textContent = say(`${layer}How`);
+        row.append(name);
+        const shots = document.createElement('div');
+        shots.style.cssText = 'display:flex;gap:6px';
+        row.append(shots, how);
+        tree.append(row);
+        rows[layer] = { row, shots, figures: {} };
+      }
+      const figureFor = (layer, label) => {
+        const held = rows[layer].figures;
+        if (held[label]) return held[label];
+        const figure = document.createElement('figure');
+        const canvas = document.createElement('canvas');
+        canvas.width = canvas.height = 64;
+        const caption = document.createElement('figcaption');
+        caption.textContent = say(label);
+        figure.append(canvas, caption);
+        rows[layer].shots.append(figure);
+        return (held[label] = canvas);
+      };
+      let previewing = false, again = false;
+      async function preview() {
+        if (previewing) return void (again = true);
+        previewing = true;
+        try {
+          for (const { layer, label, pin } of built.previews) {
+            const shot = await capture.graphNode(built.graph, pin, { width: 64, height: 64 });
+            figureFor(layer, label).getContext('2d').putImageData(new ImageData(new Uint8ClampedArray(shot.data.buffer, shot.data.byteOffset, shot.data.byteLength), 64, 64), 0, 0);
+          }
+        } finally {
+          previewing = false;
+          if (again) (again = false), preview();
+        }
+      }
+
+      // The panel. Its buttons, and the keys P and D, take the patina or the dust out of the tree
+      // or put it back; V takes the clear coat off the copper slab, a lobe of the slab, not a node
+      // of the tree, so the counts below stay. A new tree is a new graph, compiled once — a few
+      // seconds, the old program drawn meanwhile — and worn in place of the old one
+      // (`material.graph = …`). The dust lies on the patina: without it, D is remembered for when
+      // the patina comes back, and nothing is built. The sliders write the masks' parameters
+      // (`graph.set`): the same program, new values, nothing compiles.
+      const layers = { varnish: true, patina: true, dust: true };
+      const flip = (layer) => {
+        layers[layer] = !layers[layer];
+        if (layer !== 'dust' || layers.patina) rebuild();
+      };
+      function rebuild() {
+        Object.assign(built, layered(layers));
+        look.graph = built.graph;
+        if (!pieces.parent) table.add(pieces);
+        for (const [layer, on] of [['copper', true], ['patina', layers.patina], ['dust', layers.patina && layers.dust]]) rows[layer].row.classList.toggle('off', !on);
+        rows.copper.row.querySelector('.how').textContent = say(layers.varnish ? 'copperHow' : 'copperBare');
+        closuresShown(String(built.closures));
+        operatorsShown(String(built.operators));
+        const asked = built.graph;
+        material.cost(asked).then(({ pixel }) => asked === built.graph && costShown(String(pixel.instructions)));
+        material.check(asked).then((found) => asked === built.graph && refusalsShown(String(found.length)));
+        preview();
+        world.invalidate();
+      }
+      controls(
+        { varnish: () => flip('varnish'), patina: () => flip('patina'), dust: () => flip('dust'), patinaAmount: [0, 1, amounts.patina, 0.01], dustAmount: [0, 1, amounts.dust, 0.01] },
+        (values, changed) => {
+          amounts.patina = values.patinaAmount;
+          amounts.dust = values.dustAmount;
+          if (!changed) return;
+          if (changed === 'patinaAmount' && layers.patina) built.graph.set('patina', amounts.patina);
+          if (changed === 'dustAmount' && layers.patina && layers.dust) built.graph.set('dust', amounts.dust);
+          preview();
+          world.invalidate();
+        },
+      );
+      // The slabs in the tree and the nodes it holds (slabs and operators), both counted by the page from
+      // the tree it built — the engine flattens the tree inside and tells no count —; then what the
+      // compiled program costs a pixel (`material.cost`) and the refusals compiling it meets
+      // (`material.check`): none.
+      const closuresShown = readout('closures'), operatorsShown = readout('nodes'), costShown = readout('pixelInstructions'), refusalsShown = readout('refusals');
+      rebuild();
+
+      // The keys do what the panel's buttons do.
+      addEventListener('keydown', (event) => {
+        const layer = { KeyV: 'varnish', KeyP: 'patina', KeyD: 'dust' }[event.code];
+        if (!event.repeat && layer) flip(layer);
+      });
+
+      // Close and a little above, so that the bowl's inside and the urn's shoulder, where the dust
+      // settles, face the eye.
+      world.camera.position.set(0.08, 1.12, 1.55);
+      world.controls.target.set(0.02, 0.24, 0.1);
+      world.controls.minDistance = 0.8;
+      world.controls.maxDistance = 4;
+      world.controls.maxPolarAngle = Math.PI / 2 - 0.08;
+      world.controls.enablePan = false;
+      addEventListener('pagehide', () => world.dispose(), { once: true });
+    </script>
+  </body>
+</html>

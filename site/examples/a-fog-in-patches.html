@@ -1,0 +1,319 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>A fog in patches</title>
+    <meta name="thumbnail" content="5" />
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #c9b79c;
+      }
+      canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+      }
+      p {
+        position: absolute;
+        bottom: 0;
+        margin: 0.5rem;
+        color: white;
+        font: 12px system-ui;
+      }
+      a {
+        color: inherit;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+    <p>
+      Hero © Alban Pasquelin —
+      <a href="https://polyformproject.org/licenses/noncommercial/1.0.0/">PolyForm Noncommercial 1.0.0</a>.
+    </p>
+    <script type="module">
+      import { animation, createWorld, geometry, light, material, math, object, texture, wrap } from '../runtime/engine.js';
+      import { controls, readout, seeded, valueNoise, words } from '../runtime/kit.js';
+      const say = words();
+
+      // Three patches of fog along a cloister walk at sunset, each a local fog volume
+      // (`object.localFogVolume`, Unreal's Local Fog Volume): a sphere of medium placed like any
+      // node, densest at its centre, thinning with height along its own up, over clear air.
+      const world = createWorld('view', { controls: 'character', physics: true });
+      world.exposure = 1.2;
+      // The engine's sky: the air lit by the page's sun (the directional light below, the air's
+      // first sun) and the sky's light it captures, which lights the patches' shaded sides. The
+      // height fog asks for the fog's volume, but holds none of its own medium near the eye
+      // (`densityScale: 0`): the volume is there for the patches, which are voxelised into it.
+      // Past its reach, a faint haze over the lawn, from the ground up (`baseHeight`, which the
+      // sky's fog part otherwise keeps at the default level's, 68.5 m below).
+      world.scene.sky = {
+        atmosphere: true,
+        sun: false,
+        skyLight: true,
+        clouds: false,
+        heightFog: { baseDensity: 0.002, falloff: 0.05, baseHeight: 0, volumetric: { reach: 40, densityScale: 0, anisotropy: 0.5 } },
+      };
+      // Two of the local fog volumes' run settings. A volume is hidden nearer the eye than the
+      // start distance, 10 m by default (`localFogVolumeStartDistance`): at 0.1 m the patches
+      // are seen from inside as Hero and the camera walk through them. And in the fog's volume,
+      // a cell takes at most 1 per metre of a volume's extinction by default
+      // (`localFogVolumeMaxVolumeDensity`, Unreal's cap, against a history that leaks at a
+      // volume's steep foot): at 6, the Density slider is heard to its end.
+      world.volumetricFog = { volumetricFogQuality: 'high', localFogVolumeStartDistance: 0.1, localFogVolumeMaxVolumeDensity: 6 };
+
+      // The cloister: paving, a back wall, a roof, a row of columns and arches open to a lawn,
+      // and a wall at each end — the far one with a doorway the low sun shines through.
+      const LENGTH = 33, EDGE = LENGTH / 2, SPAN = 3;
+      const next = seeded(3), noise = valueNoise({ math });
+      const slabs = (side, base) => {
+        const texels = new Uint8Array(side * side * 4), shade = [];
+        for (let k = 0; k < 16; k++) shade.push(0.82 + next() * 0.3);
+        const cell = side / 4;
+        for (let y = 0; y < side; y++)
+          for (let x = 0; x < side; x++) {
+            const joint = y % cell < 2 || x % cell < 2;
+            const tone = joint ? 0.55 : shade[Math.floor(y / cell) * 4 + Math.floor(x / cell)] * (0.93 + 0.07 * next());
+            texels.set([base[0] * tone, base[1] * tone, base[2] * tone, 255], (y * side + x) * 4);
+          }
+        const picture = texture.data(texels, side, side, 'rgba');
+        picture.colorSpace = 'srgb';
+        picture.wrap = wrap.repeat;
+        return picture;
+      };
+      const paving = slabs(256, [178, 168, 152]);
+      paving.repeat.set(5.2 / 2.4, LENGTH / 2.4);
+      // The lawn, to the horizon: a disc a kilometre and a half across, its grass a soft noise of
+      // two sizes repeated every 12 m, faint enough that the repeat does not show.
+      const GRASS = 256, blades = new Uint8Array(GRASS * GRASS * 4);
+      for (let y = 0; y < GRASS; y++)
+        for (let x = 0; x < GRASS; x++) {
+          const u = (x / GRASS) * 8, v = (y / GRASS) * 8;
+          const tone = 0.92 + 0.06 * noise(u, v, 0, 1) + 0.04 * noise(u * 5, v * 5, 0, 2) + 0.03 * (next() - 0.5);
+          blades.set([93 * tone, 106 * tone, 58 * tone, 255], (y * GRASS + x) * 4);
+        }
+      const grass = texture.data(blades, GRASS, GRASS, 'rgba');
+      grass.colorSpace = 'srgb';
+      grass.wrap = wrap.repeat;
+      grass.repeat.set(250, 250);
+      const stone = material.meshStandard({ color: '#d9cdb8', roughness: 0.85, physics: 'stone' });
+      // What stands is a static body Hero bumps into; the columns let the camera's arm through
+      // (`responses: { camera: 'ignore' }`), so that a column passing between Hero and the
+      // camera never snaps the arm short, while the walls and the roof still hold it in.
+      const SOLID = 'static', pastTheArm = () => ({ type: 'static', collision: { responses: { camera: 'ignore' } } });
+      const put = (shape, look, [x, y, z], body = SOLID) => {
+        const mesh = object.mesh(shape, look);
+        mesh.position.set(x, y, z);
+        if (body) mesh.physics = body;
+        world.scene.add(mesh);
+        return mesh;
+      };
+      put(geometry.cylinder(1500, 1500, 0.2, 96), material.meshStandard({ map: grass, roughness: 0.95, physics: 'stone' }), [0, -0.15, 0]);
+      put(geometry.box(5.2, 0.2, LENGTH), material.meshStandard({ map: paving, roughness: 0.8, physics: 'stone' }), [-0.1, -0.1, 0]);
+      put(geometry.box(0.4, 4.4, LENGTH + 0.8), stone, [-2.9, 2.2, 0]);
+      put(geometry.box(6, 0.35, LENGTH + 0.8), stone, [-0.2, 4.35, 0]);
+      put(geometry.box(0.5, 0.3, LENGTH), stone, [2.3, 4.05, 0]);
+      put(geometry.box(5.8, 4.4, 0.4), stone, [-0.2, 2.2, EDGE + 0.2]);
+      put(geometry.box(2.3, 4.4, 0.4), stone, [-1.95, 2.2, -EDGE - 0.2]);
+      put(geometry.box(1.9, 4.4, 0.4), stone, [1.75, 2.2, -EDGE - 0.2]);
+      put(geometry.box(1.6, 1.6, 0.4), stone, [0, 3.6, -EDGE - 0.2]);
+      for (let k = 0; k <= LENGTH / SPAN; k++) {
+        const z = -EDGE + k * SPAN;
+        put(geometry.cylinder(0.18, 0.22, 2.6, 24), stone, [2.3, 1.3, z], pastTheArm());
+        put(geometry.box(0.55, 0.22, 0.55), stone, [2.3, 0.11, z], null);
+        put(geometry.box(0.5, 0.16, 0.5), stone, [2.3, 2.66, z], null);
+        if (z < EDGE - 1) put(geometry.torus(SPAN / 2 - 0.05, 0.13, 12, 48, Math.PI), stone, [2.3, 2.74, z + SPAN / 2], null).rotation.y = Math.PI / 2;
+      }
+
+      // A low sun at the far end of the walk, a little to the lawn's side: its light comes in
+      // through the arches and the far doorway, and the columns' shadows cut it into shafts
+      // inside the patches.
+      const sun = light.directional({ color: '#ffe0b8', intensity: 6, castShadow: true, atmosphereSunIndex: 0, position: [3, 2.2, -10] });
+      world.scene.add(sun);
+
+      // The patches. A volume's radius is 5 m times its node's scale; its up is the node's.
+      // Its medium is two laws whose coverages multiply: radially, `radialDensity` at the
+      // centre and none at the sphere; with height, `heightDensity · e^(−heightFalloff / 100 · h)`
+      // per metre, h in sphere radii above the centre. A mist lying on the paving (a steep
+      // falloff: half a metre deep), a round cloud of steam (no falloff: the radial law alone
+      // shapes it), a heavy green gas, densest at its foot, that gives off a light of its own
+      // (`emissive`, a luminance at full coverage). `albedo` is the share of the light each
+      // channel scatters, `scatteringDistribution` the phase's g.
+      const PATCHES = {
+        mist: { at: 8, y: 0.1, scale: 0.6, radialDensity: 1.5, heightDensity: 3, heightFalloff: 1200, albedo: [0.9, 0.93, 1], emissive: [0, 0, 0] },
+        steam: { at: 0, y: 1.5, scale: 0.3, radialDensity: 2, heightDensity: 3, heightFalloff: 1, albedo: [1, 0.97, 0.93], emissive: [0, 0, 0] },
+        glow: { at: -8, y: 0.9, scale: 0.32, radialDensity: 2, heightDensity: 2.5, heightFalloff: 120, albedo: [0.6, 1, 0.8], emissive: [0.12, 0.7, 0.32] },
+      };
+      const NAMES = Object.keys(PATCHES);
+      const patches = {};
+      for (const name of NAMES) {
+        const { at, y, scale, ...settings } = PATCHES[name];
+        const patch = object.localFogVolume({ ...settings });
+        patch.position.set(0, y, at);
+        patch.scale.setScalar(scale);
+        world.scene.add(patch);
+        patches[name] = patch;
+      }
+
+      // Hero walks the cloister: the engine's character, on a spring arm 7.5 m long. The camera
+      // set here places the body's eye at the near end, and its turn is the look's first: from
+      // the lawn, three-quarters down the walk, so the three patches stand side by side through
+      // the arches, clear air between them. The arm keeps that look as Hero walks; a drag turns it.
+      const START = 11;
+      world.controls.walkSpeed = 1.6;
+      Object.assign(world.controls, { armLength: 7.5, armOffset: [0, 0.45, 0], armLagSpeed: 6 });
+      const LOOK = { round: (50 * Math.PI) / 180, down: (11 * Math.PI) / 180 };
+      const eye = world.controls.eyeHeight;
+      world.camera.position.set(0, eye, START);
+      world.camera.lookAt(-Math.sin(LOOK.round) * Math.cos(LOOK.down), eye - Math.sin(LOOK.down), START - Math.cos(LOOK.round) * Math.cos(LOOK.down));
+
+      // The autopilot walks it up and down the middle of the walk (`world.controls.input`, a wish
+      // along the world's axes), from the first image, before Hero is loaded, so each run is at
+      // the same place at the same second; off, the keys walk it.
+      const input = { wishX: 0, wishZ: -1 };
+      let piloting = true;
+      world.controls.input = input;
+      const autopilot = () => {
+        piloting = !piloting;
+        world.controls.input = piloting ? input : null;
+      };
+      world.beforeFrame(({ delta }) => {
+        if (piloting) {
+          const { x, z } = world.controls.feet;
+          if (z < -13) input.wishZ = 1;
+          else if (z > START) input.wishZ = -1;
+          input.wishX = -x * 0.8;
+        }
+        // The wind carries the patches along the walk, out at one end and in at the other.
+        if (!ui.wind) return;
+        for (const name of NAMES) {
+          const patch = patches[name], end = EDGE + 5 * patch.scale.x;
+          patch.position.z += ui.wind * delta;
+          if (patch.position.z > end) patch.position.z -= 2 * end;
+          else if (patch.position.z < -end) patch.position.z += 2 * end;
+          dress(name, ui);
+        }
+        world.invalidate();
+      });
+
+      // What the panel asks, written into each patch's settings (read by the engine at each
+      // frame). A patch near an end of the walk thins out as its centre passes the end wall, so
+      // the wind can carry it out at one end and bring it back in at the other unseen.
+      const fadeAt = (z, radius) => {
+        const out = (Math.abs(z) - (EDGE - radius)) / (2 * radius);
+        return out <= 0 ? 1 : out >= 1 ? 0 : 0.5 + 0.5 * Math.cos(Math.PI * out);
+      };
+      const dress = (name, v) => {
+        const p = PATCHES[name], patch = patches[name];
+        patch.scale.setScalar(p.scale * v.size);
+        const fade = fadeAt(patch.position.z, 5 * patch.scale.x);
+        patch.settings.radialDensity = p.radialDensity * v.density * fade;
+        patch.settings.heightDensity = p.heightDensity * v.density;
+        patch.settings.scatteringDistribution = v.forward;
+        patch.settings.albedo = name === 'glow' ? p.albedo : math.color(v.colour).toArray();
+        patch.settings.emissive = p.emissive.map((c) => c * v.glow);
+      };
+
+      // Moving them: a patch is a node, so its place is its position, read at each frame. The
+      // button (and F) brings the next one to where Hero stands; the wind carries them all along.
+      let fetched = 0;
+      const gather = () => {
+        const name = NAMES[fetched++ % NAMES.length];
+        patches[name].position.z = world.controls.feet.z;
+        dress(name, ui);
+        world.invalidate();
+      };
+
+      // The panel: the patches' density, size, colour, phase and glow, the wind, and where they
+      // are drawn. With `localFogVolumeInVolume` on, the patches are voxelised into the fog's
+      // volume and lit cell by cell like it, the sun's shadow map read in each cell (the shafts);
+      // off, each is drawn whole by its law along the ray, lit by the sun and the sky without
+      // shadow, over the finished image.
+      const ui = controls(
+        {
+          density: [0, 3, 1, 0.05],
+          size: [0.5, 2, 1, 0.05],
+          colour: '#f4f1ea',
+          forward: [0, 0.95, 0.5, 0.01],
+          glow: [0, 4, 1, 0.05],
+          wind: [-1.5, 1.5, 0, 0.05],
+          inVolume: true,
+          gather,
+          autopilot,
+        },
+        (v) => {
+          for (const name of NAMES) dress(name, v);
+          world.volumetricFog = { localFogVolumeInVolume: v.inVolume };
+          world.invalidate();
+        },
+      );
+      addEventListener('keydown', (event) => {
+        if (event.repeat) return;
+        if (event.code === 'KeyF') gather();
+        else if (event.code === 'KeyP') autopilot();
+      });
+
+      // Which patch Hero's chest and the camera stand in: where the patch's medium takes a fifth
+      // of the light per metre, by the law the engine voxelises it with — `radial · (1 − d)^0.82`
+      // and the height law, combined as coverages, `−ln(1 − (1 − e^−radial)(1 − e^−height))` —,
+      // taken at the point. And who walks Hero.
+      const heroIn = readout('heroIn'), eyeIn = readout('eyeIn'), walker = readout('walker');
+      const chest = math.vector3();
+      const inside = (point) => {
+        for (const name of NAMES) {
+          const patch = patches[name], { radialDensity, heightDensity, heightFalloff } = patch.settings;
+          const radius = 5 * patch.scale.x, d = point.distanceTo(patch.position) / radius;
+          if (d >= 1) continue;
+          const radial = radialDensity * (1 - d) ** 0.82, height = heightDensity * Math.exp((-heightFalloff / 100) * ((point.y - patch.position.y) / radius));
+          if (-Math.log(1 - (1 - Math.exp(-radial)) * (1 - Math.exp(-height))) > 0.22) return say(name);
+        }
+        return say('clear');
+      };
+      world.onFrame(() => {
+        const feet = world.controls.feet;
+        chest.set(feet.x, feet.y + 1.1, feet.z);
+        heroIn(inside(chest));
+        eyeIn(inside(world.camera.position));
+        walker(piloting ? 'P' : 'W A S D');
+      });
+      addEventListener('pagehide', () => world.dispose(), { once: true });
+
+      // Hero, drawn where the character stands (`world.controls.feet`): an animation graph reads
+      // the body, its walk and run blended by its speed, root motion taken out so the controls
+      // alone move it.
+      const hero = await world.scene.load('../assets/examples/hero/cache/native/full/manifest.json');
+      const clips = Object.fromEntries(hero.animations.map((clip) => [clip.name, clip]));
+      for (const name of ['idle', 'walk', 'run']) if (!clips[name]) throw new Error(`Hero must keep its ${name}`);
+      const mixer = animation.createMixer(hero);
+      mixer.rootBone = 'Root';
+      const across = () => Math.hypot(world.controls.velocity.x, world.controls.velocity.z);
+      await animation.graph(mixer, {
+        body: world.controls,
+        parameters: { pace: () => Math.min(1, Math.max(0.3, across() / 0.8)) },
+        states: {
+          idle: { clip: clips.idle },
+          move: { blend: { x: 'speed', samples: [{ clip: clips.walk, x: 0.8 }, { clip: clips.run, x: 2.4 }] }, speedFrom: 'pace', rootMotion: true },
+        },
+        transitions: [
+          { from: 'idle', to: 'move', when: [{ param: 'speed', op: '>', value: 0.2 }], blend: 0.25 },
+          { from: 'move', to: 'idle', when: [{ param: 'speed', op: '<=', value: 0.2 }], blend: 0.25 },
+        ],
+      });
+
+      // Hero faces the way it walks, turning the shorter way.
+      let facing = Math.PI;
+      world.onFrame(({ delta }) => {
+        const feet = world.controls.feet, v = world.controls.velocity;
+        if (Math.hypot(v.x, v.z) > 0.2) {
+          const turn = Math.atan2(v.x, v.z) - facing;
+          facing += Math.atan2(Math.sin(turn), Math.cos(turn)) * (1 - Math.exp(-8 * delta));
+        }
+        hero.position.set(feet.x, feet.y, feet.z);
+        hero.rotation.set(0, facing, 0);
+      });
+    </script>
+  </body>
+</html>

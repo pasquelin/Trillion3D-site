@@ -1,0 +1,141 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Lamps by colour temperature</title>
+    <meta name="thumbnail" content="7" />
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #0d0e12;
+      }
+      canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+    <script type="module">
+      import { createWorld, geometry, light, material, math, object } from '../runtime/engine.js';
+      import { controls, flights, readout, words } from '../runtime/kit.js';
+      const say = words();
+
+      // A lamp's colour told by its temperature, as a lighting designer orders it: 1800 K for a
+      // candle, 2700 K for a household bulb, 4000 K for an office, 6500 K for daylight, 12 000 K
+      // for a clear northern sky. The engine reads it as Unreal's light does (`useTemperature`,
+      // `temperatureKelvin`): the light's own `color` is multiplied by the colour of a black body
+      // at that temperature, taken at the same brightness, so only the hue changes.
+      const world = createWorld('view', { controls: 'orbit' });
+      world.scene.background = math.color('#0d0e12');
+      // The camera exposes for some 40 lux, a gallery at night, as a photographer would: an
+      // exposure value of log2(40 × 100 / 250), the image scaled by 1 / (1.2 × 2^EV). The pools
+      // stay under the film curve's shoulder, where a hue still reads as a hue, not as white.
+      const ev = Math.log2((40 * 100) / 250);
+      world.exposure = 1 / (1.2 * 2 ** ev);
+
+      // A gallery wall in seven bays, each a white niche between two pilasters, a white vase on a
+      // white plinth in each: the same white everywhere, so any colour seen is the lamp's.
+      const BAYS = 7, BAY = 2.1, ROOM = 3.4;
+      const plaster = material.meshStandard({ color: '#f2efe9', roughness: 0.92 });
+      const glaze = material.meshStandard({ color: '#f7f5f0', roughness: 0.28 });
+      const floorMatter = material.meshStandard({ color: '#2c2a28', roughness: 0.22 });
+      const trim = material.meshStandard({ color: '#1b1c20', roughness: 0.5, metalness: 0.6 });
+      const put = (shape, matter, x, y, z) => {
+        const mesh = object.mesh(shape, matter);
+        mesh.position.set(x, y, z);
+        world.scene.add(mesh);
+        return mesh;
+      };
+      const width = BAYS * BAY + 0.4;
+      put(geometry.box(width + 6, 0.2, 9), floorMatter, 0, -0.1, 1.5);
+      put(geometry.box(width, ROOM, 0.3), plaster, 0, ROOM / 2, -2.15);
+      put(geometry.box(width, 0.2, 2.2), plaster, 0, ROOM + 0.1, -1);
+      const vase = geometry.lathe([[0, 0], [0.13, 0], [0.16, 0.06], [0.2, 0.22], [0.19, 0.36], [0.12, 0.5], [0.08, 0.6], [0.1, 0.66], [0.09, 0.68]], 64);
+      // The pilasters, one each side of every bay; then each bay's middle: its plinth and vase, and
+      // the downlight's can recessed in the ceiling, whose light falls along the wall.
+      for (let k = 0; k <= BAYS; k++) put(geometry.box(0.3, ROOM, 0.5), plaster, (k - BAYS / 2) * BAY, ROOM / 2, -1.85);
+      const xs = Array.from({ length: BAYS }, (_, k) => (k + 0.5 - BAYS / 2) * BAY);
+      for (const x of xs) {
+        put(geometry.box(0.5, 0.9, 0.5), plaster, x, 0.45, -1.4);
+        put(vase, glaze, x, 0.9, -1.4);
+        put(geometry.cylinder(0.11, 0.11, 0.04, 32), trim, x, ROOM - 0.01, -1.25);
+      }
+
+      // Seven spots, one a bay, near the wall and aimed down it: a narrow cone whose edge grazes
+      // the plaster in a scallop. Each is white (`color`) and as bright as the others (the panel
+      // writes their `intensity`); only its `temperatureKelvin` differs, which `useTemperature`
+      // turns on.
+      const lamps = xs.map((x) => {
+        const lamp = light.spot({
+          position: [x, ROOM - 0.06, -1.25],
+          target: [x, 0.6, -1.95],
+          intensityUnits: 'candelas',
+          outerConeAngle: math.degToRad(34),
+          innerConeAngle: math.degToRad(10),
+          radius: 0.03,
+          castShadow: true,
+          useTemperature: true,
+        });
+        world.scene.add(lamp);
+        return lamp;
+      });
+      // A dim neutral fill, a lux or so, so the plinths' faces, which the lamps above do not
+      // reach, hold some detail.
+      world.scene.add(light.hemisphere({ color: '#ffffff', groundColor: '#404040', intensity: 1.2 }));
+
+      // The row runs from the warmest lamp to the coolest, its steps even in mireds (a million over
+      // the kelvin): the lighting trade's scale, along which equal steps look equally far apart —
+      // 1800 to 2000 K is a visible step, 10 000 to 12 000 K hardly one. The engine reads a
+      // temperature between 1000 and 15 000 K, the sliders' span. The lamps' own colour stays
+      // under the temperature's, as a gel in front of the bulb; with `useTemperature` off it is all
+      // they give.
+      // The camera's own white balance, as Unreal's White Balance (`world.colorGrading`,
+      // `whiteTemperature` read as `temperatureType: 'whiteBalance'`, the default): the
+      // temperature of the light the camera takes for white. It moves the camera, not the lamps:
+      // balanced for 3200 K, the tungsten bays turn white and the 12 000 K bay goes deep blue, as a
+      // film balanced for tungsten saw daylight. 6500 K leaves the image as it is.
+      let shown;
+      const apply = (values) => {
+        const [warm, cool] = [1e6 / values.warmest, 1e6 / values.coolest];
+        const kelvins = lamps.map((lamp, k) => {
+          const kelvin = 1e6 / math.lerp(warm, cool, k / (BAYS - 1));
+          lamp.temperatureKelvin = kelvin;
+          lamp.useTemperature = values.useTemperature;
+          lamp.color.set(values.colour);
+          lamp.intensity = values.intensity;
+          return kelvin;
+        });
+        world.colorGrading = { whiteTemperature: values.whiteBalance };
+        shown ??= { row: readout('row'), step: readout('step'), white: readout('white') };
+        shown.row(values.useTemperature ? kelvins.map((k) => Math.round(k / 50) * 50).join(' · ') + ' K' : '—');
+        shown.step(values.useTemperature ? say('mired', { n: Math.round((warm - cool) / (BAYS - 1)) }) : '—');
+        shown.white(`${world.colorGrading.whiteTemperature} K`);
+        world.invalidate();
+      };
+      controls({
+        warmest: [1000, 6500, 1800, 50],
+        coolest: [6500, 15000, 12000, 100],
+        useTemperature: true,
+        whiteBalance: [2000, 12000, 6500, 50],
+        colour: '#ffffff',
+        intensity: [20, 400, 110, 5],
+      }, apply);
+
+      // The opening: from the warm end of the row, back to where all seven bays are seen, the
+      // row centred in the frame.
+      const TARGET = [-0.7, 1.35, -1.6];
+      world.controls.target.set(...TARGET);
+      world.controls.minDistance = 2;
+      world.controls.maxDistance = 16;
+      world.controls.maxPolarAngle = Math.PI / 2 - 0.04;
+      world.camera.position.set(-7.4, 1.3, 1.2);
+      flights({ math }, world)({ position: [-2.4, 1.6, 10.2], target: TARGET }, 4);
+      addEventListener('pagehide', () => world.dispose(), { once: true });
+    </script>
+  </body>
+</html>

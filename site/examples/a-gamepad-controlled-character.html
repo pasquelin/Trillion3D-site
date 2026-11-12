@@ -1,0 +1,433 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>A gamepad-controlled character</title>
+    <meta name="thumbnail" content="4" />
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #d9c7a8;
+      }
+      canvas#view {
+        display: block;
+        width: 100%;
+        height: 100%;
+      }
+      canvas#pad {
+        position: absolute;
+        right: 0.75rem;
+        bottom: 0.75rem;
+        width: 264px;
+        height: 112px;
+        border-radius: 0.75rem;
+        background: rgb(15 20 30 / 0.55);
+        pointer-events: none;
+      }
+      body > p {
+        position: absolute;
+        bottom: 0;
+        margin: 0.5rem;
+        color: white;
+        font: 12px system-ui;
+        text-shadow: 0 1px 2px #0008;
+      }
+      a {
+        color: inherit;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+    <canvas id="pad" width="528" height="224" data-example-overlay></canvas>
+    <p>
+      Hero © Alban Pasquelin —
+      <a href="https://polyformproject.org/licenses/noncommercial/1.0.0/">PolyForm Noncommercial 1.0.0</a>.
+    </p>
+    <script type="module">
+      import { animation, createWorld, geometry, light, material, math, object, texture, wrap } from '../runtime/engine.js';
+      import { controls, readout, seeded, words } from '../runtime/kit.js';
+
+      // THE GAME'S OWN INPUT. The engine's character reads W A S D, Space and C by itself; a game
+      // that has a gamepad, rebound keys or a script hands it its walk instead through
+      // `world.controls.input`: `forward` and `right` along the look's yaw, -1 to 1, `jump` and
+      // `crouch` — the move action's value an Unreal template turns along its control rotation
+      // and feeds to `AddMovementInput` (the input's `wishX` / `wishZ`, along the world's axes,
+      // are that call itself). While it is set the keys are not read. A wish shorter than 1 is an
+      // analog walk: half a stick gathers half the acceleration up to half the top speed, never
+      // under `minAnalogWalkSpeed`. This page reads the browser's Gamepad API — or, with none, its
+      // own keys — each frame, shapes the sticks (a dead zone, a response curve) and writes the
+      // result into one `input` object, in place.
+      const say = words();
+      const world = createWorld('view', { controls: 'character', physics: true });
+      world.exposure = 1.2;
+      // The engine's sky: the air lit by the page's sun (the directional light, the air's first
+      // sun), and the light of that sky on the courtyard.
+      world.scene.sky = { atmosphere: true, sun: false, skyLight: true, clouds: false, heightFog: false };
+      const sun = light.directional({ color: '#fff0da', intensity: 6.5, castShadow: true, atmosphereSunIndex: 0 });
+      sun.position.set(-26, 24, 17);
+      world.scene.add(sun);
+
+      // ── A COURTYARD, a cloister in the sun: a tiled floor, a portico of columns all round under a
+      // tiled roof, a fountain in the middle and a row of stone blocks to climb. Every solid part is
+      // a static body of the world's physics: the character walks on it and meets it, the camera's
+      // arm stops short of it.
+      const paint = (color, roughness = 0.8, metalness = 0) => material.meshStandard({ color, roughness, metalness });
+      const put = (shape, look, [x, y, z], solid = true) => {
+        const mesh = object.mesh(shape, look);
+        mesh.position.set(x, y, z);
+        mesh.castShadow = true;
+        if (solid) mesh.physics = 'static';
+        world.scene.add(mesh);
+        return mesh;
+      };
+      // Terracotta tiles, half a metre square, a grout line between and each tile its own shade.
+      const TILE = 64, tone = seeded(3), texels = new Uint8Array(TILE * 2 * TILE * 2 * 4);
+      const shades = Array.from({ length: 4 }, () => 0.86 + tone() * 0.22);
+      for (let y = 0; y < TILE * 2; y++)
+        for (let x = 0; x < TILE * 2; x++) {
+          const grout = x % TILE < 2 || y % TILE < 2, shade = shades[(y >= TILE) * 2 + (x >= TILE)] * (0.96 + tone() * 0.08);
+          const [r, g, b] = grout ? [196, 184, 166] : [184 * shade, 104 * shade, 70 * shade];
+          texels.set([r, g, b, 255], (y * TILE * 2 + x) * 4);
+        }
+      const tiles = texture.data(texels, TILE * 2, TILE * 2, 'rgba');
+      tiles.colorSpace = 'srgb';
+      tiles.wrap = wrap.repeat;
+      tiles.repeat.set(30, 30);
+      put(geometry.box(30, 0.2, 30), material.meshStandard({ map: tiles, roughness: 0.75 }), [0, -0.1, 0]).castShadow = false;
+
+      // The portico: 32 columns on a square of 22 m, the beam they carry, the roof out to the walls,
+      // whose warm plaster rises a little above it. The runs along x go the whole way; those
+      // along z stop where they meet them, so no two faces lie one on the other at the corners.
+      const stone = paint('#efe8da', 0.6), plaster = paint('#f3e2c8', 0.9), roof = paint('#a9533a', 0.7);
+      const SIDE = 11, OUTER = 14.6, EDGE = SIDE - 0.25;
+      const columns = [];
+      for (let k = -4; k <= 4; k++) columns.push([k * 2.75, -SIDE], [k * 2.75, SIDE]);
+      for (let k = -3; k <= 3; k++) columns.push([-SIDE, k * 2.75], [SIDE, k * 2.75]);
+      for (const [x, z] of columns) {
+        put(geometry.box(0.72, 0.24, 0.72), stone, [x, 0.12, z]);
+        put(geometry.cylinder(0.24, 0.28, 3.3, 24), stone, [x, 1.89, z]);
+        put(geometry.box(0.72, 0.22, 0.72), stone, [x, 3.65, z]);
+      }
+      for (const s of [-1, 1]) {
+        put(geometry.box(SIDE * 2 + 0.72, 0.5, 0.6), stone, [0, 4.01, s * SIDE]);
+        put(geometry.box(0.6, 0.5, SIDE * 2 - 0.6), stone, [s * SIDE, 4.01, 0]);
+        put(geometry.box(OUTER * 2, 0.24, OUTER - EDGE + 0.25), roof, [0, 4.38, s * (EDGE + OUTER + 0.25) / 2]);
+        put(geometry.box(OUTER - EDGE + 0.25, 0.24, EDGE * 2), roof, [s * (EDGE + OUTER + 0.25) / 2, 4.38, 0]);
+        put(geometry.box(OUTER * 2 + 0.6, 4.8, 0.3), plaster, [0, 2.4, s * (OUTER + 0.15)]);
+        put(geometry.box(0.3, 4.8, OUTER * 2), plaster, [s * (OUTER + 0.15), 2.4, 0]);
+      }
+      // The roof's edge over the court: a course of round tiles laid down the roof, their ends
+      // standing a hand out over the edge. One geometry each way and one paint: one batch.
+      const tileAlongZ = geometry.cylinder(0.075, 0.075, 0.5, 12).rotateX(Math.PI / 2);
+      const tileAlongX = geometry.cylinder(0.075, 0.075, 0.5, 12).rotateZ(Math.PI / 2);
+      for (let at = -EDGE + 0.1; at < EDGE; at += 0.2)
+        for (const s of [-1, 1]) {
+          put(tileAlongZ, roof, [at, 4.5, s * (EDGE + 0.1)], false).castShadow = false;
+          put(tileAlongX, roof, [s * (EDGE + 0.1), 4.5, at], false).castShadow = false;
+        }
+
+      // The fountain: a basin turned on the lathe — its wall, its rim and its floor, solid as drawn
+      // (`shape: 'triangles'`), so a jump over the rim lands on the floor, ankle-deep in its still
+      // water (a dark glossy disc a quarter of a metre over the floor, drawn only), a column and a
+      // bowl.
+      const basin = put(geometry.lathe([[2.6, 0], [2.6, 0.55], [2.2, 0.55], [2.2, 0.2], [0.001, 0.2]], 96), stone, [0, 0, 0], false);
+      basin.physics = { type: 'static', shape: { type: 'triangles' } };
+      put(geometry.cylinder(2.2, 2.2, 0.02, 64), material.meshStandard({ color: '#29434d', roughness: 0.06, metalness: 0.1 }), [0, 0.45, 0], false).castShadow = false;
+      put(geometry.cylinder(0.3, 0.38, 1.75, 32), stone, [0, 1.075, 0]);
+      put(geometry.cylinder(0.95, 0.4, 0.3, 48), stone, [0, 2.05, 0]);
+
+      // Stone blocks to climb, 0.6 m apart, each half a metre higher than the one before: past the
+      // 0.45 m ledge the character steps up by itself (`stepHeight`), so every one asks a jump —
+      // a held one (`jumpMaxHoldTime` below) rises some 1.5 m, the top block's height.
+      [0.5, 1, 1.5].forEach((height, k) => put(geometry.box(1.6, height, 1.6), paint('#d8ccb6', 0.85), [6.5, height / 2, 4.5 - k * 2.2]));
+      // Potted orange trees in the corners of the yard.
+      const pot = paint('#b0603f', 0.75), leaves = paint('#4f6d35', 0.9), fruit = paint('#f08a1c', 0.5);
+      for (const [x, z] of [[-8.5, -8.5], [8.5, -8.5], [-8.5, 8.5], [8.5, 8.5]]) {
+        put(geometry.cylinder(0.5, 0.36, 0.8, 32), pot, [x, 0.4, z]);
+        put(geometry.cylinder(0.06, 0.08, 1.2, 12), paint('#5a4030'), [x, 1.4, z], false);
+        const crown = put(geometry.sphere(0.85, 32, 20), leaves, [x, 2.25, z], false);
+        crown.scale.set(1, 0.9, 1);
+        for (let k = 0; k < 7; k++) {
+          const turn = k * 2.4, up = 2.0 + (k % 3) * 0.3;
+          put(geometry.sphere(0.07, 12, 8), fruit, [x + Math.cos(turn) * 0.8, up, z + Math.sin(turn) * 0.8], false);
+        }
+      }
+
+      // ── HERO, the robot of Trillion3D, drawn where the character stands (`world.controls.feet`),
+      // turned the way it walks. A full stick runs it at its run's pace, 2.4 m/s; held jumps rise a
+      // little higher (`jumpMaxHoldTime`).
+      const hero = await world.scene.load('../assets/examples/hero/cache/native/full/manifest.json');
+      const clips = Object.fromEntries(hero.animations.map((clip) => [clip.name, clip]));
+      for (const name of ['idle', 'walk', 'run']) if (!clips[name]) throw new Error(`Hero must keep its ${name}`);
+      Object.assign(world.controls, { walkSpeed: 2.4, jumpMaxHoldTime: 0.15, minPitch: -1.1, maxPitch: 0.6 });
+      // An animation graph reads the body (`body: world.controls`: its speed across the ground, its
+      // vertical speed, whether it stands on a floor): a blend of the walk (0.8 m/s) and the run
+      // (2.4 m/s), its steps slowed under the walk's pace (`speedFrom`), so every push of the stick
+      // has the gait that fits it; and a state for the air, entered from any other as the body
+      // leaves the floor rising, or falls faster than a step down makes it, left as it lands.
+      const mixer = animation.createMixer(hero);
+      mixer.rootBone = 'Root';
+      const across = () => Math.hypot(world.controls.velocity.x, world.controls.velocity.z);
+      await animation.graph(mixer, {
+        body: world.controls,
+        parameters: { pace: () => Math.min(1, Math.max(0.3, across() / 0.8)) },
+        states: {
+          idle: { clip: clips.idle },
+          move: { blend: { x: 'speed', samples: [{ clip: clips.walk, x: 0.8 }, { clip: clips.run, x: 2.4 }] }, speedFrom: 'pace', rootMotion: true },
+          // Hero has no jump clip: in the air the run is held at its first key (`speed: 0`), the
+          // front foot reaching, the back one lifted, the arms swung — a leap.
+          air: { clip: clips.run, speed: 0, rootMotion: true },
+        },
+        transitions: [
+          { to: 'air', when: [{ param: 'grounded', op: '==', value: false }, { param: 'verticalSpeed', op: '>', value: 1 }], blend: 0.12 },
+          { to: 'air', when: [{ param: 'grounded', op: '==', value: false }, { param: 'verticalSpeed', op: '<', value: -3.5 }], blend: 0.2 },
+          { from: 'air', to: 'move', when: [{ param: 'grounded', op: '==', value: true }, { param: 'speed', op: '>', value: 0.15 }], blend: 0.15 },
+          { from: 'air', to: 'idle', when: [{ param: 'grounded', op: '==', value: true }], blend: 0.2 },
+          { from: 'idle', to: 'move', when: [{ param: 'speed', op: '>', value: 0.15 }], blend: 0.25 },
+          { from: 'move', to: 'idle', when: [{ param: 'speed', op: '<=', value: 0.15 }], blend: 0.25 },
+        ],
+      });
+      // The camera on the character's spring arm, over its right shoulder, its pivot lagging a
+      // little. The camera set here places the body's eye, its turn the look's first.
+      Object.assign(world.controls, { armLength: 4.2, armOffset: [0.6, 0.3, 0], armLag: true, armLagSpeed: 12 });
+      world.camera.position.set(-1.4, 1.52, 6.8);
+      world.camera.lookAt(1.6, 1.3, -3);
+
+      // ── THE DEVICES. A gamepad is read from the Gamepad API each frame (`navigator.getGamepads`),
+      // in its standard layout: the left stick (axes 0, 1) walks, the right stick (2, 3) turns the
+      // camera, A (button 0) jumps. The keys are the page's own while `input` is set: W A S D walk,
+      // Shift held walks slowly — the keyboard's analog —, Space jumps, the arrows turn the camera.
+      // Whichever was touched last drives; until one is, the page's own sticks do (`demo` below).
+      const keys = new Set();
+      const KEYS = ['KeyW', 'KeyA', 'KeyS', 'KeyD', 'ShiftLeft', 'ShiftRight', 'Space', 'ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'];
+      let device = 'demo', padName = '';
+      world.canvas.addEventListener('pointerdown', () => {
+        if (device === 'demo') device = 'keyboard';
+      });
+      addEventListener('keydown', (event) => {
+        if (!KEYS.includes(event.code) || event.metaKey || event.ctrlKey) return;
+        event.preventDefault();
+        keys.add(event.code);
+        device = 'keyboard';
+      });
+      addEventListener('keyup', (event) => keys.delete(event.code));
+      addEventListener('blur', () => keys.clear());
+      const axis = (plus, minus) => +keys.has(plus) - +keys.has(minus);
+
+      // A stick's shaping, as Unreal's input modifiers: a radial dead zone — under it the stick
+      // reads 0, over it the rest of the travel is spread again from 0 to 1, so a worn stick never
+      // walks by itself and no push is lost — then a response curve, the length raised to a power:
+      // above 1, the first half of the travel is gentle, for slow walks and fine aims.
+      const settings = { deadZone: 0.15, curve: 1.6, turn: 150, invertY: false };
+      const shape = (x, y, out) => {
+        const length = Math.min(1, Math.hypot(x, y)), { deadZone, curve } = settings;
+        const shaped = length <= deadZone ? 0 : ((length - deadZone) / (1 - deadZone)) ** curve;
+        const scale = length > 0 ? shaped / length : 0;
+        out.x = x * scale;
+        out.y = y * scale;
+        return out;
+      };
+      const raw = { move: { x: 0, y: 0 }, look: { x: 0, y: 0 } };
+      const shaped = { move: { x: 0, y: 0 }, look: { x: 0, y: 0 } };
+      let jumping = false;
+      const firstPad = () => {
+        const pads = [...(navigator.getGamepads?.() ?? [])].filter((pad) => pad?.connected);
+        return pads.find((pad) => pad.mapping === 'standard') ?? pads[0] ?? null;
+      };
+      // Reads the device that drives into `raw` and `shaped`: a gamepad's sticks shaped, the keys'
+      // fixed lengths as they are — a digital key has no dead zone to cross.
+      const poll = (time) => {
+        const pad = firstPad();
+        const name = pad ? pad.id.split('(')[0].trim() || pad.id : '';
+        padName = name.length > 24 ? `${name.slice(0, 23)}…` : name;
+        if (pad) {
+          const [lx = 0, ly = 0, rx = 0, ry = 0] = pad.axes;
+          const pressed = pad.buttons.some((button) => button.pressed);
+          if (pressed || Math.hypot(lx, ly) > settings.deadZone || Math.hypot(rx, ry) > settings.deadZone) device = 'gamepad';
+          if (device === 'gamepad') {
+            Object.assign(raw.move, { x: lx, y: -ly });
+            Object.assign(raw.look, { x: rx, y: -ry });
+            shape(lx, -ly, shaped.move);
+            shape(rx, -ry, shaped.look);
+            jumping = !!pad.buttons[0]?.pressed;
+            return;
+          }
+        } else if (device === 'gamepad') device = 'keyboard';
+        if (device === 'demo') return demo(time);
+        const slow = keys.has('ShiftLeft') || keys.has('ShiftRight') ? 0.35 : 1;
+        Object.assign(raw.move, { x: axis('KeyD', 'KeyA'), y: axis('KeyW', 'KeyS') });
+        const length = Math.hypot(raw.move.x, raw.move.y) || 1;
+        Object.assign(shaped.move, { x: (raw.move.x / length) * slow, y: (raw.move.y / length) * slow });
+        Object.assign(raw.look, { x: axis('ArrowRight', 'ArrowLeft'), y: axis('ArrowUp', 'ArrowDown') });
+        Object.assign(shaped.look, raw.look);
+        jumping = keys.has('Space');
+      };
+
+      // THE INPUT, set once and written in place each frame: the engine reads it at each update
+      // in place of its keys.
+      const input = { forward: 0, right: 0, jump: false };
+      world.controls.input = input;
+      // The engine tells a landing (`world.controls.onLand`, the speed it fell at): a gamepad that
+      // has motors rumbles with it (`vibrationActuator`), harder the harder the fall.
+      world.controls.onLand = (impact) => {
+        const motors = device === 'gamepad' ? firstPad()?.vibrationActuator : null;
+        const strength = Math.min(1, impact / 7);
+        if (motors && strength > 0.1) motors.playEffect?.('dual-rumble', { duration: 120, strongMagnitude: strength, weakMagnitude: strength * 0.6 })?.catch?.(() => {});
+      };
+
+      // THE LOOK. The character's input carries the walk, not the look: the pointer turns the head
+      // itself, and a stick turns it here by turning the camera — the head obeys a camera turned by
+      // its host, reading its yaw and pitch back and keeping them inside `minPitch`/`maxPitch`.
+      // It is turned after the frame is drawn (`onFrame`), so the next frame's arm places the
+      // camera round the new look before anything is drawn from it.
+      const ahead = math.vector3();
+      const turnLook = (delta) => {
+        const { x, y } = shaped.look;
+        if (!x && !y) return;
+        ahead.set(0, 0, -1).applyQuaternion(world.camera.quaternion);
+        const rate = (settings.turn * Math.PI) / 180;
+        const yaw = Math.atan2(-ahead.x, -ahead.z) - x * rate * delta;
+        const pitch = Math.min(world.controls.maxPitch, Math.max(world.controls.minPitch, Math.asin(Math.max(-1, Math.min(1, ahead.y))) + (settings.invertY ? -y : y) * rate * 0.6 * delta));
+        const at = world.camera.position;
+        world.camera.lookAt(at.x - Math.sin(yaw) * Math.cos(pitch), at.y + Math.sin(pitch), at.z - Math.cos(yaw) * Math.cos(pitch));
+      };
+
+      // THE PAGE'S OWN STICKS, until a key, a click or a gamepad takes over: a script's walk round
+      // the fountain, its push swelling from a slow walk to a run and back, written as a stick
+      // would be — along the look — and a right stick that keeps the look on the fountain, so the
+      // walk crosses the frame.
+      const RING = 4.4, facingOf = math.vector3();
+      const demo = (time) => {
+        const { x, z } = world.controls.feet, out = Math.hypot(x, z) || 1, pull = (RING - out) / RING;
+        let dx = -z / out + (x / out) * pull, dz = x / out + (z / out) * pull;
+        const along = Math.hypot(dx, dz) || 1, push = 0.62 + 0.38 * Math.sin(time * 0.5 - 1.2);
+        dx /= along;
+        dz /= along;
+        facingOf.set(0, 0, -1).applyQuaternion(world.camera.quaternion);
+        const yaw = Math.atan2(-facingOf.x, -facingOf.z), sin = Math.sin(yaw), cos = Math.cos(yaw);
+        Object.assign(shaped.move, { x: (dx * cos - dz * sin) * push, y: (-dx * sin - dz * cos) * push });
+        const { x: cx, z: cz } = world.camera.position, toward = Math.atan2(cx, cz) - yaw;
+        const tilt = -0.24 - Math.asin(Math.max(-1, Math.min(1, facingOf.y)));
+        const clamp = (value) => Math.max(-0.5, Math.min(0.5, value));
+        Object.assign(shaped.look, { x: clamp(-Math.atan2(Math.sin(toward), Math.cos(toward)) * 0.9), y: clamp(tilt * 1.5) });
+        Object.assign(raw.move, shaped.move);
+        Object.assign(raw.look, shaped.look);
+        jumping = false;
+      };
+
+      // The engine's own pointer speed is half a turn per canvas height; the slider scales it.
+      let mouse = 1;
+      const sensitivity = () => (world.controls.lookSpeed = (mouse * Math.PI) / Math.max(1, world.canvas.clientHeight));
+      // The panel: the sticks' dead zone and curve, the turn's speed and sense, the pointer's own
+      // sensitivity (`world.controls.lookSpeed`, radians a pixel), and the slowest walk a light push
+      // gives (`world.controls.minAnalogWalkSpeed`).
+      controls(
+        { deadZone: [0, 0.5, 0.15, 0.01], curve: [1, 3, 1.6, 0.1], turn: [45, 360, 150, 5], invertY: false, mouse: [0.25, 3, 1, 0.05], slowest: [0, 1.2, 0, 0.05] },
+        (values, key) => {
+          // A toggle let go of gives the keys back to the scene: kept focused, Space would flip it.
+          if (key === 'invertY') document.activeElement?.blur?.();
+          Object.assign(settings, { deadZone: values.deadZone, curve: values.curve, turn: values.turn, invertY: values.invertY });
+          mouse = values.mouse;
+          sensitivity();
+          world.controls.minAnalogWalkSpeed = values.slowest;
+        },
+      );
+      addEventListener('resize', () => sensitivity());
+      const from = readout('device'), push = readout('push'), speed = readout('speed'), gait = readout('gait');
+
+      // The pad drawn in the corner: each stick's travel, its dead zone shaded, the raw reading a
+      // small dot and what the character is handed the bright one; A lit while held.
+      const pad = document.getElementById('pad').getContext('2d');
+      const drawStick = (cx, cy, stick, out) => {
+        const R = 84;
+        pad.lineWidth = 3;
+        pad.strokeStyle = 'rgb(255 255 255 / 0.45)';
+        pad.beginPath();
+        pad.arc(cx, cy, R, 0, Math.PI * 2);
+        pad.stroke();
+        pad.fillStyle = 'rgb(255 255 255 / 0.13)';
+        pad.beginPath();
+        pad.arc(cx, cy, R * (device === 'gamepad' ? settings.deadZone : 0), 0, Math.PI * 2);
+        pad.fill();
+        pad.fillStyle = 'rgb(255 255 255 / 0.6)';
+        pad.beginPath();
+        pad.arc(cx + stick.x * R, cy - stick.y * R, 7, 0, Math.PI * 2);
+        pad.fill();
+        pad.strokeStyle = pad.fillStyle = '#7cc4ff';
+        pad.lineWidth = 5;
+        pad.beginPath();
+        pad.moveTo(cx, cy);
+        pad.lineTo(cx + out.x * R, cy - out.y * R);
+        pad.stroke();
+        pad.beginPath();
+        pad.arc(cx + out.x * R, cy - out.y * R, 12, 0, Math.PI * 2);
+        pad.fill();
+      };
+      // Between them, the shaping itself: how far the stick is pushed (across) against what the
+      // character is handed (up), the dead zone flat at the start, the left stick's push a dot on it.
+      const drawCurve = () => {
+        const [x0, y0, w, h] = [216, 112, 96, 84], dot = Math.min(1, Math.hypot(raw.move.x, raw.move.y));
+        pad.strokeStyle = 'rgb(255 255 255 / 0.3)';
+        pad.lineWidth = 2;
+        pad.strokeRect(x0, y0 - h, w, h);
+        pad.strokeStyle = '#7cc4ff';
+        pad.lineWidth = 4;
+        pad.beginPath();
+        for (let k = 0; k <= 32; k++) {
+          const at = k / 32, out = shape(at, 0, { x: 0, y: 0 }).x;
+          k ? pad.lineTo(x0 + at * w, y0 - out * h) : pad.moveTo(x0 + at * w, y0 - out * h);
+        }
+        pad.stroke();
+        if (device !== 'gamepad') return;
+        pad.fillStyle = '#7cc4ff';
+        pad.beginPath();
+        pad.arc(x0 + dot * w, y0 - shape(dot, 0, { x: 0, y: 0 }).x * h, 8, 0, Math.PI * 2);
+        pad.fill();
+      };
+      const drawPad = () => {
+        pad.clearRect(0, 0, 528, 224);
+        drawStick(112, 112, raw.move, shaped.move);
+        drawStick(416, 112, raw.look, shaped.look);
+        drawCurve();
+        pad.fillStyle = jumping ? '#5fd38a' : 'rgb(255 255 255 / 0.18)';
+        pad.beginPath();
+        pad.arc(264, 170, 20, 0, Math.PI * 2);
+        pad.fill();
+      };
+
+      // Ahead of each frame, once the body has moved: Hero placed where it stands, turned toward
+      // where it goes — Hero faces +z —, the shorter way, quickly but not at once.
+      let facing = Math.PI;
+      world.beforeFrame(({ delta }) => {
+        const feet = world.controls.feet, v = world.controls.velocity;
+        if (Math.hypot(v.x, v.z) > 0.15) {
+          const turn = Math.atan2(v.x, v.z) - facing;
+          facing += Math.atan2(Math.sin(turn), Math.cos(turn)) * (1 - Math.exp(-12 * delta));
+        }
+        hero.position.set(feet.x, feet.y, feet.z);
+        hero.rotation.set(0, facing, 0);
+      });
+      // Each frame, once drawn: the device read, the walk written into `input`, the look turned,
+      // all read by the next frame's update.
+      world.onFrame(({ delta, time }) => {
+        poll(time);
+        input.right = shaped.move.x;
+        input.forward = shaped.move.y;
+        input.jump = jumping;
+        turnLook(delta);
+        drawPad();
+        const v = world.controls.velocity, across = Math.hypot(v.x, v.z);
+        from(device === 'demo' ? say('demo') : device === 'gamepad' ? padName : say(padName ? 'keyboardPad' : 'keyboard'));
+        push(Math.hypot(shaped.move.x, shaped.move.y).toFixed(2));
+        speed(`${across.toFixed(2)} m/s`);
+        gait(say(!world.controls.onGround ? 'air' : across < 0.15 ? 'still' : across < 1.6 ? 'walk' : 'run'));
+        // A gamepad is read each frame: its world asks for the next one while one is plugged in.
+        if (padName) world.invalidate();
+      });
+      addEventListener('pagehide', () => world.dispose(), { once: true });
+    </script>
+  </body>
+</html>

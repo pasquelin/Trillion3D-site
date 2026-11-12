@@ -1,0 +1,274 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Fog that scatters light</title>
+    <meta name="thumbnail" content="5" />
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #0a0e16;
+      }
+      canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+      }
+      p {
+        position: absolute;
+        bottom: 0;
+        margin: 0.5rem;
+        color: white;
+        font: 12px system-ui;
+      }
+      a {
+        color: inherit;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+    <p>
+      Hero © Alban Pasquelin —
+      <a href="https://polyformproject.org/licenses/noncommercial/1.0.0/">PolyForm Noncommercial 1.0.0</a>.
+    </p>
+    <script type="module">
+      import { animation, createWorld, effect, geometry, light, material, math, object, texture, wrap } from '../runtime/engine.js';
+      import { controls, readout, seeded, valueNoise } from '../runtime/kit.js';
+
+      // A quay on a foggy night, its lamps scattered by the engine's volumetric fog, as Unreal's
+      // Volumetric Fog scatters every light that reaches it: the height fog asked as a volume
+      // (`heightFog.volumetric`) is a grid of cells over the screen and the depth, each lit by
+      // the lights that reach it through the phase function, and summed front to back.
+      const world = createWorld('view', { controls: 'orbit' });
+      world.exposure = 1;
+      world.scene.background = math.color('#0a0e16');
+      // A little bloom, so the lanterns' glass glows as the eye sees it.
+      world.effects.add(effect.bloom({ intensity: 0.15 }));
+      // The medium: the height fog's density at the water (`baseDensity`), thinning by half every
+      // eight metres up (`falloff`) from `baseHeight` — named here: the sky's fog part otherwise
+      // keeps the default level's, 68.5 m below. The volume reads it as an extinction of half that
+      // density per metre; `particleColor` is the share of the light each channel scatters (its
+      // albedo) and `anisotropy` the phase function's g — 0 every way alike, toward 1 onward along
+      // the light's way, toward −1 back toward the lamp. Past the volume's `reach`, the analytic fog.
+      const FALLOFF = 0.12;
+      const air = (v) =>
+        (world.scene.sky = {
+          atmosphere: false,
+          sun: false,
+          skyLight: false,
+          clouds: false,
+          heightFog: {
+            color: [0.006, 0.009, 0.016],
+            baseDensity: v.density,
+            falloff: FALLOFF,
+            baseHeight: 0,
+            volumetric: { anisotropy: v.forward, particleColor: math.color(v.particles).toArray(), reach: 45 },
+          },
+        });
+
+      // The cobbles, painted here: rows of setts, each row its own width of stone and its own
+      // offset, each stone its own tone, worn at its edges; a broad wash over the tile and a fine
+      // grain on each stone. A relief (`normalMap`: each stone domed) and a roughness
+      // (`roughnessMap`: the wet stones smooth, the joints rough) go with the colour, so the
+      // lamps shine on the stones. A tile is 24 rows, 4.8 m a side.
+      const TILE = 512, ROWS = 24;
+      const next = seeded(9), noise = valueNoise({ math });
+      const hash = (x, y) => {
+        const s = Math.sin(x * 127.1 + y * 311.7) * 43758.5453;
+        return s - Math.floor(s);
+      };
+      const across = Array.from({ length: ROWS }, () => Math.round(ROWS / (0.75 + next() * 0.65)));
+      const offset = Array.from({ length: ROWS }, () => next());
+      const albedo = new Uint8Array(TILE * TILE * 4), relief = new Uint8Array(TILE * TILE * 4), rough = new Uint8Array(TILE * TILE * 4);
+      for (let y = 0; y < TILE; y++)
+        for (let x = 0; x < TILE; x++) {
+          const v = (y / TILE) * ROWS, row = Math.floor(v), wide = ROWS / across[row];
+          const u = (x / TILE) * across[row] + offset[row], col = Math.floor(u) % across[row];
+          const fu = u - Math.floor(u) - 0.5, fv = v - row - 0.5;
+          const worn = 0.03 * noise(x * 0.09, y * 0.09, 0, 4);
+          const edge = Math.min((0.5 - Math.abs(fu)) * wide, 0.5 - Math.abs(fv)) + worn;
+          const joint = edge < 0.06, tone = hash(col + 31 * row, row), grain = 0.5 * noise(x * 0.25, y * 0.25, 0, 1);
+          const wash = 1 + 0.09 * Math.sin(2 * Math.PI * ((2 * x) / TILE + 0.17)) * Math.cos(2 * Math.PI * ((3 * y) / TILE)) + 0.05 * Math.sin(2 * Math.PI * (x / TILE + (2 * y) / TILE));
+          const k = (y * TILE + x) * 4;
+          const grey = joint ? 22 : (52 + tone * 36 + grain * 16) * wash;
+          albedo[k] = grey * 1.04;
+          albedo[k + 1] = grey;
+          albedo[k + 2] = grey * 0.93;
+          const dome = joint ? 0 : 0.9 * Math.min(1, edge / 0.16);
+          const nx = -fu * dome + grain * 0.15, ny = fv * dome, length = Math.hypot(nx, ny, 1);
+          relief[k] = (nx / length) * 127 + 128;
+          relief[k + 1] = (ny / length) * 127 + 128;
+          relief[k + 2] = (1 / length) * 127 + 128;
+          rough[k] = rough[k + 1] = rough[k + 2] = joint ? 235 : 70 + tone * 60 + grain * 50;
+          albedo[k + 3] = relief[k + 3] = rough[k + 3] = 255;
+        }
+      const tiled = (texels, colour) => {
+        const map = texture.data(texels, TILE, TILE, 'rgba');
+        if (colour) map.colorSpace = 'srgb';
+        map.wrap = wrap.repeat;
+        map.repeat.set(2.5, 12.5);
+        return map;
+      };
+      // The warehouse's bricks, painted the same way: courses of eight, each brick its own shade.
+      const BRICK = 256, bricks = new Uint8Array(BRICK * BRICK * 4);
+      for (let y = 0; y < BRICK; y++)
+        for (let x = 0; x < BRICK; x++) {
+          const row = Math.floor(y / 16), shifted = (x + (row % 2) * 16) % BRICK, col = Math.floor(shifted / 32);
+          const joint = y % 16 < 2 || shifted % 32 < 2, tone = joint ? 0.45 : (0.78 + 0.32 * hash(col, row)) * (0.94 + 0.06 * next());
+          bricks.set([96 * tone, 54 * tone, 42 * tone, 255], (y * BRICK + x) * 4);
+        }
+      const brickMap = texture.data(bricks, BRICK, BRICK, 'rgba');
+      brickMap.colorSpace = 'srgb';
+      brickMap.wrap = wrap.repeat;
+      brickMap.repeat.set(30, 7.5);
+
+      // The quay: cobbles, a stone edge, a railing, the black water, and a warehouse along it,
+      // its doors, its windows — a few lit — and a lamp over some of its doors.
+      const LENGTH = 60, MIDDLE = -LENGTH / 2 + 10;
+      const put = (shape, look, [x, y, z], shadow = true) => {
+        const mesh = object.mesh(shape, look);
+        mesh.position.set(x, y, z);
+        mesh.castShadow = shadow;
+        world.scene.add(mesh);
+        return mesh;
+      };
+      put(geometry.box(12, 0.4, LENGTH), material.meshStandard({ map: tiled(albedo, true), normalMap: tiled(relief), roughnessMap: tiled(rough), roughness: 1 }), [-3, -0.2, MIDDLE]);
+      put(geometry.box(0.5, 1.6, LENGTH), material.meshStandard({ color: '#3b3733', roughness: 0.9 }), [3.25, -0.6, MIDDLE]);
+      put(geometry.box(60, 0.1, 90), material.meshStandard({ color: '#05070a', roughness: 0.08 }), [33, -1.3, -20], false);
+      put(geometry.box(0.6, 9, LENGTH), material.meshStandard({ map: brickMap, roughness: 0.92 }), [-5.3, 4.5, MIDDLE]);
+      const iron = material.meshStandard({ color: '#1c1d20', metalness: 0.6, roughness: 0.5 });
+      for (let z = 9; z > -LENGTH + 10; z -= 1.6) put(geometry.cylinder(0.03, 0.03, 1, 8), iron, [2.85, 0.5, z]);
+      for (const y of [0.55, 1]) put(geometry.box(0.06, 0.06, LENGTH), iron, [2.85, y, MIDDLE]);
+      const litWindow = material.meshStandard({ color: '#000000', emissive: '#ffb066', emissiveIntensity: 1.6 });
+      const darkWindow = material.meshStandard({ color: '#0d1117', roughness: 0.15 });
+      for (let z = 8; z > -LENGTH + 10; z -= 4)
+        for (const y of [3.6, 6.4]) put(geometry.box(0.08, 1.3, 0.9), next() < 0.35 ? litWindow : darkWindow, [-4.98, y, z], false);
+      const door = material.meshStandard({ color: '#2a1d14', roughness: 0.8 });
+      const doorGlass = material.meshStandard({ color: '#000000', emissive: '#ffc98a', emissiveIntensity: 4 });
+      const doorLamps = [1.5, -14, -30].map((z) => {
+        put(geometry.box(0.08, 2.3, 1.3), door, [-4.98, 1.15, z], false);
+        put(geometry.box(0.25, 0.04, 0.04), iron, [-4.85, 2.78, z]);
+        put(geometry.box(0.1, 0.14, 0.1), doorGlass, [-4.76, 2.7, z], false);
+        const lamp = light.point({ color: '#ffc98a', intensity: 4, intensityUnits: 'candelas', distance: 6, position: [-4.76, 2.66, z] });
+        world.scene.add(lamp);
+        return lamp;
+      });
+
+      // The lanterns: on a post and an arm, a cage round the glowing glass, and in it a point
+      // light. The cage is iron: four corner posts 7 cm thick, two bars a side low on it, a solid
+      // top under a pyramid cap — open below, so the lamp lights the stones. Every lantern casts
+      // its shadow (`castShadow`), and its shadow map is read in the fog's cells too
+      // (`shadowsFog`): the corner posts throw four dark wedges out through the glow, the bars two
+      // dark fans below it, the top a dark sky over it, and the lamp's post and Hero, walking
+      // under it, their own. `fogScattering` scales what the fog scatters of a light, and of it
+      // alone.
+      const glass = material.meshStandard({ color: '#000000', emissive: '#ffb46b', emissiveIntensity: 6 });
+      const lantern = (x, y, z) => {
+        put(geometry.box(0.22, 0.3, 0.22), glass, [x, y, z], false);
+        for (const [dx, dz] of [[-1, -1], [-1, 1], [1, -1], [1, 1]]) put(geometry.box(0.07, 0.38, 0.07), iron, [x + dx * 0.15, y + 0.01, z + dz * 0.15]);
+        for (const dy of [-0.06, -0.13])
+          for (const side of [-1, 1]) {
+            put(geometry.box(0.37, 0.025, 0.025), iron, [x, y + dy, z + side * 0.15]);
+            put(geometry.box(0.025, 0.025, 0.37), iron, [x + side * 0.15, y + dy, z]);
+          }
+        put(geometry.box(0.4, 0.03, 0.4), iron, [x, y + 0.2, z]);
+        put(geometry.cone(0.29, 0.16, 4), iron, [x, y + 0.295, z]).rotation.y = Math.PI / 4;
+        put(geometry.cylinder(0.015, 0.015, 0.08, 8), iron, [x, y + 0.41, z]);
+      };
+      const lamps = [4, -7, -18, -29, -40].map((z) => {
+        put(geometry.cylinder(0.06, 0.09, 3.45, 12), iron, [-2.2, 1.725, z]);
+        put(geometry.box(0.75, 0.06, 0.06), iron, [-1.875, 3.4, z]);
+        lantern(-1.55, 2.92, z);
+        const lamp = light.point({ color: '#ffb46b', intensity: 25, intensityUnits: 'candelas', distance: 9, castShadow: true, position: [-1.55, 2.92, z] });
+        world.scene.add(lamp);
+        return lamp;
+      });
+      // A faint moon, scattered too: the cold fog between the lamps.
+      const moon = light.directional({ color: '#8ea6d8', intensity: 0.25, castShadow: false, position: [6, 9, -12] });
+      world.scene.add(moon, light.hemisphere({ color: '#1b2438', groundColor: '#0c0b0a', intensity: 0.15 }));
+
+      // The panel: the fog's density, its phase, its particles' colour; how much the fog scatters of
+      // the lamps and the lanterns' colour; their shadows in the fog (S); the volume's grid.
+      const QUALITIES = ['high', 'ultra', 'low'];
+      const ui = controls(
+        {
+          density: [0, 0.4, 0.1, 0.01],
+          forward: [-0.9, 0.9, 0.75, 0.01],
+          particles: '#e6ecf5',
+          lampScattering: [0, 4, 1, 0.05],
+          lampColour: '#ffb46b',
+          shadows: true,
+          quality: QUALITIES,
+        },
+        (v, key) => {
+          // The sky is written again only when the fog's own settings change, never as the lamps'.
+          if (key === undefined || key === 'density' || key === 'forward' || key === 'particles') air(v);
+          for (const lamp of lamps) {
+            lamp.shadowsFog = v.shadows;
+            lamp.color.set(v.lampColour);
+          }
+          for (const lamp of [...lamps, ...doorLamps]) lamp.fogScattering = v.lampScattering;
+          glass.emissive.set(v.lampColour);
+          // The volume's grid at the level chosen, whatever the quality preset says.
+          world.volumetricFog = { volumetricFogQuality: v.quality };
+          world.invalidate();
+        },
+      );
+      // S flips the shadows in the fog through the panel's own switch, which stays in step.
+      addEventListener('keydown', (event) => {
+        if (event.repeat || event.code !== 'KeyS') return;
+        document.querySelector('[data-example-overlay]')?.shadowRoot?.querySelector('details [data-rows] input[type=checkbox]')?.click();
+      });
+
+      // How far one sees at Hero's eye height: the distance over which the fog leaves 5 % of a
+      // contrast, 3 over its extinction — half the density there, by the volume's law. And the
+      // share of a lamp's light the fog takes on its way across the quay, 6 m.
+      const seen = readout('visibility'), lost = readout('across');
+      world.onFrame(() => {
+        const extinction = 0.5 * ui.density * 2 ** (-FALLOFF * 1.6);
+        seen(extinction > 0 ? `${Math.round(3 / extinction)} m` : '∞');
+        lost(`${Math.round((1 - Math.exp(-6 * extinction)) * 100)} %`);
+      });
+
+      // From the near end, a step from the railing: the nearest lantern and its post on the left
+      // with Hero under it, the row of lamps going into the fog toward the right.
+      world.camera.position.set(1.6, 1.7, 10.5);
+      world.controls.target.set(-1.5, 2, 0);
+      world.controls.minDistance = 2;
+      world.controls.maxDistance = 30;
+      world.controls.maxPolarAngle = Math.PI / 2 - 0.02;
+      addEventListener('pagehide', () => world.dispose(), { once: true });
+
+      // Hero walks the quay: its walk's root motion carries it, under the lanterns going away and
+      // nearer the water coming back, turning at each end as far as it went. It starts just
+      // before the nearest lantern, so it stands under it a few seconds in.
+      const hero = await world.scene.load('../assets/examples/hero/cache/native/full/manifest.json');
+      const clips = Object.fromEntries(hero.animations.map((clip) => [clip.name, clip]));
+      if (!clips.walk) throw new Error('Hero must keep its walk');
+      const mixer = animation.createMixer(hero);
+      mixer.rootBone = 'Root';
+      mixer.applyRootMotion = true;
+      await animation.graph(mixer, { parameters: {}, states: { walk: { clip: clips.walk, rootMotion: true } }, transitions: [] });
+      let heading = Math.PI, turning = 0;
+      hero.position.set(-1.1, 0, 7);
+      const last = hero.position.clone();
+      world.onFrame(() => {
+        const went = hero.position.distanceTo(last);
+        last.copy(hero.position);
+        const away = Math.cos(heading) < 0;
+        if (!turning && ((away && hero.position.z < -34) || (!away && hero.position.z > 7))) turning = Math.PI;
+        // Each turn is to its right: toward the water at the far end, back under the lanterns at
+        // the near one.
+        if (turning > 0) {
+          const step = Math.min(turning, went / 0.9);
+          heading -= step;
+          turning -= step;
+        }
+        hero.rotation.set(0, heading, 0);
+      });
+    </script>
+  </body>
+</html>

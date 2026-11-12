@@ -1,0 +1,207 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Halftone shading</title>
+    <meta name="thumbnail" content="3.5" />
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        overflow: hidden;
+        background: #f3e6c4;
+      }
+      canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+    <script type="module">
+      import { createWorld, geometry, material, math, object } from '../runtime/engine.js';
+      import { controls, readout, words } from '../runtime/kit.js';
+
+      // SHADING DRAWN IN DOTS, as a comic is printed: where the light falls the paper shows, and
+      // the further a point turns from the light the larger the dots of ink laid on it. The whole
+      // shading is a material graph of the page's own — Unreal's custom lighting in an unlit
+      // material: the surface is unlit (`shadingModel: 'unlit'`), so the engine's lights leave it
+      // alone, and the graph lights it itself, from a light direction it takes as a parameter, then
+      // prints that light as dots. Every surface here wears an instance of one
+      // parent graph (`material.instance`) with its own paper and ink: one program, compiled once.
+      // (Hero is not drawn here: this engine leaves a skinned model's own materials on it when a
+      // page dresses its slots (`model.setMaterial`), a defect reported to the engine.)
+      const say = words();
+      const world = createWorld('view', { controls: 'orbit' });
+      world.exposure = 1;
+      world.scene.background = math.color('#f3e6c4');
+      // The dots change as the light goes round: the temporal pass is asked to follow what changes
+      // (`world.temporal`: the responsive shading rejection, no flicker measure, which would hold a
+      // dot that swings from image to image still and smear it).
+      world.temporal = { temporalShadingRejectionMode: 'responsive', temporalShadingRejectionFlickering: 'off' };
+
+      const g = material.graph('surface');
+      const n = g.normalize(g.pixelNormal());
+      const toLight = g.normalize(g.channel(g.vectorParameter('light', [-0.5, 0.7, 0.6, 0]), 'rgb'));
+      // The light: Lambert's cosine, wrapped a little round the shadow side, and a highlight where
+      // the normal halves the light and the eye (Blinn's), which the print leaves as bare paper.
+      const lambert = g.saturate(g.multiply(g.add(g.dot(n, toLight), 0.3), 1 / 1.3));
+      const half = g.normalize(g.add(toLight, g.cameraVector()));
+      const highlight = g.saturate(g.multiply(g.subtract(g.power(g.saturate(g.dot(n, half)), 60), 0.35), 4));
+      // A backdrop may ask for a flat tone of its own in place of the light's (`flat`, `tone`):
+      // the even dots of a comic's sky.
+      const lit = g.multiply(g.power(g.oneMinus(lambert), 1.3), g.oneMinus(highlight));
+      const darkness = g.lerp(lit, g.scalarParameter('tone', 0.2), g.scalarParameter('flat', 0));
+      // The dots lie on the page, as a printer's screen does, not on the objects: a grid of cells
+      // `dot` pixels wide — wider by an instance's own `grain` on the sky and the floor — over the
+      // window. A surface graph has no node for the pixel's place on the screen (Unreal's
+      // ScreenPosition), so the graph works it out from what it has: the point's place from the
+      // eye (`worldPosition` less `cameraPosition`) along the camera's right, up and forward axes,
+      // which the page writes as parameters before each frame, divided by its depth, times the
+      // pixels a unit of that slope spans on the window (`pixels`, written as the window
+      // changes). A dot is laid in each cell, its radius growing as the square root of the
+      // darkness, so that the ink covers the share of the cell the darkness asks for; the grid
+      // is turned 45°, as printers turn a black screen, and a dot's edge is a pixel soft.
+      const axis = (name, fallback) => g.channel(g.vectorParameter(name, fallback), 'rgb');
+      const fromEye = g.subtract(g.worldPosition(), g.cameraPosition());
+      const depth = g.max(g.dot(fromEye, axis('forward', [0, 0, -1, 0])), 0.001);
+      const slope = g.divide(g.appendVector(g.dot(fromEye, axis('right', [1, 0, 0, 0])), g.dot(fromEye, axis('up', [0, 1, 0, 0]))), depth);
+      const cell = g.multiply(g.scalarParameter('dot', 10), g.scalarParameter('grain', 1));
+      const p = g.divide(g.multiply(slope, g.scalarParameter('pixels', 900)), cell);
+      const x = g.componentMask(p, 'r'), y = g.componentMask(p, 'g');
+      const turned = g.appendVector(g.multiply(g.add(x, y), Math.SQRT1_2), g.multiply(g.subtract(y, x), Math.SQRT1_2));
+      const away = g.length(g.subtract(g.frac(turned), g.constant(0.5, 0.5)));
+      const inked = g.saturate(g.add(g.multiply(g.subtract(g.multiply(g.sqrt(darkness), 0.72), away), cell), 0.5));
+      // Halftone on, the dots; off, the darkness itself, a smooth shade, to compare.
+      const ink = g.lerp(darkness, inked, g.scalarParameter('halftone', 1));
+      // An outline where the surface turns edge-on to the eye, in ink; an instance may have none.
+      const edge = g.multiply(g.saturate(g.multiply(g.subtract(0.32, g.dot(n, g.cameraVector())), 6)), g.scalarParameter('outline', 1));
+      const paper = g.channel(g.vectorParameter('paper', [1, 1, 1, 1]), 'rgb');
+      const inkColour = g.channel(g.vectorParameter('ink', [0, 0, 0, 1]), 'rgb');
+      g.output('emissive', g.lerp(g.lerp(paper, inkColour, ink), g.constant(0.03, 0.03, 0.05), edge));
+      const print = material.meshStandard({ graph: g, shadingModel: 'unlit' });
+
+      // A colour as the graph reads it: linear, from the page's sRGB.
+      const lin = (hex) => {
+        const c = math.color(hex);
+        return [c.r, c.g, c.b, 1];
+      };
+      const instances = [];
+      const inks = (paper, ink, own = {}) => {
+        const made = material.instance(print, { paper: lin(paper), ink: lin(ink), ...own });
+        instances.push(made);
+        return made;
+      };
+
+      // THE PANEL: a rocket on its pad, before a yellow sky with red dots and a moon, on a floor of
+      // pale blue paper with blue ink. The rocket is turned on a lathe (`geometry.lathe`): a white
+      // body, a red nose, a dark nozzle, three red fins pushed out of a flat outline
+      // (`geometry.extrude`), a round window of blue glass. The sky, the floor and the pad take no
+      // outline: seen low, their flat faces turn edge-on to the eye.
+      const bare = { outline: 0 };
+      const wall = object.mesh(geometry.box(18, 10, 0.3), inks('#ffd84a', '#e8402a', { ...bare, grain: 1.8, flat: 1, tone: 0.18 }));
+      wall.position.set(0, 4.6, -3.5);
+      const moon = object.mesh(geometry.sphere(0.85, 96, 48), inks('#fff6dc', '#b98b3a'));
+      moon.position.set(2.3, 3.1, -2.6);
+      const floor = object.mesh(geometry.box(18, 0.3, 10), inks('#cfe6f5', '#2c5fa8', { ...bare, grain: 1.4 }));
+      floor.position.set(0, -0.15, 1);
+      const pad = object.mesh(geometry.cylinder(0.95, 1.05, 0.22, 96), inks('#b8c2cc', '#2a3440', bare));
+      pad.position.set(0, 0.11, 0);
+      world.scene.add(wall, moon, floor, pad);
+      const rocket = object.group();
+      rocket.position.set(0, 0.22, 0);
+      const lathe = (profile, look) => rocket.add(object.mesh(geometry.lathe(profile, 128), look));
+      lathe([[0, 0.12], [0.2, 0.12], [0.3, 0.3], [0.37, 0.6], [0.4, 1], [0.39, 1.4], [0.35, 1.7], [0, 1.7]], inks('#fbfaf4', '#3b4a63'));
+      lathe([[0, 1.69], [0.35, 1.69], [0.3, 1.92], [0.2, 2.15], [0.09, 2.32], [0, 2.4]], inks('#ff5a4a', '#5e1020'));
+      lathe([[0, 0], [0.12, 0], [0.18, 0.05], [0.2, 0.13], [0, 0.13]], inks('#55606e', '#101418'));
+      const fin = geometry.extrude(math.shape([[0, 0], [0.42, -0.12], [0.52, -0.02], [0.32, 0.32], [0, 0.62]]), { depth: 0.05, bevelEnabled: false });
+      const red = inks('#ff5a4a', '#5e1020');
+      for (let k = 0; k < 3; k++) {
+        const turn = (k / 3) * Math.PI * 2 + Math.PI / 6;
+        const blade = object.mesh(fin, red);
+        blade.position.set(Math.sin(turn) * 0.3, 0.26, Math.cos(turn) * 0.3);
+        blade.rotation.y = turn - Math.PI / 2;
+        rocket.add(blade);
+      }
+      const rim = object.mesh(geometry.torus(0.13, 0.025, 16, 64), inks('#c9d2dc', '#2a3440'));
+      rim.position.set(0, 1.25, 0.39);
+      rim.rotation.x = -0.05;
+      const pane = object.mesh(geometry.sphere(0.12, 48, 24), inks('#7fd6ff', '#0b3a70'));
+      pane.position.set(0, 1.25, 0.34);
+      rocket.add(rim, pane);
+      rocket.rotation.y = 0.35;
+      world.scene.add(rocket);
+
+      // The panel writes the parent's parameters, which every instance reads: the dot's size, the
+      // outline, the light's angle round the rocket — a drag holds the light there —; its buttons,
+      // and the keys H and L, switch the dots for a smooth shade and set the light circling again.
+      let around = 0.6, circling = true, dots = true;
+      // Filled once the panel is declared: the kit lays a readout under the panel's controls.
+      let shadeShown = () => {};
+      const showShade = () => {
+        g.set('halftone', dots ? 1 : 0);
+        shadeShown(say(dots ? 'dots' : 'smooth'));
+        world.invalidate();
+      };
+      const halftone = () => ((dots = !dots), showShade());
+      const circle = () => ((circling = !circling), world.invalidate());
+      controls(
+        { dotSize: [4, 24, 10, 1], light: [-180, 180, 35, 1], outline: true, halftone, circle },
+        (values, changed) => {
+          g.set('dot', values.dotSize);
+          g.set('outline', values.outline ? 1 : 0);
+          if (changed === undefined || changed === 'light') around = math.degToRad(values.light);
+          if (changed === 'light') circling = false;
+          world.invalidate();
+        },
+      );
+      shadeShown = readout('shade');
+      showShade();
+      addEventListener('keydown', (event) => {
+        if (event.repeat) return;
+        if (event.code === 'KeyH') halftone();
+        else if (event.code === 'KeyL') circle();
+      });
+
+      // The window's scale: the pixels one unit of slope spans, half its height over the tangent
+      // of half the camera's field of view.
+      const fit = () => g.set('pixels', world.canvas.getBoundingClientRect().height / 2 / Math.tan(math.degToRad(world.camera.fov / 2)));
+      fit();
+      new ResizeObserver(fit).observe(world.canvas);
+
+      // What draws it: one parent, its instances, and the pixel's instructions of the program
+      // they all share (`material.cost`).
+      const shared = readout('instances'), cost = readout('pixelInstructions'), lightShown = readout('lightFrom');
+      shared(String(instances.length));
+      material.cost(g, { lit: false }).then(({ pixel }) => cost(String(pixel.instructions)));
+      // Before each frame, once the camera's controller has moved it: the camera's axes, and the
+      // light, set a little above the horizon.
+      const right = math.vector3(), up = math.vector3(), forward = math.vector3();
+      world.beforeFrame(({ delta }) => {
+        const turn = world.camera.quaternion;
+        right.set(1, 0, 0).applyQuaternion(turn);
+        up.set(0, 1, 0).applyQuaternion(turn);
+        forward.set(0, 0, -1).applyQuaternion(turn);
+        g.set('right', [right.x, right.y, right.z, 0]);
+        g.set('up', [up.x, up.y, up.z, 0]);
+        g.set('forward', [forward.x, forward.y, forward.z, 0]);
+        if (circling) around += delta * 0.15;
+        const elevation = 0.75;
+        g.set('light', [Math.sin(around) * Math.cos(elevation), Math.sin(elevation), Math.cos(around) * Math.cos(elevation), 0]);
+        const degrees = `${Math.round(((math.radToDeg(around) % 360) + 540) % 360 - 180)}°`;
+        lightShown(circling ? say('circling', { degrees }) : degrees);
+        world.invalidate();
+      });
+
+      world.camera.position.set(1.2, 1.65, 4.6);
+      world.controls.target.set(0.6, 1.5, 0);
+      world.controls.minDistance = 1.5;
+      world.controls.maxDistance = 9;
+      world.controls.maxPolarAngle = Math.PI / 2 - 0.05;
+      addEventListener('pagehide', () => world.dispose(), { once: true });
+    </script>
+  </body>
+</html>

@@ -1,0 +1,593 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Rain and snow</title>
+    <meta name="thumbnail" content="6" />
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #101828;
+      }
+      canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+      }
+      p {
+        position: absolute;
+        bottom: 0;
+        margin: 0.5rem;
+        color: white;
+        font: 12px system-ui;
+      }
+      a {
+        color: inherit;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+    <p>
+      Hero © Alban Pasquelin —
+      <a href="https://polyformproject.org/licenses/noncommercial/1.0.0/">PolyForm Noncommercial 1.0.0</a>.
+    </p>
+    <script type="module">
+      import { animation, createWorld, effect, geometry, light, material, math, object, texture, wrap } from '../runtime/engine.js';
+      import { controls, language, readout, seeded, valueNoise } from '../runtime/kit.js';
+
+      // Weather over a town square at night, every drop and flake one of the GPU's own particles
+      // (`world.particles`, as Unreal's GPU Niagara emitters): spawned in a volume over the square,
+      // pulled by the wind, killed or stopped where they meet the scene the view sees.
+      const world = createWorld('view', { controls: 'orbit' });
+      world.exposure = 1;
+      const night = math.color('#101828');
+      world.scene.background = night;
+      world.effects.add(effect.bloom({ intensity: 0.1 }));
+      const next = seeded(21),
+        noise = valueNoise({ math });
+      // Hero's model asked for first: it arrives while the square is built, and is awaited last.
+      const heroLoading = world.scene.load('../assets/examples/hero/cache/native/full/manifest.json');
+
+      // The cobbles, painted here texel by texel: two metres of setts in rows, each row shifted and
+      // each stone its own grey, domed in the normal map, its joints sunk and rough. The ground's
+      // `roughness` scales the roughness map: the rain wets it to a sheen that mirrors the lamps,
+      // the dry night takes it back.
+      const TILE = 256,
+        ROWS = 6;
+      const albedo = new Uint8Array(TILE * TILE * 4),
+        relief = new Uint8Array(TILE * TILE * 4),
+        rough = new Uint8Array(TILE * TILE * 4);
+      const hash = (x, y) => {
+        const s = Math.sin(x * 127.1 + y * 311.7) * 43758.5453;
+        return s - Math.floor(s);
+      };
+      for (let y = 0; y < TILE; y++)
+        for (let x = 0; x < TILE; x++) {
+          const v = (y / TILE) * ROWS,
+            row = Math.floor(v),
+            shift = hash(row, 3) * 0.6,
+            u = (x / TILE) * ROWS + shift,
+            col = Math.floor(u);
+          // A stone's bulge, and how far in from its edges a texel lies, the edges worn by noise.
+          const fu = u - col - 0.5,
+            fv = v - row - 0.5;
+          const worn = 0.025 * noise(x * 0.11, y * 0.11, 4);
+          const edge = 0.5 - Math.max(Math.abs(fu) * 0.94, Math.abs(fv)) + worn;
+          const joint = edge < 0.055,
+            tone = hash((col + ROWS) % ROWS, row),
+            grain = 0.5 * noise(x * 0.2, y * 0.2);
+          const k = (y * TILE + x) * 4;
+          const grey = joint ? 26 : 52 + tone * 30 + grain * 18;
+          albedo[k] = grey * 1.03;
+          albedo[k + 1] = grey;
+          albedo[k + 2] = grey * 0.95;
+          const dome = joint ? 0 : 0.9 * Math.min(1, edge / 0.14);
+          const nx = -fu * dome + grain * 0.15,
+            ny = fv * dome,
+            length = Math.hypot(nx, ny, 1);
+          relief[k] = (nx / length) * 127 + 128;
+          relief[k + 1] = (ny / length) * 127 + 128;
+          relief[k + 2] = (1 / length) * 127 + 128;
+          rough[k] = rough[k + 1] = rough[k + 2] = joint ? 255 : 120 + tone * 50 + grain * 60;
+          albedo[k + 3] = relief[k + 3] = rough[k + 3] = 255;
+        }
+      const tiled = (texels, colour) => {
+        const map = texture.data(texels, TILE, TILE, 'rgba');
+        if (colour) map.colorSpace = 'srgb';
+        map.wrap = wrap.repeat;
+        map.repeat.set(14, 14);
+        return map;
+      };
+      const SQUARE = 28;
+      const cobbles = material.meshStandard({ map: tiled(albedo, true), normalMap: tiled(relief), roughnessMap: tiled(rough), roughness: 1 });
+      const ground = object.mesh(geometry.box(SQUARE, 0.2, SQUARE), cobbles);
+      ground.position.y = -0.1;
+      world.scene.add(ground);
+
+      const paint = (color, extra = {}) => material.meshStandard({ color, roughness: 0.9, ...extra });
+      const add = (shape, matter, [x, y, z], parent = world.scene, turn = [0, 0, 0], scale = [1, 1, 1]) => {
+        const mesh = object.mesh(shape, matter);
+        mesh.position.set(x, y, z);
+        mesh.rotation.set(...turn);
+        mesh.scale.set(...scale);
+        parent.add(mesh);
+        return mesh;
+      };
+      // Every block of the square is the one unit box, scaled to its size: a handful of shapes for
+      // the whole town, however many houses it has.
+      const cube = geometry.box(1, 1, 1);
+      const block = (matter, at, size, parent, turn) => add(cube, matter, at, parent, turn, size);
+
+      // The houses round the square, four rows of them facing in: plaster walls, slate roofs, a
+      // grid of windows — a third lit from inside — and a door and maybe a shop at the foot. Every
+      // house is as deep: one gable, a prism a metre long, is stretched along each roof.
+      const WALLS = ['#c9b79c', '#b5876b', '#8f9aa3', '#d2c29a', '#a4685a', '#9fae98', '#c7a17a', '#b9a58a'].map((c) => paint(c));
+      const slate = paint('#34373f', { roughness: 0.6 }),
+        stone = paint('#8d877c', { roughness: 0.85 }),
+        oak = paint('#3b2a20', { roughness: 0.7 });
+      // The light behind the panes, one of a few: every room is lit its own way — a warm lamp, a
+      // pale one, a low fire, the blue of a screen —, and every shop too.
+      const GLOWS = [['#ffe1b0', '#ffb866', 2.2], ['#fff1d6', '#ffd9a6', 1.4], ['#ffcf9a', '#ff9a4d', 1], ['#dfe8ff', '#9db8ff', 0.7]];
+      const SHOP_GLOWS = [['#ffd9a0', '#ffb35c', 1.6], ['#fff0d6', '#ffd9a6', 1.1], ['#ffc48a', '#ff9440', 2]].map(([color, emissive, emissiveIntensity]) =>
+        paint(color, { emissive, emissiveIntensity }),
+      );
+      const SHOP_PAINTS = ['#2f4a3a', '#5a2a2a', '#26344f', '#3b2a20'].map((c) => paint(c, { roughness: 0.55 }));
+      const windows = [];
+      const placed = math.matrix4(),
+        at = math.vector3(),
+        turned = math.quaternion(),
+        unit = math.vector3(1, 1, 1);
+      const pavement = paint('#5b5852', { roughness: 0.8 });
+      const HALF = SQUARE / 2,
+        DEPTH = 7,
+        FRONT = DEPTH / 2 + 0.03,
+        REACH = DEPTH / 2 + 0.3,
+        RISE = DEPTH * 0.36,
+        PITCH = Math.atan2(RISE, REACH),
+        SLOPE = Math.hypot(REACH, RISE);
+      // A shop front: its window lit from inside behind glazing bars and a transom, in a painted
+      // frame on a stone sill, under a sign board.
+      const shopFront = (house, x, width, look) => {
+        const frame = SHOP_PAINTS[look % SHOP_PAINTS.length];
+        block(SHOP_GLOWS[look % SHOP_GLOWS.length], [x, 1.45, FRONT], [width, 1.5, 0.06], house);
+        for (const side of [-1, 1]) block(frame, [x + side * (width / 2 + 0.06), 1.45, FRONT + 0.03], [0.12, 1.62, 0.1], house);
+        block(frame, [x, 2.26, FRONT + 0.03], [width + 0.24, 0.12, 0.1], house);
+        block(stone, [x, 0.64, FRONT + 0.05], [width + 0.3, 0.1, 0.16], house);
+        block(frame, [x, 1.88, FRONT + 0.04], [width, 0.05, 0.06], house);
+        const panes = Math.max(2, Math.round(width / 0.8));
+        for (let bar = 1; bar < panes; bar++) block(frame, [x - width / 2 + (bar * width) / panes, 1.45, FRONT + 0.04], [0.05, 1.5, 0.06], house);
+        block(frame, [x, 2.62, FRONT + 0.05], [width + 0.3, 0.42, 0.08], house);
+      };
+      const gable = geometry.extrude(math.shape([[-REACH, 0], [REACH, 0], [0, RISE]]), { depth: 1, bevelEnabled: false });
+      for (let side = 0; side < 4; side++) {
+        const row = object.group();
+        row.rotation.y = (side * Math.PI) / 2;
+        world.scene.add(row);
+        // The pavement before the row, a step up from the cobbles.
+        block(pavement, [0, 0.08, -HALF + 1], [SQUARE + 4, 0.16, 2], row);
+        let x = -HALF - 2;
+        while (x < HALF + 2) {
+          const width = 4.6 + next() * 2,
+            height = 7 + Math.floor(next() * 3) * 2.6;
+          const house = object.group();
+          house.position.set(x + width / 2, 0, -HALF - DEPTH / 2);
+          row.add(house);
+          const wall = WALLS[Math.floor(next() * WALLS.length)];
+          block(wall, [0, height / 2, 0], [width, height, DEPTH], house);
+          // A gabled roof along the row: a prism of plaster under two slopes of slate.
+          add(gable, wall, [-width / 2, height, 0], house, [0, Math.PI / 2, 0], [1, 1, width]);
+          for (const way of [1, -1]) block(slate, [0, height + RISE / 2 + 0.07, (way * REACH) / 2], [width + 0.2, 0.14, SLOPE + 0.1], house, [way * PITCH, 0, 0]);
+          const columns = Math.max(2, Math.floor(width / 1.5));
+          for (let floor = 1; floor * 2.6 + 1.6 < height; floor++)
+            for (let c = 0; c < columns; c++) {
+              at.set(x + width / 2 + (c - (columns - 1) / 2) * (width / columns), floor * 2.6 + 1.2, -HALF + 0.04);
+              const lit = next() < 0.35;
+              windows.push({ side, at: at.clone(), lit, glow: Math.floor(hash(windows.length, side + 7) * GLOWS.length) });
+            }
+          // The ground floor: a door, and a shop front or plain wall on its wider side, the shop
+          // kept a hand from the door and from the house's corner, its frame and sign included.
+          const door = (next() - 0.5) * (width - 2.4);
+          block(oak, [door, 1.1, FRONT], [1.1, 2.2, 0.1], house);
+          const way = door > 0 ? -1 : 1,
+            from = door + way * 0.9,
+            to = way * (width / 2 - 0.3),
+            room = Math.abs(to - from) - 0.3;
+          if (next() < 0.5 && room > 1.2) shopFront(house, (from + to) / 2, Math.min(room, 3), Math.floor(hash(x, side) * 12));
+          x += width;
+        }
+      }
+      // The windows, each part an instanced mesh drawn at every window: a painted frame and its
+      // cross bars, and the glass — the dark panes mirror the night, the lit ones glow.
+      const parts = (shape, matter, list, depth) => {
+        if (!list.length) return;
+        const mesh = object.instanced(shape, matter, list.length);
+        list.forEach(({ side, at: where }, k) => {
+          turned.setFromAxisAngle(math.vector3(0, 1, 0), (side * Math.PI) / 2);
+          placed.compose(where.clone().add(math.vector3(0, 0, depth)).applyQuaternion(turned), turned, unit);
+          mesh.setMatrixAt(k, placed);
+        });
+        world.scene.add(mesh);
+      };
+      const frame = paint('#d9d2c3', { roughness: 0.6 }),
+        glass = geometry.box(0.86, 1.26, 0.04);
+      parts(geometry.box(1.04, 1.44, 0.06), frame, windows, 0);
+      parts(geometry.box(0.06, 1.26, 0.05), frame, windows, 0.07);
+      parts(geometry.box(0.86, 0.06, 0.05), frame, windows, 0.07);
+      parts(glass, paint('#141a24', { roughness: 0.08, metalness: 0.2 }), windows.filter((pane) => !pane.lit), 0.04);
+      GLOWS.forEach(([color, emissive, emissiveIntensity], glow) =>
+        parts(glass, paint(color, { emissive, emissiveIntensity }), windows.filter((pane) => pane.lit && pane.glow === glow), 0.04),
+      );
+
+      // In the middle a stone fountain, its basin a profile turned about the upright
+      // (`geometry.lathe`) round still water: up the outer wall, over the rim and down the inner
+      // one, for the lathe takes each face's outside on the right of the way its profile runs.
+      // Four lamp posts round it.
+      const POND = 2.3;
+      add(geometry.lathe([[2.8, 0], [2.8, 0.5], [2.75, 0.58], [2.45, 0.58], [POND, 0.5], [POND, 0.3]], 72), stone, [0, 0, 0]);
+      add(geometry.circle(POND, 72), paint('#0a1018', { roughness: 0.03 }), [0, 0.42, 0], world.scene, [-Math.PI / 2, 0, 0]);
+      add(geometry.cylinder(0.22, 0.32, 1.9, 24), stone, [0, 1.4, 0]);
+      add(geometry.cylinder(0.9, 0.35, 0.28, 32), stone, [0, 2.3, 0]);
+      add(geometry.sphere(0.2, 20, 12), stone, [0, 2.6, 0]);
+      const iron = paint('#1d2026', { roughness: 0.45, metalness: 0.6 }),
+        globe = paint('#fff1d0', { emissive: '#ffc070', emissiveIntensity: 4 });
+      const LAMPS = [[-7, -7], [7, -7], [-7, 7], [7, 7]];
+      const post = geometry.cylinder(0.07, 0.11, 4, 12),
+        lantern = geometry.cylinder(0.22, 0.14, 0.45, 6),
+        cap = geometry.cone(0.3, 0.25, 6);
+      LAMPS.forEach(([lx, lz], k) => {
+        // No part of a lamp casts a shadow (`castShadow`, off for every light): the post's top
+        // stands a hand under its own bulb and would throw a black disc metres wide round its
+        // foot, and the light shines out through the lantern. Two of the lights shadow the rest of
+        // the square, from a bulb of their size (`radius`), which softens the shadows' edges.
+        add(post, iron, [lx, 2, lz]).castShadow = false;
+        add(lantern, globe, [lx, 4.2, lz]).castShadow = false;
+        add(cap, iron, [lx, 4.55, lz]).castShadow = false;
+        world.scene.add(light.point({ color: '#ffb866', intensity: 22, intensityUnits: 'candelas', distance: 13, radius: 0.1, castShadow: k < 2, position: [lx, 4.15, lz] }));
+      });
+      // Benches either side of the fountain, turned to face it.
+      const BENCHES = [-5.6, 5.6],
+        BENCH_TURN = [0, Math.PI / 2, 0];
+      for (const bx of BENCHES) {
+        block(oak, [bx, 0.45, 0], [1.8, 0.08, 0.45], world.scene, BENCH_TURN);
+        block(oak, [bx + Math.sign(bx) * 0.22, 0.7, 0], [1.8, 0.4, 0.06], world.scene, BENCH_TURN);
+        for (const end of [-0.75, 0.75]) block(iron, [bx, 0.22, end], [0.06, 0.45, 0.45], world.scene, BENCH_TURN);
+      }
+      world.scene.add(
+        light.hemisphere({ color: '#3b4f7a', groundColor: '#151210', intensity: 0.3 }),
+        light.directional({ color: '#9fb2e8', intensity: 0.2, castShadow: false, position: [-10, 20, 6] }),
+      );
+
+      // The snow that lies, the page's own art direction and not an engine feature: a flake that
+      // stops on the ground lies there as one small disc until its life ends, and flakes alone never
+      // build a cover. Over the open square lies a sheet of matt snow, cut out where a painted
+      // noise is under the material's threshold (`alphaTest`), the cut dithered
+      // (`ditherOpacityMask`, Unreal's dithered opacity mask), which the temporal anti-aliasing
+      // smooths into a soft edge. While it snows the threshold falls and patches spread from the
+      // noise's crests until the stones are hidden; once it stops they shrink back, faster in the
+      // rain. The sheet is opaque: it writes its depth, so the flakes stop on it and the lamps
+      // light it as they light the stones.
+      const COVER = 256,
+        OPEN = SQUARE - 4;
+      const drift = new Uint8Array(COVER * COVER * 4);
+      for (let y = 0; y < COVER; y++)
+        for (let x = 0; x < COVER; x++) {
+          const deep = 0.55 * noise(x * 0.035, y * 0.035, 2) + 0.3 * noise(x * 0.09, y * 0.09, 3) + 0.15 * noise(x * 0.25, y * 0.25, 5);
+          const k = (y * COVER + x) * 4;
+          drift[k] = drift[k + 1] = drift[k + 2] = 255;
+          drift[k + 3] = 255 * Math.min(1, Math.max(0, 0.5 + 0.6 * deep));
+        }
+      const driftMap = texture.data(drift, COVER, COVER, 'rgba');
+      driftMap.colorSpace = 'srgb';
+      driftMap.wrap = wrap.repeat;
+      const snowSheet = material.meshStandard({ color: '#d9e0ea', map: driftMap, roughness: 0.85, alphaTest: 0.95, ditherOpacityMask: true });
+      // The sheet over the square and a strip on each pavement, a step up: each surface's place on
+      // the noise is where it lies over the square, so the drifts run on across the pavements,
+      // the noise wrapping round just where the step breaks the ground anyway.
+      const cover = object.group();
+      const sheet = (width, depth, x, y, z) => {
+        const shape = geometry.plane(width, depth).rotateX(-Math.PI / 2).translate(x, y, z);
+        const at = shape.attributes.position.array,
+          uv = shape.attributes.uv.array;
+        for (let k = 0; k < uv.length / 2; k++) {
+          uv[k * 2] = at[k * 3] / OPEN + 0.5;
+          uv[k * 2 + 1] = -at[k * 3 + 2] / OPEN + 0.5;
+        }
+        const mesh = object.mesh(shape, snowSheet);
+        mesh.castShadow = false;
+        cover.add(mesh);
+      };
+      sheet(OPEN, OPEN, 0, 0.006, 0);
+      for (const way of [-1, 1]) {
+        sheet(SQUARE + 4, 2, 0, 0.166, way * (HALF - 1));
+        sheet(2, SQUARE + 4, way * (HALF - 1), 0.166, 0);
+      }
+      cover.visible = false;
+      world.scene.add(cover);
+
+      // The weather. Each emitter spawns in a box over the whole square, sixteen metres high, so a
+      // change of weather fills the air at once instead of starting at the top; each newborn fades
+      // in. Its wind (`wind`) pulls a particle's velocity toward the air's at `resistance` a second,
+      // so a particle falls at `acceleration / resistance` and drifts at the wind's speed: rain
+      // about 8 m/s, snow about 1 m/s.
+      const AREA = 40,
+        HIGH = 16;
+      // The air's hold on what falls (the wind's `resistance`, a second), and the radius of the
+      // sphere about the eye no drop nor flake lives in (`killVolume`, below).
+      const AIR = 1.2,
+        LENS = 1.2;
+      const blow = (velocity) => ({ velocity, resistance: AIR });
+      const lens = (center) => ({ kind: 'sphere', center, radius: LENS });
+      const fallBox = { kind: 'box', size: [AREA, HIGH, AREA], offset: [0, HIGH / 2, 0] };
+      // The wind carries what falls downwind all the way down: the box each is born in reaches
+      // upwind by the way the wind takes it in its fall (`seconds` from the top), its rate grown
+      // with the box, so the square stays as full in a gale as in still air.
+      const upwind = (wind, seconds) => {
+        const reach = Math.abs(wind) * seconds;
+        return { shape: { ...fallBox, size: [AREA + reach, HIGH, AREA], offset: [(-Math.sign(wind) * reach) / 2, HIGH / 2, 0] }, grown: (AREA + reach) / AREA };
+      };
+      // Each emitter's particles born a second at full strength, the rain's landings a share of
+      // its drops; how long each lives; and, for what falls from the top of the box, the seconds
+      // its fall takes.
+      const RATE = { rain: 42000, splashes: 9000, ripples: 2200, pond: 350, snow: 8000 },
+        LIFE = { rain: [1.8, 2.3], splashes: [0.2, 0.35], ripples: [0.45, 0.7], pond: [0.6, 0.9], snow: [24, 30] },
+        FALL = { rain: 2, snow: 14 },
+        WIND = 5;
+      // Each pool holds the most particles the panel can keep alive at once: its largest rate —
+      // full strength, in the strongest wind the slider gives, the box grown upwind with it —
+      // times its longest life. Past its capacity a pool gives its oldest particles' slots to its
+      // newborns: drops cut short in the air, flakes lifted off the ground they lie on.
+      const capacityOf = (name) => Math.ceil(RATE[name] * LIFE[name][1] * (name in FALL ? upwind(WIND, FALL[name]).grown : 1));
+
+      // Rain: thin streaks drawn along their velocity (`align: 'velocity'`) and stretched by the way
+      // they go in 25 ms (`stretch`), as a camera's shutter sees rain. Each dies where it meets a
+      // surface the view sees — a roof, a bench, the cobbles (`collision` against the scene's depth,
+      // as Unreal's GPU particles collide) — and in a sphere about the eye (`killVolume`, below).
+      const rain = world.particles.add({
+        capacity: capacityOf('rain'),
+        lifetime: LIFE.rain,
+        speed: [7.5, 8.5],
+        direction: [0, -1, 0],
+        shape: fallBox,
+        acceleration: [0, -9.8, 0],
+        wind: blow([2, 0, 0]),
+        align: 'velocity',
+        stretch: 0.025,
+        size: [0.0045, 0.007],
+        color: [0.55, 0.62, 0.75, 0.45],
+        colorOverLife: [{ at: 0, color: [1, 1, 1, 0] }, { at: 0.05, color: [1, 1, 1, 1] }, { at: 0.94, color: [1, 1, 1, 1] }, { at: 1, color: [1, 1, 1, 0] }],
+        collision: { response: 'kill', depthBounds: 1 },
+        killVolume: lens([0, -100, 0]),
+        // Its first image shows it falling: two and a half seconds stepped at once (`warmup`).
+        warmup: 2.5,
+        seed: 1,
+      });
+      // Where it lands: drops thrown up from the cobbles, and rings spreading on the wet stones.
+      // The engine spawns no particle from another's collision — a drop that meets the scene
+      // bounces, stops or dies, nothing more —, so the landings are emitters of their own, born at
+      // a share of the rain's rate as games draw them, not where each drop truly fell. They are
+      // born on the open ground alone (a `mesh` shape, each triangle by its area): the square
+      // inside the pavements, with the fountain's basin and the benches cut out.
+      const open = math.shape([[-HALF + 2, -HALF + 2], [HALF - 2, -HALF + 2], [HALF - 2, HALF - 2], [-HALF + 2, HALF - 2]]);
+      open.holes.push(math.shape(Array.from({ length: 36 }, (_, k) => [2.8 * Math.cos((k * Math.PI) / 18), 2.8 * Math.sin((k * Math.PI) / 18)])));
+      for (const bx of BENCHES) open.holes.push(math.shape([[bx - 0.25, -0.95], [bx + 0.25, -0.95], [bx + 0.25, 0.95], [bx - 0.25, 0.95]]));
+      const openGround = geometry.shape(open).rotateX(-Math.PI / 2);
+      const onTheGround = { kind: 'mesh', positions: openGround.attributes.position.array, indices: openGround.index.array, offset: [0, 0.02, 0] };
+      const splashes = world.particles.add({
+        capacity: capacityOf('splashes'),
+        lifetime: LIFE.splashes,
+        speed: [0.8, 1.7],
+        spread: 0.55,
+        shape: onTheGround,
+        acceleration: [0, -9.8, 0],
+        align: 'velocity',
+        stretch: 0.012,
+        size: [0.01, 0.018],
+        color: [0.75, 0.82, 0.95, 0.8],
+        fade: [1, 1, 1, 0],
+        warmup: 1,
+        seed: 2,
+      });
+      // Each ring a flat mesh particle (`mesh`): the engine's own annulus (`geometry.ring`) laid
+      // flat, still, grown by `sizeOverLife`, fading as it spreads (`fade`) — light added to the
+      // wet stones, as a ring catches the lamps. A particle fades where it nears the surface
+      // behind it, over `softness` metres, its largest size by default: a ring lying a centimetre
+      // over the stones would fade almost to nothing, so it fades over a few millimetres alone.
+      const annulus = geometry.ring(0.7, 1, 24).rotateX(-Math.PI / 2);
+      const RIPPLE = {
+        speed: 0,
+        acceleration: [0, 0, 0],
+        mesh: { positions: annulus.attributes.position.array, indices: annulus.index.array },
+        fade: [1, 1, 1, 0],
+        softness: 0.004,
+        warmup: 1,
+      };
+      const ripples = world.particles.add({
+        ...RIPPLE,
+        capacity: capacityOf('ripples'),
+        lifetime: LIFE.ripples,
+        shape: { ...onTheGround, offset: [0, 0.012, 0] },
+        size: [0.12, 0.24],
+        sizeOverLife: [{ at: 0, value: 0.15 }, { at: 1, value: 1 }],
+        color: [0.5, 0.58, 0.72, 1],
+        seed: 3,
+      });
+      // And rings on the fountain's still water, where every drop leaves one.
+      const pondRipples = world.particles.add({
+        ...RIPPLE,
+        capacity: capacityOf('pond'),
+        lifetime: LIFE.pond,
+        origin: [0, 0.425, 0],
+        shape: { kind: 'disc', radius: POND - 0.25 },
+        size: [0.12, 0.26],
+        sizeOverLife: [{ at: 0, value: 0.1 }, { at: 1, value: 1 }],
+        color: [0.55, 0.64, 0.8, 1],
+        seed: 5,
+      });
+      // Snow: small soft flakes, covering what is behind them (`premultiplied`), swirled by a curl
+      // noise as they fall; each one that meets a surface the view sees stops there (`'stop'`) and
+      // lies until its life ends — on the cobbles, the benches, the roofs, and the fountain's water
+      // too, for a collision against the scene's depth knows no water from stone. A particle is
+      // not lit — its colour is light of its own —, so the flakes are as grey as the snow the night
+      // lights, not white.
+      const snow = world.particles.add({
+        capacity: capacityOf('snow'),
+        lifetime: LIFE.snow,
+        speed: [0.6, 1.1],
+        direction: [0, -1, 0],
+        spread: 0.3,
+        shape: fallBox,
+        acceleration: [0, -1.4, 0],
+        wind: blow([2, 0, 0]),
+        curlNoise: { strength: 0.8, frequency: 0.4 },
+        blend: 'premultiplied',
+        size: [0.008, 0.018],
+        color: [0.3, 0.32, 0.37, 1],
+        colorOverLife: [{ at: 0, color: [1, 1, 1, 0] }, { at: 0.02, color: [1, 1, 1, 1] }, { at: 0.9, color: [1, 1, 1, 1] }, { at: 1, color: [1, 1, 1, 0] }],
+        collision: { response: 'stop', depthBounds: 0.5 },
+        killVolume: lens([0, -100, 0]),
+        // Drawn over the image once the temporal anti-aliasing and the motion blur have read it
+        // (`translucencyPass: 'afterMotionBlur'`, Unreal's After Motion Blur translucency): the
+        // TAA blends each pixel with where it lay in the images before, by the motion the scene
+        // writes, and a flake writes none — against the sky every flake would leave a hatching of
+        // its last places. Laid over after it, each flake stays as crisp as it was drawn; the bloom
+        // and the tone curve still take it.
+        translucencyPass: 'afterMotionBlur',
+        active: false,
+        seed: 4,
+      });
+      const weathers = {
+        rain: [['rain', rain], ['splashes', splashes], ['ripples', ripples], ['pond', pondRipples]],
+        snow: [['snow', snow]],
+      };
+      const everyEmitter = Object.values(weathers).flatMap((list) => list.map(([, emitter]) => emitter));
+
+      // A weather that starts has its clock stepped ahead (`advance`, Niagara's AdvanceSimulation):
+      // its first image shows the air already full, the flakes already lying, as if it had been
+      // falling a while.
+      const AHEAD = { rain: 2, snow: 10 };
+      const was = { rain: true, snow: false };
+      const rainsIn = (weather) => weather === 'rain' || weather === 'sleet',
+        snowsIn = (weather) => weather === 'snow' || weather === 'sleet';
+      const shareOf = (weather) => (weather === 'sleet' ? 0.5 : 1);
+      const ui = controls(
+        {
+          weather: ['rain', 'snow', 'sleet', 'clear'],
+          strength: [0, 1, 0.7, 0.05],
+          wind: [-WIND, WIND, 2, 0.5],
+          gusts: true,
+        },
+        (values, key) => {
+          // The gusts are read at every frame (below).
+          if (key === 'gusts') return;
+          const falling = { rain: rainsIn(values.weather), snow: snowsIn(values.weather) };
+          // The haze the weather lays over the square, closer the harder it falls.
+          if (key !== 'wind') {
+            const [near, far] = values.weather === 'clear' ? [30, 90] : [14 - 6 * values.strength, 60 - 25 * values.strength];
+            world.scene.sky = { atmosphere: false, sun: false, skyLight: false, clouds: false, heightFog: { color: night.toArray(), near, far } };
+          }
+          for (const [kind, emitters] of Object.entries(weathers)) {
+            for (const [name, emitter] of emitters) {
+              const { shape, grown } = name in FALL ? upwind(values.wind, FALL[name]) : { grown: 1 };
+              emitter.update({ active: falling[kind], rate: RATE[name] * values.strength * shareOf(values.weather) * grown, ...(shape && { shape }) });
+              if (falling[kind] && !was[kind]) emitter.advance(AHEAD[kind]);
+            }
+            was[kind] = falling[kind];
+          }
+          world.invalidate();
+        },
+      );
+
+      // The wind at every frame: the slider's, in gusts. Only the air's velocity changes, which the
+      // GPU reads at every step, no pool's words written again; an air that holds still is not
+      // written at all.
+      const alive = readout('alive'),
+        blowing = readout('wind');
+      const WINDBLOWN = [rain, snow];
+      // How wet the cobbles get: wetter the harder it rains, dry without rain.
+      const wetness = ({ weather, strength }) => (rainsIn(weather) ? 0.5 + 0.5 * strength : 0);
+      let clock = 0,
+        wet = wetness(ui),
+        lying = 0,
+        air = NaN,
+        across = NaN;
+      const eye = math.vector3(0, -100, 0);
+      world.beforeFrame(({ delta }) => {
+        const step = Math.min(delta, 0.1);
+        clock += step;
+        const gust = ui.gusts ? 1 + 0.45 * noise(clock * 0.35, 0, 7) : 1;
+        const along = ui.wind * gust,
+          aside = ui.gusts ? 0.6 * noise(clock * 0.2, 0, 9) : 0;
+        if (along !== air || aside !== across) {
+          air = along;
+          across = aside;
+          for (const fall of WINDBLOWN) fall.update({ wind: blow([air, 0, across]) });
+          blowing(`${air.toFixed(1)} m/s`);
+        }
+        // No drop nor flake within `LENS` of the eye, where one would cross the picture as a bar:
+        // the page's own stand-in for a fade near the camera, which the engine's particles lack
+        // (their culling, `cull`, takes a whole emitter). The sphere they die in (`killVolume`)
+        // follows the camera; a field of the pools' words on the GPU, it is written again only
+        // once the eye has gone a quarter of its radius.
+        if (world.camera.position.distanceTo(eye) > LENS / 4) {
+          eye.copy(world.camera.position);
+          const about = lens(eye.toArray());
+          for (const fall of WINDBLOWN) fall.update({ killVolume: about });
+        }
+        // The cobbles wet in the rain within seconds, and dry slowly from however wet they were;
+        // the ground's `roughness` scales its roughness map, written only when it changes.
+        const soaked = wetness(ui);
+        wet += (soaked - wet) * (1 - Math.exp(-step / (soaked > wet ? 4 : 25)));
+        const roughness = 1 - 0.85 * wet;
+        if (Math.abs(roughness - cobbles.roughness) > 1e-3) cobbles.roughness = roughness;
+        // The snow sheet: it builds while snow falls, by how hard, whole in some forty seconds of
+        // full snow, and melts once it stops — in a minute, or in twenty seconds of rain. Its
+        // threshold is written only when it has moved.
+        const snowing = snowsIn(ui.weather) ? ui.strength * shareOf(ui.weather) : 0;
+        const melting = snowing > 0 ? 0 : rainsIn(ui.weather) ? 1 / 20 : 1 / 60;
+        lying = Math.min(1, Math.max(0, lying + step * (snowing / 40 - melting)));
+        if (cover.visible !== lying > 0.01) cover.visible = lying > 0.01;
+        const cut = 0.95 - 0.9 * lying;
+        if (cover.visible && Math.abs(cut - snowSheet.alphaTest) > 0.004) snowSheet.alphaTest = cut;
+        world.invalidate();
+      });
+      world.onFrame(() => {
+        alive(everyEmitter.reduce((sum, each) => sum + each.alive, 0).toLocaleString(language()));
+      });
+
+      world.camera.position.set(3.5, 2.4, 12.5);
+      world.controls.target.set(0, 1.8, 0);
+      world.controls.minDistance = 3;
+      world.controls.maxDistance = 12.5;
+      world.controls.minPolarAngle = 0.5;
+      world.controls.maxPolarAngle = Math.PI / 2 - 0.08;
+      addEventListener('pagehide', () => world.dispose(), { once: true });
+
+      // Hero, the robot of Trillion3D, walks round the fountain whatever the weather, awaited last:
+      // the square is whole while it arrives. Its walk's root motion is taken out of its pose
+      // (`action.rootMotion`, the `Root` joint's move) and read after each update
+      // (`mixer.rootMotion`): as far as its steps carried it, it goes on along a ring round the
+      // fountain, its feet never sliding.
+      const hero = await heroLoading;
+      const clips = Object.fromEntries(hero.animations.map((clip) => [clip.name, clip]));
+      if (!clips.walk) throw new Error('Hero must keep its walk');
+      const mixer = animation.createMixer(hero);
+      mixer.rootBone = 'Root';
+      mixer.clipAction(clips.walk).rootMotion = true;
+      mixer.play(clips.walk);
+      const RING = 3.7;
+      let around = 0.6;
+      const onTheRing = () => {
+        hero.position.set(Math.cos(around) * RING, 0, Math.sin(around) * RING);
+        hero.rotation.y = -around;
+      };
+      onTheRing();
+      world.onFrame(() => {
+        around += mixer.rootMotion.position.length() / RING;
+        onTheRing();
+      });
+    </script>
+  </body>
+</html>

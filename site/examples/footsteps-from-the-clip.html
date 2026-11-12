@@ -1,0 +1,230 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Footsteps from the clip</title>
+    <meta name="thumbnail" content="7" />
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #1b2232;
+      }
+      canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+      }
+      p {
+        position: absolute;
+        bottom: 0;
+        margin: 0.5rem;
+        color: white;
+        font: 12px system-ui;
+      }
+      a {
+        color: inherit;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+    <p>
+      Hero © Alban Pasquelin —
+      <a href="https://polyformproject.org/licenses/noncommercial/1.0.0/">PolyForm Noncommercial 1.0.0</a>.
+    </p>
+    <script type="module">
+      import { animation, createWorld, effect, geometry, light, material, math, object } from '../runtime/engine.js';
+      import { controls, readout, whiteNoise, words } from '../runtime/kit.js';
+      const say = words();
+
+      // EVENTS AND SYNC MARKERS, two kinds of named moment a clip carries. An event (`Clip.events`,
+      // Unreal's anim notify) is told to the page as the clip's time passes it (`Action.onEvent`):
+      // each footprint here, and each footstep heard, is a foot's landing the clip itself names. A
+      // sync marker (`Clip.markers`, Unreal's sync marker) is what blended clips line up on: the
+      // walk, the jog and the run are mixed by the robot's speed, and each follows the clip that
+      // counts most foot on foot, wherever its own loop happens to start.
+      const world = createWorld('view', { controls: 'orbit' });
+      world.exposure = 1;
+      const night = math.color('#1b2232');
+      world.scene.background = night;
+      world.scene.sky = { atmosphere: false, sun: false, skyLight: false, clouds: false, heightFog: { color: night.toArray(), near: 10, far: 28 } };
+      world.effects.add(effect.bloom({ intensity: 0.08 }));
+
+      // A running track at dusk: a terracotta ring, its lane lines, the infield's dark grass. Hero
+      // runs in the middle of the inner lane, `PATH` from the middle.
+      const RADIUS = 3.3, PATH = RADIUS - 0.45;
+      const ground = object.mesh(geometry.cylinder(30, 30, 0.2, 96), material.meshStandard({ color: '#1d2a22', roughness: 0.95 }));
+      ground.position.y = -0.1;
+      const track = object.mesh(geometry.ring(RADIUS - 0.9, RADIUS + 0.9, 160), material.meshStandard({ color: '#8f3f2c', roughness: 0.9 }));
+      track.rotation.x = -Math.PI / 2;
+      track.position.y = 0.002;
+      world.scene.add(ground, track);
+      for (const at of [RADIUS - 0.9, RADIUS, RADIUS + 0.9]) {
+        const line = object.mesh(geometry.ring(at - 0.025, at + 0.025, 160), material.meshStandard({ color: '#e9e4da', roughness: 0.8 }));
+        line.rotation.x = -Math.PI / 2;
+        line.position.y = 0.004;
+        line.castShadow = ground.castShadow = track.castShadow = false;
+        world.scene.add(line);
+      }
+      const flood = light.spot({ color: '#ffe9cc', intensity: 260, intensityUnits: 'candelas', distance: 24, outerConeAngle: 0.7, innerConeAngle: 0.4, castShadow: true, position: [2, 9, 4] });
+      world.scene.add(flood, light.hemisphere({ color: '#6f84b8', groundColor: '#1a1410', intensity: 0.7 }));
+
+      const hero = await world.scene.load('../assets/examples/hero/cache/native/full/manifest.json');
+      const files = Object.fromEntries(hero.animations.map((clip) => [clip.name, clip]));
+      for (const name of ['walk', 'jog', 'run']) if (!files[name]) throw new Error(`Hero must keep its ${name}`);
+
+      // The moments, laid on the clips the file carries: a foot's landing, as an event and as a
+      // marker of the same name. The walk and the run land the left foot as they start, the right
+      // half a stride later; the jog's loop was cut on its right foot. `animation.clip` makes a
+      // clip of the same tracks with those moments; a second set, without markers, is what the
+      // blend falls back on: lined up by the same share of their lengths.
+      const landings = (clip, first) => [
+        { time: 0, name: first },
+        { time: clip.duration / 2, name: first === 'left' ? 'right' : 'left' },
+      ];
+      const marked = {}, unmarked = {};
+      for (const [name, first] of [['walk', 'left'], ['jog', 'right'], ['run', 'left']]) {
+        const { duration, tracks } = files[name], moments = landings(files[name], first);
+        marked[name] = animation.clip(name, duration, tracks, { events: moments, markers: moments });
+        unmarked[name] = animation.clip(name, duration, tracks, { events: moments });
+      }
+
+      // The panel: the markers on or off, the speed swept between the walk's and the run's or held
+      // where the slider says, the sound.
+      const ui = controls({ markers: true, sweep: true, speed: [0.8, 2.4, 1.2, 0.05], sound: true });
+
+      // The graph: two states, each a blend space of one parameter, the speed, read from a
+      // function once an update — `inStep` of the marked clips, `byShare` of the others. A
+      // boolean parameter, the panel's toggle, switches between them, a cross-fade of 0.3 s each
+      // way. Both are in one sync group (`syncGroup`): the state entered starts where the one it
+      // leaves stands, as Unreal resyncs a player joining its group, so the stride runs on with
+      // no jump; only the clip that follows changes its place. Their clips' root motion moves the
+      // robot (`applyRootMotion`), so their steps cover the ground they stand on; the page only
+      // turns it, as far as it went over the lane's radius.
+      const mixer = animation.createMixer(hero);
+      mixer.rootBone = 'Root';
+      mixer.applyRootMotion = true;
+      let speed = 1.2;
+      const heard = [];
+      const space = (set) => ({
+        blend: { x: 'speed', samples: [{ clip: set.walk, x: 0.8 }, { clip: set.jog, x: 1.6 }, { clip: set.run, x: 2.4 }] },
+        rootMotion: true,
+        syncGroup: 'stride',
+      });
+      const graph = await animation.graph(mixer, {
+        parameters: { speed: () => speed, markers: () => ui.markers },
+        states: { inStep: space(marked), byShare: space(unmarked) },
+        transitions: [
+          { from: 'inStep', to: 'byShare', when: [{ param: 'markers', op: '==', value: false }], blend: 0.3 },
+          { from: 'byShare', to: 'inStep', when: [{ param: 'markers', op: '==', value: true }], blend: 0.3 },
+        ],
+      });
+      // The graph tells the events of the clip leading each state that counts (`graph.onEvent`),
+      // through that clip's action (`Action.onEvent`): while the two states cross-fade, both
+      // leaders — one clip, at one moment — tell each landing, so the page hears the state it
+      // plays (`graph.state`) alone.
+      graph.onEvent = (foot, state) => {
+        if (state === graph.state) heard.push(foot);
+      };
+
+      // Footprints: each landing leaves one on the track where the foot stands this frame, the
+      // left blue, the right amber, glowing and fading over four seconds.
+      const PRINTS = 48, FADE = 4;
+      const sole = geometry.cylinder(0.05, 0.05, 0.004, 24);
+      const prints = Array.from({ length: PRINTS }, () => {
+        // The track's own paint under the glow: faded out, a print is the track again.
+        const mark = object.mesh(sole, material.meshStandard({ color: '#8f3f2c', roughness: 0.9, emissive: '#ffffff', emissiveIntensity: 0 }));
+        mark.scale.set(1, 1, 2.3);
+        mark.castShadow = false;
+        mark.visible = false;
+        world.scene.add(mark);
+        return { mark, age: FADE };
+      });
+      let nextPrint = 0;
+      const COLOURS = { left: math.color('#3d8bff'), right: math.color('#ffa23d') };
+      const bones = { left: [hero.getObjectByName('LeftFoot'), hero.getObjectByName('LeftToes')], right: [hero.getObjectByName('RightFoot'), hero.getObjectByName('RightToes')] };
+      const ankle = math.vector3(), toes = math.vector3(), follow = math.vector3();
+
+      // The sound of a step, made on the spot: a short burst of noise through a low filter, louder
+      // the faster it goes. Browsers let a page sound only after a click or a key.
+      let audio = null, noise = null;
+      const wake = () => {
+        if (audio) return;
+        audio = new AudioContext();
+        noise = whiteNoise(audio, 0.12, (at) => (1 - at) ** 3);
+      };
+      addEventListener('pointerdown', wake);
+      addEventListener('keydown', wake);
+      function thud(foot) {
+        if (!audio || !ui.sound) return;
+        const source = audio.createBufferSource(), filter = audio.createBiquadFilter(), gain = audio.createGain();
+        source.buffer = noise;
+        filter.type = 'lowpass';
+        filter.frequency.value = (foot === 'left' ? 650 : 560) + speed * 180;
+        gain.gain.value = 0.25 + speed * 0.12;
+        source.connect(filter).connect(gain).connect(audio.destination);
+        source.start();
+      }
+
+      const pace = readout('pace'), lastStep = readout('lastStep'), cadence = readout('cadence'), steps = readout('steps');
+
+      // Its walk round the track: it sets off in the middle of the inner lane, facing along it,
+      // and turns as far as its steps carried it over the lane's radius.
+      let heading = 0, clock = 0, count = 0;
+      const times = [];
+      hero.position.set(-PATH, 0, 0);
+      const last = hero.position.clone();
+      world.beforeFrame(({ delta, time }) => {
+        clock += delta;
+        speed = ui.sweep ? 1.6 - 0.8 * Math.cos(clock * 0.3) : ui.speed;
+        heading += hero.position.distanceTo(last) / PATH;
+        hero.rotation.set(0, heading, 0);
+        last.copy(hero.position);
+
+        // The landings told since the last frame, placed now that the pose they belong to is
+        // written: between the ankle and the toes, along the way the robot faces.
+        for (const foot of heard) {
+          bones[foot][0].getWorldPosition(ankle);
+          bones[foot][1].getWorldPosition(toes);
+          const print = prints[nextPrint];
+          nextPrint = (nextPrint + 1) % PRINTS;
+          print.mark.position.set((ankle.x + toes.x) / 2, 0.006, (ankle.z + toes.z) / 2);
+          print.mark.rotation.set(0, heading, 0);
+          print.mark.material.emissive.copy(COLOURS[foot]);
+          print.mark.visible = true;
+          print.age = 0;
+          thud(foot);
+          count++;
+          times.push(time);
+          lastStep(say(foot));
+        }
+        heard.length = 0;
+        while (times.length && times[0] < time - 3) times.shift();
+        for (const print of prints) {
+          print.age += delta;
+          print.mark.visible = print.age < FADE;
+          print.mark.material.emissiveIntensity = 6 * Math.max(0, 1 - print.age / FADE) ** 2;
+        }
+        pace(`${speed.toFixed(2)} m/s`);
+        // The camera keeps its angle and follows the robot round, low and close: the feet and the
+        // prints they leave behind.
+        follow.set(hero.position.x - world.controls.target.x, 0, hero.position.z - world.controls.target.z).multiplyScalar(1 - Math.exp(-3 * delta));
+        world.controls.target.add(follow);
+        world.camera.position.add(follow);
+        cadence(times.length > 1 ? `${Math.round(((times.length - 1) / (times[times.length - 1] - times[0])) * 60)}` : '—');
+        steps(`${count}`);
+      });
+
+      world.camera.position.set(-PATH + 2.0, 1.9, 2.4);
+      world.controls.target.set(-PATH, 0.5, 0);
+      world.controls.maxPolarAngle = Math.PI / 2 - 0.08;
+      world.controls.maxDistance = 20;
+      addEventListener('pagehide', () => {
+        audio?.close();
+        world.dispose();
+      }, { once: true });
+    </script>
+  </body>
+</html>

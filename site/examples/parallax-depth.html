@@ -1,0 +1,453 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Parallax depth</title>
+    <meta name="thumbnail" content="14" />
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #8fa9c4;
+      }
+      canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+    <script type="module">
+      import { createWorld, geometry, material, object, light, texture, wrap } from '../runtime/engine.js';
+      import { controls, readout, opening, seeded, words } from '../runtime/kit.js';
+
+      const world = createWorld('view', { controls: 'orbit' });
+      world.exposure = 1.25;
+
+      // PARALLAX OCCLUSION MAPPING. The floor and the walls of this courtyard are flat quads: four
+      // corners each. Their cobbles and stone blocks are a height map, and each pixel walks into it
+      // along the eye's ray until the ray meets the stone, then reads the colour and the normal
+      // there, so a stone in front hides the mortar behind it and the depth slides as the eye moves
+      // — Unreal's ParallaxOcclusionMapping material function. It is written here as a material
+      // graph (`material.graph('surface')`), the walk unrolled into layers, each one read of the
+      // height map (`textureSample` at a coordinate the graph computes).
+      //
+      // THE MAPS, written texel by texel and tiled: a height (`texture.data`, one grey channel), a
+      // colour (sRGB) and a normal in the surface's frame, x along u, y along v, worked out from
+      // the height's slopes.
+      const SIDE = 512;
+      const smooth = (from, to, x) => {
+        const t = Math.min(1, Math.max(0, (x - from) / (to - from)));
+        return t * t * (3 - 2 * t);
+      };
+      // A hash of a lattice point, and a smooth noise on a lattice of `period` cells a tile, so the
+      // tile repeats without a seam.
+      const hash = (x, y, seed) => {
+        const s = Math.sin(x * 127.1 + y * 311.7 + seed * 74.7) * 43758.5453;
+        return s - Math.floor(s);
+      };
+      function noise(u, v, period, seed) {
+        const x = u * period, y = v * period, i = Math.floor(x), j = Math.floor(y), fx = x - i, fy = y - j;
+        const at = (a, b) => hash(((a % period) + period) % period, ((b % period) + period) % period, seed);
+        const sx = fx * fx * (3 - 2 * fx), sy = fy * fy * (3 - 2 * fy);
+        const top = at(i, j) + (at(i + 1, j) - at(i, j)) * sx, bottom = at(i, j + 1) + (at(i + 1, j + 1) - at(i, j + 1)) * sx;
+        return top + (bottom - top) * sy;
+      }
+      // The three maps of a pattern: `cell(u, v)` answers the height (0 the deepest, 1 the top) and
+      // the colour [r, g, b] (0 to 1) of a texel; `slope` turns a change of the height map over a
+      // unit of u into the surface's true slope at the pattern's nominal depth: that depth in
+      // metres times the tiles a metre (a tile is a unit of u). The normal map is the relief the
+      // walk draws, no steeper.
+      function maps(cell, slope) {
+        const heights = new Float32Array(SIDE * SIDE), grey = new Uint8Array(SIDE * SIDE), colour = new Uint8Array(SIDE * SIDE * 4);
+        for (let j = 0; j < SIDE; j++)
+          for (let i = 0; i < SIDE; i++) {
+            const [h, rgb] = cell((i + 0.5) / SIDE, (j + 0.5) / SIDE);
+            heights[j * SIDE + i] = h;
+            grey[j * SIDE + i] = Math.round(Math.min(1, Math.max(0, h)) * 255);
+            for (let c = 0; c < 3; c++) colour[(j * SIDE + i) * 4 + c] = Math.round(Math.min(1, Math.max(0, rgb[c])) * 255);
+            colour[(j * SIDE + i) * 4 + 3] = 255;
+          }
+        const tilt = new Uint8Array(SIDE * SIDE * 4);
+        const at = (i, j) => heights[((j + SIDE) % SIDE) * SIDE + ((i + SIDE) % SIDE)];
+        for (let j = 0; j < SIDE; j++)
+          for (let i = 0; i < SIDE; i++) {
+            const du = ((at(i + 1, j) - at(i - 1, j)) * SIDE) / 2, dv = ((at(i, j + 1) - at(i, j - 1)) * SIDE) / 2;
+            const [x, y, z] = [-du * slope, -dv * slope, 1], length = Math.hypot(x, y, z);
+            tilt.set([((x / length) * 0.5 + 0.5) * 255, ((y / length) * 0.5 + 0.5) * 255, ((z / length) * 0.5 + 0.5) * 255, 255], (j * SIDE + i) * 4);
+          }
+        const height = texture.data(grey, SIDE, SIDE, 'r'), albedo = texture.data(colour, SIDE, SIDE, 'rgba'), normals = texture.data(tilt, SIDE, SIDE, 'rgba');
+        albedo.colorSpace = 'srgb';
+        for (const map of [height, albedo, normals]) map.wrap = wrap.repeat;
+        return { height, albedo, normals };
+      }
+
+      // Cobbles: eight by eight round stones a tile, each a cell of the points nearest to its own
+      // jittered centre. The distance to the next cell's centre less the distance to its own is
+      // zero on the border between them: the mortar, and a rounded top that rises away from it.
+      const COBBLES = 8, jitter = seeded(7);
+      const centres = Array.from({ length: COBBLES * COBBLES }, (_, k) => [((k % COBBLES) + 0.2 + 0.6 * jitter()) / COBBLES, (Math.floor(k / COBBLES) + 0.2 + 0.6 * jitter()) / COBBLES, jitter()]);
+      const cobbles = maps((u, v) => {
+        let first = 9, second = 9, tone = 0;
+        const ci = Math.floor(u * COBBLES), cj = Math.floor(v * COBBLES);
+        for (let dj = -1; dj <= 1; dj++)
+          for (let di = -1; di <= 1; di++) {
+            const i = ci + di, j = cj + dj, k = (((j % COBBLES) + COBBLES) % COBBLES) * COBBLES + (((i % COBBLES) + COBBLES) % COBBLES);
+            const [x, y, shade] = centres[k];
+            const d = Math.hypot(u - (x + Math.floor(i / COBBLES)), v - (y + Math.floor(j / COBBLES)));
+            if (d < first) [second, first, tone] = [first, d, shade];
+            else if (d < second) second = d;
+          }
+        const edge = second - first, grain = noise(u, v, 64, 1);
+        const top = Math.sqrt(Math.max(0, 1 - (1 - Math.min(1, edge / 0.05)) ** 2));
+        const stone = smooth(0.003, 0.012, edge);
+        const h = 0.08 + stone * (0.62 + 0.3 * top * (0.8 + 0.2 * tone)) + 0.04 * grain;
+        const mortar = [0.3, 0.26, 0.21].map((c) => c * (0.8 + 0.3 * grain));
+        const rock = [0.47 + 0.12 * tone, 0.44 + 0.08 * tone, 0.4 + 0.03 * tone].map((c) => c * (0.78 + 0.32 * grain) * (0.75 + 0.25 * top));
+        return [h, mortar.map((m, c) => m + (rock[c] - m) * stone)];
+      }, 0.05 * 0.5);
+
+      // Stone blocks for the walls, laid in courses: eight courses a tile (25 cm each), each a row
+      // of blocks of three to five sixteenths of the tile (37 to 63 cm), the course shifted so no
+      // joint runs on into the next. Each block has its own tone, its own bevel, a little rough,
+      // and a fine grain; the mortar between them is recessed and dark.
+      const COURSES = 8, UNITS = 16, lay = seeded(11);
+      const courses = Array.from({ length: COURSES }, () => {
+        let lengths;
+        do {
+          lengths = [];
+          let left = UNITS;
+          while (left > 5) {
+            const length = 3 + Math.floor(lay() * 3);
+            lengths.push(length);
+            left -= length;
+          }
+          lengths.push(left);
+        } while (lengths.at(-1) < 3);
+        let at = Math.floor(lay() * UNITS);
+        return lengths.map((length) => ({ start: (at += length) - length, length }));
+      });
+      const blocks = maps((u, v) => {
+        const row = Math.min(COURSES - 1, Math.floor(v * COURSES)), fy = v * COURSES - row, x = u * UNITS;
+        const block = courses[row].find(({ start, length }) => (((x - start) % UNITS) + UNITS) % UNITS < length);
+        const fx = ((((x - block.start) % UNITS) + UNITS) % UNITS) / block.length, id = row * UNITS + (block.start % UNITS);
+        // The distance to the block's nearest edge in metres (a tile is 2 m), roughened.
+        const edge = Math.min(Math.min(fx, 1 - fx) * block.length * (2 / UNITS), Math.min(fy, 1 - fy) * (2 / COURSES)) + 0.006 * (noise(u, v, 40, 7) - 0.5);
+        const bevel = 0.004 + 0.006 * hash(id, 2, 3), face = smooth(bevel, bevel + 0.016 + 0.02 * hash(id, 4, 5), edge);
+        const grain = noise(u, v, 48, 2), chip = noise(u, v, 12, 3), mottle = noise(u, v, 6, 8);
+        const h = 0.06 + face * (0.74 + 0.1 * hash(id, 5, 6) + 0.05 * grain - 0.04 * chip);
+        // Each block its own stone: lighter or darker, warmer or greyer, a little weathered toward
+        // its lower edge.
+        const tone = hash(id, 1, 9), warm = hash(id, 7, 1), weather = 0.94 + 0.06 * smooth(0, 0.6, fy);
+        const sand = [0.5 + 0.17 * tone + 0.05 * warm, 0.43 + 0.14 * tone + 0.01 * warm, 0.35 + 0.1 * tone - 0.03 * warm].map((c) => c * (0.93 + 0.1 * grain) * (0.92 + 0.14 * mottle) * weather);
+        const mortar = [0.25, 0.22, 0.19].map((c) => c * (0.85 + 0.2 * grain));
+        return [h, mortar.map((m, c) => m + (sand[c] - m) * face)];
+      }, 0.06 * 0.5);
+
+      // THE GRAPH, the same nodes for the three surfaces, compiled once for them: each writes its
+      // own parameters (`graph.set`) — its frame in the world (`T`, `B`, `N`: the directions its u,
+      // its v and its normal take), its tiles a metre, its maps (`height`, `albedo`, `normals`,
+      // texture parameters) and its depth.
+      // The graph has the eye's direction in the world (`cameraVector`) and no node that turns it
+      // into a surface's own frame (Unreal's TransformVector): a page can walk the height only on
+      // a surface whose frame it knows and writes, so these lie on the world's axes.
+      // The march: `layers` depths from 0 to 1 down into the stone; at each, the coordinate the ray
+      // has slid to (the eye's slant over its height above the surface, times the depth) and the
+      // height map's depth there. A layer is above the stone while the stone lies deeper than it.
+      // Every layer is read: a graph has no loop that stops early, so the sums keep, of the one
+      // layer where the ray goes under (`alive` falls to 0), the bracket it crossed in: the depths
+      // of the layer before and of this one, and how far above and below the stone the ray was at
+      // each. Then three secant steps (`REFINE`) close in on the crossing: each reads the height
+      // where the straight line between the bracket's ends meets the stone and keeps the half the
+      // crossing lies in — one read a step. Without them a steep side of a stone shows the
+      // layers as terraces.
+      // Each read takes its mip level from the pixel's footprint on the surface — its distance,
+      // the angle of a pixel (`pixelAngle`) and the slant —, not from its neighbours': a read whose
+      // coordinate holds other reads would read them all again at the pixels beside.
+      const REFINE = 3;
+      function parallaxGraph(layers, walk) {
+        const g = material.graph('surface');
+        const k = (...v) => g.constant(...v);
+        const axis = (name, value) => g.channel(g.vectorParameter(name, value), 'rgb');
+        const uv0 = g.texCoord(0);
+        const eye = g.cameraVector();
+        const along = g.appendVector(g.dot(eye, axis('T', [1, 0, 0, 0])), g.dot(eye, axis('B', [0, 0, -1, 0])));
+        const up = g.max(g.dot(eye, axis('N', [0, 1, 0, 0])), 0.08);
+        const depth = g.scalarParameter('depth', 0.04), nominal = g.scalarParameter('nominal', 0.05);
+        const tiles = g.scalarParameter('tilesPerMetre', 0.5);
+        // The slide of the coordinate for the full depth: the eye's slant, in UV units.
+        const slide = g.multiply(g.divide(along, up), g.multiply(depth, tiles));
+        const distance = g.length(g.subtract(g.cameraPosition(), g.worldPosition()));
+        const footprint = g.divide(g.multiply(distance, g.scalarParameter('pixelAngle', 0.002)), g.sqrt(up));
+        const level = g.max(g.log2(g.multiply(g.multiply(footprint, tiles), SIDE)), 0);
+        const read = (name, uv) => g.textureSample(cobbles[name], { uv, name, mip: level, mipMode: 'level' });
+        // The coordinate the ray has slid to at the depth `d` (0 the top, 1 the deepest), and the
+        // depth of the stone there.
+        const slid = (d) => g.subtract(uv0, g.multiply(slide, d));
+        const stoneAt = (d) => g.oneMinus(g.channel(read('height', slid(d)), 'r'));
+        let hit = k(0);
+        if (walk) {
+          let alive = k(1), before = null;
+          let [lo, hi, over, under] = [k(0), k(0), k(0), k(0)];
+          for (let i = 0; i < layers; i++) {
+            const d = i / (layers - 1), stone = stoneAt(d);
+            const next = g.multiply(alive, g.if(stone, d, k(1), undefined, k(0)));
+            if (before) {
+              // 1 at the one layer where the ray goes under, 0 at every other.
+              const crossed = g.subtract(alive, next);
+              lo = g.add(lo, g.multiply(crossed, before.d));
+              hi = g.add(hi, g.multiply(crossed, d));
+              over = g.add(over, g.multiply(crossed, g.subtract(before.stone, before.d)));
+              under = g.add(under, g.multiply(crossed, g.subtract(stone, d)));
+            }
+            before = { stone, d };
+            alive = next;
+          }
+          // A ray still above the last layer stops at the bottom: the bracket [1, 1].
+          [lo, hi] = [g.add(lo, alive), g.add(hi, alive)];
+          // Where the line from (lo, over) to (hi, under) crosses zero: the stone's depth there.
+          const secant = () => g.add(lo, g.multiply(g.subtract(hi, lo), g.saturate(g.divide(over, g.max(g.subtract(over, under), 0.0001)))));
+          for (let step = 0; step < REFINE; step++) {
+            const mid = secant(), gap = g.subtract(stoneAt(mid), mid);
+            // Still above the stone (`gap` above 0): the crossing lies deeper; else shallower.
+            [lo, over] = [g.if(gap, 0, mid, lo, lo), g.if(gap, 0, gap, over, over)];
+            [hi, under] = [g.if(gap, 0, hi, mid, mid), g.if(gap, 0, under, gap, gap)];
+          }
+          hit = secant();
+        }
+        const uv = slid(hit);
+        g.output('baseColor', g.channel(read('albedo', uv), 'rgb'));
+        // The normal, its tilt scaled with the depth, the map's being drawn for `nominal`.
+        const tilt = g.subtract(g.multiply(g.channel(read('normals', uv), 'rgb'), 2), k(1, 1, 1));
+        const flat = g.multiply(g.componentMask(tilt, 'rg'), g.divide(depth, nominal));
+        g.output('normal', g.normalize(g.appendVector(flat, g.componentMask(tilt, 'b'))));
+        g.output('roughness', k(0.82));
+        return g;
+      }
+
+      // THE COURTYARD: a floor of cobbles and two walls of blocks, each a plane of four corners
+      // (`geometry.plane`). The floor runs on far past the walls, so no edge of it shows.
+      const surfaces = [];
+      function flat(width, height, frame, tilesPerMetre, patterned, nominal, place) {
+        const shape = geometry.plane(width, height);
+        // The plane's UVs run 0 to 1 over it: scaled to its tiles, a tile 1 / tilesPerMetre metres.
+        const uvs = shape.attributes.uv;
+        for (let k = 0; k < uvs.count; k++) uvs.setXY(k, uvs.getX(k) * width * tilesPerMetre, uvs.getY(k) * height * tilesPerMetre);
+        const mesh = object.mesh(shape, material.meshStandard());
+        place(mesh);
+        world.scene.add(mesh);
+        const axis = (v) => [...v, 0];
+        surfaces.push({ mesh, nominal, values: { T: axis(frame.T), B: axis(frame.B), N: axis(frame.N), tilesPerMetre, nominal, ...patterned } });
+      }
+      flat(200, 200, { T: [1, 0, 0], B: [0, 0, -1], N: [0, 1, 0] }, 0.5, cobbles, 0.05, (m) => (m.rotation.x = -Math.PI / 2));
+      flat(14, 5, { T: [1, 0, 0], B: [0, 1, 0], N: [0, 0, 1] }, 0.5, blocks, 0.06, (m) => m.position.set(1, 2.5, -6));
+      flat(16, 5, { T: [0, 0, -1], B: [0, 1, 0], N: [1, 0, 0] }, 0.5, blocks, 0.06, (m) => {
+        m.rotation.y = Math.PI / 2;
+        m.position.set(-6, 2.5, 2);
+      });
+
+      // REAL THINGS, for scale and for the eye to compare: a doorway on its step, a bench, crates.
+      // Boxes alone: a curved prop (a barrel, a hoop) beside these surfaces made the engine log a
+      // streaming failure (`coverage-upload-failed`, reported to the engine).
+      // Their wood is a map painted here too: four planks a tile, each its own tone, its rings and
+      // fibres along u, a dark gap between planks.
+      const wood = (() => {
+        const S = 256, bytes = new Uint8Array(S * S * 4);
+        for (let j = 0; j < S; j++)
+          for (let i = 0; i < S; i++) {
+            const u = (i + 0.5) / S, v = (j + 0.5) / S, plank = Math.floor(v * 4), across = v * 4 - plank;
+            const rings = 0.5 + 0.5 * Math.sin(2 * Math.PI * (across * 7 + 2.2 * noise(u, v, 4, 20 + plank)));
+            const fibre = 0.5 + 0.5 * Math.sin(2 * Math.PI * (v * 36 + 2 * noise(u, v, 8, 40 + plank)));
+            const gap = smooth(0, 0.035, Math.min(across, 1 - across));
+            const shade = (0.82 + 0.3 * hash(plank, 3, 11)) * (0.84 + 0.16 * rings) * (0.95 + 0.06 * fibre) * (0.3 + 0.7 * gap);
+            [0.46, 0.32, 0.19].forEach((c, k) => (bytes[(j * S + i) * 4 + k] = Math.round(Math.min(1, c * shade) * 255)));
+            bytes[(j * S + i) * 4 + 3] = 255;
+          }
+        const map = texture.data(bytes, S, S, 'rgba');
+        map.colorSpace = 'srgb';
+        map.wrap = wrap.repeat;
+        return map;
+      })();
+      // A box whose UVs run `tiles` times a metre on every face (a box's own run 0 to 1 a face, its
+      // faces in the order +x, −x, +y, −y, +z, −z); `turned` swaps u and v, for upright planks.
+      function tiledBox(w, h, d, tiles, turned = false) {
+        const shape = geometry.box(w, h, d), uvs = shape.attributes.uv;
+        const faces = [[d, h], [d, h], [w, d], [w, d], [w, h], [w, h]];
+        for (let k = 0; k < uvs.count; k++) {
+          const [across, up] = faces[Math.floor(k / 4)], [u, v] = [uvs.getX(k) * across * tiles, uvs.getY(k) * up * tiles];
+          uvs.setXY(k, turned ? v : u, turned ? u : v);
+        }
+        return shape;
+      }
+      const put = (shape, look, x, y, z, turn = 0, parent = world.scene) => {
+        const mesh = object.mesh(shape, look);
+        mesh.position.set(x, y, z);
+        mesh.rotation.y = turn;
+        parent.add(mesh);
+        return mesh;
+      };
+      const planks = material.meshStandard({ map: wood, roughness: 0.78 });
+      const door = material.meshStandard({ map: wood, color: '#8c7a68', roughness: 0.7 });
+      const iron = material.meshStandard({ color: '#2a2725', metalness: 0.6, roughness: 0.55 });
+      const batten = material.meshStandard({ color: '#3a2716', roughness: 0.8 });
+      // Dressed stone (coping, lintel, jambs, the bench's legs) and the walls' own blocks (the step,
+      // the piers), their maps at the walls' scale; these are real boxes, lit through the same
+      // normal map, with no walk.
+      const dressed = material.meshStandard({ color: '#a39279', roughness: 0.85 });
+      const ashlar = material.meshStandard({ map: blocks.albedo, normalMap: blocks.normals, roughness: 0.85 });
+
+      // The walls' tops, capped by a coping a little proud of them, and a pier at each open end.
+      put(geometry.box(14.4, 0.14, 0.4), dressed, 0.9, 5.07, -6.1);
+      put(geometry.box(0.4, 0.14, 16), dressed, -6.1, 5.07, 2.1);
+      put(tiledBox(0.5, 5.3, 0.5, 0.5), ashlar, 7.95, 2.65, -6.05);
+      put(tiledBox(0.5, 5.3, 0.5, 0.5), ashlar, -6.05, 2.65, 9.95);
+      // A doorway in the back wall: a stone step, two jambs and a lintel, the door 10 cm back
+      // between them, upright planks with two iron straps and a handle.
+      put(tiledBox(2.6, 0.22, 0.8, 0.5), ashlar, 1.5, 0.11, -5.6);
+      for (const side of [-1, 1]) put(geometry.box(0.22, 2.4, 0.16), dressed, 1.5 + side * 0.66, 1.42, -5.92);
+      put(geometry.box(1.54, 0.24, 0.2), dressed, 1.5, 2.74, -5.9);
+      put(tiledBox(1.1, 2.38, 0.06, 1 / 1.1, true), door, 1.5, 1.41, -5.97);
+      for (const y of [0.6, 2.0]) put(geometry.box(1.0, 0.06, 0.012), iron, 1.5, y, -5.934);
+      put(geometry.box(0.04, 0.18, 0.04), iron, 1.88, 1.3, -5.92);
+      // A bench against the left wall: a seat of four slats on two stone legs.
+      put(geometry.box(1.8, 0.08, 0.45), planks, -5.5, 0.48, 0.6, Math.PI / 2);
+      for (const z of [-0.1, 1.3]) put(geometry.box(0.1, 0.44, 0.4), dressed, -5.5, 0.22, z, Math.PI / 2);
+      // Crates of planks (four a side) bound by dark battens along their twelve edges, a little
+      // proud of the planks; two stacked by the back wall, one beside them.
+      function crate(size, x, ground, z, turn) {
+        const group = object.group(), t = 0.05, reach = size / 2 - t / 2 + 0.008, long = size + 0.016;
+        put(geometry.box(size, size, size), planks, 0, 0, 0, 0, group);
+        for (const a of [-1, 1])
+          for (const b of [-1, 1]) {
+            put(geometry.box(long, t, t), batten, 0, a * reach, b * reach, 0, group);
+            put(geometry.box(t, long, t), batten, a * reach, 0, b * reach, 0, group);
+            put(geometry.box(t, t, long), batten, a * reach, b * reach, 0, 0, group);
+          }
+        // The bottom battens rest on what the crate stands on.
+        group.position.set(x, ground + size / 2 + 0.008, z);
+        group.rotation.y = turn;
+        world.scene.add(group);
+        return ground + size + 0.016;
+      }
+      crate(0.7, -3.5, crate(1, -3.6, 0, -4.6, 0.35), -4.55, -0.2);
+      crate(0.9, -4.9, 0, -3.4, -0.5);
+
+      // The light: the engine's sky (`world.scene.sky`, Unreal's Sky Atmosphere and Sky Light):
+      // the air drawn behind everything and lit by the page's sun — the directional light, the
+      // air's first sun (`atmosphereSunIndex`) —, and the light that whole sky sheds on the
+      // courtyard. A low afternoon sun, so the normal maps' slopes take light and shade; turning it
+      // turns the sky's glow and colour with it.
+      world.scene.sky = { atmosphere: true, sun: false, skyLight: true, clouds: false, heightFog: false };
+      const sun = light.directional({ color: '#fff0dc', intensity: 6.5, castShadow: true, atmosphereSunIndex: 0 });
+      world.scene.add(sun);
+
+      // The camera orbits inside the courtyard: its arc of azimuth and its reach keep it in front
+      // of both walls and above the floor, never round their backs.
+      world.camera.position.set(3.6, 1.3, 4.2);
+      world.controls.target.set(-0.8, 0.5, -2.6);
+      world.controls.minDistance = 1;
+      world.controls.maxDistance = 9;
+      world.controls.minAzimuthAngle = -0.26;
+      world.controls.maxAzimuthAngle = 1.66;
+      world.controls.minPolarAngle = 0.35;
+      world.controls.maxPolarAngle = Math.PI / 2 - 0.04;
+
+      // THE CONTROLS: the walk on or off (the normal map stays: a flat surface lit as if bumped),
+      // the depth in centimetres, the same on every surface, the layers it walks (a new graph,
+      // compiled again) and the sun.
+      // The readouts are the floor's graph as the engine compiled it (`material.cost`): its reads
+      // of a texture and its instructions for each pixel. The graph compiles one function an
+      // output, so the colour and the normal, which both read where the walk ends, each walk it:
+      // a read a layer and one a secant step, twice, and the two at the end.
+      // The walk's program is large: the world opens on the flat graph, cheap to compile, and puts
+      // the walk on once it has drawn its pages (`world.awaitPages`). Each new program compiles
+      // off the thread, the image held until it is ready: `world.awaitPages` waits for pages, not
+      // for programs, but every frame says what became of its image (`metrics.frameVerdict`),
+      // `heldOnAnswer` while the device still owes an answer — this compile. The `program`
+      // readout says "compiling" from the swap until a frame is drawn again.
+      const say = words();
+      let reads = () => {}, instructions = () => {}, program = () => {}, built = '', opened = false;
+      let sinceSwap = 0, held = false;
+      function pixelAngle() {
+        const angle = (2 * Math.tan((world.camera.fov * Math.PI) / 360)) / Math.max(1, world.canvas.clientHeight * devicePixelRatio);
+        for (const surface of surfaces) surface.mesh.material.graph?.set('pixelAngle', angle);
+        world.invalidate();
+      }
+      // `parallax` stays the first toggle of the panel: the P key below clicks the first checkbox.
+      const ui = controls(
+        {
+          parallax: true,
+          depth: [0, 6, 4, 0.5],
+          layers: ['8', '16', '24', '32'],
+          sun: [0, 360, 40, 1],
+        },
+        (values) => dress(values),
+      );
+      function dress(values) {
+        const layers = Number(values.layers), walk = values.parallax && opened, key = `${walk}/${layers}`;
+        if (key !== built) {
+          built = key;
+          // A new graph for each surface's material, the same nodes for the three, each with its
+          // own parameters written (`graph.set`): one program text, compiled once for all three.
+          for (const surface of surfaces) {
+            const graph = parallaxGraph(layers, walk);
+            for (const [name, value] of Object.entries(surface.values)) graph.set(name, value);
+            surface.mesh.material.graph = graph;
+          }
+          [sinceSwap, held] = [1, false];
+          program(say('compiling'));
+          const floor = surfaces[0].mesh.material.graph;
+          material.cost(floor).then(({ pixel }) => {
+            if (built !== key) return;
+            reads(String(pixel.textureReads));
+            instructions(String(pixel.instructions));
+          });
+        }
+        for (const surface of surfaces) surface.mesh.material.graph.set('depth', values.depth / 100);
+        pixelAngle();
+        const turn = (values.sun * Math.PI) / 180;
+        sun.position.set(Math.cos(turn) * 9, 4.2, Math.sin(turn) * 9);
+        world.invalidate();
+      }
+      [reads, instructions, program] = [readout('reads'), readout('instructions'), readout('program')];
+      program(say('compiling'));
+      // A frame held on the device's answer, or one withheld while the view loads, has not drawn
+      // the new program yet; the first frame drawn after one (or, if none was seen, half a second
+      // of frames drawn) has.
+      world.onFrame(({ metrics }) => {
+        if (!sinceSwap) return;
+        sinceSwap++;
+        if (['heldOnAnswer', 'targetsAwaited', 'withheld'].includes(metrics.frameVerdict)) held = true;
+        else if (held || sinceSwap > 30) {
+          sinceSwap = 0;
+          program(say('ready'));
+        }
+      });
+      world.awaitPages().then(() => {
+        opened = true;
+        dress(ui);
+      });
+      addEventListener('keydown', (event) => {
+        if (event.code !== 'KeyP' || event.repeat) return;
+        const panel = [...document.querySelectorAll('[data-example-overlay]')].find((host) => host.shadowRoot)?.shadowRoot;
+        panel?.querySelector('details [data-rows] input[type=checkbox]')?.click();
+      });
+
+      // The angle one pixel spans, for the reads' levels: the view's height over the pixels on it.
+      new ResizeObserver(() => pixelAngle()).observe(world.canvas);
+
+      // The camera glides slowly sideways at first, so the stones slide past one another, until
+      // the first press or wheel on the canvas.
+      const { position: eye } = world.camera, start = eye.clone();
+      opening(world, (time) => {
+        const sway = Math.sin(time * 0.35) * 1.6;
+        eye.set(start.x + sway * 0.6, start.y, start.z - sway * 0.5);
+      });
+      addEventListener('pagehide', () => world.dispose(), { once: true });
+      world.invalidate();
+    </script>
+  </body>
+</html>

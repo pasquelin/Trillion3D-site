@@ -1,0 +1,354 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Five outputs of a material graph</title>
+    <meta name="thumbnail" content="6" />
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        overflow: hidden;
+        background: #14171c;
+      }
+      canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+      }
+      #labels {
+        position: fixed;
+        inset: 0;
+        pointer-events: none;
+        overflow: hidden;
+        font: 600 12px/1.25 system-ui, sans-serif;
+      }
+      .label {
+        position: absolute;
+        left: 0;
+        top: 0;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        white-space: nowrap;
+        color: #f4f1ea;
+        text-shadow: 0 1px 4px #000;
+        will-change: transform;
+      }
+      .label code {
+        font: 600 12px/1.25 ui-monospace, monospace;
+        color: #9fd3ff;
+      }
+      .label.off code {
+        color: #8a8f99;
+        text-decoration: line-through;
+      }
+      .label small {
+        font-weight: 400;
+        font-size: 11px;
+        color: #d6d0c4;
+        font-variant-numeric: tabular-nums;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+    <div id="labels" data-example-overlay></div>
+    <script type="module">
+      import { createWorld, geometry, light, material, math, object, side, texture } from '../runtime/engine.js';
+      import { controls, readout, words } from '../runtime/kit.js';
+
+      // FIVE OUTPUTS OF A MATERIAL GRAPH. A surface graph (`material.graph('surface')`) is wired
+      // into outputs (`graph.output(name, wire)`), each standing for an input of the material, as
+      // the pins of Unreal's material node: its colour, metalness and roughness, as most graphs
+      // wire — and five that do more than colour a surface, each on a plinth of its own here.
+      // `normal` bends the light at every pixel, `worldPositionOffset` moves the vertices,
+      // `opacityMask` cuts the surface away, `refraction` bends what is seen through glass, and
+      // `shadingModel` picks, pixel by pixel, how the surface is lit. Each button of the panel
+      // takes its output off its graph: the output then falls back to the material's own value.
+      const say = words();
+      const world = createWorld('view', { controls: 'orbit' });
+      world.exposure = 1;
+      world.scene.background = math.color('#14171c');
+
+      // THE GALLERY: a dark polished floor, a slate wall, the five plinths on an arc that faces
+      // the eye, each under a spot of its own (`light.spot`, no shadow), a faint light from above
+      // that casts the plinths' shadows, and the room's box capture (`object.reflectionCapture`,
+      // Unreal's Box Reflection Capture), drawn once, which the glaze, the brass and the glass
+      // mirror.
+      const floor = object.mesh(geometry.box(14, 0.2, 11), material.meshStandard({ color: '#17191d', roughness: 0.3 }));
+      floor.position.set(0, -0.1, 0.5);
+      const wall = object.mesh(geometry.box(14, 5, 0.2), material.meshStandard({ color: '#2b313b', roughness: 0.85 }));
+      wall.position.set(0, 2.5, -3.7);
+      world.scene.add(floor, wall);
+      world.scene.add(light.directional({ color: '#dfe6f2', intensity: 0.5, position: [-3, 8, 5], castShadow: true }));
+      world.scene.add(light.hemisphere({ color: '#c7d2e6', groundColor: '#1e1b18', intensity: 0.25 }));
+      const room = object.reflectionCapture({ shape: 'box', boxTransitionDistance: 0.5, captureOffset: [0, -1.2, 1] });
+      room.position.set(0, 2.5, 0);
+      room.scale.set(7, 2.5, 4.2);
+      world.scene.add(room);
+
+      // The arc: the plinths stand on a circle round a point before them, 18° apart, each turned
+      // to face it.
+      const ARC = { centre: math.vector3(0, 0, 2.3), radius: 4.5, step: math.degToRad(18) };
+      const stone = material.meshStandard({ color: '#3a3f47', roughness: 0.6 });
+      const TOP = 0.8;
+      const stands = [];
+      for (let rank = 0; rank < 5; rank++) {
+        const angle = (rank - 2) * ARC.step;
+        const stand = object.group();
+        stand.position.set(ARC.centre.x + ARC.radius * Math.sin(angle), 0, ARC.centre.z - ARC.radius * Math.cos(angle));
+        stand.rotation.y = -angle;
+        const block = object.mesh(geometry.box(1.1, TOP, 1.1), stone);
+        block.position.y = TOP / 2;
+        stand.add(block);
+        // A warm spot over the plinth, a little before it; the lantern's is dimmer, so that its
+        // own lamp reads.
+        const over = stand.position.clone().add(math.vector3(-Math.sin(angle) * 0.9, 3.4, Math.cos(angle) * 0.9));
+        world.scene.add(light.spot({ color: '#ffe9cf', intensity: rank === 2 ? 6 : 30, intensityUnits: 'candelas', distance: 9, position: over.toArray(), target: [stand.position.x, TOP + 0.4, stand.position.z], outerConeAngle: 0.42, innerConeAngle: 0.18, castShadow: false }));
+        stands.push(stand);
+      }
+
+      // A graph is built again for each switch: the program it compiles to is the one the outputs
+      // it wires make (`material.graph = …`).
+      const wired = { normal: true, worldPositionOffset: true, opacityMask: true, refraction: true, shadingModel: true };
+      const exhibits = [];
+      // Each exhibit wears its graph before it joins the scene. `reading` is how the surface that
+      // wears it blends, for its cost.
+      const exhibit = (output, rank, build, mesh, reading = {}) => {
+        const look = mesh.material;
+        look.graph = build(true);
+        stands[rank].add(mesh);
+        const entry = { output, rank, build, look, reading, foot: math.vector3() };
+        stands[rank].updateWorldMatrix(true, false);
+        entry.foot.set(0, 0, 0.62).applyMatrix4(stands[rank].matrixWorld);
+        exhibits.push(entry);
+        return entry;
+      };
+
+      // 1. `normal`: a glazed plate, flat, with rings of ripples running out from its middle. The
+      // output is a direction in the surface's own frame (tangent space, Unreal's Normal pin): +z
+      // straight out, x along u, y along v — a normal map written as nodes, its slope the
+      // derivative of a wave of the distance to the middle and the time.
+      const disc = object.mesh(geometry.circle(0.46, 128), material.meshStandard());
+      disc.position.set(0, TOP + 0.56, 0);
+      disc.rotation.x = -0.12;
+      const ring = object.mesh(geometry.torus(0.47, 0.025, 12, 128), material.meshStandard({ color: '#1c1d20', roughness: 0.35 }));
+      ring.position.copy(disc.position);
+      ring.rotation.x = -0.12;
+      const easel = object.mesh(geometry.box(0.06, 0.12, 0.3), stone);
+      easel.position.set(0, TOP + 0.06, -0.02);
+      stands[0].add(ring, easel);
+      exhibit('normal', 0, (on) => {
+        const g = material.graph('surface');
+        g.output('baseColor', g.constant(0.12, 0.42, 0.52));
+        g.output('roughness', g.constant(0.18));
+        g.output('specular', g.constant(0.8));
+        if (!on) return g;
+        const p = g.subtract(g.texCoord(0), g.constant(0.5, 0.5));
+        const r = g.length(p);
+        const phase = g.subtract(g.multiply(r, 60), g.multiply(g.time(), 4));
+        // The height is sin(phase) times an amplitude fading toward the rim; its slope along the
+        // radius is cos(phase) times 60 times that amplitude.
+        const fade = g.saturate(g.multiply(g.subtract(0.48, r), 6));
+        const slope = g.multiply(g.cosine(phase, 0), g.multiply(fade, 0.35));
+        const along = g.divide(p, g.max(r, 0.001));
+        g.output('normal', g.normalize(g.appendVector(g.multiply(along, g.multiply(slope, -1)), g.constant(1))));
+        return g;
+      }, disc);
+
+      // 2. `worldPositionOffset`: a column of candy stripes twisting back and forth. Each vertex
+      // moves by its turn about the column's axis less its place: an angle growing with its height
+      // above the column's middle and swinging with the time. The offset is worked out in the
+      // stage that places the vertices (Unreal's World Position Offset), held to
+      // `maxWorldPositionOffset` metres, by which the surface's bounds grow; the normals are the
+      // ones the column had standing.
+      const column = object.mesh(geometry.box(0.32, 1.3, 0.32, 1, 64, 1), material.meshStandard({ maxWorldPositionOffset: 0.3 }));
+      column.position.set(0, TOP + 0.65, 0);
+      exhibit('worldPositionOffset', 1, (on) => {
+        const g = material.graph('surface');
+        const u = g.componentMask(g.texCoord(0), 'r');
+        const stripe = g.frac(g.multiply(u, 3));
+        g.output('baseColor', g.if(stripe, 0.5, g.constant(0.9, 0.86, 0.8), undefined, g.constant(0.75, 0.08, 0.1)));
+        g.output('roughness', g.constant(0.3));
+        if (!on) return g;
+        const local = g.subtract(g.worldPosition(), g.objectPosition());
+        const x = g.componentMask(local, 'r'), y = g.componentMask(local, 'g'), z = g.componentMask(local, 'b');
+        const angle = g.multiply(g.multiply(y, 1.6), g.sine(g.multiply(g.time(), 0.25)));
+        const c = g.cosine(angle, 0), s = g.sine(angle, 0);
+        const dx = g.subtract(g.subtract(g.multiply(x, c), g.multiply(z, s)), x);
+        const dz = g.subtract(g.add(g.multiply(x, s), g.multiply(z, c)), z);
+        g.output('worldPositionOffset', g.appendVector(g.appendVector(dx, g.constant(0)), dz));
+        return g;
+      }, column);
+
+      // 3. `opacityMask`: a brass lantern pierced with round holes that open and close, a lamp
+      // inside. A pixel is drawn where the mask is not below the clip value
+      // (`opacityMaskClipValue`, a third by default), cut away elsewhere — in the image and in the
+      // light's shadow map alike, so the lamp's light passes through the holes onto the floor
+      // and the wall. The mask is read by the passes that decide which pixels a surface covers:
+      // it may read the first texture set, the textures and the time, no world position.
+      const lantern = object.mesh(geometry.sphere(0.4, 96, 48), material.meshStandard({ side: side.double }));
+      lantern.position.set(0, TOP + 0.46, 0);
+      const lamp = light.point({ color: '#ffb35c', intensity: 9, intensityUnits: 'candelas', distance: 9, radius: 0.02, castShadow: true });
+      lamp.position.copy(lantern.position);
+      stands[2].add(lamp);
+      exhibit('opacityMask', 2, (on) => {
+        const g = material.graph('surface');
+        g.output('baseColor', g.constant(0.86, 0.62, 0.3));
+        g.output('metallic', g.constant(1));
+        g.output('roughness', g.constant(0.32));
+        // A faint glow of the lamp on the lantern's inside: there its normal turns from the eye.
+        const inside = g.saturate(g.multiply(g.dot(g.vertexNormal(), g.cameraVector()), -4));
+        g.output('emissive', g.multiply(g.constant(1.2, 0.55, 0.18), inside));
+        if (!on) return g;
+        const cells = g.multiply(g.texCoord(0), g.constant(24, 12));
+        const offset = g.subtract(g.frac(cells), g.constant(0.5, 0.5));
+        // Cells are twice as wide as tall on the ball's middle: the distance counts u at half.
+        const d = g.length(g.multiply(offset, g.constant(0.5, 1)));
+        const v = g.componentMask(g.texCoord(0), 'g');
+        const band = g.saturate(g.multiply(g.subtract(0.36, g.abs(g.subtract(v, 0.5))), 40));
+        const radius = g.multiply(g.add(0.2, g.multiply(g.sine(g.multiply(g.time(), 0.15)), 0.12)), band);
+        g.output('opacityMask', g.if(d, radius, g.constant(1), undefined, g.constant(0)));
+        return g;
+      }, lantern, { blend: 'mask' });
+
+      // 4. `refraction`: a ball of glass before a card of squares. A see-through surface bends
+      // what lies behind it by its index of refraction; the graph's output gives that index pixel
+      // by pixel (Unreal's Refraction pin), here bands that sweep down the glass, from no bend at
+      // all (1) to a dense flint's (1.9). Unwired, the glass bends by its own `ior`, 1.5, all over.
+      const squares = new Uint8Array(13 * 10 * 4);
+      for (let k = 0; k < 130; k++) squares.set((k % 13) % 2 === Math.floor(k / 13) % 2 ? [242, 200, 52, 255] : [16, 18, 22, 255], k * 4);
+      const checks = texture.data(squares, 13, 10, 'rgba');
+      checks.colorSpace = 'srgb';
+      checks.magFilter = 'nearest';
+      const card = object.mesh(geometry.plane(1.2, 0.92), material.meshStandard({ map: checks, roughness: 0.7 }));
+      card.position.set(0, TOP + 0.46, -0.45);
+      stands[3].add(card);
+      const glass = object.mesh(geometry.sphere(0.36, 96, 48), material.meshPhysical({ color: '#ffffff', transmission: 1, roughness: 0.03, ior: 1.5, thickness: 0.7, metalness: 0 }));
+      glass.position.set(0, TOP + 0.37, 0.1);
+      // Its cost is read as a blended surface's, the nearest reading the options name: the engine
+      // draws a glass that transmits, and is not see-through by its opacity, in the transparent
+      // pass, read as an opaque surface there — a reading `material.cost` cannot be asked for.
+      exhibit('refraction', 3, (on) => {
+        const g = material.graph('surface');
+        g.output('baseColor', g.constant(1, 1, 1));
+        g.output('roughness', g.constant(0.03));
+        if (!on) return g;
+        const v = g.componentMask(g.texCoord(0), 'g');
+        const wave = g.add(0.5, g.multiply(g.sine(g.subtract(v, g.multiply(g.time(), 0.15))), 0.5));
+        g.output('refraction', g.add(1, g.multiply(wave, 0.9)));
+        return g;
+      }, glass, { blend: 'blend' });
+
+      // 5. `shadingModel`: one ball, one material, four ways of being lit, chosen per pixel by
+      // bands (`GRAPH_SHADING_MODELS`, Unreal's per-pixel shading models): the default lit model,
+      // a clear coat, cloth and unlit. The graph wires a clear coat (`clearCoat`, sharp) and a
+      // cloth (`cloth`, its fuzz the `subsurfaceColor` output) over the whole ball: the model
+      // decides which of these lobes a pixel takes — the coat only where it is the clear coat
+      // model, the fuzz only where it is cloth — and an unlit pixel shows its `emissive` alone,
+      // which the graph wires on that band only. Unwired, every pixel takes the material's own
+      // model, the default lit one, with every lobe the graph wires: the whole ball coated and
+      // velvety, the last band still glowing by its emissive.
+      const ball = object.mesh(geometry.sphere(0.38, 96, 48), material.meshStandard());
+      ball.position.set(0, TOP + 0.4, 0);
+      exhibit('shadingModel', 4, (on) => {
+        const g = material.graph('surface');
+        const band = g.fmod(g.floor(g.multiply(g.componentMask(g.texCoord(0), 'g'), 8)), g.constant(4));
+        // The value of `values[band]`: a ladder of choices on the band's number.
+        const pick = (values) => values.slice(0, -1).reduceRight((rest, value, k) => g.if(band, k + 0.5, rest, undefined, value), values.at(-1));
+        const k = (...v) => g.constant(...v);
+        g.output('baseColor', k(0.42, 0.03, 0.05));
+        g.output('roughness', k(0.6));
+        g.output('clearCoat', k(1));
+        g.output('clearCoatRoughness', k(0.04));
+        g.output('cloth', k(1));
+        g.output('subsurfaceColor', k(1, 0.5, 0.58));
+        g.output('emissive', pick([k(0, 0, 0), k(0, 0, 0), k(0, 0, 0), k(1.3, 0.05, 0.09)]));
+        if (on) g.output('shadingModel', pick([k(1), k(4), k(8), k(0)]));
+        return g;
+      }, ball);
+      for (const stand of stands) world.scene.add(stand);
+
+      // The labels before the plinths: the output's name, crossed out when the button takes it
+      // off, and what its graph costs, read from the compiled program (`material.cost`): the
+      // instructions of the stage that places the vertices and of the one that shades the pixels.
+      const layer = document.getElementById('labels');
+      for (const entry of exhibits) {
+        const tag = document.createElement('div'), name = document.createElement('code'), what = document.createElement('span'), cost = document.createElement('small');
+        tag.className = 'label';
+        name.textContent = say(`${entry.output}Name`);
+        what.textContent = say(entry.output);
+        tag.append(name, what, cost);
+        layer.append(tag);
+        entry.tag = { element: tag, cost, place: '', shown: true };
+      }
+      const dress = (entry, again) => {
+        const graph = again ? entry.build(wired[entry.output]) : entry.look.graph;
+        entry.look.graph = graph;
+        entry.tag.element.classList.toggle('off', !wired[entry.output]);
+        material.cost(graph, entry.reading).then(({ vertex, pixel }) => {
+          if (entry.look.graph === graph) entry.tag.cost.textContent = say('cost', { vertex: vertex.instructions, pixel: pixel.instructions });
+        });
+      };
+      for (const entry of exhibits) dress(entry, false);
+
+      // The panel: a button an output, and the keys 1 to 5, each taking its output off its graph
+      // or wiring it again; the labels say which are wired.
+      // Filled once the panel is declared: the kit lays a readout under the panel's controls.
+      let shown = () => {};
+      const flip = (entry) => {
+        wired[entry.output] = !wired[entry.output];
+        dress(entry, true);
+        shown(`${Object.values(wired).filter(Boolean).length} / 5`);
+        world.invalidate();
+      };
+      controls(Object.fromEntries(exhibits.map((entry) => [entry.output, () => flip(entry)])));
+      addEventListener('keydown', (event) => {
+        const entry = exhibits[Number(event.key) - 1];
+        if (!event.repeat && entry) flip(entry);
+      });
+      shown = readout('wired');
+      shown('5 / 5');
+
+      // Where a world point lands on the page, for the labels: the camera's own frame, then its
+      // field of view, over the canvas — where it stands on the page and the size it is shown at.
+      const eye = math.vector3(), turn = math.quaternion();
+      let left = 0, top = 0, width = 1, height = 1;
+      const measure = () => ({ left, top, width, height } = world.canvas.getBoundingClientRect());
+      measure();
+      new ResizeObserver(measure).observe(world.canvas);
+      const onScreen = (point) => {
+        eye.copy(point).sub(world.camera.position).applyQuaternion(turn.copy(world.camera.quaternion).invert());
+        const depth = -eye.z, slope = Math.tan(math.degToRad(world.camera.fov / 2)) * depth;
+        if (depth <= world.camera.near) return null;
+        const x = left + (0.5 + eye.x / (2 * slope * (width / height))) * width, y = top + (0.5 - eye.y / (2 * slope)) * height;
+        return x > left - 60 && x < left + width + 60 && y > top - 20 && y < top + height ? { x, y } : null;
+      };
+      // The graphs read the time: the world draws on.
+      world.onFrame(() => {
+        for (const { foot, tag } of exhibits) {
+          const seen = onScreen(foot);
+          if (tag.shown !== (seen !== null)) tag.element.style.display = (tag.shown = seen !== null) ? '' : 'none';
+          if (!seen) continue;
+          const place = `translate(${seen.x.toFixed(1)}px, ${seen.y.toFixed(1)}px) translate(-50%, 0)`;
+          if (tag.place !== place) tag.element.style.transform = tag.place = place;
+        }
+        world.invalidate();
+      });
+
+      // The eye on the arc's axis, as far back as the window's shape asks for the outer plinths
+      // to stay in view: a wide window sees the five close, a narrow one from further.
+      const target = math.vector3(0, 0.95, -1.6);
+      const across = Math.tan(math.degToRad(world.camera.fov / 2)) * (width / Math.max(1, height));
+      const back = Math.min(10, Math.max(2.9, 3.3 / across - 1.4));
+      world.camera.position.set(0, target.y + (back - target.z) * 0.16, back);
+      world.controls.target.copy(target);
+      world.controls.minDistance = 2;
+      world.controls.maxDistance = 14;
+      world.controls.maxPolarAngle = Math.PI / 2 - 0.05;
+      addEventListener('pagehide', () => world.dispose(), { once: true });
+    </script>
+  </body>
+</html>

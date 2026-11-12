@@ -2,8 +2,8 @@
 <html lang="en">
   <head>
     <meta charset="utf-8" />
-    <title>Drag a crate</title>
-    <meta name="thumbnail" content="2" />
+    <title>Drop a crate where it fits</title>
+    <meta name="thumbnail" content="1.8" />
     <style>
       html,
       body {
@@ -22,167 +22,298 @@
   <body>
     <canvas id="view"></canvas>
     <script type="module">
-      import {
-        createWorld,
-        geometry,
-        texture,
-        material,
-        object,
-        light,
-        math,
-      } from '../runtime/engine.js';
-      import { controls, hover, onPress, pointerOnPlane } from '../runtime/kit.js';
+      import { createWorld, geometry, texture, material, object, light, math, wrap } from '../runtime/engine.js';
+      import { controls, hover, onPress, pointerOnPlane, readout, words } from '../runtime/kit.js';
 
-      const world = createWorld('view', { controls: 'orbit' });
+      // PLACING PROPS AS A LEVEL EDITOR DOES: a prop is dragged across the floor on a grid, turned
+      // a quarter at a time, and dropped only where it fits. Nothing falls here: the props are
+      // static bodies of the physics, which the page asks, before each drop, whether the spot is
+      // free — an overlap query of the prop's shape (`world.physics.overlap`), as Unreal's editor
+      // and its `OverlapAnyTestByChannel` keep spawned actors from landing inside others. A query
+      // takes a sphere, a box or a capsule: a crate and a ball are asked as what they are; a barrel,
+      // a cylinder, is asked as the capsule round its middle, which misses the rims of its ends.
+      const say = words();
+      const world = createWorld('view', { controls: 'orbit', physics: true });
       world.exposure = 1;
       const sky = math.color('#9fb4cc');
       world.scene.background = sky;
       world.scene.sky = { atmosphere: false, sun: false, skyLight: false, clouds: false, heightFog: { color: sky.toArray(), near: 12, far: 30 } };
-      const floor = object.mesh(
-        geometry.box(12, 0.2, 9),
-        material.meshStandard({ color: '#d7c8aa', roughness: 0.9 }),
-      );
-      floor.position.y = -0.1;
-      world.scene.add(floor);
 
-      // The props: crates, barrels and balls, each with a material of its own, so that the one
-      // under the pointer may glow alone. `half` is how far each reaches from its centre.
-      // A crate's face painted on a canvas: planks in a frame, crossed by a brace.
+      // The floor, with its half-metre grid painted on: the steps a snapped prop takes.
       const sheet = document.createElement('canvas');
       sheet.width = sheet.height = 128;
       const pen = sheet.getContext('2d');
-      for (let k = 0; k < 4; k++) (pen.fillStyle = k % 2 ? '#c8955c' : '#b98549'), pen.fillRect(0, k * 32, 128, 32);
-      pen.strokeStyle = '#7a4f28';
-      pen.lineWidth = 16;
-      pen.strokeRect(8, 8, 112, 112);
-      pen.beginPath(), pen.moveTo(12, 116), pen.lineTo(116, 12), pen.stroke();
-      const planks = texture.canvas(sheet);
-      const [big, small, barrel, ball] = [
-        geometry.box(1.4, 1.4, 1.4),
-        geometry.box(0.9, 0.9, 0.9),
-        geometry.cylinder(0.45, 0.45, 1.2, 32),
-        geometry.sphere(0.4, 32, 16),
-      ];
+      pen.fillStyle = '#d7c8aa';
+      pen.fillRect(0, 0, 128, 128);
+      pen.fillStyle = '#c4b493';
+      pen.fillRect(0, 0, 128, 3);
+      pen.fillRect(0, 0, 3, 128);
+      const grid = texture.canvas(sheet);
+      grid.wrap = wrap.repeat;
+      grid.repeat.set(24, 18);
+      const floor = object.mesh(geometry.box(12, 0.2, 9), material.meshStandard({ map: grid, roughness: 0.9 }));
+      floor.position.y = -0.1;
+      world.scene.add(floor);
+
+      // The prop under the pointer is outlined, as Unreal's editor outlines what it would pick:
+      // the prop asks to be drawn into the custom depth and its stencil (`renderCustomDepth`, its
+      // value 1), and a post-process material draws a line where the stencil ends
+      // (`material.graph('postProcess')`, its custom stencil read at four neighbours). Nothing of
+      // the prop's own material is written: a material written makes its body again.
+      world.customDepth = { customDepth: 3 };
+      const edge = material.graph('postProcess');
+      const seen = edge.channel(edge.sceneTexture('postProcessInput0'), 'rgb');
+      const texel = edge.multiply(edge.sceneTextureSize('customStencil', true), 2);
+      const stencilAt = (dx, dy) => edge.channel(edge.sceneTexture('customStencil', edge.add(edge.texCoord(0), edge.multiply(texel, edge.constant(dx, dy)))), 'r');
+      const around = edge.max(edge.max(stencilAt(1, 0), stencilAt(-1, 0)), edge.max(stencilAt(0, 1), stencilAt(0, -1)));
+      edge.output('emissive', edge.lerp(seen, edge.constant(1, 0.9, 0.55), edge.saturate(edge.subtract(around, stencilAt(0, 0)))));
+      world.effects.blendables.add(material.postProcess({ graph: edge }));
+
+      // The props: crates, barrels and balls. Each is a static body (`physics: 'static'`), its
+      // collision the shape of its mesh: it never moves by itself, but the queries meet it. `query`
+      // is the shape the page asks with for it, `half` how far it reaches from its centre.
+      // A crate's face painted on a canvas: planks in a frame, crossed by a brace.
+      const face = document.createElement('canvas');
+      face.width = face.height = 128;
+      const brush = face.getContext('2d');
+      for (let k = 0; k < 4; k++) (brush.fillStyle = k % 2 ? '#c8955c' : '#b98549'), brush.fillRect(0, k * 32, 128, 32);
+      brush.strokeStyle = '#7a4f28';
+      brush.lineWidth = 16;
+      brush.strokeRect(8, 8, 112, 112);
+      brush.beginPath(), brush.moveTo(12, 116), brush.lineTo(116, 12), brush.stroke();
+      const planks = texture.canvas(face);
+      const crateLook = material.meshStandard({ map: planks, roughness: 0.8 });
+      // A barrel's staves: pale and dark boards side by side round it, the paint's colour over them.
+      const staves = document.createElement('canvas');
+      staves.width = 256;
+      staves.height = 64;
+      const knife = staves.getContext('2d');
+      for (let k = 0; k < 16; k++) {
+        const s = 205 + ((k * 7) % 5) * 10;
+        knife.fillStyle = `rgb(${s}, ${s}, ${s})`;
+        knife.fillRect(k * 16, 0, 16, 64);
+        knife.fillStyle = 'rgba(0, 0, 0, 0.35)';
+        knife.fillRect(k * 16, 0, 1, 64);
+      }
+      const staveMap = texture.canvas(staves);
+      const barrelLook = (color) => material.meshStandard({ map: staveMap, color, roughness: 0.55, metalness: 0.15 });
+      const hoopLook = material.meshStandard({ color: '#3b3d42', roughness: 0.35, metalness: 0.8 });
+      const KINDS = {
+        crate: { shape: geometry.box(1.4, 1.4, 1.4), query: 'box', half: [0.7, 0.7, 0.7] },
+        box: { shape: geometry.box(1.4, 0.9, 0.9), query: 'box', half: [0.7, 0.45, 0.45] },
+        barrel: { shape: geometry.cylinder(0.45, 0.45, 1.2, 32), query: 'capsule', half: [0.45, 0.6, 0.45] },
+        ball: { shape: geometry.sphere(0.4, 32, 16), query: 'sphere', half: [0.4, 0.4, 0.4] },
+      };
       const PROPS = [
-        [big, { map: planks, roughness: 0.8 }, [0, 0.7, 0], 0.7],
-        [small, { map: planks, roughness: 0.8 }, [-2.6, 0.45, 1.2], 0.45],
-        [small, { map: planks, roughness: 0.8 }, [3, 0.45, -1.8], 0.45],
-        [barrel, { color: '#b4432f', roughness: 0.5, metalness: 0.4 }, [2.4, 0.6, 1.6], 0.45],
-        [barrel, { color: '#2f6fb4', roughness: 0.5, metalness: 0.4 }, [-3.4, 0.6, -1.4], 0.45],
-        [ball, { color: '#f2b134', roughness: 0.35 }, [-1, 0.4, 2.6], 0.4],
-        [ball, { color: '#4fb36d', roughness: 0.35 }, [0.9, 0.4, -2.6], 0.4],
+        ['crate', crateLook, [0.5, 0], 0],
+        ['box', crateLook, [-2.5, 1.5], 0],
+        ['box', crateLook, [3, -2], Math.PI / 2],
+        ['barrel', barrelLook('#c4523c'), [2.5, 1.5], 0],
+        ['barrel', barrelLook('#3f7fc4'), [-3.5, -1.5], 0],
+        ['ball', material.meshStandard({ color: '#f2b134', roughness: 0.35 }), [-1, 2.5], 0],
+        ['ball', material.meshStandard({ color: '#4fb36d', roughness: 0.35 }), [1, -2.5], 0],
       ];
-      const props = PROPS.map(([shape, look, home, half]) => {
-        const prop = object.mesh(shape, material.meshStandard(look));
-        prop.position.set(...home);
-        prop.userData = { home, half };
+      const props = PROPS.map(([kind, look, [x, z], turn]) => {
+        const prop = object.mesh(KINDS[kind].shape, look);
+        prop.position.set(x, KINDS[kind].half[1], z);
+        prop.rotation.y = turn;
+        prop.physics = 'static';
+        prop.name = kind;
+        prop.userData = { kind, home: [x, z, turn] };
+        // Three iron hoops round a barrel, drawn only: its body is the cylinder alone.
+        if (kind === 'barrel')
+          for (const y of [-0.45, 0, 0.45]) {
+            const hoop = object.mesh(geometry.torus(0.458, 0.016, 8, 48), hoopLook);
+            hoop.rotation.x = Math.PI / 2;
+            hoop.position.y = y;
+            prop.add(hoop);
+          }
+        prop.traverse((part) => (part.customDepthStencilValue = 1));
         world.scene.add(prop);
         return prop;
       });
-      // A ring on the floor under the prop being dragged: where it lands.
-      const marker = object.mesh(
-        geometry.ring(0.55, 0.7, 48).rotateX(-Math.PI / 2),
-        material.meshBasic({ color: '#fff6e0' }),
-      );
-      marker.castShadow = false;
-      marker.visible = false;
-      world.scene.add(marker);
+      const outline = (chosen) => {
+        for (const prop of props) if (prop.renderCustomDepth !== (prop === chosen)) prop.traverse((part) => (part.renderCustomDepth = prop === chosen));
+      };
+
+      // The ghost: a see-through copy of the held prop, at the spot it would drop on — green where
+      // the spot is free, red where the query met another prop — and a ring under it.
+      const free = material.meshStandard({ color: '#5fd38a', transparent: true, opacity: 0.45, emissive: '#1f6b3a' });
+      const taken = material.meshStandard({ color: '#e0523f', transparent: true, opacity: 0.45, emissive: '#7a1d12' });
+      const ghost = object.mesh(KINDS.crate.shape, free);
+      ghost.castShadow = false;
+      ghost.visible = false;
+      world.scene.add(ghost);
       world.scene.add(
-        light.directional({
-          intensity: 3,
-          color: '#fff0d6',
-          position: [5, 9, 6],
-          castShadow: true,
-        }),
+        light.directional({ intensity: 3, color: '#fff0d6', position: [5, 9, 6], castShadow: true }),
         light.hemisphere({ intensity: 0.8, color: '#d9e8ff', groundColor: '#66513f' }),
       );
-      world.camera.position.set(4.8, 4, 6.2);
+      world.camera.position.set(4.8, 6, 7.4);
       world.camera.lookAt(0, 0, 0);
       world.controls.target.set(0, 0, 0);
 
+      // ---- The question: does the prop's shape, at this spot and this turn, meet another prop?
+      // Asked of the physics between two steps; the held prop itself is passed through (`ignore`).
+      // `mode: 'any'` stops at the first body met. One question in flight: a newer spot waits for
+      // the answer to the last, and only the newest is asked.
+      const turnQuaternion = math.quaternion();
+      const asked = { pending: null, busy: false };
+      function ask(spot) {
+        asked.pending = spot;
+        if (asked.busy) return;
+        asked.busy = true;
+        const { prop, x, z, turn } = asked.pending;
+        asked.pending = null;
+        const { query, half } = KINDS[prop.userData.kind];
+        // A hair smaller than the prop: two props side by side touch, and are no overlap.
+        const [hx, hy, hz] = half.map((h) => h - 0.01);
+        const shape =
+          query === 'sphere' ? { type: 'sphere', radius: hx } : query === 'capsule' ? { type: 'capsule', halfHeight: hy - hx, radius: hx } : { type: 'box', halfExtents: { x: hx, y: hy, z: hz } };
+        turnQuaternion.setFromAxisAngle({ x: 0, y: 1, z: 0 }, turn);
+        world.physics
+          .overlap(shape, { at: { x, y: half[1], z }, rotation: turnQuaternion.toArray(), mode: 'any', ignore: prop })
+          .then(({ hits }) => {
+            if (drag && drag.prop === prop && drag.x === x && drag.z === z && drag.turn === turn) {
+              drag.blocker = hits[0]?.object ?? null;
+              drag.checked = true;
+              showGhost();
+              // Let go while this answer was on its way: it decides now.
+              if (drag.released) drop();
+            }
+          })
+          .finally(() => {
+            asked.busy = false;
+            if (asked.pending) ask(asked.pending);
+          });
+      }
+
       let drag = null,
         hovered = null;
-      const ui = controls(
-        {
-          snap: false,
-          home: () => {
-            for (const prop of props) prop.position.set(...prop.userData.home);
-            world.invalidate();
-          },
+      const ui = controls({
+        snap: true,
+        check: true,
+        home: () => {
+          for (const prop of props) {
+            const [x, z, turn] = prop.userData.home;
+            prop.position.set(x, KINDS[prop.userData.kind].half[1], z);
+            prop.rotation.y = turn;
+          }
         },
-      );
-      const place = (value) => (ui.snap ? Math.round(value * 2) / 2 : value);
-      const within = (value, limit) => {
-        const edge = ui.snap ? Math.floor(limit * 2) / 2 : limit;
-        return math.clamp(place(value), -edge, edge);
-      };
-      const hitAt = (at) => world.raycast(at, { objects: props });
-      // The prop under the pointer glows a little, and the cursor offers to grab it.
-      const glow = (prop) => {
-        if (prop === hovered) return;
-        hovered?.material.emissive.set('#000000');
-        prop?.material.emissive.set('#3a2c14');
+      });
+      const spotLine = readout('spot'),
+        whereLine = readout('where');
+      const step = (value) => (ui.snap ? Math.round(value * 2) / 2 : value);
+      // The ghost where the drag stands, coloured by the last answer.
+      function showGhost() {
+        const ok = !ui.check || !drag.blocker;
+        ghost.material = ok ? free : taken;
+        ghost.position.set(drag.x, KINDS[drag.prop.userData.kind].half[1], drag.z);
+        ghost.rotation.y = drag.turn;
+        spotLine(!ui.check ? say('unchecked') : !drag.checked ? '…' : drag.blocker ? say('takenBy', { what: say(drag.blocker.name) }) : say('free'));
+        whereLine(`${drag.x.toFixed(2)}, ${drag.z.toFixed(2)}`);
+      }
+      // A new spot for the held prop: kept on the floor, snapped, then asked about.
+      function moveTo(px, pz) {
+        const { half } = KINDS[drag.prop.userData.kind];
+        const quarter = Math.round(drag.turn / (Math.PI / 2)) % 2 !== 0;
+        const hx = quarter ? half[2] : half[0], hz = quarter ? half[0] : half[2];
+        drag.x = Math.max(-6 + hx, Math.min(6 - hx, step(px)));
+        drag.z = Math.max(-4.5 + hz, Math.min(4.5 - hz, step(pz)));
+        drag.checked = false;
+        showGhost();
+        ask({ prop: drag.prop, x: drag.x, z: drag.z, turn: drag.turn });
+      }
+
+      const hitAt = (at) => world.raycast(at, { exact: true });
+      // The prop under the pointer is outlined and offers to be grabbed.
+      const offer = (prop) => {
         hovered = prop;
+        outline(prop);
         world.canvas.style.cursor = prop ? 'grab' : '';
-        world.invalidate();
       };
-      const mark = (prop) => {
-        marker.position.set(prop.position.x, 0.01, prop.position.z);
-        marker.scale.setScalar(prop.userData.half / 0.5);
-      };
+      hover(world.canvas, hitAt, (hit) => !drag && offer(props.includes(hit?.object) ? hit.object : null));
       onPress(world.canvas, async (event, stillDown) => {
         if (event.button !== 0 || drag) return;
         const hit = await hitAt({ x: event.offsetX, y: event.offsetY });
         // The ray lands a frame later: a press released meanwhile, or a drag begun, grabs nothing.
-        if (!hit || drag || !stillDown()) return;
+        if (!props.includes(hit?.object) || drag || !stillDown()) return;
         const prop = hit.object;
-        drag = {
-          prop,
-          pointerId: event.pointerId,
-          offsetX: prop.position.x - hit.point.x,
-          offsetZ: prop.position.z - hit.point.z,
-          height: hit.point.y,
-          controlsEnabled: world.controls.enabled,
-        };
-        glow(prop);
+        drag = { prop, pointerId: event.pointerId, offsetX: prop.position.x - hit.point.x, offsetZ: prop.position.z - hit.point.z, turn: prop.rotation.y, controlsEnabled: world.controls.enabled };
+        ghost.geometry = prop.geometry;
+        ghost.visible = true;
         world.canvas.style.cursor = 'grabbing';
-        mark(prop);
-        marker.visible = true;
         world.controls.enabled = false;
         world.canvas.setPointerCapture(event.pointerId);
-        world.invalidate();
+        moveTo(prop.position.x, prop.position.z);
       });
-      // One hover ray in flight; an answer that lands once the pointer left or a prop was
-      // grabbed lights nothing.
-      hover(world.canvas, hitAt, (hit) => !drag && glow(hit?.object ?? null));
       world.canvas.addEventListener('pointermove', (event) => {
-        if (!drag || event.pointerId !== drag.pointerId) return;
-        const point = pointerOnPlane(world, event, drag.height);
-        if (!point) return;
-        const { prop } = drag,
-          { home, half } = prop.userData;
-        prop.position.set(
-          within(point[0] + drag.offsetX, 6 - half),
-          home[1],
-          within(point[1] + drag.offsetZ, 4.5 - half),
-        );
-        mark(prop);
-        world.invalidate();
+        if (!drag || drag.released || event.pointerId !== drag.pointerId) return;
+        const point = pointerOnPlane(world, event, 0);
+        if (point) moveTo(point[0] + drag.offsetX, point[1] + drag.offsetZ);
       });
+      // R turns the held prop a quarter, and asks again.
+      addEventListener('keydown', (event) => {
+        if (event.code !== 'KeyR' || !drag || drag.released) return;
+        drag.turn = (drag.turn + Math.PI / 2) % (2 * Math.PI);
+        moveTo(drag.x, drag.z);
+      });
+      // Let go: the prop moves to the ghost if the answer for that spot found it free; otherwise it
+      // stays where it was. Let go before the answer came, the prop waits for it. A static body put
+      // somewhere new is placed there by the physics.
       const finish = (event) => {
-        if (!drag || event.pointerId !== drag.pointerId) return;
-        const { pointerId, controlsEnabled } = drag;
+        if (!drag || drag.released || event.pointerId !== drag.pointerId) return;
+        drag.released = true;
+        if (!ui.check || drag.checked) drop();
+      };
+      function drop() {
+        const { prop, pointerId, controlsEnabled } = drag;
+        if (!ui.check || !drag.blocker) {
+          prop.position.set(drag.x, KINDS[prop.userData.kind].half[1], drag.z);
+          prop.rotation.y = drag.turn;
+        }
         drag = null;
-        marker.visible = false;
+        ghost.visible = false;
         world.canvas.style.cursor = hovered ? 'grab' : '';
         world.controls.enabled = controlsEnabled;
-        if (world.canvas.hasPointerCapture(pointerId))
-          world.canvas.releasePointerCapture(pointerId);
-        world.invalidate();
-      };
+        spotLine('—');
+        whereLine('—');
+        if (pointerId !== 'demo' && world.canvas.hasPointerCapture(pointerId)) world.canvas.releasePointerCapture(pointerId);
+      }
       world.canvas.addEventListener('pointerup', finish);
       world.canvas.addEventListener('pointercancel', finish);
       world.canvas.addEventListener('lostpointercapture', finish);
+      spotLine('—');
+      whereLine('—');
+
+      // Until the first press, the page drags the big crate itself: toward the red barrel, where the
+      // spot is taken, then on to a clearly free one, and drops it there.
+      const PATH = [[0.5, 0], [1.5, 0.8], [2.5, 1.5], [2.5, 1.5], [0.5, 2.5], [0.5, 2.5]];
+      let demo = { time: 0 }, started = false;
+      world.canvas.addEventListener('pointerdown', () => {
+        if (demo?.held) (drag = null), (ghost.visible = false);
+        demo = null;
+      }, { once: true });
+      world.onFrame(({ delta, metrics }) => {
+        started ||= metrics.frameVerdict === 'drawn';
+        if (!demo || !started) return;
+        demo.time += delta;
+        const t = demo.time - 0.8;
+        if (t < 0) return;
+        if (!demo.held) {
+          demo.held = true;
+          drag = { prop: props[0], pointerId: 'demo', offsetX: 0, offsetZ: 0, turn: 0, controlsEnabled: world.controls.enabled };
+          ghost.geometry = props[0].geometry;
+          ghost.visible = true;
+        }
+        const k = Math.min(PATH.length - 1, Math.floor(t / 0.6));
+        const [x, z] = PATH[k];
+        if (drag && (drag.x !== x || drag.z !== z)) moveTo(x, z);
+        if (t > PATH.length * 0.6 + 0.4 && drag) {
+          finish({ pointerId: 'demo' });
+          demo = null;
+        }
+      });
+      addEventListener('pagehide', () => world.dispose(), { once: true });
     </script>
   </body>
 </html>

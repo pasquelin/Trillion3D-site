@@ -1,0 +1,553 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>A pawn to possess</title>
+    <meta name="thumbnail" content="4" />
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #c9b79c;
+      }
+      canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+      }
+      body > p {
+        position: absolute;
+        bottom: 0;
+        margin: 0.5rem;
+        color: white;
+        font: 12px system-ui;
+        text-shadow: 0 1px 2px #0008;
+      }
+      a {
+        color: inherit;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+    <p>
+      Hero © Alban Pasquelin —
+      <a href="https://polyformproject.org/licenses/noncommercial/1.0.0/">PolyForm Noncommercial 1.0.0</a>.
+    </p>
+    <script type="module">
+      import { animation, buffer, createWorld, geometry, light, material, math, object, texture, vehicle, wrap } from '../runtime/engine.js';
+      import { announce, controls, ease, readout, seeded, valueNoise, vehicles, words } from '../runtime/kit.js';
+
+      // ONE PLAYER, THREE BODIES TO PLAY. `world.controls.possess(pawn)` is Unreal's
+      // `APlayerController::Possess`: the keys, the pointer and the camera go to the pawn taken, the
+      // one before is let go, and `unpossess()` gives the controls back to what held them first. A
+      // pawn is a plain object of the page's: the `body` the camera's spring arm hangs from, and what
+      // hears the player — a `vehicle` (its pedals and wheel) or a `drive(input, delta)` of its own —,
+      // its own `arm`, and `onPossessed` / `onUnpossessed`, told as it is taken and let go. The
+      // engine's character is the third: `possess('character')` takes it back as it stood.
+      const say = words();
+      const world = createWorld('view', { controls: 'character', physics: true });
+      world.exposure = 1.45;
+      // The engine's sky: the air scattering the light of the page's sun (the directional light
+      // below, the air's first sun), 7° over the fields late in the afternoon, its light reddened
+      // by the long way it comes through the air; the light of that sky; and a height fog that
+      // hazes the hills the farther they stand.
+      world.scene.sky = { atmosphere: true, sun: false, skyLight: true, clouds: false, heightFog: { baseDensity: 0.004, falloff: 0.02 } };
+      world.camera.far = 1600;
+      const sun = light.directional({ color: '#ffe4c4', intensity: 7, castShadow: true, atmosphereSunIndex: 0 });
+      sun.position.set(-37, 6, 33);
+      world.scene.add(sun);
+
+      // ── THE YARD: a building site's ground, an asphalt square ringed by concrete barriers so no
+      // drive ends in the fields, crates and drums to knock over. Every solid part is a body of the
+      // world's physics (`mesh.physics`): the character walks on it, the car's wheels roll on it,
+      // the camera's arm stops short of it. The floor they stand on is a static box hidden from the
+      // view (`visible = false`: a hidden body is simulated all the same); what is seen of the
+      // ground is the land below.
+      const paint = (color, roughness = 0.85, metalness = 0) => material.meshStandard({ color, roughness, metalness });
+      const put = (shape, look, [x, y, z], body = null, turn = 0) => {
+        const mesh = object.mesh(shape, look);
+        mesh.position.set(x, y, z);
+        mesh.rotation.y = turn;
+        mesh.castShadow = true;
+        if (body) mesh.physics = body;
+        world.scene.add(mesh);
+        return mesh;
+      };
+      const floor = put(geometry.box(1200, 0.4, 1200), paint('#8d7a5c', 1), [0, -0.2, 0], 'static');
+      floor.visible = false;
+      floor.castShadow = false;
+      const YARD = 30;
+      put(geometry.box(YARD * 2, 0.02, YARD * 2), paint('#4a4b4f', 0.92), [0, 0, 0]).castShadow = false;
+      // Painted lines: a bay where the car waits, and a lane round the crane.
+      const line = paint('#e8e2cf', 0.7);
+      for (const x of [2.6, 6.4]) put(geometry.box(0.12, 0.022, 5.4), line, [x, 0.001, 5]).castShadow = false;
+      for (const [x, z, w, d] of [[-10, 4, 18, 0.14], [-10, -24, 18, 0.14], [-19, -10, 0.14, 28], [-1, -10, 0.14, 28]])
+        put(geometry.box(w, 0.022, d), paint('#e3b23c', 0.7), [x, 0.001, z]).castShadow = false;
+      // Jersey barriers round the asphalt, 3 m each with a hand's gap between.
+      const concrete = paint('#b9b4aa', 0.9);
+      const barrier = geometry.box(3, 0.85, 0.6);
+      for (let k = -9; k <= 9; k++) {
+        const along = k * 3.2;
+        for (const side of [-1, 1]) {
+          put(barrier, concrete, [along, 0.425, side * (YARD + 0.4)], 'static');
+          put(barrier, concrete, [side * (YARD + 0.4), 0.425, along], 'static', Math.PI / 2);
+        }
+      }
+      // A site hut, a container, and what waits by the crane: a stack of crates and a pyramid of
+      // drums, each a dynamic body the car, the character or the crane's load sends flying. Both
+      // stand within the ring the crane's load may be lowered into (below).
+      put(geometry.box(6, 2.6, 2.6), paint('#3f6f86', 0.6, 0.1), [16, 1.3, -22], 'static');
+      put(geometry.box(6.4, 0.12, 3), paint('#2d3238', 0.5, 0.4), [16, 2.66, -22], 'static');
+      put(geometry.box(12, 2.6, 2.4), paint('#b0452f', 0.55, 0.3), [-22, 1.3, 14], 'static', Math.PI / 2);
+      const crate = geometry.box(1, 1, 1), wood = paint('#a77b4d', 0.8);
+      for (let row = 0; row < 3; row++)
+        for (let k = 0; k < 4 - row; k++) put(crate, wood, [1 + k * 1.05 + row * 0.52, 0.5 + row * 1.0, -8], { mass: 40 });
+      // Standing drums, three, two on their lids, one on top: each upper drum sits across two below.
+      const drum = geometry.cylinder(0.3, 0.3, 0.9, 20), blue = paint('#2f5d9c', 0.45, 0.3);
+      for (let row = 0; row < 3; row++)
+        for (let k = 0; k < 3 - row; k++) put(drum, blue, [-17.62 + k * 0.62 + row * 0.31, 0.45 + row * 0.9, -1], { mass: 60 });
+
+      // ── THE LAND round the yard: fields out to a ring of hills that closes the horizon all round,
+      // so no end of the world shows from the crane. One mesh written point by point
+      // (`geometry.createBuffer`): rings of points round the yard, close by the yard and farther
+      // apart in the hills, each lifted to its height — flat for 200 m, hills swelling beyond,
+      // a ridge from 600 m out — and tinted greener as it climbs (`vertexColors`). Drawn only, and
+      // at its own size: no scale stretches it.
+      const noise = valueNoise({ math });
+      const rise = (from, to, x) => ease.smooth((x - from) / (to - from));
+      const heightAt = (x, z, r) =>
+        rise(240, 520, r) * (6 + 24 * (0.5 + 0.5 * noise(x / 140, z / 140))) +
+        rise(600, 1000, r) * (30 + 55 * (0.5 + 0.5 * noise(x / 230, z / 230, 0, 1))) +
+        rise(200, 420, r) * 2.5 * noise(x / 45, z / 45, 0, 2);
+      const RINGS = [0, 35, 50, 70, 95, 125, 160, 200, 240, 280, 320, 360, 400, 440, 480, 520, 565, 610, 660, 710, 765, 820, 880, 940, 1000, 1060, 1120, 1180];
+      const AROUND = 180, FIELDS = 512;
+      const points = [], tints = [], spots = [], corners = [];
+      for (const r of RINGS)
+        for (let k = 0; k < (r ? AROUND : 1); k++) {
+          const turn = (k / AROUND) * Math.PI * 2, x = Math.cos(turn) * r, z = Math.sin(turn) * r, green = rise(260, 700, r);
+          points.push(x, heightAt(x, z, r), z);
+          tints.push(1 - 0.2 * green, 1 - 0.08 * green, 1 - 0.28 * green);
+          spots.push(x / FIELDS, z / FIELDS);
+        }
+      // The centre fans out to the first ring; each ring after is joined to the one inside it, two
+      // triangles a step round, wound to face up.
+      for (let k = 0; k < AROUND; k++) corners.push(0, 1 + ((k + 1) % AROUND), 1 + k);
+      for (let ring = 1; ring + 1 < RINGS.length; ring++) {
+        const inner = 1 + (ring - 1) * AROUND, outer = inner + AROUND;
+        for (let k = 0; k < AROUND; k++) {
+          const next = (k + 1) % AROUND;
+          corners.push(inner + k, inner + next, outer + k, inner + next, outer + next, outer + k);
+        }
+      }
+      const landShape = geometry.createBuffer({ position: buffer.float32(points, 3), color: buffer.float32(tints, 3), uv: buffer.float32(spots, 2), index: buffer.uint32(corners, 1) });
+      landShape.computeVertexNormals();
+      // The fields, painted here texel by texel: a picture 512 m a side, a metre a texel, tiled
+      // over the land (`wrap.repeat`) — strips of ripe wheat, stubble, pasture, young crops,
+      // ploughland and fallow, each its own width, sown in rows one way or the other, a hedge
+      // along two of its edges (so the next field's hedge closes it, across the tiles too).
+      const plot = seeded(11), texels = new Uint8Array(FIELDS * FIELDS * 4);
+      const CROPS = [[200, 168, 92], [178, 152, 98], [112, 128, 70], [96, 122, 58], [112, 86, 60], [148, 138, 88]];
+      const splits = (length, least, most) => {
+        const at = [0];
+        for (let left = length; left > most; left = length - at[at.length - 1])
+          at.push(Math.round(at[at.length - 1] + least + plot() * (Math.min(most, left - least) - least)));
+        return [...at, length];
+      };
+      const columns = splits(FIELDS, 40, 110);
+      for (let c = 0; c + 1 < columns.length; c++) {
+        const rows = splits(FIELDS, 35, 120);
+        for (let f = 0; f + 1 < rows.length; f++) {
+          const crop = CROPS[Math.floor(plot() * CROPS.length)], sownAcross = plot() < 0.5, shade = 0.92 + plot() * 0.16;
+          for (let z = rows[f]; z < rows[f + 1]; z++)
+            for (let x = columns[c]; x < columns[c + 1]; x++) {
+              const hedge = x - columns[c] < 2 || z - rows[f] < 2;
+              const tone = hedge ? 1 : shade * ((sownAcross ? x : z) % 4 < 2 ? 1 : 0.88) * (0.95 + plot() * 0.1);
+              const [r, g, b] = hedge ? [62, 76, 44] : crop;
+              texels.set([Math.min(255, r * tone), Math.min(255, g * tone), Math.min(255, b * tone), 255], (z * FIELDS + x) * 4);
+            }
+        }
+      }
+      const fields = texture.data(texels, FIELDS, FIELDS, 'rgba');
+      fields.colorSpace = 'srgb';
+      fields.wrap = wrap.repeat;
+      const land = object.mesh(landShape, material.meshStandard({ map: fields, vertexColors: true, roughness: 1 }));
+      land.castShadow = false;
+      world.scene.add(land);
+
+      // ── THE TOWER CRANE: a lattice tower, a jib that slews, a trolley that runs along it, a hook
+      // that rises and falls — all moved by the page, its pawn's `drive` below. A lattice is many
+      // copies of one bar: a unit box stretched between two points, one geometry and one paint, so
+      // the engine draws them as one batch.
+      const yellow = paint('#e5a928', 0.5, 0.25), steel = paint('#343b45', 0.4, 0.75);
+      const BAR = geometry.box(1, 1, 1), UP = math.vector3(0, 1, 0), along = math.vector3();
+      const strut = (parent, from, to, thickness = 0.08, look = yellow) => {
+        along.set(to[0] - from[0], to[1] - from[1], to[2] - from[2]);
+        const bar = object.mesh(BAR, look);
+        bar.position.set((from[0] + to[0]) / 2, (from[1] + to[1]) / 2, (from[2] + to[2]) / 2);
+        bar.scale.set(thickness, along.length(), thickness);
+        bar.quaternion.setFromUnitVectors(UP, along.normalize());
+        bar.castShadow = true;
+        parent.add(bar);
+        return bar;
+      };
+      const part = (parent, shape, look, [x, y, z]) => {
+        const mesh = object.mesh(shape, look);
+        mesh.position.set(x, y, z);
+        mesh.castShadow = true;
+        parent.add(mesh);
+        return mesh;
+      };
+      const CRANE = [-10, -10], TOWER = 15, HALF = 0.8, SECTION = 1.75;
+      const crane = object.group();
+      crane.position.set(CRANE[0], 0, CRANE[1]);
+      world.scene.add(crane);
+      put(geometry.box(4.2, 0.7, 4.2), concrete, [CRANE[0], 0.35, CRANE[1]], 'static');
+      const legs = [[-HALF, -HALF], [HALF, -HALF], [HALF, HALF], [-HALF, HALF]];
+      for (const [x, z] of legs) strut(crane, [x, 0.7, z], [x, TOWER, z], 0.14);
+      for (let y = 0.7; y < TOWER - 0.1; y += SECTION)
+        legs.forEach(([x, z], k) => {
+          const [nx, nz] = legs[(k + 1) % 4], top = Math.min(y + SECTION, TOWER);
+          strut(crane, [x, top, z], [nx, top, nz]);
+          strut(crane, [x, y, z], [nx, top, nz]);
+        });
+      // The tower's foot is fenced with barriers: the car meets them, never the lattice.
+      for (const [x, z, turn] of [[-1.6, 3.4, 0], [1.6, 3.4, 0], [-1.6, -3.4, 0], [1.6, -3.4, 0], [3.4, -1.6, 1], [3.4, 1.6, 1], [-3.4, -1.6, 1], [-3.4, 1.6, 1]])
+        put(barrier, concrete, [CRANE[0] + x, 0.425, CRANE[1] + z], 'static', turn * Math.PI / 2);
+
+      // The slewing part, turning about the tower's axis: the jib out along −z, the counter-jib
+      // and its concrete weights along +z, the apex and its pendant bars, the cab, the beacon.
+      const jib = object.group();
+      jib.position.y = TOWER;
+      crane.add(jib);
+      part(jib, geometry.cylinder(1.25, 1.25, 0.35, 32), steel, [0, 0.17, 0]);
+      const REACH = 26, low = (z, side) => [side * 0.55, 0.35, z], high = (z) => [0, 1.6, z];
+      for (const side of [-1, 1]) strut(jib, low(-0.6, side), low(-REACH, side), 0.12);
+      strut(jib, high(-0.6), high(-REACH + 1.2), 0.12);
+      for (let z = -0.6; z > -REACH; z -= 1.3) {
+        const next = Math.max(z - 1.3, -REACH);
+        strut(jib, low(next, -1), low(next, 1));
+        for (const side of [-1, 1]) {
+          strut(jib, low(z, side), high(Math.max(z - 0.65, -REACH + 1.2)));
+          strut(jib, high(Math.max(z - 0.65, -REACH + 1.2)), low(next, side));
+        }
+      }
+      for (const side of [-1, 1]) strut(jib, [side * 0.7, 0.4, 0.6], [side * 0.7, 0.4, 8.5], 0.16);
+      for (let z = 1; z < 8.5; z += 1) strut(jib, [-0.7, 0.4, z], [0.7, 0.4, z], 0.1);
+      for (const z of [6.6, 7.4, 8.2]) part(jib, geometry.box(1.9, 1.5, 0.7), concrete, [0, -0.15, z]);
+      const apex = [0, 5.2, 0];
+      for (const [x, z] of legs) strut(jib, [x, 0.35, z], apex, 0.12);
+      strut(jib, apex, high(-16), 0.05, steel);
+      strut(jib, apex, high(-REACH + 1.2), 0.05, steel);
+      strut(jib, apex, [0, 0.45, 8.2], 0.05, steel);
+      part(jib, geometry.box(1.5, 1.5, 1.6), paint('#eeeae2', 0.45), [1.7, -0.45, -0.6]);
+      part(jib, geometry.box(0.06, 0.9, 1.3), paint('#1d2a33', 0.08, 0.5), [2.46, -0.35, -0.6]);
+      // The beacon on the apex: dark until the crane is told it is taken (`onPossessed`).
+      const beaconGlass = material.meshStandard({ color: '#ffb02e', roughness: 0.2, emissive: '#ff9a1a', emissiveIntensity: 0 });
+      part(jib, geometry.sphere(0.32, 24, 16), beaconGlass, [0, 5.55, 0]).castShadow = false;
+      const beacon = light.point({ color: '#ffa236', intensity: 0, intensityUnits: 'candelas', distance: 40, castShadow: false });
+      beacon.position.set(0, 5.6, 0.4);
+      jib.add(beacon);
+
+      // The trolley under the jib, the hook block on its two falls of rope, and the load slung from
+      // it: a bundle of steel beams, 4 m long along the jib. The load is a kinematic body
+      // (`physics: 'kinematic'`): moved by the page through the jib, the trolley and the rope, it
+      // pushes the dynamic bodies it meets.
+      const trolley = object.group();
+      trolley.position.y = 0.25;
+      jib.add(trolley);
+      part(trolley, geometry.box(1.3, 0.35, 1.1), steel, [0, 0, 0]);
+      const falls = [-0.25, 0.25].map((x) => part(trolley, geometry.cylinder(0.025, 0.025, 1, 8), steel, [x, -0.5, 0]));
+      const hook = object.group();
+      trolley.add(hook);
+      part(hook, geometry.box(0.7, 0.8, 0.45), yellow, [0, -0.4, 0]);
+      // A second lamp of the beacon's on the hook block, its light on the load: what the crane's
+      // own camera sees of it.
+      part(hook, geometry.sphere(0.16, 20, 12), beaconGlass, [0, 0.02, 0]).castShadow = false;
+      const hookLamp = light.point({ color: '#ffa236', intensity: 0, intensityUnits: 'candelas', distance: 12, castShadow: false });
+      hookLamp.position.set(0, 0.3, 0.6);
+      hook.add(hookLamp);
+      part(hook, geometry.cylinder(0.05, 0.05, 0.5, 10), steel, [0, -1.05, 0]);
+      for (const [x, z] of [[-1, -1], [1, -1], [1, 1], [-1, 1]]) strut(hook, [0, -1.3, 0], [x * 0.5, -2.6, z * 1.7], 0.03, steel);
+      const beams = object.mesh(geometry.box(1.2, 0.5, 4), paint('#5f6a76', 0.45, 0.8));
+      beams.position.y = -2.85;
+      beams.castShadow = true;
+      beams.physics = { type: 'kinematic', shape: { type: 'box', halfExtents: [0.6, 0.25, 2] } };
+      hook.add(beams);
+      for (const z of [-1.5, 1.5]) part(hook, geometry.box(1.24, 0.08, 0.12), paint('#c23b22', 0.7), [0, -2.58, z]);
+      // What the crane's camera hangs from: a node of no shape on the hook, turned 72° off the
+      // jib, so that the arm, turning as it, stands out to the side of the jib — the jib, the
+      // trolley, the falls and the load across the frame, the tower beside them, not in front.
+      const hookView = object.group();
+      hookView.rotation.y = 1.25;
+      hook.add(hookView);
+
+      // The crane's motion, eased: the slew, the trolley and the rope each chase the speed the
+      // player asks, so a key let go brings it to rest rather than to a halt.
+      //
+      // ITS WORKING ZONE. A kinematic body goes where it is moved and pushes what is dynamic out of
+      // its way, but nothing static ever pushes it back: lowered onto the hut it would sink
+      // through its roof. So the page keeps the load out of them as a real tower crane's zoning
+      // limiter does. It may come down to the ground only over the open ring between the tower's
+      // fence and the yard's barriers — the trolley 7 to 17.8 m out, the load's 2 m half length
+      // and 0.6 m half width counted —, where the crates and the drums wait; anywhere else its
+      // underside stays 3.2 m up, clear of the hut, the container and the barriers; and while it
+      // hangs lower than that, the trolley keeps to the ring.
+      const LOW = [7, 17.8], CLEAR = 3.2, UNDER = TOWER - 2.85;
+      const lift = { slew: 0, travel: 0, hoist: 0, wish: { slew: 0, travel: 0, hoist: 0 }, reach: 12, rope: 8.5 };
+      jib.rotation.y = -1.45;
+      const chase = (speed, wish, delta) => speed + (wish - speed) * (1 - Math.exp(-3 * delta));
+      const within = (value, [least, most]) => Math.min(most, Math.max(least, value));
+      const stepCrane = (delta) => {
+        const { wish } = lift;
+        lift.slew = chase(lift.slew, wish.slew * 0.32, delta);
+        lift.travel = chase(lift.travel, wish.travel * 3, delta);
+        lift.hoist = chase(lift.hoist, wish.hoist * 2.2, delta);
+        jib.rotation.y -= lift.slew * delta;
+        // A motion stopped at its limit loses its speed, so it never pushes on past it.
+        const reachAsked = lift.reach + lift.travel * delta;
+        lift.reach = within(reachAsked, UNDER - lift.rope < CLEAR ? LOW : [4, 24.5]);
+        if (lift.reach !== reachAsked) lift.travel = 0;
+        const overRing = lift.reach >= LOW[0] && lift.reach <= LOW[1];
+        const ropeAsked = lift.rope - lift.hoist * delta;
+        lift.rope = within(ropeAsked, [2, overRing ? UNDER - 0.35 : UNDER - CLEAR]);
+        if (lift.rope !== ropeAsked) lift.hoist = 0;
+        trolley.position.z = -lift.reach;
+        for (const fall of falls) {
+          fall.scale.y = lift.rope;
+          fall.position.y = -lift.rope / 2;
+        }
+        hook.position.y = -lift.rope;
+      };
+      stepCrane(0);
+
+      // ── THE CAR: the kit's sports car on Jolt's vehicle constraint (`vehicle.car`) — a box that
+      // carries the mass and the collision hull, four wheels the constraint turns —, dressed here as
+      // a coupé: its body drawn as a side profile pushed across its width (`geometry.extrude`), the
+      // wheel arches cut in the two outer panels, a tinted glass cabin, bumpers, a grille, sills and
+      // mirrors. All of it is drawn on the body and never simulated on its own: the hull the
+      // physics knows stays the kit's. Its headlamps — two spot lights carried by its body, their
+      // targets ahead of it — and the glass of its lamps are dark until it is taken.
+      const { car: makeCar, park } = vehicles(world, { geometry, material, object, math, vehicle }, { above: 30 });
+      const car = makeCar();
+      const coachwork = car.body.material, trim = paint('#16181c', 0.55, 0.1);
+      const glass = material.meshStandard({ color: '#0b1014', roughness: 0.05, metalness: 0 });
+      // The side profile, metres ahead of the body's centre (along −z) and up: the nose, the
+      // bonnet, the waist rising to the tail, the tail, the sill; with `arches`, a round arch over
+      // each wheel (0.33 m in radius, 1.35 m ahead and behind, 0.2 m under the centre), 6 cm clear.
+      const WHEEL = { ahead: 1.35, y: -0.2 }, ARCH = 0.39;
+      const arch = (centre) =>
+        Array.from({ length: 13 }, (_, k) => [centre + ARCH * Math.cos(Math.PI * (1 - k / 12)), WHEEL.y + ARCH * Math.sin(Math.PI * (1 - k / 12))]);
+      const crown = [[2.27, -0.16], [2.27, 0.1], [2.18, 0.17], [1.45, 0.27], [0.4, 0.29], [-1, 0.31], [-1.85, 0.33], [-2.22, 0.32], [-2.27, 0.24], [-2.27, -0.12], [-2.2, -0.24]];
+      const sill = (arches) =>
+        arches
+          ? [[-WHEEL.ahead - ARCH, -0.24], ...arch(-WHEEL.ahead), [-WHEEL.ahead + ARCH, -0.24], [WHEEL.ahead - ARCH, -0.24], ...arch(WHEEL.ahead), [WHEEL.ahead + ARCH, -0.24], [2.2, -0.24]]
+          : [[2.2, -0.24]];
+      // A profile pushed `width` across the car from `left` (x) on: drawn in the side's plane, then
+      // turned a quarter about y, so that its first axis runs along −z.
+      const across = (profile, width, left) =>
+        geometry.extrude(math.shape(profile), { depth: width, bevelEnabled: false }).rotateY(Math.PI / 2).translate(left, 0, 0);
+      // The middle of the body, whole, in place of the kit's box; the outer panels, the arches cut.
+      car.body.geometry = across([...crown, ...sill(false)], 1.28, -0.64);
+      for (const left of [-0.96, 0.64]) part(car.body, across([...crown, ...sill(true)], 0.32, left), coachwork, [0, 0, 0]);
+      // Behind each wheel, a dark well where the arch opens on the middle of the body.
+      for (const x of [-0.65, 0.65]) for (const z of [-WHEEL.ahead, WHEEL.ahead]) part(car.body, geometry.box(0.02, 0.43, 0.78), trim, [x, -0.025, z]);
+      // The cabin: tinted glass all round — a raked windscreen, a fastback — under a painted roof.
+      part(car.body, across([[1.45, 0.25], [0.75, 0.68], [-1.25, 0.68], [-1.95, 0.32]], 1.46, -0.73), glass, [0, 0, 0]);
+      part(car.body, geometry.box(1.36, 0.03, 1.85), coachwork, [0, 0.69, 0.25]);
+      // The grille, the splitter under the nose, the diffuser under the tail, the sills, the
+      // stands of the kit's wing, and a mirror each side on its stalk.
+      part(car.body, geometry.box(0.78, 0.11, 0.03), trim, [0, -0.06, -2.28]);
+      part(car.body, geometry.box(1.88, 0.05, 0.22), trim, [0, -0.24, -2.16]);
+      part(car.body, geometry.box(1.5, 0.09, 0.2), trim, [0, -0.215, 2.17]);
+      for (const x of [-0.97, 0.97]) part(car.body, geometry.box(0.03, 0.07, 1.86), trim, [x, -0.2, 0]);
+      for (const x of [-0.6, 0.6]) part(car.body, geometry.box(0.05, 0.06, 0.12), trim, [x, 0.35, 2.15]);
+      for (const side of [-1, 1]) {
+        part(car.body, geometry.box(0.14, 0.03, 0.05), trim, [side * 0.79, 0.4, -0.95]);
+        part(car.body, geometry.box(0.15, 0.09, 0.11), coachwork, [side * 0.9, 0.42, -0.95]);
+      }
+      const lamp = material.meshStandard({ color: '#fff4d6', roughness: 0.2, emissive: '#fff1d0', emissiveIntensity: 0 });
+      const headlamps = [-0.62, 0.62].map((x) => {
+        part(car.body, geometry.box(0.42, 0.13, 0.06), lamp, [x, 0.055, -2.28]).castShadow = false;
+        const spot = light.spot({ color: '#fff1d6', intensity: 0, intensityUnits: 'candelas', distance: 45, outerConeAngle: 0.42, innerConeAngle: 0.2, castShadow: false });
+        spot.position.set(x, 0.06, -2.35);
+        spot.target.position.set(x * 2, -1.2, -14);
+        car.body.add(spot, spot.target);
+        return spot;
+      });
+      // Parked on the flat yard, its ground known (0): no ray need find it.
+      await park(car, [4.5, 5], 0.08, 0);
+      world.scene.add(car.body);
+      world.physics.add(car.driver);
+
+      // ── HERO, the robot of Trillion3D, drawn where the engine's character stands
+      // (`world.controls.feet`), turned the way it walks. Its keys walk it at its run's pace.
+      const hero = await world.scene.load('../assets/examples/hero/cache/native/full/manifest.json');
+      const clips = Object.fromEntries(hero.animations.map((clip) => [clip.name, clip]));
+      for (const name of ['idle', 'walk', 'run']) if (!clips[name]) throw new Error(`Hero must keep its ${name}`);
+      world.controls.walkSpeed = 2.4;
+      // An animation graph reads the body (`body: world.controls`, its speed across the ground):
+      // standing, or a blend of its walk (0.8 m/s) and run (2.4 m/s), whose root motion is kept off
+      // the model (`rootMotion`: they walk on the spot) so the controls alone move it. Let go, the
+      // character stands where it was: the graph idles.
+      const mixer = animation.createMixer(hero);
+      mixer.rootBone = 'Root';
+      const acrossGround = () => Math.hypot(world.controls.velocity.x, world.controls.velocity.z);
+      await animation.graph(mixer, {
+        body: world.controls,
+        parameters: { pace: () => Math.min(1, Math.max(0.3, acrossGround() / 0.8)) },
+        states: {
+          idle: { clip: clips.idle },
+          move: { blend: { x: 'speed', samples: [{ clip: clips.walk, x: 0.8 }, { clip: clips.run, x: 2.4 }] }, speedFrom: 'pace', rootMotion: true },
+        },
+        transitions: [
+          { from: 'idle', to: 'move', when: [{ param: 'speed', op: '>', value: 0.2 }], blend: 0.25 },
+          { from: 'move', to: 'idle', when: [{ param: 'speed', op: '<=', value: 0.2 }], blend: 0.25 },
+        ],
+      });
+      // The character's own arm, written while it is in hand: 5.5 m behind the eye, over the right
+      // shoulder, its pivot lagging a little.
+      Object.assign(world.controls, { armLength: 5.5, armOffset: [0.7, 0.4, 0], armLag: true, armLagSpeed: 12 });
+      // The camera set here places the body's eye, and its turn is the look's first: up toward
+      // the crane, so the first frame holds Hero, the car and the whole crane.
+      world.camera.position.set(2.5, 1.52, 16.5);
+      world.camera.lookAt(-2, 6.2, -10);
+
+      // ── THE PAWNS. The car hands the keys to its vehicle — W or ↑ the accelerator, S or ↓ the
+      // brake, A D or ← → the wheel, Space the handbrake. A pawn's arm turns as its body by
+      // default; the car's turns as the player's look instead (`armFollowsLook`, Unreal's
+      // `bUsePawnControlRotation`), so a drag swings the camera round the car — the look starting
+      // behind it as it is taken. Its pitch is held 11° down whatever the look (`armPitch`), its
+      // pivot raised to the roof (`armTargetOffset`), lagging in place and in turn. Taken, its
+      // lamps light; let go, they go out.
+      const told = [];
+      const tell = (who, what) => {
+        told.push(`${say(who)} · ${what}`);
+        if (told.length > 2) told.shift();
+      };
+      const lights = (on) => {
+        for (const spot of headlamps) spot.intensity = on ? 250 : 0;
+        lamp.emissiveIntensity = on ? 6 : 0;
+      };
+      const carPawn = {
+        body: car.body,
+        vehicle: car.driver,
+        arm: { armLength: 7.5, armPitch: -0.2, armTargetOffset: [0, 0.9, 0], armFollowsLook: true, armLag: true, armLagSpeed: 6, armRotationLag: true, armRotationLagSpeed: 4 },
+        onPossessed() {
+          lights(true);
+          tell('car', 'onPossessed');
+        },
+        onUnpossessed() {
+          lights(false);
+          tell('car', 'onUnpossessed');
+        },
+      };
+      // The crane drives itself: its `drive` hears the player's move each step the controls take
+      // — `right` slews the jib, `forward` runs the trolley out or in, `up` (Space, C) hoists —
+      // and moves it then, before the camera is placed, so the arm hung from the hook is never a
+      // frame behind it. Its arm keeps the default and turns as its body, the hook's view node:
+      // the camera rides the hook round with the jib, 24 m off, its origin raised 3 m in the world
+      // (`armTargetOffset`) so the jib above and the load below share the frame, looking down,
+      // lagging softly as the hook moves.
+      let craneDriven = false, beaconOn = false;
+      const cranePawn = {
+        body: hookView,
+        drive(input, delta) {
+          Object.assign(lift.wish, { slew: input.right, travel: input.forward, hoist: input.up });
+          stepCrane(delta);
+          craneDriven = true;
+        },
+        arm: { armLength: 24, armPitch: -0.28, armTargetOffset: [0, 3, 0], armLag: true, armLagSpeed: 3, armRotationLag: true, armRotationLagSpeed: 2.5 },
+        onPossessed() {
+          beaconOn = true;
+          tell('crane', 'onPossessed');
+        },
+        onUnpossessed() {
+          beaconOn = false;
+          tell('crane', 'onUnpossessed');
+        },
+      };
+      // Let go, the crane coasts to rest on the page's own frame; taken, its `drive` steps it.
+      world.beforeFrame(({ delta, time }) => {
+        if (!craneDriven) {
+          Object.assign(lift.wish, { slew: 0, travel: 0, hoist: 0 });
+          stepCrane(delta);
+        }
+        craneDriven = false;
+        const flash = beaconOn ? 0.5 + 0.5 * Math.cos(time * 7) : 0;
+        beaconGlass.emissiveIntensity = flash * 60;
+        beacon.intensity = flash * 900;
+        hookLamp.intensity = flash * 120;
+        if (beaconOn || Math.abs(lift.slew) + Math.abs(lift.travel) + Math.abs(lift.hoist) > 1e-3) world.invalidate();
+      });
+
+      // ── WHO IS IN HAND. `possess` takes a pawn — the one before let go, then told —, and
+      // `'character'` takes the character back as it stood; `unpossess` gives the controls back to
+      // the kind that held them before the first `possess`, the character here. Each change reads
+      // its keys out in the banner, since each pawn reads them its own way.
+      const order = ['hero', 'car', 'crane'];
+      const target = { hero: 'character', car: carPawn, crane: cranePawn };
+      const nameOf = (pawn) => (pawn === carPawn ? 'car' : pawn === cranePawn ? 'crane' : 'hero');
+      // A button pressed gives the keys back to the scene: kept focused, Space would press it again.
+      const settle = () => document.activeElement?.blur?.();
+      const take = (who) => {
+        world.controls.possess(target[who]);
+        world.controls.armDrawLagMarkers = markers;
+        if (who === 'hero') announce('');
+        else announce(say(`${who}Title`), say(`${who}Keys`));
+        settle();
+      };
+      const next = () => take(order[(order.indexOf(nameOf(world.controls.pawn)) + 1) % order.length]);
+      const letGo = () => {
+        world.controls.unpossess();
+        world.controls.armDrawLagMarkers = markers;
+        announce('');
+        settle();
+      };
+      let markers = false;
+      controls(
+        { hero: () => take('hero'), car: () => take('car'), crane: () => take('crane'), letGo, lagMarkers: false },
+        (values, key) => {
+          markers = values.lagMarkers;
+          world.controls.armDrawLagMarkers = markers;
+          if (key) settle();
+        },
+      );
+      addEventListener('keydown', (event) => {
+        if (event.repeat || event.metaKey || event.ctrlKey) return;
+        if (event.code === 'KeyE') next();
+        else if (event.code === 'KeyX') letGo();
+      });
+
+      // What is in hand and the controls' kind, the last two calls the pawns were told, the arm the
+      // camera stands on now — `world.controls.armLength` reads the arm of the pawn in hand —, and
+      // how that pawn moves.
+      const inHand = readout('inHand'), kind = readout('kind'), heard = readout('told'), arm = readout('arm'), moving = readout('moving');
+      // Ahead of each frame, once the body has moved: Hero placed where the character stands — in
+      // hand or let go —, turned toward where it walks (Hero faces +z), the shorter way, quickly
+      // but not at once. It starts turned three-quarters toward the camera.
+      let facing = 0.6;
+      world.beforeFrame(({ delta }) => {
+        const feet = world.controls.feet, v = world.controls.velocity;
+        if (Math.hypot(v.x, v.z) > 0.2) {
+          const turn = Math.atan2(v.x, v.z) - facing;
+          facing += Math.atan2(Math.sin(turn), Math.cos(turn)) * (1 - Math.exp(-12 * delta));
+        }
+        hero.position.set(feet.x, feet.y, feet.z);
+        hero.rotation.set(0, facing, 0);
+      });
+      world.onFrame(() => {
+        const v = world.controls.velocity, who = nameOf(world.controls.pawn);
+        inHand(say(who));
+        kind(world.controls.kind);
+        heard(told.join(' → ') || '—');
+        arm(`${world.controls.armLength.toFixed(1)} m`);
+        if (who === 'car') moving(`${Math.round(Math.abs(car.driver.speed) * 3.6)} km/h`);
+        else if (who === 'crane') moving(say('craneState', { reach: lift.reach.toFixed(1), hook: (TOWER + trolley.position.y - lift.rope).toFixed(1) }));
+        else moving(`${Math.hypot(v.x, v.z).toFixed(1)} m/s`);
+      });
+      addEventListener('pagehide', () => world.dispose(), { once: true });
+    </script>
+  </body>
+</html>

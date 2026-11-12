@@ -1,0 +1,266 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>A world in cells</title>
+    <meta name="thumbnail" content="6" />
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #2b2b2b;
+      }
+      canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+        touch-action: none;
+      }
+      #marks {
+        position: absolute;
+        inset: 0;
+        pointer-events: none;
+      }
+      p {
+        position: absolute;
+        bottom: 0;
+        margin: 0.5rem;
+        color: #c9d4e3;
+        font: 12px system-ui;
+      }
+      a {
+        color: inherit;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+    <canvas id="marks" data-example-overlay></canvas>
+    <p>
+      <span data-words="credit"></span> Hero © Alban Pasquelin —
+      <a href="https://polyformproject.org/licenses/noncommercial/1.0.0/">PolyForm Noncommercial 1.0.0</a>.
+    </p>
+    <script type="module">
+      import { animation, camera, createWorld, math } from '../runtime/engine.js';
+      import { controls, language, latestOnly, readout, words } from '../runtime/kit.js';
+      const say = words();
+
+      // THE ISLAND OF `a-world-from-a-world-file`, SEEN FROM STRAIGHT ABOVE. Its world file placed
+      // some sixteen hundred actors, and the compiler cut them into the cells of three grids, each
+      // actor naming its own (`runtimeGrid`): the main grid, cells 64 m a side, each loaded while
+      // the camera stands within 160 m of what it holds; the woods' grid, 128 m and 700 m; the
+      // landmarks', 256 m and 1.2 km. Past its range, a cell is drawn by the HLOD actors the
+      // compiler built of it, each level on a grid twice as coarse and loaded twice as far — HLOD 0
+      // the objects themselves, batched; HLOD 1 and 2 one merged mesh and one atlas a cell.
+      // The camera is the scene's one streaming source (Unreal's World Partition streaming
+      // source): the point under it is where the island loads from. The engine's HLOD view paints
+      // what draws each surface — white the objects of a loaded cell, blue an HLOD 0 actor, yellow
+      // HLOD 1, purple HLOD 2 —; the page draws the main grid and the ranges over it, as the
+      // writer compiled them (`ISLAND_PARTITION`, `scripts/docs/examples/island-world.ts`): no
+      // engine call reads a partition's grids back.
+      const SCENE = '../assets/examples/a-world-from-a-world-file/';
+      const world = createWorld('view', { controls: 'none' });
+      // The sky module, its haze thinned, its height fog and its clouds left out: the map is seen
+      // from 450 m up, through little air.
+      world.scene.sky = { atmosphere: { aerialPerspectiveDistanceScale: 0.25 }, heightFog: false, clouds: false };
+      const island = await world.scene.load(`${SCENE}cache/native/full/manifest.json`);
+      // The mills' sails turn: a playing clip keeps the world drawing by itself. The villagers
+      // play their own clips on the GPU (`skinnedInstance`).
+      const mixer = animation.createMixer(island);
+      for (const clip of island.animations) if (clip.name === 'sails') mixer.clipAction(clip).play();
+
+      // THE CAMERA: orthographic, looking straight down from 450 m, north (−z) at the top. It
+      // stands over the streaming source, wherever that goes; its picture stays on the island's
+      // middle: its box, in the camera's own frame (x east, y north), is set off-centre by where
+      // the camera stands — an off-axis box, as a drawing's view is — and 1.64 km tall at zoom 1,
+      // as wide as the canvas asks (`fitAspect`, which keeps the box's centre, the zoom scaling it
+      // about that centre).
+      const HALF = 820, HEIGHT = 450;
+      const lens = camera.orthographic({ near: 10, far: 1000, top: HALF, bottom: -HALF, fitAspect: true });
+      lens.up.set(0, 0, -1);
+      world.camera = lens;
+      const source = { x: -40, z: 400 };
+      const place = () => {
+        lens.position.set(source.x, HEIGHT, source.z);
+        lens.lookAt(source.x, 0, source.z);
+        const [cx, cy] = [-source.x, source.z];
+        Object.assign(lens, { left: cx - HALF, right: cx + HALF, top: cy + HALF, bottom: cy - HALF });
+        world.invalidate();
+      };
+
+      // The grids as compiled: the main one and its HLOD levels, each on cells and a range
+      // `2 << level` times its own; the woods' and the landmarks', drawn dotted and dashed.
+      // A CELL LOADS AS SOON AS ITS BOX CROSSES ITS RING: under the partition's scheme
+      // (`hashSet`, Unreal's loose grids), a cell is wished while the box round its content meets
+      // the circle of its grid's range about the camera, not its centre
+      // (`geometry/partition/source.ts`): so each colour of the HLOD view reaches up to a cell —
+      // 64, 128, 256 or 512 m — past its ring, and a cell that holds one long or tall thing
+      // reaches farther still.
+      const CELL = 64, RANGE = 160;
+      const LEVELS = [
+        { range: RANGE, colour: '#ffffff' },
+        { range: 2 * RANGE, colour: '#4d7dff', standIn: true },
+        { range: 4 * RANGE, colour: '#ffe14d', standIn: true },
+        { range: 8 * RANGE, colour: '#d65cff', standIn: true },
+      ];
+      const OTHER_GRIDS = [
+        { range: 700, colour: '#6be8c4', dash: [2, 5] },
+        { range: 1200, colour: '#ff7a59', dash: [10, 6] },
+      ];
+
+      // THE MARKS, drawn by the page over the engine's image: a world point falls on the canvas
+      // where the camera the page set puts it — the island's middle at the centre, `HALF / zoom`
+      // metres to the top and bottom edges.
+      const marks = document.getElementById('marks'), pen = marks.getContext('2d');
+      const scaleOf = () => (marks.clientHeight / 2) * (lens.zoom / HALF);
+      const draw = () => {
+        const ratio = devicePixelRatio, width = marks.clientWidth, height = marks.clientHeight;
+        if (marks.width !== Math.round(width * ratio)) marks.width = Math.round(width * ratio);
+        if (marks.height !== Math.round(height * ratio)) marks.height = Math.round(height * ratio);
+        pen.setTransform(ratio, 0, 0, ratio, 0, 0);
+        pen.clearRect(0, 0, width, height);
+        const scale = scaleOf();
+        const sx = (x) => width / 2 + x * scale, sy = (z) => height / 2 + z * scale;
+        // The main grid's cells: a line every 64 m from the origin, over the island.
+        pen.strokeStyle = 'rgba(255, 255, 255, 0.14)';
+        pen.lineWidth = 1;
+        pen.beginPath();
+        for (let at = -768; at <= 768; at += CELL) {
+          pen.moveTo(sx(at), sy(-768)), pen.lineTo(sx(at), sy(768));
+          pen.moveTo(sx(-768), sy(at)), pen.lineTo(sx(768), sy(at));
+        }
+        pen.stroke();
+        // Each grid's range round the point under the camera, scaled as the page scales it. The
+        // stand-ins' rings only while they mean something: with the HLOD actors on, and no level
+        // forced everywhere.
+        const [cx, cy] = [sx(source.x), sy(source.z)];
+        const ring = ({ range, colour, dash = [] }) => {
+          pen.strokeStyle = colour;
+          pen.setLineDash(dash);
+          pen.beginPath();
+          pen.arc(cx, cy, range * values.range * scale, 0, Math.PI * 2);
+          pen.stroke();
+        };
+        pen.lineWidth = 2;
+        const standIns = values.standIns && values.forced === 'auto';
+        for (const level of LEVELS) if (standIns || !level.standIn) ring(level);
+        OTHER_GRIDS.forEach(ring);
+        pen.setLineDash([]);
+        pen.fillStyle = '#ff7a59';
+        pen.strokeStyle = '#ffffff';
+        pen.beginPath();
+        pen.arc(cx, cy, 6, 0, Math.PI * 2);
+        pen.fill();
+        pen.stroke();
+      };
+
+      // THE WANDER: the camera glides round the island on its own, 30 m/s along a loop past the
+      // village, the farms and the headland; a press on the map puts it where the pointer is, and
+      // a drag carries it.
+      const loop = math.curve(
+        [[-40, 0, 400], [-330, 0, 170], [-470, 0, -290], [-130, 0, -420], [230, 0, -270], [390, 0, 140], [170, 0, 430]].map(([x, y, z]) => math.vector3(x, y, z)),
+        true,
+      );
+      const LENGTH = loop.getLength(400);
+      let wandering = true, wandered = 0;
+      const wander = () => (wandering = true);
+
+      let ranges = () => {};
+      const values = controls(
+        {
+          view: ['hlod', 'beauty'],
+          range: [0.25, 2, 1, 0.05],
+          standIns: true,
+          forced: ['auto', '0', '1', '2'],
+          zoom: [0.8, 4, 1.1, 0.1],
+          wander,
+        },
+        (values, key) => {
+          if (key === undefined || key === 'view') {
+            world.diagnostic.mode = values.view;
+            // The HLOD view is unlit: each colour is scaled by its surface's own base colour
+            // (`0.05 + 0.95 × its luminance`), and the island's grass is dark. The engine offers no
+            // exposure for it, so the page brightens the canvas while it shows that view.
+            world.canvas.style.filter = values.view === 'hlod' ? 'brightness(2.4)' : '';
+          }
+          // The view's streaming settings (`world.worldStreaming`): every grid's range scaled
+          // (`worldStreamingRangeScale`, the streaming source's `LoadingRangeScale` in Unreal's
+          // `FStreamingSourceShape`, over each grid's own range, `worldStreamingUseGridRange`); the
+          // HLOD actors on or off (`hlodEnabled`) — off, nothing stands for a cell past its range —;
+          // and one HLOD level forced everywhere (`hlodForcedLevel`, −1 none, 0 the objects).
+          world.worldStreaming = {
+            worldStreamingRangeScale: values.range,
+            hlodEnabled: values.standIns,
+            hlodForcedLevel: values.forced === 'auto' ? -1 : Number(values.forced),
+          };
+          lens.zoom = values.zoom;
+          ranges();
+          place();
+        },
+      );
+      const where = readout('where');
+      const metres = (value) => `${Math.round(value).toLocaleString(language())} m`;
+      // What each grid's range comes to, scaled.
+      const rangeReadouts = [['mainRange', RANGE], ['woodsRange', 700], ['landmarkRange', 1200]].map(([key, range]) => [readout(key), range]);
+      ranges = () => {
+        for (const [show, range] of rangeReadouts) show(metres(range * values.range));
+      };
+      ranges();
+
+      // UNDER THE POINTER, the engine's own answer: the ray through it meets what the world draws
+      // (`world.raycast`), and a hit on what a partition or an HLOD draws names the HLOD cell it
+      // lies in and the level it draws as (`hit.hlod`: −1 the object itself, its own HLOD 0 cell;
+      // 0, 1, 2 an HLOD actor, its own cell), the colours the HLOD view paints. One ray in flight,
+      // the latest only (`latestOnly`): asked as the pointer moves, and again while the camera
+      // wanders under a pointer held still.
+      const nameOf = (hit) =>
+        !hit ? say('nothing') : !hit.hlod ? say('withScene') : hit.hlod.level < 0 ? say('itself', { cell: hit.hlod.cell }) : say('standIn', { level: hit.hlod.level, cell: hit.hlod.cell });
+      const under = readout('under');
+      let pointer = null, since = 0;
+      const ask = latestOnly((at) => world.raycast(at), (hit) => pointer && under(nameOf(hit)));
+      under('—');
+
+      // A press puts the camera over the point pressed; a drag carries it.
+      let held = false;
+      const carry = (event) => {
+        const scale = scaleOf();
+        source.x = (event.offsetX - world.canvas.clientWidth / 2) / scale;
+        source.z = (event.offsetY - world.canvas.clientHeight / 2) / scale;
+        place();
+      };
+      world.canvas.addEventListener('pointerdown', (event) => {
+        held = true;
+        wandering = false;
+        carry(event);
+      });
+      world.canvas.addEventListener('pointermove', (event) => {
+        if (held) return carry(event);
+        pointer = { x: event.offsetX, y: event.offsetY };
+        ask(pointer);
+      });
+      world.canvas.addEventListener('pointerleave', () => {
+        pointer = null;
+        under('—');
+      });
+      addEventListener('pointerup', () => (held = false));
+
+      world.onFrame(({ delta }) => {
+        if (wandering) {
+          wandered += Math.min(delta, 0.05) * 30;
+          const point = loop.getPoint((wandered / LENGTH) % 1);
+          source.x = point.x;
+          source.z = point.z;
+          place();
+          if (pointer && (since += delta) > 0.25) {
+            since = 0;
+            ask(pointer);
+          }
+        }
+        draw();
+        where(`${metres(source.x)}, ${metres(source.z)}`);
+      });
+      addEventListener('pagehide', () => world.dispose(), { once: true });
+    </script>
+  </body>
+</html>

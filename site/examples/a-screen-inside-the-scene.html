@@ -1,0 +1,341 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>A screen in the scene</title>
+    <meta name="thumbnail" content="5" />
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #1b1f27;
+      }
+      #view {
+        display: block;
+        width: 100%;
+        height: 100%;
+      }
+      /* The canvas the security camera's view draws into: laid out, so it has a size, but out of
+         sight — its picture is seen on the monitor, in the scene. */
+      #feed {
+        position: fixed;
+        left: -10000px;
+        top: 0;
+        width: 640px;
+        height: 360px;
+      }
+      p {
+        position: absolute;
+        bottom: 0;
+        margin: 0.5rem;
+        color: white;
+        font: 12px system-ui;
+      }
+      a {
+        color: inherit;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+    <canvas id="feed" data-example-overlay></canvas>
+    <p>
+      Hero © Alban Pasquelin —
+      <a href="https://polyformproject.org/licenses/noncommercial/1.0.0/">PolyForm Noncommercial 1.0.0</a>.
+    </p>
+    <script type="module">
+      import { animation, camera, createWorld, geometry, light, material, math, object, texture, wrap } from '../runtime/engine.js';
+      import { controls, readout, words } from '../runtime/kit.js';
+      const say = words();
+
+      // A monitor in the scene that shows what a security camera in the scene sees, as Unreal shows
+      // a Scene Capture 2D's render target on a material. The engine has no render target a page
+      // samples; it has views (`world.addView`): the one scene drawn by another camera — its own
+      // cut, lighting, temporal antialiasing and effects — into a canvas of its own. That canvas's
+      // picture, kept the moment the view draws it, is a texture (`texture.canvas`), copied into
+      // the GPU texture already there each time the view drew (`needsUpdate`), and the monitor's
+      // screen wears it as its glow (`emissiveMap`): what the screen shows is one image behind.
+      const world = createWorld('view', { controls: 'orbit' });
+      world.exposure = 1;
+      world.camera.position.set(0.1, 1.9, 7.3);
+      world.controls.target.set(0.6, 1.35, 1.2);
+      // The eye stays in the gallery: within 7 m of the desk, turned 54° either way at most, never
+      // above the walls.
+      world.controls.minDistance = 2.5;
+      world.controls.maxDistance = 7;
+      world.controls.minAzimuthAngle = -0.95;
+      world.controls.maxAzimuthAngle = 0.95;
+      world.controls.minPolarAngle = 1.05;
+      world.controls.maxPolarAngle = Math.PI / 2 - 0.05;
+      world.scene.background = math.color('#ece7df');
+      world.scene.sky = { atmosphere: false, sun: false, skyLight: false, clouds: false };
+
+      const paint = (color, roughness = 0.6, metalness = 0) => material.meshStandard({ color, roughness, metalness });
+      const add = (parent, shape, look, [x, y, z], [rx, ry, rz] = [0, 0, 0]) => {
+        const mesh = object.mesh(shape, look);
+        mesh.position.set(x, y, z);
+        mesh.rotation.set(rx, ry, rz);
+        parent.add(mesh);
+        return mesh;
+      };
+      // `hash`: a number from 0 to 1 that looks random but is the same at every visit.
+      const hash = (a, b) => {
+        const s = Math.sin(a * 127.1 + b * 311.7) * 43758.5453;
+        return s - Math.floor(s);
+      };
+
+      // A SMALL GALLERY, closed on every side: 17 m by 14 m, walls 5 m high under a ceiling with
+      // three long light panels, a floor of pale oak. Its shell casts no shadow: the daylight comes
+      // in as through a glass roof.
+      const ROOM = { width: 17, back: -5, front: 9, height: 5 };
+      const deep = ROOM.front - ROOM.back, centreZ = (ROOM.front + ROOM.back) / 2;
+      const shell = object.group();
+      world.scene.add(shell);
+      // The planks, painted once: 2 m of floor in 512 pixels, ten planks across, each a metre
+      // long, their ends staggered, each its own shade of pale oak, a fine grain along it and a
+      // thin seam round it. Two planks a row each repeat, so the picture tiles without a seam.
+      const SIZE = 512, ROWS = 10;
+      const oak = new Uint8Array(SIZE * SIZE * 4);
+      for (let y = 0; y < SIZE; y++)
+        for (let x = 0; x < SIZE; x++) {
+          const row = Math.floor((y / SIZE) * ROWS), across = ((y / SIZE) * ROWS) % 1;
+          const along = (x / SIZE) * 2 + hash(row, 7);
+          const plank = Math.floor(along) % 2, within = along % 1;
+          const seam = within < 0.005 || across < 0.025;
+          const tone = 0.88 + 0.18 * hash(row, plank + 3);
+          const grain = 0.95 + 0.05 * Math.sin(y * 1.7 + Math.sin(x * 0.031 + row * 5) * 2.4);
+          const [r, g, b] = seam ? [120, 98, 76] : [214 * tone * grain, 184 * tone * grain, 146 * tone * grain];
+          oak.set([r, g, b, 255], (y * SIZE + x) * 4);
+        }
+      const planks = texture.data(oak, SIZE, SIZE, 'rgba');
+      planks.colorSpace = 'srgb';
+      planks.wrap = wrap.repeat;
+      planks.repeat.set(ROOM.width / 2, deep / 2);
+      add(shell, geometry.box(ROOM.width, 0.2, deep), material.meshStandard({ map: planks, roughness: 0.45 }), [0, -0.1, centreZ]);
+      const wall = paint('#ece7df', 0.9), skirting = paint('#5f574f', 0.6);
+      for (const z of [ROOM.back - 0.1, ROOM.front + 0.1]) {
+        add(shell, geometry.box(ROOM.width + 0.4, ROOM.height, 0.2), wall, [0, ROOM.height / 2, z]);
+        add(shell, geometry.box(ROOM.width, 0.12, 0.04), skirting, [0, 0.06, z + (z < 0 ? 0.12 : -0.12)]);
+      }
+      for (const x of [-ROOM.width / 2 - 0.1, ROOM.width / 2 + 0.1]) {
+        add(shell, geometry.box(0.2, ROOM.height, deep), wall, [x, ROOM.height / 2, centreZ]);
+        add(shell, geometry.box(0.04, 0.12, deep), skirting, [x + (x < 0 ? 0.12 : -0.12), 0.06, centreZ]);
+      }
+      add(shell, geometry.box(ROOM.width + 0.4, 0.2, deep + 0.4), paint('#f4f1ec', 0.9), [0, ROOM.height + 0.1, centreZ]);
+      const panel = material.meshStandard({ color: '#ffffff', emissive: '#fff4e2', emissiveIntensity: 2.2 });
+      for (const z of [-2, 2, 6]) add(shell, geometry.box(7, 0.04, 0.7), panel, [0, ROOM.height - 0.02, z]);
+      shell.traverse((node) => (node.castShadow = false));
+      world.scene.add(
+        light.directional({ color: '#fff3e0', intensity: 2.4, castShadow: true, position: [-4, 9, 7] }),
+        light.hemisphere({ color: '#e4ecff', groundColor: '#6b6660', intensity: 1.05 }),
+      );
+
+      // What the gallery shows: a gilded knot turning on a plinth, two paintings on the back wall,
+      // a bench at the side. Hero walks round the plinth.
+      add(world.scene, geometry.box(1, 1.1, 1), paint('#e8e2d6', 0.7), [0, 0.55, -0.6]);
+      const knot = add(world.scene, geometry.torusKnot(0.38, 0.12, 200, 24), paint('#d4a537', 0.22, 1), [0, 1.65, -0.6]);
+      for (const [x, colours] of [[-2.6, ['#c8462f', '#e3b23c', '#2f8fa6']], [2.6, ['#3b5ba5', '#e9e1cf', '#d98aa0']]]) {
+        add(world.scene, geometry.box(2, 1.4, 0.06), paint('#3a2d22', 0.6), [x, 2.6, -4.94]);
+        colours.forEach((colour, k) => add(world.scene, geometry.box(0.56, 1.15, 0.02), paint(colour, 0.85), [x - 0.6 + k * 0.6, 2.6, -4.9]));
+      }
+      // The bench, clear of Hero's ring: its nearer end stands 3.3 m from the plinth's middle,
+      // a metre outside the 2.2 m Hero walks.
+      const BENCH = { x: -3.8, z: 1.6, turn: 0.5 };
+      add(world.scene, geometry.box(2.2, 0.12, 0.6), paint('#6b4f36', 0.7), [BENCH.x, 0.45, BENCH.z], [0, BENCH.turn, 0]);
+      for (const x of [-0.9, 0.9]) add(world.scene, geometry.box(0.1, 0.4, 0.5), paint('#3a3f48', 0.4, 1), [BENCH.x + x * Math.cos(BENCH.turn), 0.2, BENCH.z - x * Math.sin(BENCH.turn)], [0, BENCH.turn, 0]);
+
+      // THE SECURITY CAMERA, high in the back right corner on its bracket, its plate on the back
+      // wall, panning slowly. The view's camera is a child of its head: wherever the head turns,
+      // the view looks.
+      const dark = paint('#2b3038', 0.45, 0.6), casing = paint('#e9e7e1', 0.4);
+      const bracket = object.group();
+      bracket.position.set(5.6, 3.8, -4.6);
+      world.scene.add(bracket);
+      add(bracket, geometry.box(0.3, 0.3, 0.06), dark, [0, 0, -0.37]);
+      add(bracket, geometry.cylinder(0.04, 0.04, 0.62, 12), dark, [0, 0, -0.06], [Math.PI / 2, 0, 0]);
+      const head = object.group();
+      head.position.set(0, -0.08, 0.25);
+      head.rotation.set(0.3, -0.98, 0);
+      bracket.add(head);
+      add(head, geometry.box(0.26, 0.24, 0.56), casing, [0, 0, 0.1]);
+      add(head, geometry.cylinder(0.09, 0.09, 0.08, 24), dark, [0, 0, 0.42], [Math.PI / 2, 0, 0]);
+      // The red light that says it records, blinking twice a second through its material's glow
+      // (`emissiveIntensity`): the scene itself never changes.
+      const tallyLight = material.meshStandard({ color: '#ff3b30', emissive: '#ff3b30', emissiveIntensity: 8 });
+      add(head, geometry.sphere(0.025, 12, 8), tallyLight, [0.09, 0.09, 0.36]);
+      const wallLens = camera.perspective({ fov: 44, near: 0.1 });
+      // A camera looks down its −z: turned to look out of the lens, along the head's +z.
+      wallLens.position.set(0, 0, 0.5);
+      wallLens.rotation.set(0, Math.PI, 0);
+      head.add(wallLens);
+
+      // THE DESK AND ITS MONITOR, at the front, its back to the room, its screen to you.
+      const DESK = { x: 1.5, z: 3.7, turn: -0.3 };
+      const desk = object.group();
+      desk.position.set(DESK.x, 0, DESK.z);
+      desk.rotation.y = DESK.turn;
+      world.scene.add(desk);
+      add(desk, geometry.box(2.0, 0.06, 0.9), paint('#7a5a3e', 0.6), [0, 0.76, 0]);
+      for (const [x, z] of [[-0.92, -0.37], [0.92, -0.37], [-0.92, 0.37], [0.92, 0.37]]) add(desk, geometry.box(0.06, 0.76, 0.06), dark, [x, 0.38, z]);
+      add(desk, geometry.box(0.1, 0.34, 0.1), dark, [0, 0.96, -0.12]);
+      add(desk, geometry.box(0.4, 0.03, 0.26), dark, [0, 0.805, -0.12]);
+      add(desk, geometry.box(1.5, 0.9, 0.08), paint('#16191e', 0.35, 0.2), [0, 1.52, -0.14]);
+      add(desk, geometry.box(0.6, 0.02, 0.2), dark, [0, 0.8, 0.22]);
+      // The screen: black glass, lit only by the picture it shows, brighter than the room as a
+      // screen is.
+      const glass = material.meshStandard({ color: '#020203', roughness: 0.2, emissive: '#000000', emissiveIntensity: 0.85 });
+      add(desk, geometry.plane(1.4, 0.7875), glass, [0, 1.52, -0.095]);
+
+      // THE OTHER CAMERAS the monitor can show: one under the ceiling, looking straight down
+      // through a wide lens; one that follows Hero from behind; and one that looks at the monitor
+      // itself — the picture then holds the picture, smaller and a frame older, again and again.
+      const above = camera.perspective({ fov: 78, near: 0.1 });
+      above.position.set(0, 4.8, -0.4);
+      above.lookAt(0, 0, -0.4);
+      world.scene.add(above);
+      const follow = camera.perspective({ fov: 55, near: 0.1 });
+      world.scene.add(follow);
+      const atMonitor = camera.perspective({ fov: 40, near: 0.05 });
+      world.scene.add(atMonitor);
+      // The screen's middle and the way it faces, in the world: the desk's turn applied to them.
+      const facing = [Math.sin(DESK.turn), 0, Math.cos(DESK.turn)];
+      const middle = [DESK.x - 0.095 * facing[0], 1.52, DESK.z - 0.095 * facing[2]];
+      atMonitor.position.set(middle[0] + facing[0] * 1.5, middle[1] + 0.06, middle[2] + facing[2] * 1.5);
+      atMonitor.lookAt(middle[0], middle[1], middle[2]);
+      atMonitor.rotateZ(0.08);
+      const LENSES = { wall: wallLens, above, follow, monitor: atMonitor };
+
+      // Hero walks a ring of 2.2 m round the plinth at its walk's pace, 0.8 m/s: its walk plays
+      // on the spot (`rootMotion`), the page carries it round. It sets out in front of the plinth
+      // and walks toward the security camera, which sees it larger and larger for its first
+      // seconds.
+      const hero = await world.scene.load('../assets/examples/hero/cache/native/full/manifest.json');
+      const clips = Object.fromEntries(hero.animations.map((clip) => [clip.name, clip]));
+      if (!clips.walk) throw new Error('Hero must keep its walk');
+      const mixer = animation.createMixer(hero);
+      mixer.rootBone = 'Root';
+      mixer.play(clips.walk).rootMotion = true;
+      const RING = 2.2, PACE = 0.8;
+      let turn = -1.79;
+
+      // THE FEED: the view, drawn into its own canvas after the main view at every frame it is
+      // due (`maxFrameRate`), through the lens chosen, without temporal antialiasing
+      // (`temporalAntialiasing: false`): each image of the feed stands alone, as a security
+      // camera's does, so nothing that moves in it is smeared by the images before. Its canvas is
+      // sized in CSS pixels, the view drawing at the device's ratio: the picture's height in
+      // pixels over that ratio.
+      const feed = world.addView({ canvas: 'feed', camera: wallLens, temporalAntialiasing: false });
+      const sizeFeed = (pixels) =>
+        Object.assign(feed.canvas.style, { width: `${(pixels * 16) / 9 / devicePixelRatio}px`, height: `${pixels / devicePixelRatio}px` });
+      sizeFeed(360);
+      // A WebGPU canvas hands its picture to the screen once the frame ends: the picture is kept
+      // the moment the view drew it, in a canvas of the page's own (`drawImage`), and that canvas
+      // is the texture the screen wears. Each image the view draws is copied in, and the texture
+      // told to copy it to the GPU again (`needsUpdate`); a new size builds the texture again, the
+      // old one given back (`dispose`). The picture is read without its smaller copies
+      // (`minFilter: 'linear'`): the monitor shows it a little smaller than it is drawn, and the
+      // mipmaps would blur it.
+      const still = document.createElement('canvas');
+      const pen = still.getContext('2d');
+      let picture = null;
+      const blank = () => {
+        glass.emissiveMap = null;
+        glass.emissive = math.color('#000000');
+        picture?.dispose();
+        picture = null;
+      };
+      // Each image of the view: kept, the texture told, and its size and GPU time read.
+      let counted = 0;
+      let drew = () => {};
+      feed.onFrame(({ metrics }) => {
+        counted++;
+        const { width, height } = feed.canvas;
+        if (still.width !== width || still.height !== height) {
+          still.width = width;
+          still.height = height;
+          blank();
+        }
+        pen.drawImage(feed.canvas, 0, 0);
+        if (picture) picture.needsUpdate = true;
+        else {
+          picture = texture.canvas(still);
+          picture.minFilter = 'linear';
+          glass.emissiveMap = picture;
+          glass.emissive = math.color('#ffffff');
+        }
+        drew(metrics);
+      });
+
+      // The security camera's own picture settings (`camera.postProcessSettings`), drawn by its
+      // view alone: little colour, more contrast, a green cast and a dark rim.
+      const CCTV = { colorSaturationMaster: 0.25, colorContrastMaster: 1.15, sceneColorTintGreen: 1.1, sceneColorTintBlue: 0.94, vignette: 0.7 };
+
+      // THE PANEL: which camera feeds the monitor, how often its view is drawn, its picture's
+      // height, the security look, and the pan. C: the next camera.
+      const NAMES = Object.keys(LENSES);
+      let current = 0, panning = true, shownCamera = () => {};
+      const nextCamera = () => {
+        current = (current + 1) % NAMES.length;
+        feed.camera = LENSES[NAMES[current]];
+        shownCamera(say(NAMES[current]));
+      };
+      const HEIGHTS = { medium: 360, small: 180, large: 720 };
+      let height = 360;
+      controls(
+        {
+          nextCamera,
+          frameRate: [5, 60, 30, 1],
+          picture: Object.keys(HEIGHTS),
+          securityLook: true,
+          pan: true,
+        },
+        (values) => {
+          feed.maxFrameRate = values.frameRate >= 60 ? Infinity : values.frameRate;
+          for (const lens of Object.values(LENSES)) lens.postProcessSettings = values.securityLook ? CCTV : null;
+          panning = values.pan;
+          const asked = HEIGHTS[values.picture];
+          if (asked !== height) {
+            height = asked;
+            sizeFeed(asked);
+          }
+          world.invalidate();
+        },
+      );
+      shownCamera = readout('camera');
+      shownCamera(say(NAMES[current]));
+      const size = readout('size'), rate = readout('rate'), cost = readout('cost');
+      drew = (metrics) => {
+        size(`${metrics.renderWidth} × ${metrics.renderHeight}`);
+        cost(metrics.gpuFrameMs === null ? '—' : `${metrics.gpuFrameMs.toFixed(1)} ms`);
+      };
+      // How many images a second the view drew, counted over each second.
+      const counting = setInterval(() => {
+        rate(`${counted} / s`);
+        counted = 0;
+      }, 1000);
+      addEventListener('keydown', (event) => event.code === 'KeyC' && !event.repeat && nextCamera());
+
+      // Hero's walk and the head's sweep keep one clock, from the first image on: the head meets
+      // Hero coming toward it.
+      let sweep = 0, lit = true;
+      world.onFrame(({ delta, time }) => {
+        knot.rotation.y = time * 0.4;
+        // Hero round the ring, facing the way it walks (anticlockwise seen from above).
+        turn += (PACE / RING) * delta;
+        hero.position.set(Math.cos(turn) * RING, 0, -0.6 - Math.sin(turn) * RING);
+        hero.rotation.y = Math.PI + turn;
+        // The camera behind Hero, over its shoulder.
+        const backX = -Math.sin(hero.rotation.y), backZ = -Math.cos(hero.rotation.y);
+        follow.position.set(hero.position.x + backX * 2.2, 2.1, hero.position.z + backZ * 2.2);
+        follow.lookAt(hero.position.x, 1.2, hero.position.z);
+        // The security head sweeps ±26° about the plinth, slowly, while it pans.
+        if (panning) head.rotation.set(0.3, -0.98 + Math.sin((sweep += delta) * 0.35) * 0.45, 0);
+        // The tally's glow written only when it turns on or off.
+        const on = Math.floor(time * 2) % 2 === 0;
+        if (on !== lit) tallyLight.emissiveIntensity = (lit = on) ? 8 : 0.3;
+      });
+      addEventListener('pagehide', () => (clearInterval(counting), world.dispose()), { once: true });
+    </script>
+  </body>
+</html>

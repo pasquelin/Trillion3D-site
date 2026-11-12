@@ -1,0 +1,279 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Moved by its own steps</title>
+    <meta name="thumbnail" content="19.5" />
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #a9bccf;
+      }
+      canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+      }
+      p {
+        position: absolute;
+        bottom: 0;
+        margin: 0.5rem;
+        color: #1d2430;
+        font: 12px system-ui;
+      }
+      a {
+        color: inherit;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+    <p>
+      Hero © Alban Pasquelin —
+      <a href="https://polyformproject.org/licenses/noncommercial/1.0.0/">PolyForm Noncommercial 1.0.0</a>.
+    </p>
+    <script type="module">
+      import { animation, createWorld, geometry, light, material, math, object, texture, wrap } from '../runtime/engine.js';
+      import { controls, readout, words } from '../runtime/kit.js';
+      const say = words();
+
+      // ROOT MOTION: a clip that carries its character. Hero's walk, run and quarter turns move its
+      // `Root` joint, on the floor under its hips, as far and as round as its feet go — the steps
+      // were written with that move, so a planted foot stays where it landed. The engine reads that
+      // move out of each clip (Unreal's root motion, `ExtractRootMotion`): the joint is held where
+      // the clip starts it, the move it made this frame is handed on (`mixer.rootMotion`), and
+      // `mixer.applyRootMotion` moves and turns the model by it. Nothing in this page steers Hero:
+      // the square it walks is the sum of its own steps and turns.
+      const world = createWorld('view', { controls: 'orbit' });
+      world.exposure = 1;
+      // A square in the late afternoon: slate flags of a metre, a dark joint between them, so a
+      // foot that slid would show against them; a low wall round its back with benches and
+      // planters, the plaza beyond lost in the haze. The joints are thin strips, one shape drawn at
+      // every placement (`object.instanced`).
+      const haze = math.color('#a9bccf');
+      world.scene.background = haze;
+      world.scene.sky = { atmosphere: false, sun: false, skyLight: false, clouds: false, heightFog: { color: haze.toArray(), near: 14, far: 36 } };
+      const ground = object.mesh(geometry.box(80, 0.2, 80), material.meshStandard({ color: '#66605a', roughness: 0.82 }));
+      ground.position.y = -0.1;
+      ground.castShadow = false;
+      const REACH = 16;
+      const joints = object.instanced(geometry.box(1, 0.004, 0.025), material.meshStandard({ color: '#3a3632', roughness: 0.9 }), 2 * (2 * REACH + 1));
+      const turn = math.matrix4(), along = math.matrix4();
+      for (let k = -REACH; k <= REACH; k++) {
+        along.makeScale(2 * REACH, 1, 1).premultiply(turn.makeTranslation(0, 0.002, k + 0.5));
+        joints.setMatrixAt(k + REACH, along);
+        along.makeScale(2 * REACH, 1, 1).premultiply(turn.makeRotationY(Math.PI / 2)).premultiply(turn.makeTranslation(k + 0.5, 0.002, 0));
+        joints.setMatrixAt(3 * REACH + 1 + k, along);
+      }
+      joints.castShadow = false;
+      const sun = light.directional({ color: '#ffe2bd', intensity: 3.2, castShadow: true, position: [-6, 7, 5] });
+      world.scene.add(ground, joints, sun, light.hemisphere({ color: '#d6e4ff', groundColor: '#7a6a58', intensity: 1.2 }));
+      const put = (mesh, x, y, z, turn = 0) => (mesh.position.set(x, y, z), (mesh.rotation.y = turn), world.scene.add(mesh), mesh);
+      const sandstone = material.meshStandard({ color: '#9a8c7a', roughness: 0.88 }), coping = material.meshStandard({ color: '#b5a892', roughness: 0.75 });
+      const timber = material.meshStandard({ color: '#7a5434', roughness: 0.62 }), iron = material.meshStandard({ color: '#2b2c2e', metalness: 0.7, roughness: 0.45 });
+      const leaves = material.meshStandard({ color: '#4d7a3c', roughness: 0.85 });
+      // The wall along the back and the left, 55 cm high under a coping that overhangs it.
+      for (const [x, z, length, turn] of [[0, -5, 11, 0], [-5, 0.5, 11, Math.PI / 2]]) {
+        put(object.mesh(geometry.box(length, 0.5, 0.36), sandstone), x, 0.25, z, turn);
+        put(object.mesh(geometry.box(length + 0.1, 0.06, 0.46), coping), x, 0.53, z, turn);
+      }
+      // Two benches before the back wall, slats of timber on iron legs.
+      for (const x of [-1.6, 1.8]) {
+        for (const k of [-1, 0, 1]) put(object.mesh(geometry.box(1.7, 0.04, 0.12), timber), x, 0.45, -4.42 + k * 0.14);
+        for (const side of [-1, 1]) put(object.mesh(geometry.box(0.06, 0.43, 0.42), iron), x + side * 0.7, 0.215, -4.42);
+      }
+      // Stone planters in the corners, a round shrub in each.
+      for (const [x, z] of [[-4.3, -4.3], [4.4, -4.3], [-4.3, 4.4]]) {
+        put(object.mesh(geometry.box(0.9, 0.5, 0.9), sandstone), x, 0.25, z);
+        const shrub = put(object.mesh(geometry.sphere(0.55, 24, 16), leaves), x, 0.85, z);
+        shrub.scale.set(1, 0.8, 1);
+      }
+
+      const hero = await world.scene.load('../assets/examples/hero/cache/native/full/manifest.json');
+      const clips = Object.fromEntries(hero.animations.map((clip) => [clip.name, clip]));
+      for (const name of ['idle', 'walk', 'run', 'turnLeft', 'turnRight'])
+        if (!clips[name]) throw new Error(`Hero must keep its ${name}`);
+      const root = hero.getObjectByName('Root');
+
+      // The mixer names the joint whose move is root motion (`mixer.rootBone`, Unreal's root bone).
+      // Each action that takes it out of its pose (`action.rootMotion`) is held there; the turns
+      // play once, the gaits loop.
+      const mixer = animation.createMixer(hero);
+      mixer.rootBone = 'Root';
+      const act = Object.fromEntries(['idle', 'walk', 'run', 'turnLeft', 'turnRight'].map((name) => [name, mixer.clipAction(clips[name])]));
+      act.turnLeft.loop = act.turnRight.loop = 'once';
+      const turning = (name) => name === 'turnLeft' || name === 'turnRight';
+
+      // From one clip to the next, a fade: `fadeOut` takes the clip playing down to nothing over
+      // the fade's seconds, then stops it; `fadeIn` starts the next one from nothing up to all of
+      // it over the same seconds — Unreal's blend in and out, linear. While both count, their
+      // poses and their root motions are blended by their weights: a walk faded into a turn curves.
+      let doing = 'idle';
+      act.idle.play();
+      function go(name) {
+        if (name === doing) return;
+        act[doing].fadeOut(ui.fade);
+        // A turn is played from its start each time: one that ended stands at its end.
+        if (turning(name)) act[name].stop();
+        act[name].fadeIn(ui.fade);
+        doing = name;
+      }
+
+      // What the clips' root motion does: moves the model (`applyRootMotion`); is taken out and
+      // dropped, so Hero walks on the spot as on a treadmill; or stays in the pose (`rootMotion`
+      // off), where the walk carries the body away from the model and springs it back to its
+      // start every lap.
+      function useRootMotion(mode) {
+        for (const action of Object.values(act)) action.rootMotion = mode !== 'inThePose';
+        mixer.applyRootMotion = mode === 'applied';
+      }
+
+      // The route the autopilot asks for, one side of a square and a turn, four times: a walk, a
+      // run and a walk again, then a quarter turn to the left. How far each side reaches and how
+      // round each corner turns is the clips' own business.
+      const SIDE = [['walk', 1.6], ['run', 1.2], ['walk', 1.0], ['turnLeft']];
+      const START = { x: -2.46, z: 2.54, heading: Math.PI / 2 }, CENTRE = { x: 0.09, z: -0.01 };
+      let piloting = true, step = 0, left = SIDE[0][1], placed = 0;
+      function backToStart() {
+        hero.position.set(START.x, 0, START.z);
+        hero.rotation.set(0, START.heading, 0);
+        placed = 0;
+        dots.count = 0;
+        travelled = 0;
+        step = 0;
+        left = SIDE[0][1];
+        if (piloting) go(SIDE[0][0]);
+      }
+
+      // Its trail: a dot on the floor every 15 cm the `Root` joint goes, wherever the clips put
+      // it — with the root motion left in the pose, the dots run ahead and jump back.
+      const dots = object.instanced(geometry.cylinder(0.035, 0.035, 0.006, 16), material.meshStandard({ color: '#000000', emissive: '#ff7a1a', emissiveIntensity: 2.5 }), 600);
+      dots.castShadow = false;
+      dots.count = 0;
+      world.scene.add(dots);
+      const place = math.matrix4();
+      // Cones just outside the corners of the square the autopilot's steps make: its sides come out
+      // 5.1 m long, and it closes on itself within a few centimetres a lap.
+      const cone = material.meshStandard({ color: '#ff6a1f', roughness: 0.6 });
+      for (const [x, z] of [[-3.1, 3.1], [3.1, 3.1], [3.1, -3.1], [-3.1, -3.1]]) {
+        const marker = object.mesh(geometry.cone(0.16, 0.42, 24), cone);
+        marker.position.set(x, 0.21, z);
+        world.scene.add(marker);
+      }
+      // A ring painted where it starts, to see it come back.
+      const startMark = object.mesh(geometry.ring(0.32, 0.38, 48), material.meshStandard({ color: '#2a63d8', roughness: 0.7 }));
+      startMark.rotation.x = -Math.PI / 2;
+      startMark.position.set(START.x, 0.003, START.z);
+      startMark.castShadow = false;
+      world.scene.add(startMark);
+
+      const ui = controls(
+        {
+          rootMotion: ['applied', 'takenOut', 'inThePose'],
+          fade: [0, 1, 0.3, 0.05],
+          autopilot: () => pilot(!piloting),
+          backToStart,
+        },
+        (values, key) => {
+          if (key === undefined || key === 'rootMotion') useRootMotion(values.rootMotion);
+        },
+      );
+      const doingNow = readout('doing'), walkedBy = readout('walkedBy'), taken = readout('taken'), carried = readout('carried'), heading = readout('heading');
+      let travelled = 0;
+      backToStart();
+
+      // The keys walk it once the autopilot lets go: W or ↑ walks, with Shift it runs, A or ←
+      // and D or → turn a quarter. P hands it back to the autopilot, R brings it back to the start.
+      const held = new Set();
+      let asked = null;
+      function pilot(on) {
+        piloting = on;
+        step = 0;
+        left = SIDE[0][1];
+        // Handed back, the autopilot starts a side at once from wherever Hero stands.
+        if (on) go(SIDE[0][0]);
+      }
+      addEventListener('keydown', (event) => {
+        if (event.code === 'KeyP' && !event.repeat) return pilot(!piloting);
+        if (event.code === 'KeyR' && !event.repeat) return backToStart();
+        const key = { KeyW: 'forward', ArrowUp: 'forward', ShiftLeft: 'run', ShiftRight: 'run', KeyA: 'turnLeft', ArrowLeft: 'turnLeft', KeyD: 'turnRight', ArrowRight: 'turnRight' }[event.code];
+        if (!key) return;
+        if (piloting) pilot(false);
+        held.add(key);
+        if (key.startsWith('turn') && !event.repeat) asked = key;
+      });
+      addEventListener('keyup', (event) => {
+        const key = { KeyW: 'forward', ArrowUp: 'forward', ShiftLeft: 'run', ShiftRight: 'run' }[event.code];
+        if (key) held.delete(key);
+      });
+      addEventListener('blur', () => held.clear());
+
+      // After the clips of each frame: the next clip to play, the trail, the readouts and the camera.
+      const at = math.vector3(), last = math.vector3(), camera = math.vector3();
+      root.getWorldPosition(last);
+      world.beforeFrame(({ delta }) => {
+        const playing = act[doing];
+        // A turn hands over to what comes next a fade before it ends, so it never stops dead.
+        const turned = turning(doing) && playing.time >= playing.clip.duration - Math.max(ui.fade, 0.05);
+        if (piloting) {
+          if (turning(doing) ? turned : (left -= delta) <= 0) {
+            step = (step + 1) % SIDE.length;
+            left = SIDE[step][1] ?? 0;
+            go(SIDE[step][0]);
+          }
+        } else if (!turning(doing) || turned) {
+          if (asked) go(asked);
+          else go(held.has('forward') ? (held.has('run') ? 'run' : 'walk') : 'idle');
+          asked = null;
+        }
+
+        // Left in the pose, a turn turns the `Root` joint inside the model, and nothing else keys
+        // that joint's turn: the mixer writes only what a playing action keys, so once the turn has
+        // stopped, the joint would keep the last turn written and Hero would walk on crabwise.
+        // Unreal starts each frame from the reference pose; here, after the clips of the frame,
+        // the page puts the joint back square once no turn plays.
+        if (ui.rootMotion === 'inThePose' && !act.turnLeft.playingNow && !act.turnRight.playingNow) root.quaternion.identity();
+
+        // A dot every 15 cm, the oldest replaced once there are 600: `setMatrixAt` tells the
+        // engine the one placement it wrote, which alone goes to the GPU.
+        root.getWorldPosition(at);
+        const gone = Math.hypot(at.x - last.x, at.z - last.z);
+        if (gone > 0.15) {
+          place.makeTranslation(at.x, 0.004, at.z);
+          dots.setMatrixAt(placed % 600, place);
+          placed++;
+          dots.count = Math.min(placed, 600);
+          last.copy(at);
+        }
+
+        // This frame's root motion, as the mixer took it: how far, and how far round.
+        const move = mixer.rootMotion;
+        const metres = move.position.length(), degrees = (2 * Math.acos(Math.min(1, Math.abs(move.quaternion.w))) * 180) / Math.PI;
+        if (mixer.applyRootMotion) travelled += metres;
+        doingNow(say(doing));
+        walkedBy(say(piloting ? 'autopilot' : 'keys'));
+        taken(delta > 0 ? `${(metres / delta).toFixed(2)} m/s · ${(degrees / delta).toFixed(0)}°/s` : '—');
+        carried(`${travelled.toFixed(1)} m`);
+        // Its heading from its quaternion, a turn about the vertical alone.
+        const yaw = 2 * Math.atan2(hero.quaternion.y, hero.quaternion.w);
+        heading(`${Math.round(((yaw - START.heading) * 180) / Math.PI + 720) % 360}°`);
+
+        // Walked by the keys, it may leave the square: the camera keeps its angle and drifts after it.
+        if (!piloting) camera.set(hero.position.x - world.controls.target.x, 0, hero.position.z - world.controls.target.z).multiplyScalar(1 - Math.exp(-0.9 * delta));
+        else camera.set(CENTRE.x - world.controls.target.x, 0, CENTRE.z + 0.5 - world.controls.target.z).multiplyScalar(1 - Math.exp(-0.9 * delta));
+        world.controls.target.add(camera);
+        world.camera.position.add(camera);
+      });
+
+      // Seven metres from the square, from the front and the right: the near side, where the run
+      // is, across the frame, the whole square in it; the wall, the benches and the planters behind.
+      world.camera.position.set(CENTRE.x + 2.6, 3.7, CENTRE.z + 6);
+      world.controls.target.set(CENTRE.x, 0.3, CENTRE.z + 0.5);
+      world.controls.maxPolarAngle = Math.PI / 2 - 0.08;
+      world.controls.maxDistance = 22;
+      addEventListener('pagehide', () => world.dispose(), { once: true });
+    </script>
+  </body>
+</html>

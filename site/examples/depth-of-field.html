@@ -1,0 +1,399 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Depth of field</title>
+    <meta name="thumbnail" content="4" />
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #070912;
+      }
+      canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+      }
+      p {
+        position: absolute;
+        bottom: 0;
+        margin: 0.5rem;
+        color: white;
+        font: 12px system-ui;
+      }
+      a {
+        color: inherit;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+    <p>
+      Hero © Alban Pasquelin —
+      <a href="https://polyformproject.org/licenses/noncommercial/1.0.0/">PolyForm Noncommercial 1.0.0</a>.
+    </p>
+    <script type="module">
+      import { animation, camera, createWorld, effect, geometry, light, material, math, object } from '../runtime/engine.js';
+      import { controls, onClick, readout, seeded, words } from '../runtime/kit.js';
+      const say = words();
+
+      // A table on a terrace at night, seen through a lens: the depth of field is the engine's own
+      // pass (`effect.depthOfField`, Unreal's Cinematic Depth of Field). Each pixel's depth gives it
+      // a circle of confusion — the disc a point at that depth spreads to on the sensor — from the
+      // lens' f-stop (`aperture`), the distance in focus (`focusDistance`) and the focal length the
+      // camera's field of view gives on a sensor `sensorWidth` wide; the image is then blurred by
+      // those discs, the foreground and the background each as a layer. The brightest points — the
+      // lamps strung over the terrace, the candle flames and their glints on brass — are scattered
+      // as sprites in the shape of the diaphragm (`bladeCount`): the bokeh.
+      const world = createWorld('view', { controls: 'orbit' });
+      world.exposure = 1;
+      const night = math.color('#070912');
+      world.scene.background = night;
+      world.scene.sky = { atmosphere: false, sun: false, skyLight: false, clouds: false, heightFog: { color: [0.012, 0.014, 0.028], near: 18, far: 70 } };
+
+      // The pass, off until its focus distance is above 0. Its diaphragm's widest opening
+      // (`minAperture`) at 0 keeps the blades straight at every f-stop, so the bokeh keeps the
+      // polygon of the blades; above 0, the blades are rounded the more the nearer the f-stop is to
+      // that opening, and a circle at it, as on a real lens.
+      const pass = effect.depthOfField({ minAperture: 0 });
+      world.effects.add(pass);
+
+      // The lens: the engine's cine camera (`camera.cine`, Unreal's Cine Camera) — a focal length
+      // on a film, an f-stop, a focus and a diaphragm of blades, an 85 mm f/1.2 portrait lens on a
+      // full-frame camera's film, 36 mm wide. Its field of view is the film's height seen through
+      // the lens. The film is cut to the window's shape (`sensorHeight`, at each resize), so the
+      // pass, which reads the sensor's height from its width and the image's shape, finds the very
+      // focal length the camera frames with.
+      //
+      // Given the pass (`depthOfField`), the camera would hand it its lens by itself, its widest
+      // f-stop (`minFStop`, f/1 at the least) as the pass's `minAperture`: at f/1.4 the bokeh would
+      // be all but round. To show the blades at every f-stop, the page hands the pass the camera's
+      // values itself (`handLens`), `minAperture` left at 0.
+      const aspect = () => world.canvas.clientWidth / Math.max(1, world.canvas.clientHeight);
+      const FILM = 36;
+      const lens = await camera.cine({
+        focalLength: 85,
+        aperture: 1.4,
+        focusDistance: 8.15,
+        bladeCount: 6,
+        sensorWidth: FILM,
+        sensorHeight: FILM / aspect(),
+        minFocalLength: 24,
+        maxFocalLength: 135,
+        minFStop: 1.2,
+        maxFStop: 16,
+        minimumFocusDistance: 450,
+        constrainAspectRatio: false,
+        near: 0.05,
+        far: 200,
+      });
+      world.camera = lens;
+      addEventListener('resize', () => (lens.sensorHeight = FILM / aspect()));
+      const handLens = () => {
+        if (pass.focusDistance !== lens.focusDistance) pass.focusDistance = lens.focusDistance;
+        if (pass.aperture !== lens.aperture) pass.aperture = lens.aperture;
+        if (pass.bladeCount !== lens.bladeCount) pass.bladeCount = lens.bladeCount;
+        if (pass.sensorWidth !== lens.sensorWidth) pass.sensorWidth = lens.sensorWidth;
+      };
+      handLens();
+
+      const next = seeded(5);
+      const solid = [];
+      const place = (mesh, x, y, z) => {
+        mesh.position.set(x, y, z);
+        world.scene.add(mesh);
+        solid.push(mesh);
+        return mesh;
+      };
+
+      // The terrace: stone flags, a parapet each side, and at the far end the houses of the old
+      // town, a few windows still lit, each on its own house's front.
+      place(object.mesh(geometry.box(16, 0.2, 60), material.meshStandard({ color: '#2a2622', roughness: 0.85 })), 0, -0.1, -20);
+      const parapet = material.meshStandard({ color: '#4a4038', roughness: 0.9 });
+      for (const x of [-5.6, 5.6]) place(object.mesh(geometry.box(0.4, 1, 44), parapet), x, 0.5, -16);
+      const facade = material.meshStandard({ color: '#3b3029', roughness: 0.9 });
+      const lit = material.meshStandard({ color: '#000000', emissive: '#ffb767', emissiveIntensity: 1.2 });
+      const dark = material.meshStandard({ color: '#14161c', roughness: 0.4 });
+      for (let house = 0; house < 6; house++) {
+        const width = 4.2 + next() * 2, tall = 7 + next() * 6, x = -12 + house * 4.8 + next(), z = -38 - next() * 3;
+        place(object.mesh(geometry.box(width, tall, 3), facade), x, tall / 2, z);
+        for (let floor = 0; floor < Math.floor(tall / 3); floor++)
+          for (let column = 0; column < 2; column++)
+            place(object.mesh(geometry.box(0.6, 0.9, 0.1), next() < 0.5 ? lit : dark), x - width / 4 + column * (width / 2), 1.6 + floor * 3, z + 1.5 + 0.05);
+      }
+
+      // The table: walnut under a varnish (`clearcoat`) that mirrors the candles.
+      const walnut = material.meshPhysical({ color: '#3a2216', roughness: 0.45, clearcoat: 0.8, clearcoatRoughness: 0.08 });
+      place(object.mesh(geometry.box(1.0, 0.05, 5.2), walnut), 0, 0.745, -1.7);
+      for (const [x, z] of [[-0.42, 0.75], [0.42, 0.75], [-0.42, -4.15], [0.42, -4.15]]) place(object.mesh(geometry.box(0.06, 0.72, 0.06), walnut), x, 0.36, z);
+      const TOP = 0.77;
+
+      // What stands on it, turned on a lathe: bottles of green glass, brass goblets, plates, a bowl
+      // of oranges, candles and a low candelabrum. The glass lets light through (`transmission`),
+      // so it is drawn with the see-through surfaces, and those are laid over the image after the
+      // depth of field by default (`translucencyPass: 'afterDepthOfField'`), untouched by its blur:
+      // a bottle out of focus would stay sharp. Drawn `'beforeDepthOfField'`, it is composed into
+      // the scene first and blurred with it.
+      const bottleShape = geometry.lathe([[0, 0], [0.038, 0], [0.04, 0.005], [0.04, 0.2], [0.036, 0.23], [0.016, 0.27], [0.013, 0.33], [0.015, 0.335], [0.015, 0.345], [0, 0.345]], 48);
+      const glass = material.meshPhysical({ color: '#ffffff', roughness: 0.05, transmission: 1, ior: 1.5, thickness: 0.08, attenuationColor: '#2f7a46', attenuationDistance: 0.05, translucencyPass: 'beforeDepthOfField' });
+      const gobletShape = geometry.lathe([[0, 0], [0.035, 0], [0.036, 0.006], [0.008, 0.012], [0.006, 0.075], [0.03, 0.09], [0.038, 0.13], [0.04, 0.16], [0.037, 0.16], [0.034, 0.13], [0.004, 0.095], [0, 0.095]], 48);
+      const brass = material.meshStandard({ color: '#d2a35e', metalness: 1, roughness: 0.16 });
+      const plateShape = geometry.lathe([[0, 0], [0.09, 0], [0.11, 0.012], [0.125, 0.018], [0.12, 0.02], [0.1, 0.014], [0, 0.008]], 48);
+      const china = material.meshPhysical({ color: '#ece6da', roughness: 0.25, clearcoat: 0.6 });
+      // Wax a little darker than paper: a flame a few centimetres away lights it hundreds of times
+      // more than the night does.
+      const wax = material.meshStandard({ color: '#c9b38c', roughness: 0.6 });
+      const iron = material.meshStandard({ color: '#2c2a28', metalness: 1, roughness: 0.3 });
+      const flameShape = geometry.sphere(0.011, 16, 12);
+      const flameMatter = material.meshStandard({ color: '#000000', emissive: '#ffb057', emissiveIntensity: 60 });
+      // Each candle's light sits in its flame, a third of a candela, and lights the table round it;
+      // a candle that stands among others lends its light to the group's one (`glow` 0).
+      const flames = [];
+      const flicker = (glow, intensity) => flames.push({ glow, intensity, phase: next() * 10 });
+      const candle = (x, y, z, tall, { foot = true, glow = 0.3 } = {}) => {
+        if (foot) place(object.mesh(geometry.cylinder(0.045, 0.05, 0.02, 32), iron), x, y + 0.01, z);
+        place(object.mesh(geometry.cylinder(0.022, 0.022, tall, 24), wax), x, y + 0.02 + tall / 2, z);
+        const flame = place(object.mesh(flameShape, flameMatter), x, y + 0.04 + tall, z);
+        flames.push({ flame, phase: next() * 10 });
+        if (glow) {
+          const lamp = light.point({ color: '#ffa04a', intensity: glow, intensityUnits: 'candelas', distance: 6, radius: 0.012, castShadow: false, position: [x, y + 0.04 + tall, z] });
+          world.scene.add(lamp);
+          flicker(lamp, glow);
+        }
+      };
+      const bottle = (x, z) => place(object.mesh(bottleShape, glass), x, TOP, z);
+      const goblet = (x, z) => place(object.mesh(gobletShape, brass), x, TOP, z);
+      const plate = (x, z) => place(object.mesh(plateShape, china), x, TOP, z);
+      // Near the lens: a candle, a goblet and a bottle, far out of focus.
+      candle(-0.3, TOP, 0.55, 0.12);
+      goblet(0.22, 0.7);
+      bottle(-0.15, 0.1);
+      // Down the table toward Hero.
+      plate(-0.18, -1.3);
+      goblet(-0.05, -1.55);
+      candle(-0.3, TOP, -1.95, 0.2);
+      plate(0.2, -2.1);
+      const orange = material.meshStandard({ color: '#e0761c', roughness: 0.5 });
+      place(object.mesh(geometry.lathe([[0, 0], [0.06, 0], [0.11, 0.05], [0.13, 0.08], [0.125, 0.08], [0.1, 0.05], [0, 0.01]], 48), china), -0.08, TOP, -3.6);
+      for (let k = 0; k < 5; k++) place(object.mesh(geometry.sphere(0.04, 24, 16), orange), -0.08 + Math.cos(k * 1.3) * 0.05, TOP + 0.07 + (k > 3 ? 0.04 : 0), -3.6 + Math.sin(k * 1.3) * 0.05);
+      bottle(0.3, -3.3);
+      goblet(-0.32, -3.35);
+      candle(0.18, TOP, -3.95, 0.12);
+      candle(-0.27, TOP, -4.05, 0.18);
+      // The candelabrum, low, by the near corner of the table: three candles on a brass stem.
+      const CANDELABRUM = [0.38, 0], TURN = 0.25, REACH = 0.09, ARMS = 0.11, CROWN = 0.15;
+      const [cx, cz] = CANDELABRUM;
+      place(object.mesh(geometry.lathe([[0, 0], [0.07, 0], [0.07, 0.008], [0.03, 0.02], [0.012, 0.045], [0.018, 0.06], [0.01, 0.075], [0.01, CROWN - 0.015], [0.016, CROWN - 0.005], [0.011, CROWN], [0, CROWN]], 40), brass), cx, TOP, cz);
+      // The arms: half a ring hung under the stem's middle, a cup at each end and one on top. The
+      // ring is flipped about x after its turn about y, which mirrors that turn: it is turned by
+      // −TURN so its ends meet the cups.
+      const arms = place(object.mesh(geometry.torus(REACH, 0.006, 12, 48, Math.PI), brass), cx, TOP + ARMS, cz);
+      arms.rotation.set(Math.PI, -TURN, 0);
+      const cup = geometry.lathe([[0, 0], [0.012, 0], [0.03, 0.02], [0.032, 0.03], [0.026, 0.03], [0, 0.012]], 24);
+      for (const k of [-1, 0, 1]) {
+        const x = cx + k * REACH * Math.cos(TURN), z = cz - k * REACH * Math.sin(TURN), y = TOP + (k ? ARMS : CROWN);
+        place(object.mesh(cup, brass), x, y, z);
+        candle(x, y + 0.01, z, 0.09, { foot: false, glow: 0 });
+      }
+      // Its one light, a hand's breadth over the middle flame: the three candles' together.
+      const crown = light.point({ color: '#ffa04a', intensity: 0.45, intensityUnits: 'candelas', distance: 6, radius: 0.04, castShadow: false, position: [cx, TOP + CROWN + 0.25, cz] });
+      world.scene.add(crown);
+      flicker(crown, 0.45);
+
+      // Hero, the robot of Trillion3D, at the far end of the table, standing at rest; every nine
+      // seconds it waves.
+      const hero = await world.scene.load('../assets/examples/hero/cache/native/full/manifest.json');
+      const clips = Object.fromEntries(hero.animations.map((clip) => [clip.name, clip]));
+      if (!clips.idle || !clips.wave) throw new Error('Hero must keep its idle and its wave');
+      const HERO = [0, 0, -4.85];
+      hero.position.set(...HERO);
+      const mixer = animation.createMixer(hero);
+      mixer.clipAction(clips.idle).play();
+      const wave = () => mixer.playMontage(clips.wave, { blendIn: 0.25, blendOut: 0.35 });
+
+      // Strings of lamps over the terrace, hung on iron posts along both parapets: across the
+      // terrace from post to post, and along each parapet. Bulbs far brighter than anything they
+      // light, the far ones farther and farther; one instanced mesh holds them all, another the
+      // wire between them, a thin rod per span.
+      const POSTS = [-2.5, -7, -12, -17, -22, -27, -32], POST_X = 5.6, POST_TOP = 3.7;
+      const post = material.meshStandard({ color: '#1d1c1b', metalness: 0.8, roughness: 0.45 });
+      for (const z of POSTS) for (const x of [-POST_X, POST_X]) place(object.mesh(geometry.cylinder(0.035, 0.045, POST_TOP - 1, 12), post), x, (POST_TOP + 1) / 2, z);
+      const bulbs = [], spans = [];
+      const strand = (from, to, sag, count) => {
+        const at = (t) => [from[0] + (to[0] - from[0]) * t, from[1] + (to[1] - from[1]) * t - 4 * sag * t * (1 - t), from[2] + (to[2] - from[2]) * t];
+        let before = from;
+        for (let k = 0; k < count; k++) {
+          const bulb = at((k + 0.5) / count);
+          bulbs.push(bulb);
+          spans.push([before, bulb]);
+          before = bulb;
+        }
+        spans.push([before, to]);
+      };
+      for (const z of POSTS) strand([-POST_X, POST_TOP - 0.05, z], [POST_X, POST_TOP - 0.05, z], 0.85, 34);
+      for (let k = 0; k + 1 < POSTS.length; k++) for (const x of [-POST_X, POST_X]) strand([x, POST_TOP - 0.05, POSTS[k]], [x, POST_TOP - 0.05, POSTS[k + 1]], 0.3, 10);
+      const bulbMatter = material.meshStandard({ color: '#000000', emissive: '#ffd08a', emissiveIntensity: 90 });
+      const lamps = object.instanced(geometry.sphere(0.03, 12, 8), bulbMatter, bulbs.length);
+      const placed = math.matrix4(), turn = math.quaternion(), size = math.vector3(), spot = math.vector3(), along = math.vector3();
+      const UP = math.vector3(0, 1, 0);
+      bulbs.forEach(([x, y, z], k) => lamps.setMatrixAt(k, placed.makeTranslation(x, y, z)));
+      lamps.instanceMatrix.needsUpdate = true;
+      const wire = object.instanced(geometry.cylinder(0.003, 0.003, 1, 5), material.meshStandard({ color: '#15130f', roughness: 0.6 }), spans.length);
+      spans.forEach(([a, b], k) => {
+        along.set(b[0] - a[0], b[1] - a[1], b[2] - a[2]);
+        const length = along.length();
+        turn.setFromUnitVectors(UP, along.divideScalar(length));
+        wire.setMatrixAt(k, placed.compose(spot.set((a[0] + b[0]) / 2, (a[1] + b[1]) / 2, (a[2] + b[2]) / 2), turn, size.set(1, length, 1)));
+      });
+      wire.instanceMatrix.needsUpdate = true;
+      world.scene.add(lamps, wire);
+      // Their light on the terrace, gathered into a lamp under every other string, and the night's
+      // own: a pale moon from in front and the sky's blue from above.
+      for (const [z, intensity] of [[-2.5, 5], [-12, 6], [-22, 6]]) world.scene.add(light.point({ color: '#ffc27a', intensity, intensityUnits: 'candelas', distance: 14, castShadow: false, position: [0, POST_TOP - 0.8, z] }));
+      world.scene.add(
+        light.directional({ color: '#8ea6ff', intensity: 0.25, castShadow: false, position: [-6, 9, 3] }),
+        light.hemisphere({ color: '#24304e', groundColor: '#140f0b', intensity: 0.25 }),
+      );
+
+      // The camera stands back from the near end of the table, at a seated diner's eye, looking
+      // down its length at Hero: drag to turn round it.
+      lens.position.set(0.1, 1.2, 3.3);
+      world.controls.target.set(0, 1.15, HERO[2]);
+      world.controls.minDistance = 5;
+      world.controls.maxDistance = 11;
+      world.controls.minAzimuthAngle = -0.6;
+      world.controls.maxAzimuthAngle = 0.6;
+      world.controls.minPolarAngle = Math.PI / 2 - 0.35;
+      world.controls.maxPolarAngle = Math.PI / 2 + 0.015;
+
+      // The focus: a click asks the world what lies under the pointer (`world.raycast`), and the
+      // distance in focus becomes that point's depth along the camera's axis — the depth each
+      // pixel's circle is read from. The focus ring turns there evenly in dioptres
+      // (1 / distance), as a focus puller's hand moves it.
+      let aim = lens.focusDistance;
+      const ahead = math.vector3(), toward = math.vector3();
+      const depthOf = (point) => {
+        lens.getWorldDirection(ahead);
+        return Math.max(0.5, toward.subVectors(point, lens.position).dot(ahead));
+      };
+      // A rack of focus: from Hero to the candelabrum, to the far lamps, and back to Hero.
+      const RACK = [math.vector3(cx, TOP + CROWN + 0.15, cz), math.vector3(0, 2.9, -22), math.vector3(0, 1.55, HERO[2])];
+      let racking = -1, rackClock = 0;
+      const rackFocus = () => {
+        racking = 0;
+        rackClock = 0;
+      };
+      // The ray is cast against the scene's solid things — the meshes placed here and Hero —, the
+      // bulbs and their wire left out: the far ones are focused on by clicking the houses behind.
+      const focusable = [...solid, hero];
+      onClick(world.canvas, async (event) => {
+        const hit = await world.raycast({ x: event.offsetX, y: event.offsetY }, { objects: focusable });
+        if (!hit) return;
+        racking = -1;
+        aim = depthOf(hit.point);
+      });
+
+      // How the blur is drawn is the world's (`world.depthOfField`), a set of fields by level, the
+      // ones the quality presets write (`DEPTH_OF_FIELD_PRESET_LEVELS`): the gather's size and
+      // rings, whether it draws the blades too (`depthOfFieldGatherBokeh`) or only the scattered
+      // sprites do, the slight out of focus at full size, and the largest circle the pass draws. The
+      // page writes every one of them, so its levels do not depend on the reader's preset. `max` is
+      // the engine's defaults; `cinematic` is the preset's top row but its gather at half size.
+      const MAX = {
+        depthOfFieldQuality: 'on',
+        depthOfFieldGatherDivisor: 2,
+        depthOfFieldAccumulator: 'high',
+        depthOfFieldPostfilter: 'median',
+        depthOfFieldGatherBokeh: false,
+        depthOfFieldRingCount: 4,
+        depthOfFieldForegroundScatter: 'additive',
+        depthOfFieldBackgroundScatter: 'occlusion',
+        depthOfFieldScatterBokeh: true,
+        depthOfFieldScatterMaxRatio: 0.1,
+        depthOfFieldRecombine: 'low',
+        depthOfFieldRecombineBokeh: false,
+        depthOfFieldTemporalQuality: 'high',
+        depthOfFieldMaxForegroundRadius: 0.025,
+        depthOfFieldMaxBackgroundRadius: 0.025,
+      };
+      const BLUR = {
+        max: MAX,
+        cinematic: { ...MAX, depthOfFieldGatherBokeh: true, depthOfFieldRingCount: 5, depthOfFieldScatterMaxRatio: 0.25, depthOfFieldRecombine: 'high', depthOfFieldRecombineBokeh: true },
+        fine: { ...MAX, depthOfFieldAccumulator: 'low', depthOfFieldPostfilter: 'max', depthOfFieldBackgroundScatter: 'additive', depthOfFieldScatterBokeh: false, depthOfFieldScatterMaxRatio: 0.04, depthOfFieldRecombine: 'off', depthOfFieldTemporalQuality: 'low', depthOfFieldMaxForegroundRadius: 0.012, depthOfFieldMaxBackgroundRadius: 0.012 },
+        balanced: { ...MAX, depthOfFieldAccumulator: 'low', depthOfFieldPostfilter: 'max', depthOfFieldRingCount: 3, depthOfFieldForegroundScatter: 'off', depthOfFieldBackgroundScatter: 'off', depthOfFieldRecombine: 'off', depthOfFieldTemporalQuality: 'low', depthOfFieldMaxForegroundRadius: 0.006, depthOfFieldMaxBackgroundRadius: 0.006 },
+      };
+
+      controls(
+        {
+          aperture: [1.2, 16, 1.4, 0.1],
+          blades: [4, 16, 6, 1],
+          focalLength: [24, 135, 85, 1],
+          swirl: [-3, 3, 0, 0.1],
+          quality: ['max', 'cinematic', 'fine', 'balanced'],
+          rackFocus,
+          wave,
+        },
+        (values, key) => {
+          lens.aperture = values.aperture;
+          lens.bladeCount = values.blades;
+          lens.focalLength = values.focalLength;
+          handLens();
+          // A Petzval lens' swirl, the pass's own: the bokeh drawn out round the middle of the
+          // image, the more toward its edges, as an old portrait lens does.
+          pass.petzvalBokeh = values.swirl;
+          if (!key || key === 'quality') world.depthOfField = BLUR[values.quality];
+        },
+      );
+
+      // What the lens does now: the distance in focus, the lens, and the circle a lamp at infinity
+      // spreads to by the engine's own model — `f² / (N · (d − f))` on the sensor, its radius as a
+      // share of the film's width — against the largest circle the quality lets the pass draw.
+      const focusShown = readout('focus'),
+        lensShown = readout('lens'),
+        circleShown = readout('infinity');
+      const circleAtInfinity = (focus) => {
+        const f = lens.focalLength / 1000;
+        return focus <= f ? Infinity : ((f * f) / (lens.aperture * (focus - f)) / 2 / (lens.sensorWidth / 1000)) * world.canvas.width;
+      };
+
+      let clock = 0, waved = 0;
+      world.beforeFrame(({ delta }) => {
+        clock += delta;
+        if (racking >= 0) {
+          rackClock += delta;
+          if (rackClock > 2.4) {
+            rackClock = 0;
+            racking = racking + 1 < RACK.length ? racking + 1 : -1;
+          }
+          if (racking >= 0) aim = depthOf(RACK[racking]);
+        }
+        // The ring turns evenly in dioptres.
+        const now = 1 / lens.focusDistance, want = 1 / aim;
+        if (Math.abs(want - now) > 1e-5) {
+          lens.focusDistance = 1 / (now + (want - now) * (1 - Math.exp(-7 * delta)));
+          handLens();
+        }
+        // The flames flicker; Hero waves now and then.
+        for (const { flame, glow, intensity, phase } of flames) {
+          const flutter = 0.85 + 0.1 * Math.sin(clock * 13 + phase) + 0.05 * Math.sin(clock * 31 + phase * 2);
+          if (flame) flame.scale.set(1, 2.2 * flutter, 1);
+          if (glow) glow.intensity = intensity * flutter;
+        }
+        if ((waved += delta) > 9) {
+          waved = 0;
+          wave();
+        }
+        world.invalidate();
+      });
+      world.onFrame(() => {
+        focusShown(`${lens.focusDistance.toFixed(2)} m`);
+        lensShown(say('lens', { focal: Math.round(lens.focalLength), stop: lens.aperture.toFixed(1), blades: lens.bladeCount }));
+        const most = world.depthOfField.depthOfFieldMaxBackgroundRadius * world.canvas.width;
+        circleShown(say('circle', { radius: Math.round(Math.min(most, circleAtInfinity(lens.focusDistance))), most: Math.round(most) }));
+      });
+      addEventListener('pagehide', () => world.dispose(), { once: true });
+    </script>
+  </body>
+</html>

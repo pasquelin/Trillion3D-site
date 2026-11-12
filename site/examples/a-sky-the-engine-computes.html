@@ -1,0 +1,306 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>A sky the engine computes</title>
+    <meta name="thumbnail" content="6" />
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #6d5a6e;
+      }
+      canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+    <script type="module">
+      import { buffer, createWorld, geometry, light, material, math, object, texture } from '../runtime/engine.js';
+      import { controls, ease, opening, readout, srgbByte, valueNoise, words } from '../runtime/kit.js';
+      const say = words();
+
+      // A valley running down to the sea, in metres, under a sky the page never paints: the
+      // engine's sky module computes it. The page sets the air, the clouds and the sky light on
+      // `world.scene.sky` and places a sun and a moon; each image, the engine works out the rest
+      // from the same numbers — the sky's colour, the sun's tint through the air, the haze over
+      // the far ridges, the clouds, their shadows, and the light the whole sky sheds.
+      const world = createWorld('view', { controls: 'orbit' });
+      world.camera.near = 2;
+      world.camera.far = 200000;
+      // The exposure is the engine's automatic one (`world.exposure`, 'auto'): it brings the
+      // image's mean to middle grey, so the eye adapts from noon to dusk. Left alone it would also
+      // lift a moonlit night almost to an overcast day, the moon being only some ten stops dimmer
+      // than the sun here. `exposureMinBrightness` is the darkest mean it follows, in EV100 (Unreal's
+      // Min EV100, −10 by default): an image darker than that is shown darker, not lifted. At −8
+      // the day and the sunset, brighter, are exposed as before, and the moonlit night stays dark
+      // and cool, its clouds still showing.
+      world.exposureSettings = { exposureMinBrightness: -8 };
+
+      // THE SKY MODULE (`world.scene.sky`): Unreal's Sky Atmosphere, Volumetric Cloud and real-time
+      // Sky Light in one switch, each part `true`, `false` or its settings:
+      // - `atmosphere`: a planet's air, Earth's by default — Rayleigh scattering that turns the sky
+      //   blue and the low sun red, Mie haze that whitens round the sun, ozone that deepens the
+      //   zenith at dusk —, drawn behind every surface and laid over the distance as aerial
+      //   perspective; `aerialPerspectiveDistanceScale` stretches the haze, 0 takes it away.
+      //   `groundAlbedo` is the colour of the planet's ground under the air, which bounces light
+      //   back into it: the default is a pale grey 0.4, here the dark land and sea of this coast;
+      // - `sun: false`: the module's own sun stays out: the page's two lights below are the air's;
+      // - `skyLight`: the sky, clouds included, captured into a cube in real time, filtered for the
+      //   reflections and summed into nine harmonics for the diffuse light — all the light of the
+      //   scene that does not come straight from the sun or the moon;
+      // - `clouds`: one layer of volumetric clouds round the planet, ray marched from the eye and
+      //   lit by both lights through the air; `baseAltitudeKm` and `thicknessKm` place the layer,
+      //   `coverageBias` thins or thickens it. `wind` moves the noises that carve each cloud on the
+      //   world's clock: three directions, then a scale of all three. The material's own,
+      //   [1, 1, 0.5, 1/3], drifts slowly; the page's [1, 0.35, 0, w] goes about twice as fast over
+      //   the ground at w = 1, and some twenty times at its default of 10: a time-lapse;
+      // - `heightFog: false`: no fog, so the haze seen is the air's alone.
+      const GROUND_ALBEDO = [0.06, 0.07, 0.06];
+      const skyOf = (values) => ({
+        atmosphere: { aerialPerspectiveDistanceScale: values.haze, groundAlbedo: GROUND_ALBEDO },
+        sun: false,
+        skyLight: values.skyLight,
+        heightFog: false,
+        clouds: { baseAltitudeKm: 2.2, thicknessKm: 3.5, coverageBias: -0.45 + 0.8 * values.cloudCover, wind: [1, 0.35, 0, values.wind] },
+      });
+
+      // THE LAND: a river valley winding east to west between ridges two kilometres high — wide
+      // enough for the clouds' shadows to cross it, long enough for the air to haze its far end —,
+      // its head closed by mountains in the east, its mouth opening on the sea in the west, where
+      // the sun sets. The whole coast, 80 km a side, is one height field: a sample every 45 m over
+      // the valley's 23 km, then samples 3.2 % farther apart each step out to 40 km, so the far land
+      // costs little and no seam shows where the spacing changes.
+      const noise = valueNoise({ math });
+      const smooth = (a, b, x) => ease.smooth((x - a) / (b - a));
+      const relief = (x, z) => {
+        const middle = 700 * Math.sin(x / 2600) + 300 * Math.sin(x / 1100 + 1);
+        const sides = Math.max(smooth(250, 5000, Math.abs(z - middle)), smooth(12500, 21000, x));
+        let ridges = 0, hills = 0;
+        for (let octave = 0, size = 4200, weight = 1; octave < 7; octave++, size /= 2.1, weight /= 2.05) ridges += weight * (1 - Math.abs(noise(x / size, z / size, 0, octave + 3)));
+        for (let octave = 0, size = 1800, weight = 1; octave < 5; octave++, size /= 2, weight /= 2.2) hills += weight * noise(x / size, z / size, 0, octave + 20);
+        const land = 15 + 2100 * sides ** 1.4 * (0.45 + (0.55 * ridges) / 1.9) + 60 * hills * (0.3 + sides);
+        // From 8 km west of the middle the mountains sink into the sea; every shore 30 km out too.
+        return math.lerp(land, -90, Math.max(smooth(8000, 16000, -x), smooth(30000, 38000, Math.max(Math.abs(x), Math.abs(z)))));
+      };
+      const STEP = 45, INNER = 512, HALF = (INNER * STEP) / 2, SIZE = 2 * HALF, OUTER = 96, GROWTH = 1.032;
+      const AXIS = (() => {
+        const out = [];
+        for (let k = 1, at = HALF; k <= OUTER; k++) out.push((at += STEP * GROWTH ** k));
+        return [...out.map((at) => -at).reverse(), ...Array.from({ length: INNER + 1 }, (_, k) => k * STEP - HALF), ...out];
+      })();
+      const N = AXIS.length;
+      const heights = new Float32Array(N * N), slopes = new Float32Array(N * N * 2);
+      for (let j = 0; j < N; j++) for (let i = 0; i < N; i++) heights[j * N + i] = relief(AXIS[i], AXIS[j]);
+      // The slope at each sample, across its two neighbours, wherever they stand: the normals and
+      // the steepness the colours read, the same on both sides of a tile's edge.
+      for (let j = 0; j < N; j++)
+        for (let i = 0; i < N; i++) {
+          const w = Math.max(i - 1, 0), e = Math.min(i + 1, N - 1), s = Math.max(j - 1, 0), n = Math.min(j + 1, N - 1);
+          slopes[(j * N + i) * 2] = (heights[j * N + e] - heights[j * N + w]) / (AXIS[e] - AXIS[w]);
+          slopes[(j * N + i) * 2 + 1] = (heights[n * N + i] - heights[s * N + i]) / (AXIS[n] - AXIS[s]);
+        }
+      // The height inside the valley's evenly spaced part, between its samples.
+      const sample = (x, z) => {
+        const u = math.clamp((x + HALF) / STEP, 0, INNER - 1e-3), v = math.clamp((z + HALF) / STEP, 0, INNER - 1e-3), i = Math.floor(u), j = Math.floor(v), a = u - i, b = v - j, at = (OUTER + j) * N + OUTER + i;
+        return math.lerp(math.lerp(heights[at], heights[at + 1], a), math.lerp(heights[at + N], heights[at + N + 1], a), b);
+      };
+
+      // Its colours, from where a point stands, its height and its steepness: grass on the valley
+      // floor, greener or browner in broad patches, woods on the lower slopes, gravel on the
+      // shores, rock where it is steep, snow above a ragged line near 1.9 km where the ground is
+      // level enough to hold it. Linear values, as the engine lights them.
+      const mixInto = (out, a, b, t) => out.forEach((_, c) => (out[c] = a[c] + (b[c] - a[c]) * t));
+      function paint(out, x, z, h, steep) {
+        const grain = noise(x / 24, z / 24, 0, 49), fine = noise(x / 80, z / 80, 0, 50), broad = noise(x / 600, z / 600, 0, 51), wide = noise(x / 2200, z / 2200, 0, 52);
+        mixInto(out, [0.045, 0.075, 0.02], [0.13, 0.15, 0.05], 0.5 + 0.3 * broad + 0.15 * fine + 0.1 * grain);
+        mixInto(out, out, [0.1, 0.085, 0.045], 0.75 * smooth(0, 0.6, 0.6 * wide + 0.5 * broad + 0.25 * fine));
+        const wooded = smooth(40, 90, h) * (1 - smooth(1100, 1400, h + 150 * fine)) * smooth(-0.1, 0.1, wide + 0.4 * broad + 0.15 * fine) * (1 - smooth(0.75, 1, steep));
+        mixInto(out, out, [0.016 + 0.012 * (grain + 1), 0.03 + 0.012 * (grain + 1), 0.014], wooded);
+        mixInto(out, out, [0.24 + 0.04 * grain, 0.21 + 0.04 * grain, 0.16], 1 - smooth(20.3, 21.4, h + fine));
+        const rocky = smooth(0.5, 0.8, steep + 0.15 * fine + 0.1 * broad + 0.06 * grain), grey = 0.8 + 0.25 * fine + 0.2 * grain + 0.1 * Math.sin(h / 18 + 3 * broad);
+        mixInto(out, out, [0.19 * grey, 0.175 * grey, (0.16 + 0.015 * broad) * grey], rocky);
+        const snowy = smooth(1850, 1980, h + 220 * broad + 80 * fine + 30 * grain) * (1 - smooth(0.8, 1.1, steep + 0.1 * grain));
+        mixInto(out, out, [0.78, 0.81, 0.86], snowy);
+        return out;
+      }
+      // Over the valley, painted once into a 2048-texel map, 11 m a texel.
+      const PAINT = 2048, texels = new Uint8Array(PAINT * PAINT * 4), colour = [0, 0, 0];
+      for (let j = 0; j < PAINT; j++)
+        for (let i = 0; i < PAINT; i++) {
+          const x = ((i + 0.5) / PAINT) * SIZE - HALF, z = ((j + 0.5) / PAINT) * SIZE - HALF;
+          const steep = Math.hypot(sample(x + STEP, z) - sample(x - STEP, z), sample(x, z + STEP) - sample(x, z - STEP)) / (2 * STEP);
+          paint(colour, x, z, sample(x, z), steep);
+          const at = (j * PAINT + i) * 4;
+          texels[at] = srgbByte(colour[0]);
+          texels[at + 1] = srgbByte(colour[1]);
+          texels[at + 2] = srgbByte(colour[2]);
+          texels[at + 3] = 255;
+        }
+      const painted = texture.data(texels, PAINT, PAINT, 'rgba');
+      painted.colorSpace = 'srgb';
+      // The map is read by a material graph that breaks up what 11 m texels hold near the eye:
+      // a noise of the world position some 30 m across and one of a few metres, each a factor
+      // round 1. `filterWidth` fades a noise's levels finer than it: wired to a fraction of the
+      // distance from the eye, it lets each level fade before it is finer than a pixel, so the
+      // far slopes keep their map's colour and never shimmer.
+      const g = material.graph('surface');
+      const footprint = g.multiply(g.length(g.worldPosition(true)), 0.003);
+      const mapped = g.channel(g.textureSample(painted, { uv: g.texCoord(0) }), 'rgb');
+      const patches = g.noise({ scale: 0.03, levels: 3, outputMin: 0.8, outputMax: 1.2, turbulence: false, filterWidth: footprint });
+      const metres = g.noise({ scale: 0.15, levels: 3, outputMin: 0.86, outputMax: 1.14, turbulence: false, filterWidth: footprint });
+      g.output('baseColor', g.multiply(mapped, g.multiply(patches, metres)));
+      g.output('roughness', g.constant(0.92));
+      const valleyGround = material.meshStandard({ graph: g });
+      // Beyond the valley, 45 m to 900 m between samples, each sample carries its colour
+      // (`vertexColors`, linear), the same rule's.
+      const farGround = material.meshStandard({ vertexColors: true, roughness: 0.92 });
+
+      // The height field cut into 6 × 6 tiles, each its own mesh written vertex by vertex
+      // (`geometry.createBuffer`): the 16 tiles of the valley read the map, the 20 round them their
+      // own colours. Two tiles that meet share the very numbers of their edge — its positions and
+      // normals —, so no crack and no seam.
+      const CUTS = [0, OUTER, OUTER + 128, OUTER + 256, OUTER + 384, OUTER + INNER, N - 1];
+      const inValley = (from, to) => from >= OUTER && to <= OUTER + INNER;
+      for (let tj = 0; tj < 6; tj++)
+        for (let ti = 0; ti < 6; ti++) {
+          const i0 = CUTS[ti], i1 = CUTS[ti + 1], j0 = CUTS[tj], j1 = CUTS[tj + 1], wide = i1 - i0 + 1, deep = j1 - j0 + 1;
+          const valley = inValley(i0, i1) && inValley(j0, j1);
+          const position = new Float32Array(wide * deep * 3), normal = new Float32Array(wide * deep * 3), uv = new Float32Array(wide * deep * 2), colours = new Float32Array(valley ? 0 : wide * deep * 3);
+          for (let j = 0; j < deep; j++)
+            for (let i = 0; i < wide; i++) {
+              const k = j * wide + i, at = (j0 + j) * N + i0 + i, x = AXIS[i0 + i], z = AXIS[j0 + j], dx = slopes[at * 2], dz = slopes[at * 2 + 1], length = Math.hypot(dx, 1, dz);
+              position.set([x, heights[at], z], k * 3);
+              normal.set([-dx / length, 1 / length, -dz / length], k * 3);
+              uv.set([(x + HALF) / SIZE, (z + HALF) / SIZE], k * 2);
+              if (!valley) colours.set(paint(colour, x, z, heights[at], Math.hypot(dx, dz)), k * 3);
+            }
+          // Two triangles a cell, turned so their front faces the sky.
+          const index = new Uint32Array((wide - 1) * (deep - 1) * 6);
+          for (let j = 0, at = 0; j < deep - 1; j++)
+            for (let i = 0; i < wide - 1; i++, at += 6) {
+              const a = j * wide + i, b = a + 1, c = a + wide, d = c + 1;
+              index.set([a, c, b, b, c, d], at);
+            }
+          const tile = geometry.createBuffer({
+            position: buffer.float32(position, 3),
+            normal: buffer.float32(normal, 3),
+            uv: buffer.float32(uv, 2),
+            ...(valley ? {} : { color: buffer.float32(colours, 3) }),
+            index: buffer.uint32(index, 1),
+          });
+          world.scene.add(object.mesh(tile, valley ? valleyGround : farGround));
+        }
+
+      // The river, its lakes and the sea: one still sheet of water at 20 m, 200 km a side, so it
+      // runs on past the land's edge as far as the eye sees from the valley. Smooth, it mirrors the
+      // sky and the clouds the sky light captured.
+      const water = object.mesh(geometry.plane(200000, 200000), material.meshStandard({ color: '#06121a', roughness: 0.04, metalness: 0 }));
+      water.rotation.x = -Math.PI / 2;
+      water.position.y = 20;
+      water.castShadow = false;
+      world.scene.add(water);
+
+      // THE AIR'S TWO LIGHTS. Every directional light may light the air (`atmosphereSun`, on by
+      // default), the brightest of each index held: `atmosphereSunIndex: 0` the sun, `1` the moon,
+      // as Unreal's Atmosphere Sun Light Index. The engine dims and tints each by the air it crosses
+      // to the ground — red at sunset, nothing once it has set — and draws its disc in the sky.
+      // `castCloudShadows` gives each a cloud shadow map, read by the ground and the air: here
+      // 25 km round the camera (`cloudShadowExtentKm`) at twice the 512 texels a side
+      // (`cloudShadowResolutionScale`), sharper than the default 150 km. `shadowsClouds` lets the
+      // clouds read the sun's own shadow map, `shadowsAir` lets the mountains' shadows shade the
+      // haze. Both move with the hour: `mobility: 'movable'`.
+      const CLOUD_SHADOW = { castCloudShadows: true, cloudShadowExtentKm: 25, cloudShadowResolutionScale: 2 };
+      const sun = light.directional({ intensity: 10, mobility: 'movable', castShadow: true, shadowsClouds: true, shadowsAir: true, atmosphereSunIndex: 0, ...CLOUD_SHADOW });
+      // The full moon: half a degree wide like the sun (`angularRadius` in radians), and 1500 times
+      // dimmer (the real one is some 400 000 times: the eye adapts further than an exposure does) —
+      // still enough to light the clouds, cast their shadows and the ridges'.
+      const moon = light.directional({ color: '#dfe6ff', intensity: 10 / 1500, mobility: 'movable', castShadow: true, angularRadius: 0.0048, atmosphereSunIndex: 1, ...CLOUD_SHADOW });
+      world.scene.add(sun, moon);
+
+      // The sun's course on a spring day at 45° north, and the full moon's, opposite it: their
+      // heights and bearings (from north, clockwise) from the hour. North is −z, east +x.
+      const LATITUDE = math.degToRad(45), DECLINATION = math.degToRad(9.5);
+      function course(hour, declination) {
+        const angle = ((hour - 12) / 12) * Math.PI;
+        const up = Math.asin(Math.sin(LATITUDE) * Math.sin(declination) + Math.cos(LATITUDE) * Math.cos(declination) * Math.cos(angle));
+        const bearing = Math.atan2(-Math.sin(angle), Math.tan(declination) * Math.cos(LATITUDE) - Math.sin(LATITUDE) * Math.cos(angle));
+        return { up, toward: [Math.cos(up) * Math.sin(bearing), Math.sin(up), -Math.cos(up) * Math.cos(bearing)] };
+      }
+      // A directional light shines from its position toward its target, the origin: each is placed
+      // a kilometre toward the body it stands for. Each draws its shadow map (`castShadow`) only
+      // while it is above the horizon: the sun's by day, the moon's by night.
+      let hour = 18.5;
+      function place() {
+        const day = course(hour, DECLINATION), night = course(hour + 12, -DECLINATION);
+        for (const [lamp, { up, toward }] of [[sun, day], [moon, night]]) {
+          lamp.position.set(toward[0] * 1000, toward[1] * 1000, toward[2] * 1000);
+          const risen = up > -0.01;
+          if (lamp.castShadow !== risen) lamp.castShadow = risen;
+        }
+        return { day, night };
+      }
+
+      // The view: from above the river at the valley's east end, down its length to the sea in the
+      // west. The camera turns round a point 600 m over the water, from 300 m to 2.1 km away, never
+      // under it nor higher than 1.9 km — always in the air between the ridges and under the
+      // clouds —, and the point it turns round stays put (`enablePan`).
+      world.camera.fov = 55;
+      world.controls.target.set(2600, 600, 500);
+      world.controls.enablePan = false;
+      world.controls.minDistance = 300;
+      world.controls.maxDistance = 2100;
+      world.controls.minPolarAngle = 0.9;
+      world.controls.maxPolarAngle = Math.PI / 2 - 0.02;
+
+      // The hour slider sets the hour; letting the day run plays it on from there, and stopping
+      // the day brings it back to the slider's hour.
+      const ui = controls(
+        { hour: [0, 24, hour, 0.05], runDay: false, cloudCover: [0, 1, 0.42, 0.01], wind: [0, 30, 10, 1], haze: [0, 4, 1, 0.05], cloudShadows: true, skyLight: true },
+        (values, key) => {
+          if (key === undefined || key === 'hour' || (key === 'runDay' && !values.runDay)) hour = values.hour;
+          // The air, the clouds and the sky light are settings of the module, written whole: the
+          // engine keeps what did not change. The hour moves the two lights alone.
+          if (key === undefined || ['cloudCover', 'wind', 'haze', 'skyLight'].includes(key)) world.scene.sky = skyOf(values);
+          if (key === undefined || key === 'cloudShadows') sun.castCloudShadows = moon.castCloudShadows = values.cloudShadows;
+          place();
+          world.invalidate();
+        },
+      );
+      const clock = readout('clock'), sunUp = readout('sunHeight'), moonUp = readout('moonHeight'), lit = readout('litBy');
+      const degrees = (radians) => `${math.radToDeg(radians).toFixed(1)}°`;
+
+      // The opening: from high over the valley's east end, the camera glides down the river toward
+      // the sun, low over the sea beyond the valley's mouth.
+      opening(world, (time) => {
+        const settle = ease.out(time / 6), turn = 0.3 - 0.24 * settle, reach = 2100 - 150 * settle, rise = 0.3 - 0.22 * settle, { target } = world.controls;
+        world.camera.position.set(target.x + Math.cos(turn) * Math.cos(rise) * reach, target.y + Math.sin(rise) * reach, target.z + Math.sin(turn) * Math.cos(rise) * reach);
+        return time < 6;
+      });
+      // The day runs at 24 minutes a second while `runDay` is on, a whole day in a minute: the
+      // lights move ahead of each image (`beforeFrame`), and the running day asks for the next.
+      world.beforeFrame(({ delta }) => {
+        if (!ui.runDay) return;
+        hour = (hour + Math.min(delta, 0.05) * 0.4) % 24;
+        place();
+        world.invalidate();
+      });
+      // The readouts: the time, the two heights, and what lights the valley — the sun above the
+      // horizon, the glow of the air once it has set (civil twilight, to 6° under), then the moon.
+      world.onFrame(() => {
+        const day = course(hour, DECLINATION), night = course(hour + 12, -DECLINATION), minutes = Math.round(hour * 60) % 1440;
+        clock(`${Math.floor(minutes / 60)}:${String(minutes % 60).padStart(2, '0')}`);
+        sunUp(degrees(day.up));
+        moonUp(degrees(night.up));
+        const sunDegrees = math.radToDeg(day.up);
+        lit(say(sunDegrees > -0.5 ? 'theSun' : sunDegrees > -6 ? 'twilight' : night.up > 0 ? 'theMoon' : 'darkness'));
+      });
+      addEventListener('pagehide', () => world.dispose(), { once: true });
+    </script>
+  </body>
+</html>

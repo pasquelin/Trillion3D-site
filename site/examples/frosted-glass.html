@@ -1,0 +1,147 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Frosted glass</title>
+    <meta name="thumbnail" content="10" />
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #d9d4cc;
+      }
+      canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+    <script type="module">
+      import { createWorld, geometry, light, material, math, object, texture, wrap } from '../runtime/engine.js';
+      import { controls } from '../runtime/kit.js';
+
+      // Frosted glass bends the light that crosses it a little differently at every point of its
+      // rough faces, so what lies behind it blurs, the more the further it is from the glass. The
+      // engine draws that in its path tracer (`pathTracing`, Unreal's Path Tracing view mode): a
+      // ray that meets a transmissive surface crosses it as a rough glass, its two faces each
+      // refracting by a GGX lobe of the material's roughness (Walter's rough dielectric). Its
+      // real-time raster does not blur yet: a rough transmissive surface is drawn milky over a
+      // sharp copy of the scene behind it. The wiper (`pathTracingWiperMode`) shows both at once:
+      // the real-time image to the left of the middle, the path tracer to the right, gathering
+      // samples while the view stands still (`pathTracingSamplesPerPixel`), then denoising the last.
+      const world = createWorld('view', {
+        controls: 'orbit',
+        pathTracing: true,
+        pathTracingWiperMode: true,
+        pathTracingSamplesPerPixel: 256,
+        pathTracingMaxBounces: 8,
+      });
+      world.exposure = 1;
+      world.scene.background = math.color('#d9d4cc');
+
+      // A studio corner: a pale oak floor, and two metres behind the glass a wall of bold stripes
+      // 12 cm wide, the pattern a blur shows best.
+      const floor = object.mesh(geometry.box(12, 0.2, 10), material.meshStandard({ color: '#c8b49a', roughness: 0.7 }));
+      floor.position.set(0, -0.1, -1);
+      const STRIPE = 64;
+      const texels = new Uint8Array(STRIPE * 4);
+      for (let x = 0; x < STRIPE; x++) texels.set(x < STRIPE / 2 ? [31, 111, 120, 255] : [239, 230, 210, 255], x * 4);
+      const stripes = texture.data(texels, STRIPE, 1, 'rgba');
+      stripes.colorSpace = 'srgb';
+      stripes.wrap = wrap.repeat;
+      stripes.repeat.set(8 / 0.24, 1);
+      const wall = object.mesh(geometry.box(8, 4, 0.2), material.meshStandard({ map: stripes, roughness: 0.85 }));
+      wall.position.set(0, 2, -2.3);
+      world.scene.add(floor, wall);
+
+      // The pane: 1.6 m by 1.2 m of etched glass, 12 mm thick, in a slim black steel stand. A
+      // physical material that lets all its light through (`transmission` 1) with the index of
+      // glass (`ior` 1.5) and a thickness of its own (`thickness`, in the mesh's units): the path
+      // tracer then crosses it as a solid glass, refracted at the face it enters and at the face it
+      // leaves. Its `roughness` is the etching.
+      const glass = material.meshPhysical({ color: '#f4f7f6', transmission: 1, ior: 1.5, thickness: 0.012, roughness: 0.5 });
+      const PANE = { width: 1.6, height: 1.2, bottom: 0.35 };
+      const pane = object.mesh(geometry.box(PANE.width, PANE.height, 0.012), glass);
+      pane.position.set(0, PANE.bottom + PANE.height / 2, 0);
+      world.scene.add(pane);
+      const steel = material.meshStandard({ color: '#1d1e20', metalness: 1, roughness: 0.4 });
+      const bar = (w, h, d, x, y, z) => {
+        const mesh = object.mesh(geometry.box(w, h, d), steel);
+        mesh.position.set(x, y, z);
+        world.scene.add(mesh);
+      };
+      const top = PANE.bottom + PANE.height, side = PANE.width / 2 + 0.015;
+      bar(PANE.width + 0.06, 0.03, 0.03, 0, top + 0.015, 0);
+      bar(PANE.width + 0.06, 0.03, 0.03, 0, PANE.bottom - 0.015, 0);
+      for (const x of [-side, side]) {
+        bar(0.03, top + 0.03, 0.03, x, (top + 0.03) / 2, 0);
+        bar(0.06, 0.02, 0.4, x, 0.01, 0);
+      }
+
+      // Behind it, at three depths, each crossing the middle of the view so that both halves show
+      // it: a yellow ball on a steel stem, as near the glass as the panel puts it, a pink neon
+      // ring 60 cm back, and the striped wall. The ring is emissive: the path tracer lights the
+      // scene by it as well (`pathTracingEnableEmissive`, on by default).
+      const BALL = 0.13, BALL_Y = 0.62, RING_Y = 1.15, RING = 0.22;
+      const stem = (height) => {
+        const rod = object.mesh(geometry.cylinder(0.008, 0.008, height, 12), steel);
+        rod.position.y = -height / 2;
+        const foot = object.mesh(geometry.cylinder(0.07, 0.07, 0.012, 32), steel);
+        foot.position.y = -height + 0.006;
+        return [rod, foot];
+      };
+      const ball = object.mesh(geometry.sphere(BALL, 64, 32), material.meshStandard({ color: '#f2b134', roughness: 0.35 }));
+      ball.add(...stem(BALL_Y));
+      world.scene.add(ball);
+      const ring = object.mesh(geometry.torus(RING, 0.012, 16, 160), material.meshStandard({ color: '#2a1018', emissive: '#ff4d8d', emissiveIntensity: 4 }));
+      ring.position.set(0, RING_Y, -0.6);
+      const holder = object.group();
+      holder.position.y = -RING;
+      holder.add(...stem(RING_Y - RING));
+      ring.add(holder);
+      world.scene.add(ring);
+
+      // Two softboxes (`rectArea`), lights both renderers read alike: one above, just behind the
+      // glass, lights what stands there; a wide, dim one over the camera fills the room. The
+      // sky's light (`light.hemisphere`) is left out: the real-time image would take it, the path
+      // tracer, which reads the sky module's sky light, would not, and the halves would differ by
+      // more than the glass. The fill casts no shadow: in the real-time image a transmissive
+      // surface as rough as 0.3 or more when the session opens (`castsFrosted`) casts an opaque
+      // shadow, kept whatever its roughness becomes, where the path tracer lets the light through
+      // the glass; the key's falls on the floor in front of the pane.
+      const softbox = light.rectArea({ color: '#fff4e6', intensity: 12, intensityUnits: 'nits', width: 1.6, height: 0.8, position: [0, 2.6, -0.9] });
+      softbox.lookAt(0, 0.6, -0.5);
+      const fill = light.rectArea({ color: '#eef2ff', intensity: 6, intensityUnits: 'nits', width: 3, height: 1.2, position: [0, 2.9, 3.4], castShadow: false });
+      fill.lookAt(0, 0.9, -0.8);
+      world.scene.add(softbox, fill);
+
+      world.camera.position.set(0, 1.05, 2.5);
+      world.controls.target.set(0, 0.95, -0.2);
+      world.controls.minDistance = 1;
+      world.controls.maxDistance = 5;
+      world.controls.maxPolarAngle = Math.PI / 2 - 0.05;
+      world.controls.update();
+
+      // The panel: the etching (the glass's roughness, a value written in place: the path tracer
+      // starts its samples again, as it does whenever the scene moves), the ball's gap to the glass,
+      // and what draws the view (`world.pathTracing`, a run-time setting): both, split at the middle;
+      // the real-time image alone; or the path tracer alone.
+      const VIEWS = {
+        split: { pathTracing: true, pathTracingWiperMode: true },
+        realTime: { pathTracing: false },
+        traced: { pathTracing: true, pathTracingWiperMode: false },
+      };
+      controls({ roughness: [0, 1, 0.5, 0.01], gap: [0.01, 1.5, 0.03, 0.01], view: Object.keys(VIEWS) }, (values) => {
+        glass.roughness = values.roughness;
+        ball.position.set(0, BALL_Y, -(0.006 + BALL + values.gap));
+        world.pathTracing = VIEWS[values.view];
+        world.invalidate();
+      });
+      addEventListener('pagehide', () => world.dispose(), { once: true });
+    </script>
+  </body>
+</html>

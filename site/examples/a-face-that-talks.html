@@ -37,12 +37,16 @@
       const world = createWorld('view', { controls: 'orbit' });
       world.exposure = 1;
       world.scene.background = math.color('#17121f');
-      const skin = material.meshPhysical({
-        color: '#f0d3c4',
-        roughness: 0.42,
-        sheen: 0.4,
-        subsurfaceColor: '#ff8a72',
-      });
+      // The skin wears the engine's subsurface profile (`shadingModel: 'subsurfaceProfile'`),
+      // Unreal's Subsurface Profile: the light that enters the skin is spread under it by the
+      // profile's scattering, a screen-space pass over every pixel of the profile, so a shadow's
+      // edge goes soft and red where an ordinary surface would cut it grey. The bust is ten
+      // times life size, a head two metres tall: the profile's scatter radius, which is written
+      // in centimetres of the scene, is ten times a skin's 1.2 cm.
+      const SKIN_PROFILE = { scatterRadius: 12, falloffColor: [1, 0.37, 0.3] };
+      const skinned = (color, roughness, side, profile = SKIN_PROFILE) =>
+        material.meshStandard({ color, roughness, side, shadingModel: 'subsurfaceProfile', subsurfaceProfile: profile });
+      const skin = skinned('#f0d3c4', 0.42);
 
       // The head is an ellipsoid; `surface` gives its front at (x, y), where the features sit.
       const HEAD = [0.78, 1, 0.8];
@@ -54,14 +58,102 @@
       const head = object.group();
       head.position.y = 0.8;
       face.add(head);
-      const skull = object.mesh(geometry.sphere(1, 64, 48), skin);
+      const skull = object.mesh(geometry.sphere(1, 128, 96), skin);
       skull.scale.set(...HEAD);
-      const hair = object.mesh(
-        geometry.sphere(1, 64, 48),
-        material.meshPhysical({ color: '#3b1f3f', roughness: 0.35, clearcoat: 0.5, sheen: 0.6 }),
-      );
-      hair.scale.set(0.82, 1.02, 0.84);
-      hair.position.set(0, 0.14, -0.1);
+      // The hair wears the engine's hair model (`shadingModel: 'hair'`), Unreal's Hair shading
+      // model: no diffuse and no ordinary highlight, but the three lobes of a fibre — R, the
+      // light it reflects; TT, the light through it; TRT, the light reflected inside —, which
+      // make a band of light across the fibres. The fibre's direction is the graph's `normal`
+      // output, read in the surface's tangent frame, which the engine builds from the texture
+      // coordinates: (0, 1, 0) runs along v. Each lock's shade, a number the page paints on the
+      // vertices (`vertexColor`) or a noise along the brows' u, darkens or lightens it and bends
+      // its fibres a little.
+      const hairGraph = (rgb, lockOf) => {
+        const g = material.graph('surface');
+        const lock = lockOf(g);
+        g.output('baseColor', g.multiply(g.constant(...rgb), g.lerp(0.65, 1.25, lock)));
+        g.output('roughness', g.constant(0.36));
+        // The hair model reads the metalness as how much light scatters from fibre to fibre.
+        g.output('metallic', g.constant(0.15));
+        g.output('normal', g.appendVector(g.appendVector(g.multiply(g.subtract(lock, 0.5), 0.12), g.constant(1)), g.constant(0)));
+        return material.meshStandard({ graph: g, shadingModel: 'hair' });
+      };
+      const hairPaint = hairGraph([0.12, 0.05, 0.12], (g) => g.channel(g.vertexColor(), 'r'));
+      // The hair is a shell laid over the skull, modelled rather than cut: its texture's v runs
+      // from the whorl at the back of the crown out to the hairline, so the fibres comb outward
+      // from it and the whorl's point stays out of the front view. The hairline is a curve drawn
+      // round the head (`hairlineAt`: its angle from the top, by its bearing from the front):
+      // 0.92 rad on the forehead, 1.3 at the temples, 1.9 over the ears, 2.3 at the nape. Over
+      // its last part the shell rolls down to the skin in a rounded lip, then dips under it, so
+      // the border is the hair's own edge, smooth, never where two spheres happen to cross.
+      const hairlineAt = (bearing) => 1.755 - 0.8117 * Math.cos(bearing) - 0.145 * Math.cos(2 * bearing) + 0.1217 * Math.cos(3 * bearing);
+      const inHair = ([x, y, z]) => Math.acos(Math.max(-1, Math.min(1, y))) < hairlineAt(Math.atan2(x, z));
+      function hairShell(rows = 84, columns = 192) {
+        const whorl = [0, 0.75, -0.66].map((c) => c / Math.hypot(0, 0.75, -0.66));
+        const across = [1, 0, 0], ahead = [0, -whorl[2], whorl[1]];
+        const toward = (polar, around) => [0, 1, 2].map((i) => Math.cos(polar) * whorl[i] + Math.sin(polar) * (Math.cos(around) * across[i] + Math.sin(around) * ahead[i]));
+        const at = [], shade = [];
+        for (let c = 0; c < columns; c++) {
+          const around = -Math.PI / 2 + (c / columns) * Math.PI * 2;
+          // How far this meridian runs from the whorl before it meets the hairline.
+          let lo = 0, hi = 0;
+          while (inHair(toward(hi, around))) hi += 0.02;
+          lo = hi - 0.02;
+          for (let k = 0; k < 24; k++) {
+            const mid = (lo + hi) / 2;
+            if (inHair(toward(mid, around))) lo = mid;
+            else hi = mid;
+          }
+          const lock = 0.5 + 0.5 * (0.35 * Math.sin(7 * around + 1.3) + 0.3 * Math.sin(13 * around + 0.4) + 0.2 * Math.sin(23 * around + 2.1) + 0.15 * Math.sin(37 * around + 4));
+          for (let r = 0; r <= rows; r++) {
+            // Rows gather toward the lip; past 1 the shell is under the skin.
+            const u = 1.04 * (1 - (1 - r / rows) ** 1.6);
+            const d = toward(lo * u, around);
+            const thick = 0.06 + 0.1 * Math.max(0, d[1]) + 0.05 * Math.max(0, -d[2]);
+            const lip = u <= 0.82 ? 1 : u <= 1 ? Math.sqrt(1 - ((u - 0.82) / 0.18) ** 2) : (-0.6 * (u - 1)) / 0.04;
+            const n = [d[0] / HEAD[0], d[1] / HEAD[1], d[2] / HEAD[2]], nl = Math.hypot(...n);
+            at.push(...[0, 1, 2].map((i) => d[i] * HEAD[i] + (n[i] / nl) * thick * lip));
+            shade.push(lock, lock, lock);
+          }
+        }
+        // The normals come from the grid itself, across the columns (round the whorl) and down
+        // the rows, so they match at the seam; at the whorl, the skull's own.
+        const stride = rows + 1;
+        const point = (c, r) => at.slice((((c + columns) % columns) * stride + r) * 3, (((c + columns) % columns) * stride + r) * 3 + 3);
+        const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+        const minus = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+        const normalAt = (c, r) => cross(minus(point(c + 1, r), point(c - 1, r)), minus(point(c, Math.min(rows, r + 1)), point(c, Math.max(0, r - 1))));
+        // Which way round the grid turns: its normals point out where the shell is thickest.
+        const mid = point(0, rows >> 1), turn = Math.sign(normalAt(0, rows >> 1).reduce((sum, v, i) => sum + v * mid[i], 0));
+        const whorlNormal = (() => {
+          const n = [0, 1, 2].map((i) => whorl[i] / HEAD[i]);
+          return n.map((v) => v / Math.hypot(...n));
+        })();
+        // The grid closes round the whorl: the last column is the first again, its texture's u
+        // at 1, the same numbers bit for bit so that no crack opens along it.
+        const position = new Float32Array((columns + 1) * stride * 3), normal = new Float32Array(position.length), color = new Float32Array(position.length), uv = new Float32Array((columns + 1) * stride * 2);
+        for (let c = 0; c <= columns; c++)
+          for (let r = 0; r <= rows; r++) {
+            const from = ((c % columns) * stride + r) * 3, to = (c * stride + r) * 3;
+            position.set(at.slice(from, from + 3), to);
+            color.set(shade.slice(from, from + 3), to);
+            const n = r === 0 ? whorlNormal : normalAt(c % columns, r).map((v) => v * turn);
+            normal.set(n.map((v) => v / (Math.hypot(...n) || 1)), to);
+            uv.set([c / columns, r / rows], (c * stride + r) * 2);
+          }
+        // Each quad wound so that its front faces out.
+        const index = [];
+        for (let c = 0; c < columns; c++)
+          for (let r = 0; r < rows; r++) {
+            const a = c * stride + r, b = a + 1, next = a + stride, nextB = next + 1;
+            if (turn > 0) index.push(a, next, b, b, next, nextB);
+            else index.push(a, b, next, b, nextB, next);
+          }
+        return geometry.createBuffer({ position: buffer.float32(position, 3), normal: buffer.float32(normal, 3), uv: buffer.float32(uv, 2), color: buffer.float32(color, 3), index: buffer.uint32(index, 1) });
+      }
+      const hair = object.mesh(hairShell(), hairPaint);
+      // What the hair and the brows wear with the hair model off: an ordinary varnished surface.
+      const plainHair = material.meshPhysical({ color: '#3b1f3f', roughness: 0.35, clearcoat: 0.5, sheen: 0.6 });
       const nose = object.mesh(geometry.sphere(0.07, 32, 24), skin);
       nose.scale.set(0.8, 1.2, 1);
       nose.position.set(0, -0.08, surface(0, -0.08) - 0.015);
@@ -164,12 +256,17 @@
         head.add(mesh);
         return mesh;
       }
-      const lipPaint = material.meshPhysical({ color: '#c25b67', roughness: 0.3, clearcoat: 0.6 });
+      // The lips are skin too, wetter than the cheek: a profile of their own whose two highlights
+      // (`roughness0` and `roughness1`, factors on the roughness, mixed by `lobeMix`, Unreal's
+      // dual specular) lean to the sharper one.
+      const lipPaint = skinned('#c25b67', 0.24, undefined, { ...SKIN_PROFILE, roughness0: 0.5, roughness1: 1.1, lobeMix: 0.3 });
       morphed('lips', lipsShape, lipPaint);
       morphed('inner', innerShape, material.meshStandard({ color: '#2a0910', side: 'double' }));
       morphed('teeth', teethShape, material.meshStandard({ color: '#f7f2ea', side: 'double' }));
 
-      // The eyes turn in their sockets; the lids, domes a little larger, close over them.
+      // The eyes turn in their sockets; the lids, domes a little larger, close over them. The
+      // eyes keep the bust's cartoon glow on purpose: the engine's eye model is shown at life
+      // size in `an-eye-that-looks`.
       const iris = material.meshStandard({
         color: '#0d5d74',
         emissive: '#2ec8ff',
@@ -189,14 +286,15 @@
         }),
         48,
       );
-      const lidSkin = material.meshPhysical({
-        color: '#ecc9b8',
-        roughness: 0.45,
-        sheen: 0.4,
-        side: 'double',
-      });
-      const browShape = geometry.capsule(0.017, 0.14, 6, 12),
-        browPaint = material.meshStandard({ color: '#2d1830', roughness: 0.6 });
+      const lidSkin = skinned('#ecc9b8', 0.45, 'double');
+      // The brows are hair too, their fibres along the capsule's length (its v), each lock a
+      // noise along its u.
+      const browShape = geometry.capsule(0.017, 0.14, 8, 24),
+        browPaint = hairGraph([0.1, 0.045, 0.1], (g) => {
+          const across = g.multiply(g.componentMask(g.texCoord(0), 'r'), 90);
+          return g.noise({ position: g.appendVector(g.appendVector(across, g.constant(0)), g.constant(0)), levels: 2, turbulence: false, outputMin: 0, outputMax: 1 });
+        }),
+        plainBrow = material.meshStandard({ color: '#2d1830', roughness: 0.6 });
       const brows = object.group();
       brows.name = 'brows';
       head.add(brows);
@@ -243,15 +341,19 @@
       );
       plinth.position.y = -2.05;
       world.scene.add(face, neck, shoulders, plinth);
+      // A warm key well to the side, so a terminator crosses the face and the nose lays its
+      // shadow on the far cheek: there the profile's soft red edge shows. A strong cool light
+      // from behind the head, against the camera, lights the hair through its fibres (TT, TRT)
+      // in a rim along its outline. A dim sky and ground fill.
       world.scene.add(
         light.directional({
           color: '#ffd9bd',
-          intensity: 3.2,
-          position: [-3, 4, 5],
+          intensity: 3.4,
+          position: [4.5, 2.5, 2.2],
           castShadow: true,
         }),
-        light.directional({ color: '#7fb4ff', intensity: 2.2, position: [3.5, 2, -4], castShadow: false }),
-        light.hemisphere({ color: '#c8c2ff', groundColor: '#2a1a33', intensity: 0.6 }),
+        light.directional({ color: '#7fb4ff', intensity: 5, position: [-2.5, 3, -4.5], castShadow: false }),
+        light.hemisphere({ color: '#c8c2ff', groundColor: '#2a1a33', intensity: 0.5 }),
       );
       world.effects.add(effect.bloom({ intensity: 0.05, sizeScale: 3.2 }));
 
@@ -303,9 +405,19 @@
       world.controls.target.set(0, -0.15, 0);
       world.controls.minDistance = 2.2;
       world.controls.maxDistance = 7;
+      // The panel compares the models with ordinary surfaces: the skin's shading model is a
+      // field of its material, written in place (`material.shadingModel`), and the hair and
+      // brows are given the plain varnish in place of their hair material.
+      const skins = [skin, lipPaint, lidSkin];
+      // A material changed while the face is paused takes a few images to be drawn in its new
+      // model: the world is asked for them (`redraw`), then left idle again.
+      let redraw = 0;
       controls(
-        { speed: [0.25, 2, 1, 0.05], paused: false },
+        { speed: [0.25, 2, 1, 0.05], paused: false, subsurfaceSkin: true, hairModel: true },
         (values) => {
+          for (const paint of skins) paint.shadingModel = values.subsurfaceSkin ? 'subsurfaceProfile' : 'defaultLit';
+          hair.material = values.hairModel ? hairPaint : plainHair;
+          for (const brow of brows.children) brow.material = values.hairModel ? browPaint : plainBrow;
           action.timeScale = values.speed;
           // Paused, the action stops and is posed again where it stood: the face holds its
           // syllable and the world draws no more frames for it. Played, it goes on from there.
@@ -313,9 +425,14 @@
             const at = action.time;
             action.stop().seek(at);
           } else action.play();
+          redraw = 30;
           world.invalidate();
         },
       );
+      world.onFrame(() => {
+        if (redraw > 0 && redraw--) world.invalidate();
+      });
+      addEventListener('pagehide', () => world.dispose(), { once: true });
     </script>
   </body>
 </html>

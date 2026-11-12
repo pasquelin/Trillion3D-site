@@ -1,0 +1,480 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>A ragdoll carrying things</title>
+    <meta name="thumbnail" content="6" />
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #121822;
+      }
+      canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+      }
+      p {
+        position: absolute;
+        bottom: 0;
+        margin: 0.5rem;
+        color: white;
+        font: 12px system-ui;
+      }
+      a {
+        color: inherit;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+    <p>
+      Hero © Alban Pasquelin —
+      <a href="https://polyformproject.org/licenses/noncommercial/1.0.0/">PolyForm Noncommercial 1.0.0</a>.
+    </p>
+    <script type="module">
+      import { RAGDOLL_BEHAVIOURS, RAGDOLL_EVENTS, RAGDOLL_TUNING, RAGDOLL_WAYS, animation, createWorld, geometry, helper, joint, light, material, math, object, texture, wrap } from '../runtime/engine.js';
+      import { controls, readout, stage, words } from '../runtime/kit.js';
+      const say = words();
+
+      // What a ragdoll does with what is held to it: the attach family of the engine's catalogue
+      // (`RAGDOLL_BEHAVIOURS`), its rows listed from the table. Its row `attach` is started by a
+      // joint of the world (`trigger.kind === 'joint'`), which no ragdoll adds itself —
+      // `ragdoll.perform('attach')` refuses it —: the page joins each object to a part, as Unreal
+      // constrains a prop to a bone's body. A lantern swings from the hand that holds it out
+      // (`joint.point`), a bag hangs from the other on a strap that may break (`breakForce`), a
+      // helmet with its lamp is welded to the head (`joint.fixed`); cuffs keep the wrists within a
+      // length of each other (`joint.distance` between two parts), a harness holds the chest to a
+      // hook (`joint.distance` to the world). Then a push (`ragdoll.hit` on its trunk, the
+      // catalogue's shove): it steps, staggers or falls, braces and gets up, carrying them all.
+      const world = createWorld('view', { controls: 'orbit', physics: true });
+      world.exposure = 1;
+      stage(world, { geometry, light, material, math, object, texture, wrap }, { width: 12, depth: 10, daylight: 0.3 });
+      world.scene.background = math.color('#121822');
+
+      const ROWS = RAGDOLL_BEHAVIOURS.filter((row) => row.family === 'attach');
+      const BY_ID = new Map(ROWS.map((row) => [row.id, row]));
+      const needs = (row, kind) => row.needs.some((need) => need.kind === kind);
+      const isPoint = (param) => typeof param.default === 'object';
+
+      // ---------------------------------------------------------------- the yard at dusk
+      const v3 = (x = 0, y = 0, z = 0) => math.vector3(x, y, z);
+      const UP = v3(0, 1, 0);
+      const iron = material.meshStandard({ color: '#3a3e44', metalness: 0.8, roughness: 0.45, physics: 'metal' });
+      const brass = material.meshStandard({ color: '#b08a3e', metalness: 1, roughness: 0.35 });
+      const flame = material.meshStandard({ color: '#ffd9a0', emissive: '#ffb45c', emissiveIntensity: 5 });
+      const canvas = material.meshStandard({ color: '#4c5a3a', roughness: 0.9 });
+      const webbing = material.meshStandard({ color: '#2a2a28', roughness: 0.8 });
+      const hardHat = material.meshStandard({ color: '#e8b322', roughness: 0.45 });
+      const lens = material.meshStandard({ color: '#fff6e6', emissive: '#fff2dc', emissiveIntensity: 6 });
+      const steel = material.meshStandard({ color: '#c9ccd1', metalness: 1, roughness: 0.25 });
+      const rope = material.meshStandard({ color: '#c8b48a', roughness: 0.95 });
+      const crate = material.meshStandard({ color: '#8a6238', roughness: 0.75, physics: 'wood' });
+      const piece = (shape, matter, [x, y, z] = [0, 0, 0], parent = world.scene) => {
+        const mesh = object.mesh(shape, matter);
+        mesh.position.set(x, y, z);
+        parent.add(mesh);
+        return mesh;
+      };
+      const solid = (shape, matter, at) => {
+        const mesh = piece(shape, matter, at);
+        mesh.physics = 'static';
+        return mesh;
+      };
+      // A unit cylinder laid from `a` to `b`: a length of rope, a cuff's chain.
+      const span = (mesh, a, b) => {
+        const way = math.vector3().subVectors(b, a);
+        const length = Math.max(way.length(), 1e-4);
+        mesh.position.copy(a).addScaledVector(way, 0.5);
+        mesh.quaternion.setFromUnitVectors(UP, way.multiplyScalar(1 / length));
+        mesh.scale.set(1, length, 1);
+      };
+
+      // A steel gantry behind Hero, its hook over its back — what a harness hangs from —, and the
+      // yard's crates and barrel.
+      for (const x of [-1.5, 1.5]) solid(geometry.box(0.12, 3.1, 0.12), iron, [x, 1.55, -0.35]);
+      solid(geometry.box(3.2, 0.14, 0.14), iron, [0, 3.1, -0.35]);
+      const HOOK = v3(0, 2.82, -0.35);
+      piece(geometry.cylinder(0.012, 0.012, 0.2, 8), steel, [HOOK.x, HOOK.y + 0.12, HOOK.z]);
+      piece(geometry.torus(0.045, 0.011, 8, 24), steel, [HOOK.x, HOOK.y, HOOK.z]);
+      solid(geometry.box(0.6, 0.6, 0.6), crate, [2.5, 0.3, -2.2]);
+      solid(geometry.box(0.5, 0.5, 0.5), crate, [2.45, 0.85, -2.15]).rotation.y = 0.4;
+      solid(geometry.cylinder(0.3, 0.3, 0.9, 24), iron, [-2.6, 0.45, -1.9]);
+
+      // ---------------------------------------------------------------- Hero and its ragdoll
+      // Hero standing in its breath, its ragdoll the one the compiler fitted to its skin
+      // (`model.ragdoll()`), `'active'`: its muscles hold it to the clip, its reflexes keep it on
+      // its feet — and carry the weight of what is joined to it, which its balance counts.
+      const model = await world.scene.load('../assets/examples/hero/cache/native/full/manifest.json');
+      const clip = (name) => model.animations.find((each) => each.name === name);
+      animation.createMixer(model).clipAction(clip('idle')).play();
+      const ragdoll = await model.ragdoll();
+      ragdoll.getUpClips = { faceUp: clip('getUpFaceUp'), faceDown: clip('getUpFaceDown') };
+      const { height, leg } = ragdoll.measures;
+      const mass = ragdoll.asset.parts.reduce((sum, part) => sum + part.mass, 0);
+
+      // Its capsule as it stands now (`ragdoll.asset.parts[k]`, in its part's frame): its centre,
+      // its axis away from its joint, and its far end — a hand's fingertips.
+      function capsuleOf(part) {
+        const spec = ragdoll.asset.parts[part.index];
+        const size = model.scale.x;
+        const centre = math.vector3(...spec.center).multiplyScalar(size).applyQuaternion(part.quaternion).add(part.position);
+        const axis = v3(0, 1, 0).applyQuaternion(math.quaternion(...spec.rotation)).applyQuaternion(part.quaternion);
+        if (axis.dot(math.vector3().subVectors(centre, part.position)) < 0) axis.negate();
+        const half = spec.halfHeight * size;
+        return { centre, axis, radius: spec.radius * size, tip: centre.clone().addScaledVector(axis, half + spec.radius * size) };
+      }
+      // A point by the body standing at the origin facing +z: heights to its right (−x), up and
+      // ahead (`RagdollBodyPoint`).
+      const bodyPoint = ({ right, up, front }) => v3(-right * height, up * height, front * height);
+      // A point carried by a part: where it stands in the part's frame, and where that is now.
+      const pinned = (part, point) => ({ part, local: point.clone().sub(part.position).applyQuaternion(math.quaternion().copy(part.quaternion).invert()) });
+      const whereNow = ({ part, local }) => local.clone().applyQuaternion(part.quaternion).add(part.position);
+
+      // ---------------------------------------------------------------- what it carries
+      // Each a simulated body (`physics: 'dynamic'`) whose geometry is its collision shape, its
+      // parts drawn with it; its anchor, where the joint takes it, in its own frame.
+      // A storm lantern: brass cap and base, a lit glass, a bail on top — and its flame's light.
+      const lantern = object.mesh(geometry.cylinder(0.068, 0.068, 0.2, 20), flame);
+      // Its glass lets its own light out: it casts no shadow; its brass cap and base do.
+      lantern.castShadow = false;
+      piece(geometry.cylinder(0.02, 0.09, 0.06, 20), brass, [0, 0.13, 0], lantern);
+      piece(geometry.cylinder(0.085, 0.085, 0.025, 20), brass, [0, -0.11, 0], lantern);
+      for (let k = 0; k < 4; k++) piece(geometry.cylinder(0.005, 0.005, 0.2, 6), brass, [0.072 * Math.cos((k * Math.PI) / 2 + 0.78), 0, 0.072 * Math.sin((k * Math.PI) / 2 + 0.78)], lantern);
+      piece(geometry.torus(0.05, 0.005, 6, 24, Math.PI), brass, [0, 0.16, 0], lantern);
+      lantern.add(light.point({ color: '#ffb45c', intensity: 5, intensityUnits: 'candelas', distance: 8, radius: 0.04, castShadow: true }));
+      const LANTERN_TOP = 0.21;
+      // A duffel bag of canvas, its two handles meeting over it.
+      const bag = object.mesh(geometry.box(0.2, 0.22, 0.44), canvas);
+      for (const x of [-0.035, 0.035]) piece(geometry.torus(0.07, 0.008, 6, 24, Math.PI), webbing, [x, 0.11, 0], bag).rotation.y = Math.PI / 2;
+      piece(geometry.box(0.012, 0.01, 0.4), steel, [0, 0.112, 0], bag);
+      const BAG_TOP = 0.18;
+      // A hard hat, sized to Hero's head once it is read, its lamp shining ahead.
+      let helmet = null;
+
+      // The cuffs and the harness's rope: drawn where the joints hold them, each frame.
+      const unit = geometry.cylinder(1, 1, 1, 8);
+      const cuffRings = [0, 1].map(() => piece(geometry.torus(0.095, 0.012, 8, 32), steel));
+      const chain = piece(unit, steel);
+      const ROPE = 14;
+      const strands = Array.from({ length: ROPE }, () => piece(unit, rope));
+      for (const each of [...cuffRings, chain, ...strands]) each.visible = false;
+      chain.scale.set(0.006, 1, 0.006);
+
+      // ---------------------------------------------------------------- the world's clock
+      // Waits counted in the world's own seconds — what its physics steps —, never the page's.
+      let clock = 0;
+      const waits = [];
+      const after = (seconds) => new Promise((done) => waits.push({ at: clock + seconds, done }));
+
+      // ---------------------------------------------------------------- the panel
+      // The family's rows, their params (none for `attach` today: a param a row gains becomes a
+      // control here), their tuning; then what the page joins to the body, and the push.
+      const panel = { behaviour: ROWS.map((row) => row.id), play: () => play(), reset: () => reset(), push: () => push() };
+      const PARAMS = new Map();
+      for (const row of ROWS)
+        for (const [name, param] of Object.entries(row.params))
+          if (!isPoint(param) && !PARAMS.has(name)) PARAMS.set(name, param);
+      for (const [name, param] of PARAMS) panel[name] = 'options' in param ? [param.default, ...param.options.filter((option) => option !== param.default)].map(String) : [param.minimum, param.maximum, param.default];
+      const GROUPS = [...new Set(ROWS.flatMap((row) => row.tuning))];
+      const TUNED = GROUPS.flatMap((group) => Object.keys(RAGDOLL_TUNING[group]).map((name) => `${group}.${name}`));
+      if (TUNED.length) Object.assign(panel, { tuning: TUNED, value: [0, 1, 0.5, 0.01] });
+      // The push: along a way of the body's (`RAGDOLL_WAYS`), in its legs a second as the
+      // catalogue counts a shove — up to 6, what throws a person off their feet twice over.
+      Object.assign(panel, { way: [...RAGDOLL_WAYS], speed: [0, 6, 1.2, 0.05] });
+      Object.assign(panel, { lantern: true, bag: true, load: [1, 20, 6, 0.5], strap: [0, 2000, 0, 10], helmet: true, cuffs: false, harness: false, capsules: false });
+
+      const guides = helper.ragdoll(ragdoll);
+      guides.visible = false;
+      world.scene.add(guides);
+      const OBJECTS = ['lantern', 'bag', 'load', 'strap', 'helmet', 'cuffs', 'harness'];
+      const ui = controls(panel, (values, key) => {
+        guides.visible = values.capsules;
+        if (key === 'value' || key === 'tuning') tune(values);
+        else if (key === 'behaviour' || OBJECTS.includes(key) || PARAMS.has(key)) play();
+      });
+      const summary = readout('summary'),
+        made = readout('call'),
+        eventsShown = readout('events'),
+        verdict = readout('verdict'),
+        state = readout('state'),
+        lanternShown = readout('lantern'),
+        bagShown = readout('bag'),
+        helmetShown = readout('helmet'),
+        cuffsShown = readout('cuffs'),
+        ropeShown = readout('rope');
+      function tune(values) {
+        const [group, name] = values.tuning.split('.');
+        const spec = RAGDOLL_TUNING[group][name];
+        ragdoll.tuning = { [group]: { [name]: spec.minimum + values.value * (spec.maximum - spec.minimum) } };
+      }
+
+      // ---------------------------------------------------------------- joining and letting go
+      // What is joined now: each joint of the world (`world.physics.add`), the objects in the
+      // scene, and what the page reads of them each frame.
+      let joints = [];
+      let on = {};
+      function detach() {
+        ragdoll.aim(null);
+        ragdoll.release();
+        for (const each of joints) world.physics.remove(each);
+        joints = [];
+        for (const each of [lantern, bag, helmet]) if (each) world.scene.remove(each);
+        for (const each of [...cuffRings, chain, ...strands]) each.visible = false;
+        on = {};
+      }
+      const join = (link) => {
+        world.physics.add(link);
+        joints.push(link);
+        return link;
+      };
+      // A simulated body put in the scene where the page placed it.
+      const carry = (body, kilograms) => {
+        body.physics = { type: 'dynamic', mass: kilograms };
+        world.scene.add(body);
+      };
+
+      // The lantern hung by its bail from the right hand's fingertips: a ball joint there
+      // (`joint.point`, `anchor` a point of the world read as it is made), its contacts with the
+      // body off (`collide: false`: what is joined to a part passes through every part of it).
+      function hangLantern() {
+        const tip = capsuleOf(ragdoll.part('hand', 1)).tip;
+        lantern.quaternion.set(0, 0, 0, 1);
+        lantern.position.copy(tip).addScaledVector(UP, -LANTERN_TOP);
+        carry(lantern, 1.2);
+        on.lantern = join(joint.point(ragdoll.part('hand', 1), lantern, { anchor: tip, collide: false }));
+      }
+      // The bag hung by its handles from the left hand's fingertips, its strap breaking past a
+      // pull (`breakForce`, newtons; the joint then `broken`, told by `on('break')`).
+      function hangBag() {
+        const tip = capsuleOf(ragdoll.part('hand', -1)).tip;
+        bag.quaternion.set(0, 0, 0, 1);
+        bag.position.copy(tip).addScaledVector(UP, -BAG_TOP);
+        carry(bag, ui.load);
+        const strap = joint.point(ragdoll.part('hand', -1), bag, { anchor: tip, collide: false, ...(ui.strap > 0 ? { breakForce: ui.strap } : {}) });
+        on.bag = join(strap);
+        strap.on('break', () => (on.bagBroke = true));
+      }
+      // The helmet welded to the head where it sits (`joint.fixed`): it turns and falls with it.
+      function putHelmet() {
+        const head = ragdoll.part('head');
+        const { centre, radius } = capsuleOf(head);
+        if (!helmet) {
+          const r = radius * 1.08;
+          helmet = object.mesh(geometry.sphere(r, 32, 12, 0, Math.PI * 2, 0, Math.PI / 2), hardHat);
+          piece(geometry.torus(r, 0.016, 8, 48), hardHat, [0, 0.005, 0], helmet).rotation.x = Math.PI / 2;
+          const lamp = piece(geometry.cylinder(0.028, 0.028, 0.035, 16), lens, [0, r * 0.42, r * 0.92], helmet);
+          lamp.rotation.x = Math.PI / 2 - 0.4;
+          // The headlamp: a spot whose target is a node of the helmet's own, so it aims where the
+          // head turns.
+          const beam = light.spot({ color: '#fff2dc', intensity: 30, intensityUnits: 'candelas', distance: 12, outerConeAngle: 0.34, innerConeAngle: 0.18, castShadow: false });
+          beam.position.set(0, r * 0.42, r * 0.95);
+          beam.target.position.set(0, -1.2, 5);
+          helmet.add(beam, beam.target);
+        }
+        helmet.quaternion.set(0, 0, 0, 1);
+        helmet.position.copy(centre).addScaledVector(UP, 0.02);
+        carry(helmet, 0.4);
+        on.helmet = join(joint.fixed(head, helmet, { collide: false }));
+        on.helmetPin = pinned(head, helmet.position);
+      }
+      // Cuffs between the wrists — the forearms' far ends —, a chain they cannot part past
+      // (`joint.distance` between two parts, `limits.max` metres).
+      function cuff() {
+        const forearms = [ragdoll.part('lowerArm', -1), ragdoll.part('lowerArm', 1)];
+        const wrists = [ragdoll.part('hand', -1).position.clone(), ragdoll.part('hand', 1).position.clone()];
+        const most = wrists[0].distanceTo(wrists[1]) + 0.03;
+        on.cuffs = join(joint.distance(forearms[0], forearms[1], { anchor: wrists[0], anchorB: wrists[1], limits: { min: 0, max: most } }));
+        on.cuffsMost = most;
+        for (const each of [...cuffRings, chain]) each.visible = true;
+      }
+      // The harness: the upper back held to the gantry's hook by a rope a hand longer than the
+      // way between them (`joint.distance(part, null)`: a part and the world).
+      function hook() {
+        const chest = ragdoll.part('chest');
+        const back = capsuleOf(chest).centre.addScaledVector(v3(0, 0, -1), 0.12);
+        const length = back.distanceTo(HOOK) + 0.05;
+        on.harness = join(joint.distance(chest, null, { anchor: back, anchorB: HOOK, limits: { min: 0, max: length } }));
+        on.harnessPin = pinned(chest, back);
+        on.harnessLength = length;
+        for (const strand of strands) strand.visible = true;
+      }
+
+      // ---------------------------------------------------------------- the push
+      // A shove on its trunk — pelvis, spine and chest sharing it, each struck on the side the push
+      // comes from (`ragdoll.hit`) —, along a way of the body as it stands: its right from its
+      // left thigh to its right one, its front the up across it. `speed` legs a second is
+      // `speed × leg × mass` N·s, as the catalogue counts a push.
+      function push() {
+        const right = math.vector3().subVectors(ragdoll.part('thigh', 1).position, ragdoll.part('thigh', -1).position);
+        right.y = 0;
+        right.normalize();
+        const front = math.vector3().crossVectors(UP, right);
+        const way = { front, back: front.clone().negate(), right, left: right.clone().negate() }[ui.way];
+        const trunk = ragdoll.parts.filter((part) => part.role === 'pelvis' || part.role === 'spine' || part.role === 'chest');
+        const share = (ui.speed * leg * mass) / trunk.length;
+        heard = [];
+        eventsShown('');
+        for (const part of trunk) {
+          const { centre, radius } = capsuleOf(part);
+          ragdoll.hit(centre.addScaledVector(way, -radius), way.clone().multiplyScalar(share));
+        }
+      }
+
+      // ---------------------------------------------------------------- playing a row
+      let heard = [];
+      for (const event of RAGDOLL_EVENTS)
+        ragdoll.on(event, () => {
+          heard.push(event);
+          eventsShown(heard.slice(-5).map((name) => say(name)).join(' → '));
+        });
+
+      // Hero back on its feet at the middle of the yard, nothing joined to it: eased onto its clip
+      // (`recover`, at once the first time), then `'active'` and left to settle.
+      let turn = 0;
+      let first = true;
+      async function prepare(mine) {
+        detach();
+        if (first) ragdoll.mode = 'animated';
+        else ragdoll.recover(0.5);
+        first = false;
+        model.position.set(0, 0, 0);
+        await after(0.6);
+        if (mine !== turn) return false;
+        ragdoll.mode = 'active';
+        await after(0.6);
+        return mine === turn;
+      }
+
+      // The row's joints: the arms brought where they hold — both hands together before it to be
+      // cuffed (`aim` both at one low point), else the right held out with its lantern —, then each
+      // object joined where the hand or the head now is.
+      async function attach(mine) {
+        const joined = [];
+        if (ui.cuffs) ragdoll.aim(bodyPoint({ right: 0, up: 0.42, front: 0.22 }), 0);
+        else if (ui.lantern) ragdoll.aim(bodyPoint({ right: 0.12, up: 0.42, front: 0.55 }), 1);
+        if (ui.cuffs || ui.lantern) {
+          await after(1.2);
+          if (mine !== turn) return false;
+        }
+        const steps = { cuffs: cuff, lantern: hangLantern, bag: hangBag, helmet: putHelmet, harness: hook };
+        for (const [name, step] of Object.entries(steps))
+          if (ui[name]) {
+            step();
+            joined.push(say(`made-${name}`));
+          }
+        // Cuffed, the arms let go of their aim: the clip pulls them back to its sides, the cuffs
+        // hold the wrists together.
+        if (ui.cuffs) ragdoll.aim(null);
+        made(joined.join(' · ') || say('nothing'));
+        return true;
+      }
+
+      async function play() {
+        const mine = ++turn;
+        const row = BY_ID.get(ui.behaviour);
+        summary(say(`summary-${row.id}`));
+        verdict('');
+        made('');
+        if (!(await prepare(mine))) return;
+        heard = [];
+        eventsShown('');
+        if (row.trigger.kind === 'joint') {
+          if (!(await attach(mine))) return;
+        } else {
+          // A row the engine starts itself: played whole, the bag within reach as its object.
+          const params = {};
+          for (const name of PARAMS.keys()) if (name in row.params) params[name] = 'options' in row.params[name] ? row.params[name].options.find((option) => String(option) === ui[name]) : ui[name];
+          if (needs(row, 'object')) {
+            bag.quaternion.set(0, 0, 0, 1);
+            bag.position.set(0.35, 0.8, 0.45);
+            carry(bag, ui.load);
+            params.object = bag;
+          }
+          ragdoll.show(row.id, params);
+        }
+        verdict(say('watching', { within: row.within }));
+        await after(row.within);
+        if (mine !== turn) return;
+        // Its promise: the events it names in their order, and the state it is in `within`
+        // seconds after its joints were made.
+        let next = 0;
+        for (const event of heard) if (event === row.events[next]) next++;
+        const passed = next === row.events.length && ragdoll.is(row.ends);
+        verdict(say(passed ? 'passed' : 'failed', { ends: say(row.ends), within: row.within, events: `${next}/${row.events.length}` }));
+      }
+
+      async function reset() {
+        const mine = ++turn;
+        verdict('');
+        made('');
+        await prepare(mine);
+      }
+
+      // ---------------------------------------------------------------- what it does with them
+      const degrees = (a, b) => Math.round((Math.acos(Math.min(1, Math.max(-1, a.dot(b) / (a.length() * b.length() || 1)))) * 180) / Math.PI);
+      const swing = (body) => say('swing', { degrees: degrees(v3(0, 1, 0).applyQuaternion(body.quaternion), UP) });
+      function measure() {
+        state(say(ragdoll.is('settled') ? 'settled' : ragdoll.is('fallen') ? 'fallen' : ragdoll.is('lostBalance') ? 'lostBalance' : ragdoll.is('stumbling') ? 'stumbling' : 'standing'));
+        lanternShown(on.lantern ? swing(lantern) : say('off'));
+        bagShown(on.bag ? (on.bagBroke ? say('strapBroke') : swing(bag)) : say('off'));
+        helmetShown(on.helmet ? say('helmetOn', { centimetres: (whereNow(on.helmetPin).distanceTo(helmet.position) * 100).toFixed(1) }) : say('off'));
+        const wrists = [ragdoll.part('hand', -1).position, ragdoll.part('hand', 1).position];
+        if (on.cuffs) {
+          cuffsShown(say('wrists', { metres: wrists[0].distanceTo(wrists[1]).toFixed(2), most: on.cuffsMost.toFixed(2) }));
+          // The rings round the wrists, square to the forearms, and the chain between them.
+          [-1, 1].forEach((side, k) => {
+            cuffRings[k].position.copy(wrists[k]);
+            cuffRings[k].quaternion.setFromUnitVectors(v3(0, 0, 1), capsuleOf(ragdoll.part('lowerArm', side)).axis);
+          });
+          span(chain, wrists[0], wrists[1]);
+          chain.scale.set(0.006, chain.scale.y, 0.006);
+        } else cuffsShown(say('off'));
+        if (on.harness) {
+          // The rope from the hook to the back, sagging by the slack it has.
+          const end = whereNow(on.harnessPin);
+          const apart = end.distanceTo(HOOK);
+          const sag = Math.sqrt(Math.max(0, on.harnessLength ** 2 - apart ** 2)) / 2;
+          let from = HOOK.clone();
+          strands.forEach((strand, k) => {
+            const t = (k + 1) / ROPE;
+            const to = math.vector3().lerpVectors(HOOK, end, t).addScaledVector(UP, -sag * 4 * t * (1 - t));
+            span(strand, from, to);
+            strand.scale.set(0.009, strand.scale.y, 0.009);
+            from = to;
+          });
+          ropeShown(say(apart >= on.harnessLength - 0.005 ? 'taut' : 'slack', { metres: apart.toFixed(2), length: on.harnessLength.toFixed(2) }));
+        } else ropeShown(say('off'));
+      }
+
+      // ---------------------------------------------------------------- each frame
+      world.beforeFrame(({ delta }) => {
+        clock += delta;
+        for (let k = waits.length - 1; k >= 0; k--) if (waits[k].at <= clock) waits.splice(k, 1)[0].done();
+      });
+      world.onFrame(() => {
+        if (guides.visible) guides.update();
+        measure();
+      });
+
+      // Space joins them again, P pushes, R puts Hero back on its feet with nothing joined.
+      addEventListener('keydown', (event) => {
+        if (event.repeat) return;
+        if (event.code === 'Space') {
+          event.preventDefault();
+          play();
+        } else if (event.code === 'KeyP') push();
+        else if (event.code === 'KeyR') reset();
+      });
+      world.camera.position.set(2.5, 1.7, 3.6);
+      world.controls.target.set(0, 1.05, 0.2);
+      world.controls.minDistance = 1.2;
+      world.controls.maxDistance = 12;
+      world.controls.maxPolarAngle = Math.PI / 2 - 0.05;
+      addEventListener('pagehide', () => world.dispose(), { once: true });
+      play();
+    </script>
+  </body>
+</html>
