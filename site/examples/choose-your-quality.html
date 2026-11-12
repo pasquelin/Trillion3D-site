@@ -65,9 +65,39 @@
         background: #3b82f6;
         color: #fff;
       }
-      #quality button[aria-disabled='true'] {
-        opacity: 0.35;
-        cursor: help;
+      #quality output.wide {
+        width: 4.4rem;
+      }
+      #quality .graph {
+        display: block;
+        width: 100%;
+        height: 5.5rem;
+        margin-top: 0.35rem;
+        border-radius: 0.35rem;
+        background: rgba(0, 0, 0, 0.35);
+      }
+      #quality .legend {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 0.2rem 0.6rem;
+        margin: 0.3rem 0 0;
+        opacity: 0.8;
+      }
+      #quality .legend i {
+        display: inline-block;
+        width: 0.6rem;
+        height: 0.6rem;
+        margin-right: 0.25rem;
+        border-radius: 0.15rem;
+        vertical-align: -0.05rem;
+      }
+      #quality .reading {
+        margin: 0.25rem 0 0;
+        font-variant-numeric: tabular-nums;
+        color: #93c5fd;
+      }
+      #quality input[type='range']:disabled {
+        opacity: 0.4;
       }
       #quality input[type='range'] {
         flex: 1;
@@ -125,29 +155,8 @@
     <aside id="quality" data-example-overlay></aside>
     <script type="module">
       import { createWorld, effect, geometry, light, material, math, object, side, texture, wrap } from '../runtime/engine.js';
-      import { leafTexture, seeded, tour } from '../runtime/kit.js';
-
-      // ── The quality: the engine's own presets and groups (`world.quality`) ─────────────────
-      // A preset sets every group to its level; a group's row sets that group alone over it. `Auto`
-      // is the level the engine's benchmark kept for this machine's adapter, at the engine's dynamic
-      // resolution (the frame budget picks the scale between half and full).
-      const LEVELS = ['Smooth', 'Balanced', 'Fine', 'Max'];
-      const levelOf = (name) => name.toLowerCase();
-      const GROUPS = {
-        shadows: 'Shadows',
-        indirectLight: 'Indirect light & reflections',
-        edgeSmoothing: 'Edge smoothing',
-        imageEffects: 'Image effects',
-        effects: 'Sky & volumes',
-        textures: 'Textures',
-        viewDistance: 'View distance',
-      };
-      // The share of the display, per axis, the image is drawn at; temporal antialiasing rebuilds
-      // it to the display. The engine draws no lower than half: a mode below is coming.
-      const RESOLUTION = { Native: 1, Sharp: 0.67, Mixed: 0.58, Fast: 0.5, Turbo: 0.33 };
-      const LOWEST_SCALE = 0.5;
-      const PRESETS = [...LEVELS, 'Auto'];
-      const AUTO_TITLE = 'Auto: the levels the engine’s benchmark kept for this machine, at the dynamic resolution, 50–100 %.';
+      import { language, leafTexture, seeded, tour, words } from '../runtime/kit.js';
+      const say = words();
 
       // ── The square ─────────────────────────────────────────────────────────────────────────
       // A paved square, 48 m a side, in a low late-afternoon sun, with one corner for each group:
@@ -157,9 +166,54 @@
       // A street runs north to the horizon through a crowd of crates and trees.
       const world = createWorld('view', { controls: 'orbit', physics: true });
       world.exposure = 1;
+
+      // ── The quality: the engine's own presets and groups (`world.quality`) ─────────────────
+      // A preset sets every group to its level; a group's row sets that group alone over it. `Auto`
+      // is the level the engine's benchmark kept for this machine's adapter, at the dynamic
+      // resolution (the frame budget picks the scale, below). The presets, the groups and the
+      // resolution modes are the engine's own table (`world.quality.levels()`): `presets`, coarsest
+      // first, `groups`, and `resolution`, the share of the display, per axis, each mode draws the
+      // image at, which temporal antialiasing rebuilds to the display — down to a third of it, the
+      // upscalers' Ultra Performance.
+      const table = world.quality.levels();
+      const LEVELS = table.presets, GROUPS = Object.keys(table.groups), RESOLUTION = table.resolution;
+      const LOWEST_SCALE = Math.min(...Object.values(RESOLUTION));
+      const PRESETS = [...LEVELS, 'auto'];
+      // `Dynamic` hands the scale to the frame budget between explicit bounds (`world.renderScale =
+      // { min, max }`): the coarsest mode's third of the display and the whole of it. The engine's
+      // own `'auto'` keeps it between its floor — half the display on a 720-pixel-high canvas — and
+      // the display's default share, too little room for this square on a small GPU.
+      const DYNAMIC = { min: LOWEST_SCALE, max: 1 };
+
       const haze = math.color('#e8d2b6');
       world.scene.background = haze;
-      world.scene.sky = { atmosphere: false, sun: false, skyLight: false, clouds: false, heightFog: { color: haze.toArray(), density: 0.0016 } };
+      // The light of the sky the metals and the shade read: the sky module's sky light, from a
+      // cube the page writes (`sourceType: 'specifiedCubemap'`, Unreal's Sky Light with a Specified
+      // Cubemap) — the haze at the horizon, paler blue overhead, the warm ground below — at a
+      // level whose light on the ground is close to a sky's in a hazy late afternoon. No air is
+      // drawn (`atmosphere: false`): the haze behind the square is the scene's background and its
+      // height fog. The cube is 16 texels a face, six faces `+x, −x, +y, −y, +z, −z`, row by row
+      // from the top, three linear numbers a texel; only the height of a direction matters here.
+      const SKY_SIDE = 16, SKY_LEVEL = 0.4;
+      const linear = (hex) => math.color(hex).toArray().map((value) => value * SKY_LEVEL);
+      const [zenith, horizon, ground] = [linear('#bcd0ea'), linear('#e8d2b6'), linear('#8a7458')];
+      const skyTexels = new Float32Array(6 * SKY_SIDE * SKY_SIDE * 3);
+      for (let face = 0, at = 0; face < 6; face++)
+        for (let row = 0; row < SKY_SIDE; row++)
+          for (let column = 0; column < SKY_SIDE; column++) {
+            const u = ((column + 0.5) / SKY_SIDE) * 2 - 1, v = ((row + 0.5) / SKY_SIDE) * 2 - 1;
+            // A side face looks along (±1, −v, ±u), the top and the bottom along (u, ±1, v).
+            const up = face === 2 ? 1 : face === 3 ? -1 : -v, height = up / Math.hypot(1, u, v);
+            const [to, t] = height >= 0 ? [zenith, height ** 0.6] : [ground, Math.min(1, -height * 4)];
+            for (let c = 0; c < 3; c++) skyTexels[at++] = horizon[c] * (1 - t) + to[c] * t;
+          }
+      world.scene.sky = {
+        atmosphere: false,
+        sun: false,
+        skyLight: { realTimeCapture: false, sourceType: 'specifiedCubemap', cubemap: { size: SKY_SIDE, texels: skyTexels } },
+        clouds: false,
+        heightFog: { color: haze.toArray(), density: 0.0016 },
+      };
       world.camera.far = 2400;
       world.controls.maxPolarAngle = Math.PI / 2 - 0.04;
       world.controls.maxDistance = 400;
@@ -228,13 +282,13 @@
         pen.fillStyle = '#e9cf8a';
         pen.textAlign = 'center';
         pen.font = 'bold 96px Georgia, serif';
-        pen.fillText('The Corner Café', w / 2, 140);
+        pen.fillText(say('sign.name'), w / 2, 140);
         pen.font = '28px system-ui, sans-serif';
-        pen.fillText('Coffee · Tea · Pastries · Open daily from 8 am to 11 pm', w / 2, 220);
+        pen.fillText(say('sign.hours'), w / 2, 220);
         pen.font = '16px system-ui, sans-serif';
-        pen.fillText('Prices include service. Ask at the counter for the list of allergens in each dish.', w / 2, 290);
+        pen.fillText(say('sign.prices'), w / 2, 290);
         pen.font = '11px system-ui, sans-serif';
-        pen.fillText('Fine print: the smallest line on this sign, there to read how sharp the image stays.', w / 2, 330);
+        pen.fillText(say('sign.finePrint'), w / 2, 330);
       });
       block(paint('#1d1f22', 0.7), [-22.18, 3.1, -6], [0.06, 1.4, 3.4]);
       put(geometry.plane(3.2, 1.2), material.meshStandard({ map: sign, roughness: 0.6 }), [-22.14, 3.1, -6]).rotation.y = Math.PI / 2;
@@ -289,15 +343,22 @@
       block(paint('#b3221c', 0.9), [15, 2, -22.2], [10, 4, 0.4]);
       block(paint('#f2f0ea', 0.9), [15, 0.035, -18.5], [10, 0.03, 7]);
 
-      // A pool, and a canopy of coloured glass beside it: its shadow falls coloured on the water.
+      // A pool, and a canopy of coloured glass beside it: its shadow falls coloured on the stone
+      // (`transparentShadow`: a blended pane casts a shadow as dark as it is opaque, tinted). The
+      // panes cast it at every fixed resolution and none on `Dynamic`: in this engine version the
+      // pass that draws such shadows ('Trillion3D capsule shadows local layers') gives the GPU
+      // timer timestamps it cannot read, and the dynamic resolution skips every image that has
+      // one, so its scale would never move. The option changes at run time (the scene is laid
+      // out again), in `apply` below.
       for (const z of [9.85, 15.15]) block(stone, [-1, 0.25, z], [8.6, 0.5, 0.3]);
       for (const x of [-5.15, 3.15]) block(stone, [x, 0.25, 12.5], [0.3, 0.5, 5]);
       block(paint('#1d4a5c', 0.03), [-1, 0.33, 12.5], [8, 0.02, 5]);
       for (const [x, z] of [[5, 13], [11, 13], [5, 19], [11, 19]]) block(iron, [x, 1.6, z], [0.12, 3.2, 0.12]);
       const GLASS = ['#e2453c', '#f2a93b', '#f4e04d', '#4cbf6b', '#3b8de0', '#8a56d6'];
-      GLASS.forEach((colour, k) => {
-        const pane = material.meshStandard({ color: colour, roughness: 0.1, transparent: true, opacity: 0.55, depthWrite: false, transparentShadow: true });
+      const panes = GLASS.map((colour, k) => {
+        const pane = material.meshStandard({ color: colour, roughness: 0.1, transparent: true, opacity: 0.55, depthWrite: false });
         block(pane, [6 + (k % 3) * 2, 3.25, 14.5 + Math.floor(k / 3) * 3], [1.96, 0.03, 2.96]);
+        return pane;
       });
       for (const z of [13, 16, 19]) block(iron, [8, 3.28, z], [6.1, 0.06, 0.06]);
 
@@ -375,10 +436,10 @@
       const flag = put(geometry.plane(2.4, 1.6, COLUMNS, ROWS), material.meshStandard({ color: '#2d5fb3', roughness: 0.9, side: side.double }), [POLE[0] + 1.2, 5.1, POLE[2]]);
       flag.physics = { type: 'cloth', pins: Array.from({ length: ROWS + 1 }, (_, row) => row * (COLUMNS + 1)) };
 
-      // The sun: low, from the east-south-east, and the sky's light on what it misses.
+      // The sun: low, from the east-south-east; the sky light (above) on what it misses.
       const sun = light.directional({ intensity: 3.2, color: '#ffc78f', castShadow: true });
       sun.position.set(240, 99, 150);
-      world.scene.add(sun, light.hemisphere({ color: '#c9d8f0', groundColor: '#8a7458', intensity: 0.8 }));
+      world.scene.add(sun);
       // The glow of the signs: its quality is the `Image effects` group's.
       world.effects.add(effect.bloom({ intensity: 0.05 }));
 
@@ -402,50 +463,54 @@
       });
 
       // ── The settings, the engine's switches, and the panel ─────────────────────────────────
-      const groups = Object.keys(GROUPS);
+      const groups = GROUPS;
+      // The page's word for the scale: a mode's share, or `auto` for `Dynamic`.
       const state = { scale: 'auto' };
+      let castsColour = null;
       /** Each group's level, as the engine draws it. */
       const levelsNow = () => Object.fromEntries(groups.map((group) => [group, world.quality.get(group)]));
       /** What the world is set to: a preset's name (`auto` included), or each group's level. */
       const levelsSet = () => (world.quality.preset === 'custom' ? levelsNow() : world.quality.preset);
 
       /** Writes `levels` — a preset's name, every group following it, or a level a group — and
-       *  `scale` into the world. */
+       *  `scale` into the world; the canopy's coloured shadow follows the scale (above). */
       function apply({ levels, scale }) {
         if (typeof levels === 'string') {
           for (const group of groups) world.quality.set(group, 'preset');
           world.quality.preset = levels;
         } else for (const group of groups) world.quality.set(group, levels[group]);
         state.scale = scale;
-        world.renderScale = scale;
+        world.renderScale = scale === 'auto' ? DYNAMIC : scale;
+        if (castsColour !== (scale !== 'auto')) {
+          castsColour = scale !== 'auto';
+          for (const pane of panes) pane.transparentShadow = castsColour;
+        }
         world.invalidate();
         show();
       }
       /** The preset button the world's levels and scale make, or `null` for a mix of levels. */
       function presetOf() {
-        if (world.quality.preset === 'auto') return state.scale === 'auto' ? 'Auto' : null;
+        if (world.quality.preset === 'auto') return state.scale === 'auto' ? 'auto' : null;
         const now = Object.values(levelsNow());
-        return now.every((level) => level === now[0]) ? (LEVELS.find((name) => levelOf(name) === now[0]) ?? null) : null;
+        return now.every((level) => level === now[0]) ? (LEVELS.find((name) => name === now[0]) ?? null) : null;
       }
       const choose = (levels, scale) => {
         shown = null;
         apply({ levels, scale });
       };
       const usePreset = (name) =>
-        name === 'Auto'
+        name === 'auto'
           ? choose('auto', 'auto')
-          : choose(levelOf(name), state.scale === 'auto' ? RESOLUTION.Native : state.scale);
+          : choose(name, state.scale === 'auto' ? RESOLUTION.native : state.scale);
 
       // The panel, drawn from the tables: a row of buttons per setting.
       const panel = document.getElementById('quality');
       const buttons = [];
-      const button = (label, press, pressed, coming) => {
+      const button = (label, press, pressed) => {
         const element = document.createElement('button');
         element.type = 'button';
         element.textContent = label;
-        // A coming level is drawn disabled; its row says why.
-        if (coming) element.setAttribute('aria-disabled', 'true');
-        else element.onclick = () => (press(), element.blur());
+        element.onclick = () => (press(), element.blur());
         buttons.push([element, pressed]);
         return element;
       };
@@ -462,45 +527,106 @@
       };
       const rule = () => panel.append(document.createElement('hr'));
 
-      const presets = PRESETS.map((name) => button(name, () => usePreset(name), () => presetOf() === name));
-      presets.at(-1).title = AUTO_TITLE;
-      row(panel, 'Quality', ...presets);
-      row(panel, 'Resolution', ...Object.entries(RESOLUTION).map(([name, scale]) =>
-        button(`${name} ${Math.round(scale * 100)} %`, () => choose(levelsSet(), scale), () => state.scale === scale,
-          scale < LOWEST_SCALE && 'the engine draws no lower than 50 % yet'),
-      ));
-      const slider = Object.assign(document.createElement('input'), { type: 'range', min: LOWEST_SCALE * 100, max: 100, step: 1 });
+      // Numbers in the reader's language; a percentage keeps its sign on its line.
+      const number = (value, digits = 0) => value.toLocaleString(language(), { maximumFractionDigits: digits });
+      const percentOf = (scale) => `${number(Math.round(scale * 100))} %`;
+      const presets = PRESETS.map((name) => button(say(`preset.${name}`), () => usePreset(name), () => presetOf() === name));
+      presets.at(-1).title = say('autoTitle');
+      row(panel, say('quality'), ...presets);
+      row(panel, say('resolution'), ...Object.entries(RESOLUTION).map(([name, scale]) =>
+        button(`${say(`mode.${name}`)} ${percentOf(scale)}`, () => choose(levelsSet(), scale), () => state.scale === scale),
+      ), button(say('mode.dynamic'), () => choose(levelsSet(), 'auto'), () => state.scale === 'auto'));
+      const slider = Object.assign(document.createElement('input'), { type: 'range', min: Math.round(LOWEST_SCALE * 100), max: 100, step: 1 });
       const percent = document.createElement('output');
       // A drag shows the scale; its release asks it of the engine, which makes its images again.
-      slider.oninput = () => (percent.textContent = `${slider.value} %`);
+      slider.oninput = () => (percent.textContent = percentOf(slider.valueAsNumber / 100));
       slider.onchange = () => (choose(levelsSet(), slider.valueAsNumber / 100), slider.blur());
-      row(panel, 'Render scale', slider, percent);
+      row(panel, say('renderScale'), slider, percent);
       rule();
       const details = document.createElement('details'), summary = document.createElement('summary');
-      summary.textContent = 'Groups';
+      summary.textContent = say('groups');
       details.append(summary);
-      details.open = innerWidth > 640;
+      details.open = innerWidth > 640 && innerHeight > 980;
       panel.append(details);
-      for (const [group, name] of Object.entries(GROUPS))
-        row(details, name, ...LEVELS.map((level) =>
-          button(level, () => choose({ ...levelsNow(), [group]: levelOf(level) }, state.scale),
-            () => world.quality.get(group) === levelOf(level)),
+      for (const group of GROUPS)
+        row(details, say(`group.${group}`), ...LEVELS.map((level) =>
+          button(say(`preset.${level}`), () => choose({ ...levelsNow(), [group]: level }, state.scale),
+            () => world.quality.get(group) === level),
         ));
       rule();
 
+      // ── The frame budget: the dynamic resolution (`world.dynamicResolution`) ───────────────
+      // Where the render scale is `'auto'`, the engine times each image on the GPU and fits the
+      // scale to a budget, as Unreal's dynamic resolution: it keeps the last GPU times in a
+      // history, reads them from the newest, each weighing `dynamicResolutionFrameWeightExponent`
+      // (0.9) times the one after it, and each suggesting the scale that would have met the budget
+      // less its headroom — the square root of the ratio, since the time follows the area. It
+      // changes the scale at most every `dynamicResolutionChangePeriod` times, never by less than
+      // its threshold, a rise only part of the way; a run of images over budget forgets the
+      // history and drops the scale at once. The budget, 0 by default, is the display's refresh.
+      const BUDGET = {
+        budget: ['dynamicResolutionFrameTimeBudgetMs', 0, 40, 0.5],
+        headroom: ['dynamicResolutionHeadroomPercent', 0, 50, 1],
+        history: ['dynamicResolutionHistorySize', 1, 64, 1],
+        period: ['dynamicResolutionChangePeriod', 0, 32, 1],
+        threshold: ['dynamicResolutionChangePercentThreshold', 0, 20, 0.5],
+      };
+      const budgetBox = document.createElement('details'), budgetTitle = document.createElement('summary');
+      budgetTitle.textContent = say('frameBudget');
+      budgetBox.append(budgetTitle);
+      budgetBox.open = innerWidth > 640;
+      panel.append(budgetBox);
+      const budgetSliders = {};
+      for (const [key, [field, min, max, step]] of Object.entries(BUDGET)) {
+        const input = Object.assign(document.createElement('input'), { type: 'range', min, max, step, value: world.dynamicResolution[field] });
+        const shown = document.createElement('output');
+        shown.className = 'wide';
+        const show = () => (shown.textContent = key === 'budget' && input.valueAsNumber === 0 ? say('refresh') : say(`unit.${key}`, { n: number(input.valueAsNumber, 1) }));
+        input.oninput = show;
+        // Written, a setting applies from the engine's next GPU time; the others stay as they are.
+        input.onchange = () => {
+          world.dynamicResolution = { [field]: input.valueAsNumber };
+          input.blur();
+        };
+        show();
+        budgetSliders[key] = input;
+        row(budgetBox, say(`budget.${key}`), input, shown);
+      }
+      // The graph: each GPU time the engine read back, newest on the right, as a bar, its height in
+      // milliseconds up to two and a half budgets, a longer one cut at the top and marked; those
+      // the history still holds in colour, fading with their weight; the budget dashed, the target
+      // (the budget less its headroom) solid. Over them, on its own axis from none of the display
+      // at the foot to the whole of it at the top, the render scale each of those images was drawn
+      // at, as a line, and dotted the floor and the ceiling `Dynamic` keeps it between.
+      const graph = document.createElement('canvas');
+      graph.className = 'graph';
+      const legend = document.createElement('p');
+      legend.className = 'legend';
+      for (const [colour, word] of [['#60a5fa', 'legend.gpu'], ['#4ade80', 'legend.target'], ['#e5e7eb', 'legend.budget'], ['#fb923c', 'legend.scale'], ['#fdba74', 'legend.bounds']]) {
+        const key = document.createElement('span'), swatch = document.createElement('i');
+        swatch.style.background = colour;
+        key.append(swatch, say(word));
+        legend.append(key);
+      }
+      const reading = document.createElement('p');
+      reading.className = 'reading';
+      budgetBox.append(graph, legend, reading);
+      rule();
       // The prepared viewpoints, one a corner; `Tour` flies them in turn, over and over, until a
       // press or a wheel on the canvas hands the camera back.
       const VIEWS = {
-        Overview: { position: [34, 26, 42], target: [0, 0, -4] },
-        'Fine detail': { position: [-6, 2.4, 6], target: [-20, 1.8, -1] },
-        'Glass & water': { position: [12, 4.5, 28], target: [0, 0.5, 12] },
-        Motion: { position: [3, 2.6, 4], target: [12.5, 2, 0] },
+        // From the south-east, low: the canopy in front, the ring and the ball, the arcade and its
+        // neon behind.
+        overview: { position: [21, 8.5, 27], target: [-4.5, 1.6, -6.5] },
+        fineDetail: { position: [-6, 2.4, 6], target: [-20, 1.8, -1] },
+        glassAndWater: { position: [12, 4.5, 28], target: [0, 0.5, 12] },
+        motion: { position: [3, 2.6, 4], target: [12.5, 2, 0] },
       };
-      let flight = null, view = 'Overview';
+      let flight = null, view = 'overview';
       const fly = (name) => {
         flight?.dispose();
         view = name;
-        const poses = name === 'Tour'
+        const poses = name === 'tour'
           ? Object.entries(VIEWS).map(([part, pose]) => ({ name: part, ...pose, seconds: 5, hold: 1.5 }))
           : [{ name, ...VIEWS[name], seconds: 1.5, hold: 0 }];
         flight = tour({ math }, world, poses);
@@ -512,15 +638,15 @@
           show();
         }, { passive: true });
       world.onFrame(() => {
-        if (view === 'Tour' && !flight.gliding) flight.restart();
+        if (view === 'tour' && !flight.gliding) flight.restart();
       });
-      row(panel, 'Views', ...[...Object.keys(VIEWS), 'Tour'].map((name) => button(name, () => fly(name), () => view === name)),
-        button('Still', () => {
+      row(panel, say('views'), ...[...Object.keys(VIEWS), 'tour'].map((name) => button(say(`view.${name}`), () => fly(name), () => view === name)),
+        button(say('still'), () => {
           world.physics.paused = !world.physics.paused;
           world.invalidate();
           show();
         }, () => world.physics.paused));
-      const { position, target } = VIEWS.Overview;
+      const { position, target } = VIEWS.overview;
       world.camera.position.set(...position);
       world.controls.target.set(...target);
       world.controls.update();
@@ -538,26 +664,133 @@
         shown = shown === 'A' ? 'B' : 'A';
         apply(kept[shown]);
       };
-      row(panel, 'Compare',
-        button('Keep A', () => keep('A'), () => shown === 'A'),
-        button('Keep B', () => keep('B'), () => shown === 'B'),
-        button('A ⇄ B  (C)', flip, () => false),
-      ).title = 'Keep the current setting as A, another as B, then press C to flip between them.';
+      row(panel, say('compare'),
+        button(say('keepA'), () => keep('A'), () => shown === 'A'),
+        button(say('keepB'), () => keep('B'), () => shown === 'B'),
+        button(say('flip'), flip, () => false),
+      ).title = say('compareTitle');
       addEventListener('keydown', (event) => {
         if (event.code === 'KeyC' && !event.repeat && !event.ctrlKey && !event.metaKey && !event.altKey) flip();
       });
 
-      /** The panel shows the state: the pressed buttons, the slider and its percentage. */
+      /** The panel shows the state: the pressed buttons, the slider and its percentage, and the
+       *  frame budget's settings, which act while the scale is the budget's. */
       function show() {
         for (const [element, pressed] of buttons) element.setAttribute('aria-pressed', String(pressed()));
         const auto = state.scale === 'auto';
         slider.disabled = auto;
         if (!auto) slider.value = String(Math.round(state.scale * 100));
-        percent.textContent = auto ? 'auto' : `${Math.round(state.scale * 100)} %`;
+        percent.textContent = auto ? say('auto') : percentOf(state.scale);
+        for (const input of Object.values(budgetSliders)) input.disabled = !auto;
+      }
+
+      // Each GPU time the engine reads back (`metrics.gpuFrameMs`, every few images), paired, as
+      // the engine pairs it, with the scale its own image was drawn at: the time arrives a few
+      // images late (`metrics.gpuPassMs.frame` names the image), so the page keeps the scale of
+      // every image it draws (`world.renderScale`, read after the image, by `metrics.frame`) and
+      // looks it up. The engine's own history is the newest `dynamicResolutionHistorySize` of them.
+      // The device times its images for the dynamic resolution alone; at a fixed scale, a reader
+      // of the frame's time (`world.diagnostic.time.open`, one image in four) keeps the graph fed.
+      const SAMPLES = 120, samples = [], drawnAt = new Map();
+      let lastTimed = -1, timer = null;
+      world.diagnostic.time.open({ every: 4 }).then((opened) => (timer = opened));
+      const ms = (value) => value.toLocaleString(language(), { minimumFractionDigits: 1, maximumFractionDigits: 1 });
+      world.onFrame(({ metrics }) => {
+        if (metrics.frame != null) drawnAt.set(metrics.frame, world.renderScale);
+        if (drawnAt.size > 240) drawnAt.delete(drawnAt.keys().next().value);
+        const timed = metrics.gpuPassMs?.frame, gpu = metrics.gpuFrameMs;
+        if (timed == null || gpu == null || timed === lastTimed) return;
+        lastTimed = timed;
+        const scale = drawnAt.get(timed) ?? null;
+        for (const frame of drawnAt.keys()) if (frame <= timed) drawnAt.delete(frame);
+        samples.push({ gpu, scale });
+        if (samples.length > SAMPLES) samples.shift();
+        const settings = world.dynamicResolution, refresh = metrics.displayRefreshMs ?? 1000 / 60;
+        const budget = settings.dynamicResolutionFrameTimeBudgetMs > 0 ? settings.dynamicResolutionFrameTimeBudgetMs : refresh;
+        const target = budget * (1 - settings.dynamicResolutionHeadroomPercent / 100);
+        drawGraph(budget, target, settings);
+        // On the budget's scale, the slider follows the scale the engine chose.
+        if (state.scale === 'auto') {
+          slider.value = String(Math.round(world.renderScale * 100));
+          percent.textContent = percentOf(world.renderScale);
+        }
+        reading.textContent = say('reading', { gpu: ms(gpu), budget: ms(budget), target: ms(target), scale: percentOf(world.renderScale) });
+      });
+      function drawGraph(budget, target, settings) {
+        const ratio = devicePixelRatio || 1, width = graph.clientWidth, height = graph.clientHeight;
+        if (!width || !height) return;
+        if (graph.width !== Math.round(width * ratio)) graph.width = Math.round(width * ratio);
+        if (graph.height !== Math.round(height * ratio)) graph.height = Math.round(height * ratio);
+        const pen = graph.getContext('2d');
+        pen.setTransform(ratio, 0, 0, ratio, 0, 0);
+        pen.clearRect(0, 0, width, height);
+        // The top: two and a half budgets at most, so one long image does not flatten the rest.
+        const top = Math.min(budget * 2.5, Math.max(budget * 1.6, ...samples.map((sample) => sample.gpu)));
+        const y = (value) => height - (Math.min(value, top) / top) * height;
+        const bar = width / SAMPLES, held = state.scale === 'auto' ? settings.dynamicResolutionHistorySize : 0;
+        samples.forEach((sample, k) => {
+          const back = samples.length - 1 - k, weight = back < held ? settings.dynamicResolutionFrameWeightExponent ** back : 0;
+          pen.fillStyle = weight > 0 ? `rgba(96, 165, 250, ${0.35 + 0.65 * weight})` : 'rgba(148, 163, 184, 0.35)';
+          const x = width - (back + 1) * bar, wide = Math.max(1, bar - 1);
+          pen.fillRect(x, y(sample.gpu), wide, height - y(sample.gpu));
+          // A bar past the top is cut there and capped in red.
+          if (sample.gpu > top) {
+            pen.fillStyle = '#f87171';
+            pen.fillRect(x, 0, wide, 3);
+          }
+        });
+        pen.lineWidth = 1.5;
+        pen.strokeStyle = '#4ade80';
+        pen.setLineDash([]);
+        pen.beginPath();
+        pen.moveTo(0, y(target));
+        pen.lineTo(width, y(target));
+        pen.stroke();
+        pen.strokeStyle = '#e5e7eb';
+        pen.setLineDash([4, 3]);
+        pen.beginPath();
+        pen.moveTo(0, y(budget));
+        pen.lineTo(width, y(budget));
+        pen.stroke();
+        // The scale's own axis, none of the display at the foot, all of it at the top: the floor
+        // and the ceiling `Dynamic` asks, dotted, while it is on, then the scale of each image.
+        const level = (scale) => height - scale * (height - 4) - 2;
+        if (state.scale === 'auto') {
+          pen.strokeStyle = '#fdba74';
+          pen.lineWidth = 1;
+          pen.setLineDash([2, 3]);
+          for (const bound of [DYNAMIC.min, DYNAMIC.max]) {
+            pen.beginPath();
+            pen.moveTo(0, level(bound));
+            pen.lineTo(width, level(bound));
+            pen.stroke();
+          }
+        }
+        pen.setLineDash([]);
+        pen.strokeStyle = '#fb923c';
+        pen.lineWidth = 2;
+        pen.beginPath();
+        let drawing = false;
+        samples.forEach((sample, k) => {
+          // An image whose scale the page did not see drawn breaks the line.
+          if (sample.scale == null) return void (drawing = false);
+          const x = width - (samples.length - 1 - k + 0.5) * bar, at = level(sample.scale);
+          drawing ? pen.lineTo(x, at) : pen.moveTo(x, at);
+          drawing = true;
+        });
+        pen.stroke();
       }
 
       // The page opens at the engine's own choice for this machine.
       apply({ levels: 'auto', scale: 'auto' });
+      addEventListener(
+        'pagehide',
+        () => {
+          timer?.close();
+          world.dispose();
+        },
+        { once: true },
+      );
     </script>
   </body>
 </html>

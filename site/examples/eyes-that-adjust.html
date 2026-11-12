@@ -1,0 +1,521 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Eyes that adjust</title>
+    <meta name="thumbnail" content="7.5" />
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #0b0c0e;
+      }
+      canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+      }
+      #curve {
+        position: absolute;
+        right: 12px;
+        bottom: 36px;
+        width: min(520px, calc(100vw - 24px));
+        height: 136px;
+        border-radius: 10px;
+        pointer-events: none;
+      }
+      p {
+        position: absolute;
+        bottom: 0;
+        margin: 0.5rem;
+        color: white;
+        font: 12px system-ui;
+        text-shadow: 0 0 3px #000;
+      }
+      a {
+        color: inherit;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+    <canvas id="curve" data-example-overlay></canvas>
+    <p>
+      Hero © Alban Pasquelin —
+      <a href="https://polyformproject.org/licenses/noncommercial/1.0.0/">PolyForm Noncommercial 1.0.0</a>.
+    </p>
+    <script type="module">
+      import { animation, createWorld, geometry, light, material, math, object, texture, wrap } from '../runtime/engine.js';
+      import { controls, readout, seeded, words } from '../runtime/kit.js';
+      const say = words();
+
+      // A dark stone passage, a door, and a courtyard in the noon sun: the image is exposed by the
+      // engine itself (`world.exposure = 'auto'`, Unreal's auto exposure). Every frame the GPU
+      // measures the lit image — a histogram of the log of its luminance —, takes the mean between
+      // two shares of its pixels, and moves the exposure toward the one that brings that mean to
+      // middle grey, at a speed in stops a second: quickly into the light, slowly into the dark, as
+      // eyes do. The local exposure then brings each region's light nearer middle grey by how far the
+      // light around it is from it, so the passage and the sunlit door both keep their detail.
+      //
+      // Two things only the world's creation takes. The compensation curve (`exposureCurve`,
+      // Unreal's Exposure Compensation Curve): stops added to the target by how bright the scene
+      // is, keys of `[EV100, stops]` — here the dark passage's target is lowered by more than a
+      // stop, so it still reads as dark once the eyes have adjusted, and the sunlit courtyard's
+      // raised a little; the panel under the picture draws it. And the metering mask
+      // (`exposureMeterMask`, Unreal's Metering Mask): a picture whose red weighs each place of the
+      // image in the measure — here the middle, where Hero walks, counts four times the corners.
+      const CURVE = [[-9, -1.5], [-4, -1.2], [-1, 0], [3, 0.3]];
+      const mask = new OffscreenCanvas(64, 40), brush = mask.getContext('2d');
+      const middle = brush.createRadialGradient(32, 20, 2, 32, 20, 38);
+      middle.addColorStop(0, '#ffffff');
+      middle.addColorStop(1, '#404040');
+      brush.fillStyle = middle;
+      brush.fillRect(0, 0, 64, 40);
+      const world = createWorld('view', { controls: 'none', exposureCurve: CURVE, exposureMeterMask: mask });
+      world.exposure = 'auto';
+      world.camera.fov = 64;
+      world.camera.near = 0.05;
+      world.camera.far = 400;
+
+      // The sky drawn is the engine's atmosphere, tinted by the sun. No light fills the scene from
+      // every direction: the courtyard is lit by the sun and by the sun's light the engine bounces
+      // off its walls and paving (`world.bounce`, set here so a lower quality preset keeps it), the
+      // passage by its lamps and what of that bounce reaches in through the door.
+      world.scene.sky = { atmosphere: true, sun: false, skyLight: false, clouds: false, heightFog: false };
+      world.bounce = true;
+
+      const next = seeded(3);
+      const place = (mesh, x, y, z, turn = 0) => {
+        mesh.position.set(x, y, z);
+        mesh.rotation.y = turn;
+        world.scene.add(mesh);
+        return mesh;
+      };
+      const paint = (color, roughness = 0.85, extra = {}) => material.meshStandard({ color, roughness, ...extra });
+      const box = (w, h, d, matter, x, y, z, turn = 0) => place(object.mesh(geometry.box(w, h, d), matter), x, y, z, turn);
+
+      // Dressed stone, painted here block by block: courses of blocks, each its own tone, in mortar.
+      const STONE = 256;
+      const stonePicture = (rows, columns) => {
+        const texels = new Uint8Array(STONE * STONE * 4), tones = Array.from({ length: rows * columns * 2 }, () => 0.75 + next() * 0.4);
+        for (let y = 0; y < STONE; y++)
+          for (let x = 0; x < STONE; x++) {
+            const row = Math.floor((y / STONE) * rows), shift = row % 2 ? STONE / columns / 2 : 0, column = Math.floor((((x + shift) % STONE) / STONE) * columns);
+            const u = ((x + shift) % (STONE / columns)) / (STONE / columns), v = ((y / STONE) * rows) % 1;
+            const mortar = Math.min(u, 1 - u) * (STONE / columns) < 2 || Math.min(v, 1 - v) * (STONE / rows) < 2;
+            const tone = mortar ? 0.55 : tones[row * columns + column] * (0.92 + next() * 0.1);
+            texels.set([208 * tone, 196 * tone, 178 * tone, 255], (y * STONE + x) * 4);
+          }
+        const picture = texture.data(texels, STONE, STONE, 'rgba');
+        picture.colorSpace = 'srgb';
+        picture.wrap = wrap.repeat;
+        return picture;
+      };
+      const stoneMatter = (rows, columns, repeatU, repeatV, color) => {
+        const picture = stonePicture(rows, columns);
+        picture.repeat.set(repeatU, repeatV);
+        return material.meshStandard({ map: picture, color, roughness: 0.9 });
+      };
+      // A wall of blocks 56 cm long in courses of 27.5 cm, whatever its size: a box's face takes
+      // its picture once, so each wall repeats it by its own width and height (8 courses of 4
+      // blocks a picture).
+      const wallOf = (width, height, color) => stoneMatter(8, 4, width / 2.25, height / 2.2, color);
+
+      // THE PASSAGE: 3 m wide, 3.4 m high, 12.5 m long, ribbed by arches every two metres, its far
+      // end a wall with a double door, closed.
+      const [HALF, TALL, BACK, DOOR] = [1.5, 3.4, 6.5, -6];
+      box(2 * HALF, 0.1, BACK - DOOR, stoneMatter(4, 2, 2, 8, '#a59a8a'), 0, -0.05, (BACK + DOOR) / 2);
+      const walls = wallOf(BACK - DOOR + 1, TALL + 1, '#b8ad9c');
+      for (const x of [-HALF - 0.5, HALF + 0.5]) box(1, TALL + 1, BACK - DOOR + 1, walls, x, (TALL + 1) / 2, (BACK + DOOR + 1) / 2);
+      box(2 * HALF + 2, 1, BACK - DOOR + 1, paint('#857a6b', 0.9), 0, TALL + 0.5, (BACK + DOOR + 1) / 2);
+      box(2 * HALF, TALL, 1, wallOf(2 * HALF, TALL, '#b8ad9c'), 0, TALL / 2, BACK + 0.5);
+      const rib = paint('#9a8f7e', 0.85);
+      for (let z = BACK - 1.5; z > DOOR + 0.5; z -= 2) {
+        box(2 * HALF, 0.3, 0.35, rib, 0, TALL - 0.15, z);
+        for (const x of [-HALF + 0.12, HALF - 0.12]) box(0.24, TALL, 0.35, rib, x, TALL / 2, z);
+      }
+      // Wall lamps: an iron bracket, a warm glass, a dim light of a few hundredths of a candela.
+      const iron = paint('#26221f', 0.5, { metalness: 0.8 });
+      const glow = material.meshStandard({ color: '#000000', emissive: '#ffd2a1', emissiveIntensity: 1.2 });
+      for (const [x, z] of [[-HALF, 4], [HALF, 1], [-HALF, -2], [HALF, -4.6]]) {
+        const side = Math.sign(x);
+        box(0.18, 0.03, 0.05, iron, x - side * 0.09, 2.15, z);
+        place(object.mesh(geometry.cylinder(0.07, 0.05, 0.2, 16), glow), x - side * 0.2, 2.27, z);
+        world.scene.add(light.point({ color: '#ffcf9e', intensity: 0.07, intensityUnits: 'candelas', distance: 7, radius: 0.05, castShadow: false, position: [x - side * 0.2, 2.25, z] }));
+      }
+      // A bench and two pots down the passage.
+      const wood = paint('#4e3727', 0.7);
+      box(0.4, 0.06, 1.6, wood, -HALF + 0.35, 0.45, 2.4);
+      for (const z of [1.75, 3.05]) box(0.36, 0.42, 0.08, wood, -HALF + 0.35, 0.21, z);
+      const clay = paint('#9b5a3c', 0.8);
+      for (const [x, z] of [[HALF - 0.35, 3.2], [HALF - 0.35, -0.6]]) place(object.mesh(geometry.cylinder(0.24, 0.17, 0.55, 24), clay), x, 0.275, z);
+
+      // The far wall round its door, thick masonry: its inner face the passage's, its outer face the
+      // building's front on the courtyard, 4.5 m high, a cornice along its top and a stone frame
+      // round the door.
+      const [doorW, doorH, FACE] = [2, 2.7, 0.6];
+      const inner = paint('#a3978a', 0.9);
+      for (const x of [-(HALF + doorW / 2) / 2, (HALF + doorW / 2) / 2]) box(HALF - doorW / 2, TALL, 0.04, inner, x, TALL / 2, DOOR + 0.03);
+      box(doorW, TALL - doorH, 0.04, inner, 0, (TALL + doorH) / 2, DOOR + 0.03);
+      // The door's oak frame lining the opening through the wall.
+      const jamb = paint('#4a3120', 0.7);
+      for (const x of [-doorW / 2 + 0.03, doorW / 2 - 0.03]) box(0.06, doorH, FACE + 0.02, jamb, x, doorH / 2, DOOR - FACE / 2);
+      box(doorW, 0.06, FACE + 0.02, jamb, 0, doorH - 0.03, DOOR - FACE / 2);
+      const FRONT = '#d8cdb8';
+      const sideWall = wallOf(10 - doorW / 2, 4.5, FRONT);
+      box(10 - doorW / 2, 4.5, FACE, sideWall, -(10 + doorW / 2) / 2, 2.25, DOOR - FACE / 2);
+      box(10 - doorW / 2, 4.5, FACE, sideWall, (10 + doorW / 2) / 2, 2.25, DOOR - FACE / 2);
+      box(doorW, 4.5 - doorH, FACE, wallOf(doorW, 4.5 - doorH, FRONT), 0, (4.5 + doorH) / 2, DOOR - FACE / 2);
+      box(20, 0.3, 10, paint('#8f8270', 0.9), 0, 4.65, DOOR + 4.5);
+      const dressed = paint('#e6dcc8', 0.75);
+      box(20.4, 0.24, 0.5, dressed, 0, 4.5 + 0.12, DOOR - FACE + 0.1);
+      // The frame stands a hand clear of the opening, where the open leaves swing past it.
+      for (const x of [-doorW / 2 - 0.22, doorW / 2 + 0.22]) box(0.28, doorH + 0.14, 0.1, dressed, x, (doorH + 0.14) / 2, DOOR - FACE - 0.05);
+      box(doorW + 0.72, 0.3, 0.12, dressed, 0, doorH + 0.28, DOOR - FACE - 0.06);
+      // The two leaves, oak boards on iron straps, each turning on its hinge; they open outward.
+      const oak = paint('#5b3b22', 0.65);
+      const leaves = [-1, 1].map((side) => {
+        const hinge = object.group();
+        hinge.position.set(side * doorW / 2, 0, DOOR - FACE + 0.05);
+        for (let k = 0; k < 5; k++) {
+          const plank = object.mesh(geometry.box(doorW / 2 / 5 - 0.006, doorH, 0.07), oak);
+          plank.position.set(-side * (k + 0.5) * (doorW / 2 / 5), doorH / 2, 0);
+          hinge.add(plank);
+        }
+        for (const y of [0.5, 2.2]) {
+          const strap = object.mesh(geometry.box(doorW / 2 - 0.05, 0.08, 0.09), iron);
+          strap.position.set(-side * doorW / 4, y, 0);
+          hinge.add(strap);
+        }
+        world.scene.add(hinge);
+        return { hinge, side };
+      });
+
+      // THE COURTYARD, in the sun: sand-coloured paving, whitewashed walls under a stone coping,
+      // windows with sills, lintels and blue shutters, a fountain, an olive tree, pots of flowers.
+      const yard = stoneMatter(4, 2, 12, 12, '#e7dcc5');
+      box(24, 0.1, 24, yard, 0, -0.05, DOOR - FACE - 12);
+      const lime = paint('#f1ebe0', 0.9), shutter = paint('#2f6fa3', 0.6), pane = paint('#30343a', 0.4);
+      const BACKWALL = DOOR - FACE - 24;
+      box(24, 6, 0.4, lime, 0, 3, BACKWALL);
+      for (const x of [-12, 12]) box(0.4, 6, 24, lime, x, 3, DOOR - FACE - 12);
+      box(24.6, 0.16, 0.6, dressed, 0, 6.08, BACKWALL);
+      for (const x of [-12, 12]) box(0.6, 0.16, 24, dressed, x, 6.08, DOOR - FACE - 12);
+      // A window on a wall's inner face: its glass, its shutters open either side, a sill under it
+      // and a lintel over it, `out` the way the face looks.
+      const windowAt = (x, y, z, turn) => {
+        // A point `along` the face and `off` it, out into the courtyard: the face runs along the
+        // turned x axis, its outward normal is the turned z axis.
+        const on = (along, off) => [x + Math.cos(turn) * along + Math.sin(turn) * off, z - Math.sin(turn) * along + Math.cos(turn) * off];
+        const [px, pz] = on(0, 0.02);
+        box(1.1, 1.5, 0.1, pane, px, y, pz, turn);
+        for (const side of [-1, 1]) {
+          const [sx, sz] = on(side * 0.85, 0.05);
+          box(0.55, 1.5, 0.08, shutter, sx, y, sz, turn);
+        }
+        const [lx, lz] = on(0, 0.08);
+        box(1.4, 0.08, 0.22, dressed, lx, y - 0.79, lz, turn);
+        box(1.3, 0.16, 0.12, dressed, lx, y + 0.83, lz, turn);
+      };
+      for (let k = 0; k < 4; k++) windowAt(-7.5 + k * 5, 3.6, BACKWALL + 0.2, 0);
+      for (let k = 0; k < 3; k++) {
+        const z = DOOR - FACE - 6 - k * 6;
+        windowAt(-11.8, 3.4, z, Math.PI / 2);
+        windowAt(11.8, 3.4, z, -Math.PI / 2);
+      }
+      // The fountain: a stone basin, its water a still, glossy surface under a clear coat that
+      // mirrors the sky, and a column in the middle.
+      const COURT = DOOR - FACE - 12;
+      const basin = paint('#d6cbb5', 0.8);
+      place(object.mesh(geometry.lathe([[0, 0], [1.6, 0], [1.6, 0.55], [1.45, 0.55], [1.45, 0.15], [0, 0.15]], 64), basin), 0, 0, COURT);
+      place(object.mesh(geometry.cylinder(1.45, 1.45, 0.04, 64), material.meshPhysical({ color: '#163f48', roughness: 0.02, clearcoat: 1, clearcoatRoughness: 0.02 })), 0, 0.42, COURT);
+      place(object.mesh(geometry.lathe([[0, 0], [0.18, 0], [0.12, 0.6], [0.5, 0.95], [0.5, 1.02], [0.1, 1.0], [0.08, 1.4], [0, 1.45]], 48), basin), 0, 0.15, COURT);
+      // The olive tree: a trunk that forks into two leaning limbs, each crowned by flattened,
+      // jittered clumps of grey-green leaves.
+      const bark = paint('#6b5a46', 0.9), olive = [paint('#7d8c5a', 0.8), paint('#93a070', 0.8), paint('#66754a', 0.8)];
+      const [treeX, treeZ] = [5, COURT + 3];
+      place(object.mesh(geometry.cylinder(0.16, 0.24, 1.5, 12), bark), treeX, 0.75, treeZ);
+      for (const lean of [-0.45, 0.4]) {
+        const limb = place(object.mesh(geometry.cylinder(0.08, 0.14, 1.5, 10), bark), treeX + Math.sin(lean) * 0.7, 1.45 + Math.cos(lean) * 0.65, treeZ);
+        limb.rotation.z = -lean;
+        const [tipX, tipY] = [treeX + Math.sin(lean) * 1.4, 1.5 + Math.cos(lean) * 1.3];
+        for (let k = 0; k < 5; k++) {
+          const clump = place(object.mesh(geometry.sphere(0.55 + next() * 0.3, 20, 12), olive[k % 3]), tipX + (next() - 0.5) * 1.3, tipY + (next() - 0.3) * 0.7, treeZ + (next() - 0.5) * 1.4, next() * Math.PI);
+          clump.scale.set(1.25, 0.55 + next() * 0.15, 1);
+        }
+      }
+      const flowers = ['#d6336c', '#f08c00', '#e64980', '#ae3ec9'];
+      for (let k = 0; k < 7; k++) {
+        const x = -10.5 + k * 3.5, z = DOOR - FACE - 22.6;
+        place(object.mesh(geometry.cylinder(0.35, 0.26, 0.6, 24), clay), x, 0.3, z);
+        for (let f = 0; f < 6; f++) place(object.mesh(geometry.sphere(0.16, 12, 8), paint(flowers[(k + f) % 4], 0.7)), x + (next() - 0.5) * 0.5, 0.75 + next() * 0.25, z + (next() - 0.5) * 0.5);
+      }
+
+      // The sun at noon, high over the passage's roof; the atmosphere is lit by it.
+      world.scene.add(light.directional({ color: '#fff3e0', intensity: 10, castShadow: true, atmosphereSunIndex: 0, position: [4, 26, 0], target: [0, 0, COURT] }));
+
+      // HERO, the robot of Trillion3D, walks the passage: its walk played on the spot (its root
+      // motion taken out of the pose and not applied), the page moving it at the walk's pace,
+      // 0.8 m/s, along the passage and out.
+      const hero = await world.scene.load('../assets/examples/hero/cache/native/full/manifest.json');
+      const clips = Object.fromEntries(hero.animations.map((clip) => [clip.name, clip]));
+      for (const name of ['idle', 'walk', 'greet', 'wave']) if (!clips[name]) throw new Error(`Hero must keep its ${name}`);
+      const mixer = animation.createMixer(hero);
+      mixer.rootBone = 'Root';
+      mixer.applyRootMotion = false;
+      const idle = mixer.clipAction(clips.idle).play();
+      const walk = mixer.clipAction(clips.walk);
+      walk.rootMotion = true;
+      let walking = false;
+      const stride = (on) => {
+        if (on === walking) return;
+        walking = on;
+        if (on) idle.crossFadeTo(walk.play(), 0.3);
+        else walk.crossFadeTo(idle.play(), 0.3);
+      };
+
+      // THE WALK, a loop of 43 s. The door opens on the sun; Hero walks out into the courtyard,
+      // the camera behind it stepping from the dark into full light; out there Hero turns and greets,
+      // and walks back in past the camera, which waits just inside the door, aimed at the doorway;
+      // the door shuts on the light, and the camera turns round to find Hero in the dark passage
+      // while the eyes take their time. Then the loop cuts back to its start.
+      const LOOP = 43, PACE = 0.8, BEHIND = 3.8;
+      const [INSIDE, OUTSIDE, DEEP, WAIT] = [-3.2, -12.4, 0.4, -4.0];
+      const ease = (t) => (t <= 0 ? 0 : t >= 1 ? 1 : t * t * (3 - 2 * t));
+      const mix = (a, b, t) => a + (b - a) * ease(t);
+      // The turn that points the camera at the doorway's middle from (cx, cz).
+      const towardDoor = (cx, cz) => Math.atan2(cx, cz - DOOR);
+      // Where things stand at `t` seconds into the loop: how far the door is open (0 to 1); where
+      // Hero stands, which way it faces, whether it walks; where the camera stands and which way it
+      // looks (0 down the passage toward the door, π back along it, a turn to the left above 0).
+      const at = (t) => {
+        const out = (INSIDE - OUTSIDE) / PACE, back = 19 + (DEEP - OUTSIDE) / PACE;
+        const door = t < 3 ? 0 : t < 4.4 ? ease((t - 3) / 1.4) : t < 29.5 ? 1 : t < 30.9 ? 1 - ease((t - 29.5) / 1.4) : 0;
+        let hz = INSIDE, facing = Math.PI, moving = false;
+        if (t >= 4.5 && t < 4.5 + out) [hz, moving] = [INSIDE - PACE * (t - 4.5), true];
+        else if (t >= 4.5 + out && t < 19) [hz, facing] = [OUTSIDE, Math.PI * (1 - ease((t - 16.2) / 1.2))];
+        else if (t >= 19 && t < back) [hz, facing, moving] = [OUTSIDE + PACE * (t - 19), 0, true];
+        else if (t >= back) [hz, facing] = [DEEP, Math.PI * ease((t - back - 0.5) / 1.4)];
+        const hx = t >= 19 ? mix(0.15, -0.4, (t - 20) / 4) : 0.15;
+        // Going out the camera keeps BEHIND metres behind Hero; coming back it walks backward before
+        // it to the place it waits at, two metres inside the door, and steps aside; it turns to the
+        // doorway's middle, which it holds whole, to watch Hero come in past it and the door shut,
+        // then turns round.
+        const cz = t < 19 ? Math.min(0.6, hz + BEHIND) : Math.min(hz + BEHIND, WAIT);
+        const cx = mix(0.55, 0.95, (t - 22) / 4) - (t >= 33.5 ? mix(0, 0.6, (t - 33.5) / 2.5) : 0);
+        const aimed = towardDoor(0.95, WAIT);
+        const yaw = t >= 33.5 ? aimed + (Math.PI - aimed) * ease((t - 33.5) / 2.5) : t >= 24.5 ? towardDoor(cx, cz) * ease((t - 24.5) / 2) : 0;
+        return { door, hx, hz, facing, moving, cx, cz, yaw };
+      };
+
+      // The camera, at eye height; "Turn round" swings it to look the other way and back.
+      let clock = 0, playing = true, turned = 0, turning = 0, started = false;
+      // The loop starts with the first image drawn: the door first opens three seconds after the
+      // passage is seen. A door worked by hand (`doorWanted`) stays the page's until the walk
+      // resumes and the door has eased back to where the walk has it.
+      let doorOpen = 0, doorWanted = null;
+      const look = math.vector3();
+      const pose = (delta) => {
+        const before = clock;
+        // A frame held back by the machine moves the loop no more than a tenth of a second.
+        if (playing && started) clock = (clock + Math.min(delta, 0.1)) % LOOP;
+        // Out in the sun Hero greets the camera; back in the dark it waves.
+        if (before < 17.5 && clock >= 17.5) mixer.playMontage(clips.greet, { blendIn: 0.25, blendOut: 0.35 });
+        if (before < 38 && clock >= 38) mixer.playMontage(clips.wave, { blendIn: 0.25, blendOut: 0.35 });
+        const now = at(clock);
+        if (doorWanted !== null) {
+          const goal = playing ? now.door : doorWanted;
+          now.door = doorOpen + Math.sign(goal - doorOpen) * Math.min(Math.abs(goal - doorOpen), delta / 1.4);
+          if (playing && Math.abs(now.door - goal) < 1e-3) doorWanted = null;
+        }
+        doorOpen = now.door;
+        for (const { hinge, side } of leaves) hinge.rotation.y = -side * ease(doorOpen) * 1.75;
+        hero.position.set(now.hx, 0, now.hz);
+        hero.rotation.set(0, now.facing, 0);
+        stride(now.moving && playing);
+        turned += Math.sign(turning - turned) * Math.min(Math.abs(turning - turned), delta / 1.1);
+        const yaw = now.yaw + Math.PI * ease(turned);
+        world.camera.position.set(now.cx, 1.62, now.cz);
+        look.set(now.cx - Math.sin(yaw) * 6, 1.35, now.cz - Math.cos(yaw) * 6);
+        world.camera.lookAt(look);
+      };
+
+      // The automatic exposure's settings (`world.exposureSettings`), each by its field: how the
+      // image is measured (`exposureMethod`), the bias over middle grey in stops, the speeds in
+      // stops a second (`exposureSpeedUp` into the light, `exposureSpeedDown` into the dark), the
+      // range of the mean it follows in EV100 — one stop a doubling of luminance —, the share of the
+      // darkest and of the brightest pixels left out of the mean; and the local exposure's two
+      // contrasts, under 1 the highlights brought down and the shadows up, 1 for both leaving the
+      // image as it is.
+      controls(
+        {
+          method: ['histogram', 'basic', 'manual'],
+          bias: [-3, 3, 1, 0.1],
+          speedUp: [0, 10, 3, 0.1],
+          speedDown: [0, 10, 1, 0.1],
+          darkest: [-12, 4, -10, 0.5],
+          brightest: [-4, 20, 20, 0.5],
+          lowPercent: [1, 60, 10, 1],
+          highPercent: [40, 99, 90, 1],
+          localExposure: true,
+          // The door by hand: the walk stops where it is, and the door opens or shuts.
+          door: () => {
+            playing = false;
+            doorWanted = doorOpen > 0.5 ? 0 : 1;
+          },
+          walkAgain: () => {
+            playing = true;
+          },
+          turnRound: () => (turning = turning ? 0 : 1),
+        },
+        (values) => {
+          const local = values.localExposure ? 0.8 : 1;
+          world.exposureSettings = {
+            exposureMethod: values.method,
+            // Manual: no measure; the camera is EV100 0 and the bias alone sets the exposure — a
+            // fixed one, which the dark and the sun cannot both suit.
+            exposureApplyPhysicalCamera: false,
+            exposureBias: values.bias,
+            exposureSpeedUp: values.speedUp,
+            exposureSpeedDown: values.speedDown,
+            exposureMinBrightness: Math.min(values.darkest, values.brightest),
+            exposureMaxBrightness: Math.max(values.darkest, values.brightest),
+            exposureLowPercent: Math.min(values.lowPercent, values.highPercent),
+            exposureHighPercent: Math.max(values.lowPercent, values.highPercent),
+            localExposureHighlightContrast: local,
+            localExposureShadowContrast: local,
+          };
+        },
+      );
+      const doorShown = readout('door'),
+        heroShown = readout('hero'),
+        meterShown = readout('picture');
+
+      // THE CURVES. Left: the picture's mean brightness on the screen, read four times a second
+      // from the canvas the engine drew — a small copy of it, averaged —, over the last fifteen
+      // seconds, with the moments the door opened and closed: a sudden glare that settles in a
+      // second or two, a sudden dark that lifts slowly — the exposure adapting. (The exposure the
+      // engine applies is its own; the page reads what it shows.) Right: the compensation curve the
+      // world was given, stops added to the target by the scene's EV100.
+      const chart = document.getElementById('curve'), pen = chart.getContext('2d');
+      const tiny = new OffscreenCanvas(48, 30), copy = tiny.getContext('2d', { willReadFrequently: true });
+      const SPAN = 15, samples = [], marks = [];
+      let sampled = 0, reading = false, wasOpen = false, seconds = 0;
+      const measure = async () => {
+        reading = true;
+        try {
+          const picture = await createImageBitmap(world.canvas, { resizeWidth: 48, resizeHeight: 30, resizeQuality: 'low' });
+          copy.drawImage(picture, 0, 0);
+          picture.close();
+          const texels = copy.getImageData(0, 0, 48, 30).data;
+          let sum = 0;
+          for (let k = 0; k < texels.length; k += 4) sum += 0.2126 * texels[k] + 0.7152 * texels[k + 1] + 0.0722 * texels[k + 2];
+          samples.push([seconds, sum / (texels.length / 4) / 255]);
+        } catch {
+          // No image to copy this time (a canvas of no size): the next reading will tell.
+        } finally {
+          reading = false;
+        }
+      };
+      const gridLine = (x0, y0, x1, y1) => {
+        pen.beginPath();
+        pen.moveTo(x0, y0);
+        pen.lineTo(x1, y1);
+        pen.stroke();
+      };
+      const [EV_LOW, EV_HIGH, STOPS_LOW, STOPS_HIGH] = [-11, 5, -2, 1];
+      const draw = () => {
+        const ratio = devicePixelRatio || 1, w = chart.clientWidth, h = chart.clientHeight;
+        if (chart.width !== Math.round(w * ratio)) [chart.width, chart.height] = [Math.round(w * ratio), Math.round(h * ratio)];
+        pen.setTransform(ratio, 0, 0, ratio, 0, 0);
+        pen.clearRect(0, 0, w, h);
+        pen.fillStyle = 'rgba(12, 14, 20, 0.72)';
+        pen.fillRect(0, 0, w, h);
+        const split = Math.round(w * 0.62);
+        // The picture's brightness over time.
+        {
+          const [left, top, right, bottom] = [10, 24, split - 10, h - 10];
+          const x = (time) => right - ((seconds - time) / SPAN) * (right - left), y = (value) => bottom - value * (bottom - top);
+          pen.font = '600 11px system-ui';
+          pen.fillStyle = 'rgba(255, 255, 255, 0.85)';
+          pen.fillText(say('curve'), left, 15);
+          pen.strokeStyle = 'rgba(255, 255, 255, 0.14)';
+          pen.lineWidth = 1;
+          for (const level of [0.25, 0.5, 0.75]) gridLine(left, y(level), right, y(level));
+          pen.font = '10px system-ui';
+          for (const [time, open] of marks) {
+            if (seconds - time > SPAN) continue;
+            pen.strokeStyle = open ? 'rgba(255, 214, 120, 0.8)' : 'rgba(140, 170, 255, 0.8)';
+            pen.setLineDash([3, 3]);
+            gridLine(x(time), top, x(time), bottom);
+            pen.setLineDash([]);
+            pen.fillStyle = pen.strokeStyle;
+            pen.fillText(say(open ? 'opened' : 'closed'), x(time) + 3, top + 9);
+          }
+          pen.strokeStyle = '#ffd36e';
+          pen.lineWidth = 2;
+          pen.beginPath();
+          samples.forEach(([time, value], k) => (k ? pen.lineTo(x(time), y(value)) : pen.moveTo(x(time), y(value))));
+          pen.stroke();
+        }
+        // The compensation curve: its keys joined by lines, held flat past the first and the last.
+        {
+          const [left, top, right, bottom] = [split + 10, 24, w - 10, h - 22];
+          const x = (ev) => left + ((ev - EV_LOW) / (EV_HIGH - EV_LOW)) * (right - left), y = (stops) => bottom - ((stops - STOPS_LOW) / (STOPS_HIGH - STOPS_LOW)) * (bottom - top);
+          pen.strokeStyle = 'rgba(255, 255, 255, 0.14)';
+          pen.lineWidth = 1;
+          gridLine(split, 8, split, h - 8);
+          pen.font = '600 11px system-ui';
+          pen.fillStyle = 'rgba(255, 255, 255, 0.85)';
+          pen.fillText(say('compensation'), left, 15);
+          for (const stops of [-1, 0]) gridLine(left, y(stops), right, y(stops));
+          pen.font = '10px system-ui';
+          pen.fillStyle = 'rgba(255, 255, 255, 0.6)';
+          for (const stops of [-1, 0]) pen.fillText(`${stops}`, left, y(stops) - 3);
+          pen.fillText(say('ev', { value: EV_LOW }), left, h - 8);
+          const highLabel = say('ev', { value: EV_HIGH });
+          pen.fillText(highLabel, right - pen.measureText(highLabel).width, h - 8);
+          pen.strokeStyle = '#8fd0ff';
+          pen.lineWidth = 2;
+          pen.beginPath();
+          pen.moveTo(x(EV_LOW), y(CURVE[0][1]));
+          for (const [ev, stops] of CURVE) pen.lineTo(x(ev), y(stops));
+          pen.lineTo(x(EV_HIGH), y(CURVE[CURVE.length - 1][1]));
+          pen.stroke();
+          pen.fillStyle = '#8fd0ff';
+          for (const [ev, stops] of CURVE) {
+            pen.beginPath();
+            pen.arc(x(ev), y(stops), 2.5, 0, Math.PI * 2);
+            pen.fill();
+          }
+        }
+      };
+
+      world.beforeFrame(({ delta }) => {
+        pose(delta);
+        world.invalidate();
+      });
+      world.onFrame(({ delta, metrics }) => {
+        if (metrics.drawnTriangles > 0 || seconds > 3) started = true;
+        seconds += delta;
+        const open = doorOpen > 0.02;
+        if (open !== wasOpen) marks.push([seconds, open]);
+        wasOpen = open;
+        while (samples.length && seconds - samples[0][0] > SPAN + 1) samples.shift();
+        while (marks.length && seconds - marks[0][0] > SPAN + 1) marks.shift();
+        if ((sampled += delta) > 0.25 && !reading) {
+          sampled = 0;
+          measure();
+        }
+        draw();
+        doorShown(say(doorOpen > 0.98 ? 'open' : doorOpen < 0.02 ? 'shut' : 'moving'));
+        heroShown(say(hero.position.z < DOOR - FACE ? 'inSun' : 'inPassage'));
+        const last = samples[samples.length - 1];
+        meterShown(last ? `${Math.round(last[1] * 100)} %` : '—');
+      });
+      pose(0);
+      addEventListener('pagehide', () => world.dispose(), { once: true });
+    </script>
+  </body>
+</html>

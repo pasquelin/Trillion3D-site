@@ -1,0 +1,367 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>A world from a world file</title>
+    <meta name="thumbnail" content="2" />
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #9fb9d6;
+      }
+      canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+        touch-action: none;
+      }
+      p {
+        position: absolute;
+        bottom: 0;
+        margin: 0.5rem;
+        color: #1d2a3a;
+        font: 12px system-ui;
+      }
+      a {
+        color: inherit;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+    <p>
+      <span data-words="credit"></span> Hero © Alban Pasquelin —
+      <a href="https://polyformproject.org/licenses/noncommercial/1.0.0/">PolyForm Noncommercial 1.0.0</a>.
+    </p>
+    <script type="module">
+      import { animation, createWorld, math } from '../runtime/engine.js';
+      import { controls, ease, language, mix, onClick, opening, readout, words } from '../runtime/kit.js';
+      const say = words();
+
+      // AN ISLAND FROM A WORLD FILE. `island.t3dworld` is the engine's world file, Unreal's level
+      // of placed actors: a list of some sixteen hundred actors, each an id, the model it places —
+      // one of seventeen glTF files, a cottage, a barn, an oak, a windmill, Hero… —, its place,
+      // turn and size, and its object settings. The compiler read each model once, poured
+      // it under every actor that places it, and cut the whole into one scene: one manifest, its
+      // objects streamed in the cells of a partition (Unreal's World Partition), each cell far
+      // away built into a merged stand-in (HLOD). The page loads it as it would load one model.
+      // Every shape but Hero's was written in code (`scripts/docs/examples/island-world.ts`).
+      const SCENE = '../assets/examples/a-world-from-a-world-file/';
+      const world = createWorld('view', { controls: 'fly' });
+      // The sky module: the air, the sun, the sky light, the haze and the clouds of a new level.
+      world.scene.sky = true;
+      world.camera.near = 0.5;
+      world.camera.far = 8000;
+      // The ground is the world file's far field (`farField: true` in its line): the one object
+      // the primed depth draws (`hizPrimeFarFieldOnly`, on by default). With `hizPrime:
+      // 'whenMissing'`, an image whose view has no depth pyramid of the image before — the first,
+      // one after the canvas is resized, a cut of the camera — first draws the ground alone, small
+      // and coarse, into a pyramid, and the cut's occlusion tests the island against it: the hills
+      // hide what lies behind them from that first image on. Off by default (`world.hiz`, the depth
+      // pyramid's settings).
+      world.hiz = { hizPrime: 'whenMissing' };
+      const island = await world.scene.load(`${SCENE}cache/native/full/manifest.json`);
+      // The world file itself, as the compiler read it: the page lists its actors, and names the
+      // one under a click.
+      const file = await (await fetch(`${SCENE}source/island.t3dworld`)).json();
+      const actors = new Map(file.actors.map((actor) => [actor.id, actor]));
+
+      // A model's clips come with every actor that places it: one clip a windmill, its sails
+      // turning, which the page plays. Something that moves enters no HLOD — no merged stand-in
+      // can play it —, so the world file loads the mills with the scene (`spatiallyLoaded:
+      // false`), never streamed. The villagers in the square, Hero six times, play theirs on the
+      // GPU by themselves (`skinnedInstance`): the page leaves their clips alone.
+      const mixer = animation.createMixer(island);
+      for (const clip of island.animations) if (clip.name === 'sails') mixer.clipAction(clip).play();
+
+      // THE GRIDS, as the writer compiled them (`ISLAND_PARTITION`): the main grid's cells are
+      // 64 m a side, each loaded while the camera stands within 160 m of what it holds. An actor
+      // may name another grid (`runtimeGrid`): the trees stream on the woods' grid, loaded 700 m
+      // away — far off they stay themselves, their coarse levels drawn as voxels —, and the
+      // landmarks, the church and the lighthouse, on a grid loaded 1.2 km away. Past its range, a
+      // cell is drawn by its HLOD actors, each level on a grid twice as coarse and loaded twice as
+      // far: the objects themselves batched (HLOD 0), then one merged mesh and one atlas a cell
+      // (HLOD 1 and 2). No engine call reads a partition's grids back: the page names them.
+      const RANGES = { mainRange: 160, woodsRange: 700, landmarkRange: 1200 };
+
+      // THE FLIGHT: a loop over the harbour, the village, the farms, the headland and its
+      // lighthouse, the mills, at 25 m/s and some 60 m over the ground; the camera looks 120 m
+      // ahead along it and a little down.
+      const ROUTE = [
+        [-60, 70, 860], [-30, 62, 600], [-40, 72, 400], [-230, 78, 230], [-420, 92, -80], [-560, 112, -300],
+        [-420, 112, -470], [-150, 100, -420], [130, 92, -280], [360, 86, -80], [430, 80, 200], [220, 74, 470],
+      ];
+      const route = math.curve(ROUTE.map(([x, y, z]) => math.vector3(x, y, z)), true);
+      // Lengths along the loop, so the flight keeps one speed whatever the spacing of its points.
+      const STEPS = 2000, along = [0];
+      for (let k = 1, last = route.getPoint(0); k <= STEPS; k++) {
+        const point = route.getPoint(k / STEPS);
+        along.push(along[k - 1] + point.distanceTo(last));
+        last = point;
+      }
+      const LOOP = along[STEPS], SPEED = 25;
+      const at = (metres) => {
+        const wrapped = ((metres % LOOP) + LOOP) % LOOP;
+        let low = 0, high = STEPS;
+        while (high - low > 1) {
+          const middle = (low + high) >> 1;
+          if (along[middle] <= wrapped) low = middle;
+          else high = middle;
+        }
+        const t = (low + (wrapped - along[low]) / (along[high] - along[low] || 1)) / STEPS;
+        return route.getPoint(t);
+      };
+
+      // THE SQUARE, where the villagers stand before the church: the flight starts there, three
+      // seconds low before them, then rises into the loop where it passes over the square.
+      // `SQUARE` is the ground amid the six, `VILLAGERS` the height of their chests there.
+      const SQUARE = [-40, 3.3, 394], VILLAGERS = [-40, 4.2, 394];
+      // How far along the loop it passes over the square, at the route's point there.
+      let overSquare = 0;
+      for (let k = 0, nearest = Infinity, over = math.vector3(...ROUTE[2]); k <= STEPS; k++) {
+        const distance = route.getPoint(k / STEPS).distanceTo(over);
+        if (distance < nearest) [nearest, overSquare] = [distance, along[k]];
+      }
+      // 18 m from them, 7 m up, `angle` round them from the south: the church behind them.
+      const roundSquare = (angle) => [SQUARE[0] + 18 * Math.sin(angle), SQUARE[1] + 7, SQUARE[2] + 18 * Math.cos(angle)];
+      const HOLD = 3, RISE = 10;
+
+      // A WALL OF LAID STONES, `wall-144` in the file: twelve metres of dry-stone wall, a mesh
+      // made of other meshes — three fieldstones, each built once, laid some forty times
+      // (`extras.assembly`, Unreal's Nanite assemblies) —, at the edge of a field. Its field lies
+      // on its own −z side (its line's `rotation` is a turn about +Y), level for 140 m.
+      const wall = actors.get('wall-144');
+      const turnOf = (actor) => 2 * Math.atan2(actor.rotation?.[1] ?? 0, actor.rotation?.[3] ?? 1);
+      const [wx, wy, wz] = wall.translation, wa = turnOf(wall);
+      // Back over the field, 23° along the wall so its neighbours line up behind it.
+      const BACK = [-Math.sin(wa) * Math.cos(0.4) - Math.cos(wa) * Math.sin(0.4), -Math.cos(wa) * Math.cos(0.4) + Math.sin(wa) * Math.sin(0.4)];
+      // A WOOD OF SPRUCES on the hills east of the island's middle, some 250 trees.
+      const WOOD = [300, 33, -20], EAST = [0.989, 0.148];
+      // Pulled back by the same factor every second: each coarser level, at twice the error of
+      // the one below it, comes after the same while.
+      const pulled = (time, from, to, seconds) => from * (to / from) ** Math.min(time / seconds, 1);
+
+      // THE LOOKS: a view of the image and a move of the camera each.
+      // - The island, flown over in the final image.
+      // - The stand-ins: the same flight, each surface painted by what draws it (`'hlod'`): white
+      //   an object of a loaded cell, blue an HLOD 0 actor, yellow HLOD 1, purple HLOD 2.
+      // - The villagers, the camera round the square.
+      // - The wall, pulled back from 7 m to 140 m in the levels' view (`'lod'`, a colour each level
+      //   of the DAG): near, white, each stone its own clusters, the part's clusters drawn wherever
+      //   it is laid; farther, red, green, blue, the stones of a wall merged into coarser clusters
+      //   together, the coping with them. The walls are in no HLOD (`hlodInclude: false`) and
+      //   stream on the main grid: past 160 m they are not drawn.
+      // - The woods, pulled back from 90 m to 760 m in the voxels' view (`'voxels'`): a tree's
+      //   levels drawn as voxels — bricks of 4³ — in their level's colour, triangles grey. The
+      //   spruces turn to voxels where their voxels are finer than their simplified tiers; the oaks
+      //   from the second level of their DAG, which their mesh names (`voxelLevel`).
+      const LOOKS = {
+        island: { view: 'beauty', shot: 'flight' },
+        standIns: { view: 'hlod', shot: 'flight' },
+        square: { view: 'beauty', shot: 'square' },
+        wall: { view: 'lod', shot: 'wall' },
+        woods: { view: 'voxels', shot: 'woods' },
+      };
+      const SHOTS = {
+        flight: (time) => {
+          const metres = overSquare + SPEED * Math.max(0, time - HOLD);
+          const eye = at(metres), ahead = at(metres + 120), rise = ease.inOut((time - HOLD) / RISE);
+          return {
+            position: mix({ math }, roundSquare(0), [eye.x, eye.y, eye.z], rise),
+            target: mix({ math }, VILLAGERS, [ahead.x, ahead.y - 35, ahead.z], rise),
+          };
+        },
+        square: (time) => ({ position: roundSquare((time * Math.PI * 2) / 60), target: VILLAGERS }),
+        wall: (time) => {
+          const away = pulled(time, 7, 140, 24);
+          return { position: [wx + BACK[0] * away, wy + 1.8 + 0.28 * away, wz + BACK[1] * away], target: [wx, wy + 0.6, wz] };
+        },
+        woods: (time) => {
+          const away = pulled(time, 90, 760, 24);
+          return { position: [WOOD[0] + EAST[0] * away, WOOD[1] + 0.47 * away, WOOD[2] + EAST[1] * away], target: WOOD };
+        },
+      };
+      // Each shot flies the camera on its own until a press on the view, or one of the keys,
+      // hands it to the reader: drag to look round, W A S D to move, R and F to rise and sink.
+      let shot = null, shotName = null;
+      const fly = (name) => {
+        shot?.dispose();
+        shotName = name;
+        shot = opening(world, (time) => void world.camera.set(SHOTS[name](time)));
+      };
+      world.controls.movementSpeed = 40;
+      addEventListener('keydown', (event) => /^Key[WASDRF]$/.test(event.code) && shot?.stop());
+
+      // THE PANEL. The look; the loading range, which scales every grid's range at once
+      // (`worldStreamingRangeScale`, the streaming source's `LoadingRangeScale` in Unreal's
+      // `FStreamingSourceShape`, over each grid's own range, `worldStreamingUseGridRange`); the
+      // stand-ins (`hlodEnabled`): off, nothing is drawn past a cell's range, and the island is
+      // only the cells round the camera.
+      // Filled once the panel is declared: the kit lays a readout under the panel's controls.
+      let colours = () => {};
+      let ranges = () => {};
+      const values = controls(
+        {
+          look: Object.keys(LOOKS),
+          range: [0.25, 3, 1, 0.05],
+          standIns: true,
+          standIn: ['none', '0', '1', '2'],
+          again: () => fly(LOOKS[values.look].shot),
+        },
+        (values, key) => {
+          if (key === undefined || key === 'look') {
+            const { view, shot: next } = LOOKS[values.look];
+            world.diagnostic.mode = view;
+            // The levels' and the HLOD views are unlit: each colour is scaled by the surface's
+            // own base colour (`0.05 + 0.95 × its luminance`), and the island's grass is dark. The
+            // engine offers no exposure for them, so the page brightens the canvas while they show.
+            world.canvas.style.filter = view === 'hlod' || view === 'lod' ? 'brightness(2.4)' : '';
+            colours(say(`colours-${view}`));
+            if (next !== shotName) fly(next);
+          }
+          if (key === undefined || key === 'range' || key === 'standIns')
+            world.worldStreaming = { worldStreamingRangeScale: values.range, hlodEnabled: values.standIns };
+          if (key === 'standIn') showStandIn();
+          ranges();
+          world.invalidate();
+        },
+      );
+      colours = readout('colours');
+      colours(say(`colours-${LOOKS[values.look].view}`));
+      const count = (n) => n.toLocaleString(language());
+      readout('actors')(count(file.actors.length));
+      readout('models')(count(new Set(file.actors.map((actor) => actor.source)).size));
+      // What the grids' ranges come to, scaled.
+      const rangeReadouts = Object.entries(RANGES).map(([key, metres]) => [readout(key), metres]);
+      ranges = () => {
+        for (const [show, metres] of rangeReadouts) show(`${count(Math.round(metres * values.range))} m`);
+      };
+      const drawn = readout('triangles');
+      const picked = readout('picked'), model = readout('model'), mesh = readout('mesh'), settings = readout('settings');
+      const drawnAs = readout('drawnAs'), standInsOf = readout('standIns');
+      picked(say('clickOne'));
+      for (const show of [model, mesh, settings, drawnAs, standInsOf]) show('—');
+      ranges();
+
+      // A CLICK NAMES AN ACTOR. The ray meets what the world draws (`world.raycast`), but a node
+      // that a cell places has no node of the model's graph to stand for it: the hit names the
+      // loaded model alone. So the page finds the actor from the file: the one whose box — its
+      // model's, read from its glTF, moved, turned and sized as its line says — holds the point
+      // the ray met, the smallest where several do; the ground and the sea hold the rest. What
+      // draws that point now the hit says itself (`hit.hlod`, the HLOD view's answer): the object,
+      // or the stand-in of an HLOD level.
+      const models = new Map();
+      const gltfOf = (source) => {
+        if (!models.has(source)) models.set(source, fetch(SCENE + 'source/' + source).then((answer) => answer.json()));
+        return models.get(source);
+      };
+      const transformOf = ({ translation = [0, 0, 0], rotation = [0, 0, 0, 1], scale = [1, 1, 1] }) =>
+        math.matrix4().compose(math.vector3(...translation), math.quaternion(...rotation), math.vector3(...scale));
+      // A model's box about its foot, from its meshes' bounds (`POSITION`'s `min` and `max`)
+      // through its nodes' transforms, an assembly's parts laid by theirs. A skinned model's mesh
+      // is bound in its rest pose, Hero's T pose: its box is made square about its height and
+      // raised 60 cm, to hold an arm its clips raise or a bow.
+      const boxOf = (gltf) => {
+        const box = math.box3();
+        const meshBox = (index, matrix) => {
+          const { primitives, extras } = gltf.meshes[index];
+          for (const { attributes } of primitives) {
+            const { min, max } = gltf.accessors[attributes.POSITION];
+            box.union(math.box3(math.vector3(...min), math.vector3(...max)).applyMatrix4(matrix));
+          }
+          for (const lay of extras?.assembly?.nodes ?? []) meshBox(extras.assembly.parts[lay.part].mesh, matrix.clone().multiply(transformOf(lay)));
+        };
+        const walk = (index, parent) => {
+          const node = gltf.nodes[index], matrix = parent.clone().multiply(transformOf(node));
+          if (node.mesh !== undefined) meshBox(node.mesh, node.skin === undefined ? matrix : math.matrix4());
+          for (const child of node.children ?? []) walk(child, matrix);
+        };
+        for (const index of gltf.scenes[gltf.scene ?? 0].nodes) walk(index, math.matrix4());
+        if (gltf.skins) {
+          const half = Math.max(-box.min.x, box.max.x, -box.min.z, box.max.z);
+          box.min.set(-half, box.min.y, -half);
+          box.max.set(half, box.max.y + 0.6, half);
+        }
+        return box.expandByScalar(0.05);
+      };
+      // Each actor's box and the matrix that takes a world point into its own frame, once; the
+      // ground and the sea, which hold everything, apart.
+      let boxed = null;
+      const boxActors = async () => {
+        const boxes = new Map(), placed = file.actors.filter(({ id }) => id !== 'island' && id !== 'sea');
+        for (const { source } of placed) if (!boxes.has(source)) boxes.set(source, gltfOf(source).then(boxOf));
+        return Promise.all(placed.map(async (actor) => {
+          const box = await boxes.get(actor.source), size = box.getSize(math.vector3());
+          return { actor, box, volume: size.x * size.y * size.z, inverse: transformOf(actor).invert() };
+        }));
+      };
+      const holding = async (point) => {
+        boxed ??= boxActors();
+        let best = null;
+        for (const entry of await boxed) {
+          const local = math.vector3(point.x, point.y, point.z).applyMatrix4(entry.inverse);
+          if (entry.box.containsPoint(local) && !(best?.volume <= entry.volume)) best = entry;
+        }
+        return best?.actor ?? actors.get(Math.abs(point.y) < 0.05 ? 'sea' : 'island');
+      };
+      // What the model's own file asks of the compiler, read from its glTF: a mesh made of other
+      // meshes (`extras.assembly`, built where the mesh allows it, `allowAssemblies` — each part's
+      // clusters built once and shared by every lay, the lays merged into coarser clusters far
+      // away), a mesh whose far levels are voxels (`extras.shapePreservation: 'voxelize'`), and
+      // the clips it brings.
+      const meshOf = async (source) => {
+        const gltf = await gltfOf(source), notes = [];
+        for (const { extras } of gltf.meshes ?? []) {
+          if (extras?.assembly && extras.allowAssemblies) notes.push(say('assembly', { parts: extras.assembly.parts.length, lays: extras.assembly.nodes.length }));
+          if (extras?.shapePreservation === 'voxelize') notes.push(say('voxelized'));
+        }
+        if (gltf.animations?.length) notes.push(say('clips', { count: gltf.animations.length }));
+        return notes.length ? notes.join(' · ') : '—';
+      };
+      // Its HLOD cells are the chain's own (`world.diagnostic.hlodCellsOf`, by the actor's id):
+      // the levels its stand-ins are built at, or none, and why — what is loaded with the scene,
+      // what moves and what its line leaves out (`hlodInclude: false`) enters no HLOD. Shown one
+      // level at a time, a cell's stand-in is drawn alone (`world.diagnostic.hlodCell`): what the
+      // actor and its neighbours become far away.
+      const noStandIn = ({ settings = {} }) =>
+        settings.spatiallyLoaded === false ? say('withScene') : settings.hlodInclude === false ? say('leftOut') : settings.skinnedInstance ? say('moves') : say('none');
+      let cells = [];
+      const showStandIn = () => {
+        const level = values.standIn === 'none' ? -2 : Number(values.standIn);
+        world.diagnostic.hlodCell = cells.find((cell) => cell.level === level) ?? null;
+        world.invalidate();
+      };
+      const drawnBy = (hit) =>
+        !hit.hlod ? say('drawnWithScene') : hit.hlod.level < 0 ? say('drawnItself') : say('drawnStandIn', { level: hit.hlod.level });
+      // A later click wins: the answers of one before it, still on their way, are dropped.
+      let picks = 0;
+      onClick(world.canvas, async (event) => {
+        const pick = ++picks;
+        const hit = await world.raycast({ x: event.offsetX, y: event.offsetY });
+        const chosen = hit ? await holding(hit.point) : null;
+        if (pick !== picks) return;
+        picked(chosen ? chosen.id : say('nothing'));
+        model(chosen ? chosen.source.split('/').pop() : '—');
+        // Its settings as its line names them, under the engine's names (`objectSettings`).
+        const named = Object.entries(chosen?.settings ?? {}).map(([name, value]) => `${name} ${JSON.stringify(value).replaceAll('"', '')}`);
+        settings(named.length ? named.join(' · ') : '—');
+        drawnAs(hit ? drawnBy(hit) : '—');
+        const [notes, found] = chosen ? await Promise.all([meshOf(chosen.source), world.diagnostic.hlodCellsOf(chosen.id)]) : ['—', []];
+        if (pick !== picks) return;
+        mesh(notes);
+        cells = found;
+        const levels = [...new Set(cells.map((cell) => cell.level))].sort((a, b) => a - b);
+        standInsOf(!chosen ? '—' : levels.length ? say('levels', { levels: levels.join(' · ') }) : noStandIn(chosen));
+        showStandIn();
+      });
+
+      world.onFrame(({ metrics }) => {
+        const selected = metrics.selectedTriangles;
+        drawn(selected == null ? '—' : count(selected));
+      });
+      addEventListener('pagehide', () => world.dispose(), { once: true });
+    </script>
+  </body>
+</html>

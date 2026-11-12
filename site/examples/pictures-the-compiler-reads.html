@@ -1,0 +1,172 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Pictures the compiler reads</title>
+    <meta name="thumbnail" content="8" />
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #141a2e;
+      }
+      canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+      }
+      body > p {
+        position: absolute;
+        bottom: 0;
+        margin: 0.5rem;
+        color: #9aa6c8;
+        font: 12px system-ui;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+    <p>
+      <span data-words="credit"></span> Hero © Alban Pasquelin —
+      <a href="https://polyformproject.org/licenses/noncommercial/1.0.0/">PolyForm Noncommercial 1.0.0</a>.
+    </p>
+    <script type="module">
+      import { animation, createWorld, light, math, effect, loader } from '../runtime/engine.js';
+      import { controls, readout, words, opening, ease, mix, flights } from '../runtime/kit.js';
+      const say = words();
+
+      // A BROWSER DECODES PNG, JPEG, WebP, AVIF, GIF and BMP (see "Every image format"). A studio
+      // hands over more than that: a TGA out of a game pipeline, a TIFF out of a scanner, a layered
+      // Photoshop document, a DDS or a KTX2 already in GPU blocks, an OpenEXR from a renderer. None
+      // of them opens in a browser — and none needs to: the compiler reads them when it cooks the
+      // scene, as Unreal and Unity import them into their own texture assets, and the page only ever
+      // receives the cooked chains.
+      //
+      // The café below is a glTF written in code (`scripts/docs/examples/cafe-front.ts`) whose images
+      // are six such files, each written byte by byte by `image-files.ts`, each the format a studio
+      // would use for that picture:
+      // - the brick wall, a DDS in BC1 blocks (DXT1), the format of the Direct3D 9 era;
+      // - the paving, a KTX 2.0 of BC7 blocks supercompressed by Zstandard, Khronos's container;
+      // - the ivy, a TGA, run-length encoded, whose 8-bit alpha cuts the leaves out (`alphaMode: MASK`);
+      // - the poster, a TIFF of 8-bit RGB in deflated strips, as a print workflow hands one over;
+      // - the chalkboard, a Photoshop document of two layers, slate and chalk: the compiler reads the
+      //   flattened copy Photoshop saves beside the layers, and says so (`psd-layers-flattened`);
+      // - the neon sign, an OpenEXR of half floats: its tubes glow up to thirty times white, light no
+      //   8-bit file can hold. It is the sign's emissive texture, cooked into the half-float atlas.
+      // The compiler decodes each file (the GPU blocks of a DDS or a KTX2 included), computes its
+      // smaller levels and stores each chain again: an 8-bit picture's large levels in BC7 blocks,
+      // the family every cook stores — a device that samples no BC block decodes them to RGBA8
+      // (`texture/blockDecode.ts`), and ASTC or ETC2 are cooked beside them only when the cook is
+      // asked (`--textures-format`) —; the OpenEXR's in half floats, which no block family holds.
+      const world = createWorld('view', { controls: 'orbit' });
+      const night = math.color('#141a2e');
+      world.scene.background = night;
+      world.camera.near = 0.05;
+      world.camera.far = 120;
+
+      const SCENE = '../assets/examples/pictures-the-compiler-reads/';
+      const heroLoading = world.scene.load('../assets/examples/hero/cache/native/full/manifest.json');
+      const cafe = await world.scene.load(`${SCENE}cache/native/full/manifest.json`);
+
+      // NIGHTFALL: the last blue of the sky, a pale moon, and two lamps of the street. The street
+      // lamp shines from inside its lantern: the lantern's glass is smooth and transmitting, and such
+      // a surface casts nothing into the shadow maps (`materials/surface/transparentShadow.ts`), so
+      // only its iron frame throws shadows. The neon is no lamp of the scene: its glow is its
+      // texture, and the bloom (`effect.bloom`) spreads the brightest of it.
+      world.scene.add(
+        light.hemisphere({ color: '#3c4f8c', groundColor: '#1e1812', intensity: 0.25 }),
+        light.directional({ color: '#aebfff', intensity: 0.2, position: [-8, 14, 10], castShadow: true }),
+        light.point({ color: '#ffc27a', intensity: 30, intensityUnits: 'candelas', distance: 16, radius: 0.1, position: [2.3, 3.88, 5.6], castShadow: true }),
+      );
+      // THE SHOP behind the window is lit by its three pendant lamps (`light.point`, 2.5 candelas
+      // each): no shadows — a cheap fill that reaches 3 m, its plaster walls, shelves and counter —
+      // and an area light the size of the opening, just behind the glass (`light.rectArea`, as
+      // Unreal's Rect Light), sends the shop's light out onto the pavement, the chalkboard and the
+      // robot, the mullions' shadows in it. The pane itself transmits nine tenths of what lies
+      // behind it (`KHR_materials_transmission`): the shop is seen through it.
+      for (const x of [-3.5, -2.6, -1.7])
+        world.scene.add(light.point({ color: '#ffb46a', intensity: 2.5, intensityUnits: 'candelas', distance: 3, radius: 0.05, position: [x, 2.27, -0.8], castShadow: false }));
+      const shopLight = light.rectArea({ color: '#ffad60', intensity: 3, intensityUnits: 'nits', width: 3.1, height: 2.1, position: [-2.6, 1.75, -0.12] });
+      shopLight.lookAt(-2.6, 1.75, 5);
+      world.scene.add(shopLight);
+      const bloom = effect.bloom({ intensity: 0.06 });
+      let blooming = false;
+
+      // THE VIEWS: the whole front, then each picture close enough to judge its texels.
+      const VIEWS = {
+        front: { position: [-0.9, 1.9, 12.4], target: [-1.2, 2.85, 0] },
+        exr: { position: [-2.6, 3.4, 4.2], target: [-2.6, 3.9, 0] },
+        psd: { position: [-0.38, 0.85, 3.2], target: [0.1, 0.5, 1.7] },
+        tga: { position: [-4.4, 2.3, 4], target: [-6.1, 2.2, 0] },
+        tiff: { position: [3.3, 1.8, 2.7], target: [3.4, 1.75, 0] },
+        dds: { position: [5.6, 3.6, 3], target: [5.4, 3.4, 0] },
+        ktx2: { position: [-3.2, 1.5, 5.6], target: [-3.6, 0, 2.6] },
+      };
+      world.controls.minDistance = 0.4;
+      world.controls.maxDistance = 30;
+      world.controls.maxPolarAngle = Math.PI / 2 - 0.02;
+      const flyTo = flights({ math }, world);
+
+      // The opening: down the street to the café's front, as the neon comes into view.
+      const START = { position: [10, 6.5, 22], target: [1, 2.4, 0] };
+      const glide = opening(world, (time) => {
+        const t = ease.inOut((time - 0.6) / 6);
+        world.camera.position.set(...mix({ math }, START.position, VIEWS.front.position, t));
+        world.controls.target.set(...mix({ math }, START.target, VIEWS.front.target, t));
+        return t < 1;
+      });
+
+      // HERO waits under the street lamp, out of every close-up's frame: it breathes (`idle`) and
+      // greets the street now and then — its `greet`, a wave played once, as a montage over the
+      // idle (`mixer.playMontage`, Unreal's Anim Montage): the first as the opening lands.
+      const hero = await heroLoading;
+      const clips = Object.fromEntries(hero.animations.map((clip) => [clip.name, clip]));
+      const mixer = animation.createMixer(hero);
+      mixer.clipAction(clips.idle).play();
+      hero.position.set(1.3, 0, 3.4);
+      hero.rotation.y = -0.24;
+      let untilWave = 7.2;
+      world.onFrame(({ delta }) => {
+        untilWave -= Math.min(delta, 0.05);
+        if (untilWave > 0) return;
+        mixer.playMontage(clips.greet, { blendIn: 0.2, blendOut: 0.3 });
+        untilWave = 11;
+      });
+
+      // Exposure in stops (`world.exposure`, a factor of 2 a stop): stopped down, the white cores
+      // of the neon show their colour — the light the EXR holds above 1 — while an 8-bit file would
+      // have clipped them white for good.
+      controls({ lookAt: Object.keys(VIEWS), exposure: [-5, 2, 0, 0.1], bloom: true }, (values, key) => {
+        world.exposure = 2 ** values.exposure;
+        if (values.bloom !== blooming) values.bloom ? world.effects.add(bloom) : world.effects.remove(bloom);
+        blooming = values.bloom;
+        if (key === 'lookAt') {
+          glide.stop();
+          flyTo(VIEWS[values.lookAt], 2);
+        }
+        world.invalidate();
+      });
+
+      // WHAT THE COMPILER MADE OF EACH FILE. The cooked model lists its textures' chains
+      // (`metadata.texturePreviews`): each names its image in the source glTF, its full size, the
+      // atlas it is sampled in (2: the half-float atlas) and what each block family holds of it. The
+      // files' own sizes are read from the source folder, as a reader would find them.
+      const FORMATS = { 'brick.dds': 'dds', 'paving.ktx2': 'ktx2', 'ivy.tga': 'tga', 'poster.tif': 'tiff', 'chalkboard.psd': 'psd', 'neon.exr': 'exr' };
+      const lines = Object.fromEntries(Object.values(FORMATS).map((format) => [format, readout(format)]));
+      const HALF_FLOAT_ATLAS = 2;
+      const kb = (bytes) => `${(bytes / 1024).toFixed(bytes < 10240 ? 1 : 0)} KB`;
+      const source = await loader.file(`${SCENE}source/cafe.gltf`, 'json');
+      for (const chain of cafe.metadata.texturePreviews ?? []) {
+        const file = source.images[chain.image]?.uri, format = FORMATS[file];
+        if (!format) continue;
+        const kept = chain.atlas === HALF_FLOAT_ATLAS ? say('halfFloats') : chain.layouts?.bc7 === 'rgba' ? 'BC7' : say('lossless');
+        const made = say('made', { width: chain.width, height: chain.height, kept });
+        lines[format](made);
+        loader.file(`${SCENE}source/${file}`, 'arraybuffer').then((bytes) => lines[format](`${kb(bytes.byteLength)} → ${made}`));
+      }
+
+      addEventListener('pagehide', () => world.dispose(), { once: true });
+    </script>
+  </body>
+</html>

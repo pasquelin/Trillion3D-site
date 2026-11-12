@@ -1,0 +1,428 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Water you can see through</title>
+    <meta name="thumbnail" content="8" />
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #8fb4d6;
+      }
+      canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+      }
+      p {
+        position: absolute;
+        bottom: 0;
+        margin: 0.5rem;
+        color: white;
+        font: 12px system-ui;
+      }
+      a {
+        color: inherit;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+    <p>
+      Hero © Alban Pasquelin —
+      <a href="https://polyformproject.org/licenses/noncommercial/1.0.0/">PolyForm Noncommercial 1.0.0</a>.
+    </p>
+    <script type="module">
+      import { animation, createWorld, geometry, light, material, object, texture, wrap } from '../runtime/engine.js';
+      import { controls, readout, seeded } from '../runtime/kit.js';
+
+      // A swimming pool whose water is Unreal's Single Layer Water shading model: a surface whose
+      // material graph wires a water output (`absorptionCoefficients`, `scatteringCoefficients`,
+      // `phaseG`, `colorScaleBehindWater`) is a body of water seen through one layer. The engine
+      // draws it after the opaque scene, over a copy of the scene's colour and depth taken without
+      // it, and integrates the water between its surface and what lies behind: the light it
+      // absorbs, colour by colour, the sun and sky light it scatters toward the eye, and what lies
+      // behind read where the refraction moved it (`world.singleLayerWater`, its run-time settings).
+      const world = createWorld('view', { controls: 'orbit' });
+      world.camera.far = 600;
+      // Hero is asked for first, so that it loads while the pool is built; it is awaited last.
+      const heroLoading = world.scene.load('../assets/examples/hero/cache/native/full/manifest.json');
+
+      // The engine's sky: its atmosphere scatters an afternoon sun, which the water reflects at a
+      // glance and lights from within.
+      world.scene.sky = { atmosphere: true, sun: false, skyLight: true, heightFog: false, clouds: false };
+      const sun = light.directional({ intensity: 6, castShadow: true, atmosphereSunIndex: 0 });
+      sun.position.set(-40, 42, 18);
+      world.scene.add(sun);
+
+      // Pictures painted here, texel by texel, each written straight into its bytes (alpha opaque):
+      // mosaic tiles (eight to the metre, a little uneven in shade, white joints), the lane's navy
+      // tiles and the deck's travertine slabs.
+      const next = seeded(7);
+      const painted = (size, paint) => {
+        const texels = new Uint8Array(size * size * 4).fill(255);
+        for (let y = 0, at = 0; y < size; y++) for (let x = 0; x < size; x++, at += 4) paint(x, y, texels, at);
+        return { size, texels };
+      };
+      const MOSAIC_JOINT = [222, 228, 226], NAVY = [26, 46, 92], NAVY_JOINT = [190, 198, 204], SLAB_JOINT = [170, 158, 140];
+      const mosaicShades = Array.from({ length: 64 }, () => next());
+      const mosaic = painted(256, (x, y, rgb, at) => {
+        if (x % 32 < 2 || y % 32 < 2) return rgb.set(MOSAIC_JOINT, at);
+        const shade = mosaicShades[(x >> 5) + (y >> 5) * 8];
+        rgb[at] = 118 + shade * 30;
+        rgb[at + 1] = 196 + shade * 18;
+        rgb[at + 2] = 214 + shade * 12;
+      });
+      const navy = painted(64, (x, y, rgb, at) => rgb.set(x % 32 < 2 || y % 32 < 2 ? NAVY_JOINT : NAVY, at));
+      const slabShades = Array.from({ length: 4 }, () => next());
+      const travertine = painted(256, (x, y, rgb, at) => {
+        if (x % 128 < 2 || y % 128 < 2) return rgb.set(SLAB_JOINT, at);
+        const shade = slabShades[(x >> 7) + (y >> 7) * 2] * 18 + 6 * Math.sin(x * 0.21 + y * 0.05) * Math.sin(y * 0.13);
+        rgb[at] = 218 + shade;
+        rgb[at + 1] = 204 + shade;
+        rgb[at + 2] = 182 + shade;
+      });
+      // A picture's tiles, at one roughness: a material for a face, the picture repeated
+      // `across` × `down` times over it (`wrap.repeat`), read as sRGB colour.
+      const tiles = ({ texels, size }, roughness) => (across, down) => {
+        const map = texture.data(texels, size, size, 'rgba');
+        map.colorSpace = 'srgb';
+        map.wrap = wrap.repeat;
+        map.repeat.set(across, down);
+        return material.meshStandard({ map, roughness });
+      };
+      const mosaicTiles = tiles(mosaic, 0.35), navyTiles = tiles(navy, 0.35), travertineTiles = tiles(travertine, 0.75);
+      const place = (shape, matter, x, y, z) => {
+        const mesh = object.mesh(shape, matter);
+        mesh.position.set(x, y, z);
+        world.scene.add(mesh);
+        return mesh;
+      };
+      const box = (w, h, d, matter, x, y, z) => place(geometry.box(w, h, d), matter, x, y, z);
+
+      // The basin, 5 m by 10 m: a shallow end 0.9 m deep where Hero wades, then a floor sloping
+      // down to a deep end of 2.3 m. Every face is tiled, so the eye reads how far down it lies.
+      const LEVEL = -0.1, WIDE = 5, NEAR = 4, FAR = -6, SHALLOW = -1, DEEP = -2.4, BREAK = 0.5, FOOT = -2.5;
+      const run = BREAK - FOOT, drop = SHALLOW - DEEP, ramp = Math.hypot(run, drop), lean = -Math.atan2(drop, run);
+      // A slab of the floor `length` metres long, across the basin, at height `y` and centred at `z`.
+      const floorSlab = (length, y, z) => box(WIDE, 0.2, length, mosaicTiles(WIDE, length), 0, y, z);
+      floorSlab(NEAR - BREAK, SHALLOW - 0.1, (NEAR + BREAK) / 2);
+      floorSlab(FOOT - FAR, DEEP - 0.1, (FOOT + FAR) / 2);
+      floorSlab(ramp, (SHALLOW + DEEP) / 2 - 0.1, (BREAK + FOOT) / 2).rotation.x = lean;
+      const WALL = 0.2 - DEEP;
+      for (const side of [-1, 1]) box(0.3, WALL, NEAR - FAR, mosaicTiles(NEAR - FAR, WALL), side * (WIDE / 2 + 0.15), -WALL / 2, (NEAR + FAR) / 2);
+      for (const z of [FAR - 0.15, NEAR + 0.15]) box(WIDE + 0.6, WALL, 0.3, mosaicTiles(WIDE + 0.6, WALL), 0, -WALL / 2, z);
+
+      // The lane line down the middle of the floor, its T at the deep end and its cross on the
+      // wall: navy tiles, four to the metre along a strip `length` metres long.
+      const laneStrip = (length, y, z) => box(0.25, 0.02, length, navyTiles(1, length * 4), 0, y, z);
+      laneStrip(NEAR - 0.8 - BREAK, SHALLOW + 0.01, (NEAR - 0.8 + BREAK) / 2);
+      laneStrip(ramp, (SHALLOW + DEEP) / 2 + 0.01, (BREAK + FOOT) / 2).rotation.x = lean;
+      laneStrip(FOOT - FAR - 0.8, DEEP + 0.01, (FOOT + FAR + 0.8) / 2);
+      box(1.2, 0.02, 0.25, navyTiles(4.8, 1), 0, DEEP + 0.01, FAR + 0.8);
+      box(0.25, 1.2, 0.02, navyTiles(1, 4.8), 0, DEEP + 0.9, FAR + 0.01);
+
+      // Three steps down into the shallow end, in the near left corner.
+      const white = material.meshStandard({ color: '#eef1ef', roughness: 0.45 });
+      for (let step = 1; step <= 3; step++) {
+        const top = -0.25 * step, height = top - SHALLOW;
+        box(1.6, height, 0.35, white, -WIDE / 2 + 0.8, SHALLOW + height / 2, NEAR - 0.175 - (step - 1) * 0.35);
+      }
+
+      // The coping round the rim, 3 cm over the water, the side runs ending where the end runs
+      // begin; then the deck, travertine slabs out to the lawn.
+      const coping = material.meshStandard({ color: '#f1ece2', roughness: 0.6 });
+      for (const z of [FAR - 0.17, NEAR + 0.17]) box(WIDE + 0.8, 0.08, 0.4, coping, 0, 0.04, z);
+      for (const side of [-1, 1]) box(0.4, 0.08, NEAR - FAR - 0.06, coping, side * (WIDE / 2 + 0.17), 0.04, (NEAR + FAR) / 2);
+      const deck = (x0, x1, z0, z1) => box(x1 - x0, 0.3, z1 - z0, travertineTiles((x1 - x0) / 1.2, (z1 - z0) / 1.2), (x0 + x1) / 2, -0.15, (z0 + z1) / 2);
+      deck(-10, -WIDE / 2 - 0.3, -10, 10);
+      deck(WIDE / 2 + 0.3, 10, -10, 10);
+      deck(-WIDE / 2 - 0.3, WIDE / 2 + 0.3, -10, FAR - 0.3);
+      deck(-WIDE / 2 - 0.3, WIDE / 2 + 0.3, NEAR + 0.3, 10);
+      const lawn = place(geometry.ring(9.9, 260, 96), material.meshStandard({ color: '#5f7d3a', roughness: 0.95 }), 0, -0.02, 0);
+      lawn.rotation.x = -Math.PI / 2;
+
+      // The garden closes round it: a strip of lawn, then a rendered wall 2.4 m high under a
+      // terracotta coping, and Italian cypresses standing dark against it. Both pictures are
+      // painted here too, and tile: their broad marks are sums of sines whose wave numbers are
+      // whole turns of the picture, their fine grain one draw per texel. The stucco is a warm
+      // white troweled unevenly; the cypress a dark green of clustered sprays, lit at their tips.
+      const tileable = (count, longest) =>
+        Array.from({ length: count }, () => ({
+          kx: Math.round((next() * 2 - 1) * longest),
+          ky: Math.round((next() * 2 - 1) * longest) || 1,
+          phase: next() * Math.PI * 2,
+        }));
+      const waviness = (waves, x, y, size) => waves.reduce((sum, { kx, ky, phase }) => sum + Math.sin((2 * Math.PI * (kx * x + ky * y)) / size + phase), 0) / waves.length;
+      const trowel = tileable(9, 5);
+      const stucco = painted(256, (x, y, rgb, at) => {
+        // At most 230 × 1.085: a byte never runs past 255 and wraps round to black.
+        const shade = 1 + 0.07 * waviness(trowel, x, y, 256) + 0.03 * (next() - 0.5);
+        rgb[at] = 230 * shade;
+        rgb[at + 1] = 223 * shade;
+        rgb[at + 2] = 208 * shade;
+      });
+      const sprays = tileable(14, 9);
+      const foliage = painted(256, (x, y, rgb, at) => {
+        const clump = 0.5 + 0.5 * waviness(sprays, x, y, 256), tip = next();
+        const light = 0.45 + 0.55 * clump * (0.6 + 0.4 * tip);
+        rgb[at] = 30 + 26 * light;
+        rgb[at + 1] = 46 + 50 * light;
+        rgb[at + 2] = 26 + 18 * light;
+      });
+      const stuccoTiles = tiles(stucco, 0.9), terracotta = material.meshStandard({ color: '#b2603c', roughness: 0.8 });
+      const GARDEN = 12.15, TALL = 2.5;
+      // The wall's four runs, 30 cm thick, the near and far ones across the corners; each coping
+      // 42 cm wide, the side ones ending where the others begin, so no two faces lie in one plane.
+      for (const z of [-GARDEN, GARDEN]) {
+        box(2 * GARDEN + 0.3, TALL, 0.3, stuccoTiles((2 * GARDEN) / 2, TALL / 2), 0, TALL / 2 - 0.1, z);
+        box(2 * GARDEN + 0.42, 0.08, 0.42, terracotta, 0, TALL - 0.06, z);
+      }
+      for (const x of [-GARDEN, GARDEN]) {
+        box(0.3, TALL, 2 * GARDEN - 0.3, stuccoTiles((2 * GARDEN) / 2, TALL / 2), x, TALL / 2 - 0.1, 0);
+        box(0.42, 0.08, 2 * GARDEN - 0.42, terracotta, x, TALL - 0.06, 0);
+      }
+      // A cypress: a sphere drawn out into a flame, a half-width at its foot, widest a third of the
+      // way up, tapering to a point; its points are moved here and its normals made again.
+      const cypressShape = geometry.sphere(1, 20, 28);
+      const crown = cypressShape.attributes.position.array;
+      for (let at = 0; at < crown.length; at += 3) {
+        const up = (crown[at + 1] + 1) / 2, ring = Math.hypot(crown[at], crown[at + 2]);
+        const radius = 0.5 * Math.sin(Math.PI * (0.12 + 0.88 * up ** 0.8)) ** 0.8;
+        const spread = ring > 1e-6 ? radius / ring : 0;
+        crown[at] *= spread;
+        crown[at + 2] *= spread;
+        crown[at + 1] = up;
+      }
+      cypressShape.computeVertexNormals();
+      const leaves = texture.data(foliage.texels, foliage.size, foliage.size, 'rgba');
+      leaves.colorSpace = 'srgb';
+      leaves.wrap = wrap.repeat;
+      leaves.repeat.set(4, 12);
+      const cypress = material.meshStandard({ map: leaves, roughness: 0.92 });
+      // A row along the far wall, behind the deep end, and a few down each side, 7 to 9.5 m tall.
+      const rows = [
+        ...[-9, -6, -3, 0, 3, 6, 9].map((x) => [x, -11]),
+        ...[-6.5, -1, 4.5].flatMap((z) => [[-11, z], [11, z]]),
+      ];
+      for (const [x, z] of rows) {
+        const tall = 7 + 2.5 * next(), wide = 1.1 + 0.4 * next();
+        place(cypressShape, cypress, x, -0.02, z).scale.set(wide, tall, wide);
+      }
+
+      // A chrome ladder at the deep end, 16 cm off the wall: its rails go down into the water and
+      // turn back into the wall at their foot, a rubber-tipped bumper holds them off the tiles
+      // half way down, and three rungs join them.
+      const chrome = material.meshStandard({ color: '#e6e8ea', metalness: 1, roughness: 0.12 });
+      const rubber = material.meshStandard({ color: '#2a2c2e', roughness: 0.7 });
+      const ACROSS = [0, 0, Math.PI / 2], RAIL = WIDE / 2 - 0.16;
+      const bar = (length, x, y, z, turn = [0, 0, 0]) => place(geometry.cylinder(0.025, 0.025, length, 16), chrome, x, y, z).rotation.set(...turn);
+      for (const z of [-4.75, -4.25]) {
+        bar(2.05, RAIL, -0.475, z);
+        bar(0.5, WIDE / 2 + 0.09, 0.55, z, ACROSS);
+        bar(0.55, WIDE / 2 + 0.34, 0.275, z);
+        bar(0.2, RAIL + 0.1, -1.5, z, ACROSS);
+        bar(0.13, RAIL + 0.065, -0.95, z, ACROSS);
+        place(geometry.cylinder(0.04, 0.04, 0.03, 16), rubber, WIDE / 2 - 0.015, -0.95, z).rotation.set(...ACROSS);
+      }
+      for (const y of [-0.4, -0.75, -1.1]) bar(0.5, RAIL, y, -4.5, [Math.PI / 2, 0, 0]);
+
+      // Two loungers on the deck, for scale.
+      const cushion = material.meshStandard({ color: '#f4efe4', roughness: 0.85 }), frame = material.meshStandard({ color: '#8b6a4a', roughness: 0.6 });
+      for (const z of [-1.5, 1]) {
+        box(0.75, 0.3, 1.9, frame, 5, 0.15, z);
+        box(0.7, 0.08, 1.85, cushion, 5, 0.34, z);
+        box(0.7, 0.08, 0.7, cushion, 5, 0.6, z - 0.95).rotation.x = -0.9;
+      }
+
+      // The ripples' picture: a tileable field of small waves, a sum of sines whose wave numbers
+      // are whole turns of the picture, written as tangent-space normals (x, y, z in 0–255).
+      const RIPPLE = 256;
+      const ripples = Array.from({ length: 24 }, () => {
+        const kx = Math.round((next() * 2 - 1) * 7), ky = Math.round((next() * 2 - 1) * 7) || 1;
+        return { kx, ky, amplitude: 1 / Math.hypot(kx, ky), phase: next() * Math.PI * 2 };
+      });
+      const { texels: rippleTexels } = painted(RIPPLE, (x, y, rgb, at) => {
+        let dx = 0, dy = 0;
+        for (const { kx, ky, amplitude, phase } of ripples) {
+          const slope = amplitude * Math.cos((2 * Math.PI * (kx * x + ky * y)) / RIPPLE + phase);
+          dx += slope * kx;
+          dy += slope * ky;
+        }
+        const nx = -dx * 0.03, ny = -dy * 0.03, length = Math.hypot(nx, ny, 1);
+        rgb[at] = Math.round((nx / length) * 127.5 + 127.5);
+        rgb[at + 1] = Math.round((ny / length) * 127.5 + 127.5);
+        rgb[at + 2] = Math.round((1 / length) * 127.5 + 127.5);
+      });
+      const rippleMap = texture.data(rippleTexels, RIPPLE, RIPPLE, 'rgba');
+      rippleMap.wrap = wrap.repeat;
+
+      // THE WATER. A graph that wires the water's outputs makes its surface single-layer water.
+      // Its two coefficients are per centimetre, each a colour: what a centimetre of water
+      // absorbs, and what it scatters toward the eye; `phaseG` leans the scattering forward.
+      // `refraction` is the index of refraction the surface bends what lies behind by, and
+      // `opacity` how much of a base material (foam, say) covers the water: none here. Its
+      // normal is two layers of ripples drifting across each other, read at the world's place.
+      const g = material.graph('surface');
+      const drifting = (metres, speed) => {
+        const across = g.divide(g.componentMask(g.worldPosition(), 'rb'), metres);
+        const sample = g.textureSample(rippleMap, { uv: g.panner({ coordinate: across, speed }) });
+        return g.componentMask(g.subtract(g.multiply(g.channel(sample, 'rgb'), 2), 1), 'rg');
+      };
+      const tilt = g.multiply(g.add(drifting(1.9, [0.035, 0.012]), drifting(0.8, [-0.02, 0.045])), g.scalarParameter('ripples', 0.5));
+      g.output('normal', g.normalize(g.appendVector(tilt, g.constant(1))));
+      g.output('baseColor', g.constant(0, 0, 0));
+      g.output('roughness', g.constant(0.02));
+      g.output('specular', g.constant(0.255));
+      g.output('opacity', g.constant(0));
+      g.output('absorptionCoefficients', g.channel(g.vectorParameter('absorption', [0, 0, 0, 1]), 'rgb'));
+      g.output('scatteringCoefficients', g.channel(g.vectorParameter('scattering', [0, 0, 0, 1]), 'rgb'));
+      g.output('phaseG', g.constant(0.4));
+      g.output('refraction', g.scalarParameter('index', 1.33));
+      const water = material.meshStandard({ graph: g });
+      const surface = object.mesh(geometry.plane(WIDE, NEAR - FAR, 1, 1), water);
+      surface.rotation.x = -Math.PI / 2;
+      surface.position.set(0, LEVEL, (NEAR + FAR) / 2);
+      // The body under it goes down to the deep end's floor, as the camera's test reads it.
+      surface.waterBody = { depth: LEVEL - DEEP };
+      world.scene.add(surface);
+
+      // Four waters, by what a centimetre of each absorbs and scatters (red, green, blue): a
+      // swimming pool, clear, its red drunk first; a lagoon, its white sand afloat in it; a lake,
+      // whose peat drinks the blue; a river in spate, thick with mud.
+      const WATERS = {
+        pool: { absorption: [0.005, 0.0009, 0.0003], scattering: [0.0001, 0.00015, 0.0002] },
+        lagoon: { absorption: [0.0042, 0.0007, 0.0003], scattering: [0.0006, 0.0011, 0.0013] },
+        lake: { absorption: [0.0065, 0.0028, 0.0045], scattering: [0.0006, 0.0009, 0.0006] },
+        river: { absorption: [0.009, 0.0105, 0.014], scattering: [0.011, 0.0085, 0.006] },
+      };
+
+      // Hero wades round the shallow end, waist-deep, its legs under the surface, bent where the
+      // refraction moves them. Its path is an oval 3 m by 1.6 m: two straights of 1.4 m joined by
+      // half circles of 0.8 m, half a metre or more from the walls and 40 cm from the steps. Its
+      // walk's root motion is taken out of its pose (`action.rootMotion`, the `Root` joint's move)
+      // and read after each update (`mixer.rootMotion`): as far as its steps carried it, it goes on
+      // along the oval, its feet never sliding. Standing, its idle carries no root motion, and it
+      // stays where it is.
+      const hero = await heroLoading;
+      const clips = Object.fromEntries(hero.animations.map((clip) => [clip.name, clip]));
+      if (!clips.walk || !clips.idle) throw new Error('Hero must keep its walk and its idle');
+      const mixer = animation.createMixer(hero);
+      mixer.rootBone = 'Root';
+      const walk = mixer.clipAction(clips.walk), idle = mixer.clipAction(clips.idle);
+      walk.rootMotion = true;
+      const OVAL = { x: 0.5, z: 1.95, straight: 1.4, radius: 0.8 };
+      const BEND = Math.PI * OVAL.radius, LAP = 2 * (OVAL.straight + BEND);
+      // The point `s` metres along the oval and the way it heads there (x, z): the near straight
+      // left to right, the bend at the right end, the far straight back, the bend at the left end.
+      const onOval = (s) => {
+        const { x, z, straight, radius } = OVAL, half = straight / 2;
+        s = ((s % LAP) + LAP) % LAP;
+        if (s < straight) return [x - half + s, z + radius, 1, 0];
+        if ((s -= straight) < BEND) {
+          const turned = s / radius;
+          return [x + half + Math.sin(turned) * radius, z + Math.cos(turned) * radius, Math.cos(turned), -Math.sin(turned)];
+        }
+        if ((s -= BEND) < straight) return [x + half - s, z - radius, -1, 0];
+        const turned = (s - straight) / radius;
+        return [x - half - Math.sin(turned) * radius, z - Math.cos(turned) * radius, -Math.cos(turned), Math.sin(turned)];
+      };
+      // Where it starts: some eight seconds of walking from the near straight, so the gallery's
+      // picture finds it side on, nearest the camera.
+      let along = 2.1;
+      const step = () => {
+        const [x, z, headingX, headingZ] = onOval(along);
+        hero.position.set(x, SHALLOW, z);
+        // Hero faces +z at rest: turned the way it goes along the oval.
+        hero.rotation.y = Math.atan2(headingX, headingZ);
+      };
+      step();
+
+      // The panel: which water, what it absorbs and scatters (times that water's own), its index
+      // of refraction, its ripples and how it reflects. Its buttons, and their keys: F empties or
+      // fills the pool, H has Hero wade or stand.
+      let lightKept, deepEnd;
+      const kept = (coefficients, metres) => `${coefficients.map((each) => Math.round(100 * Math.exp(-each * metres * 100))).join(' · ')} %`;
+      let full = true, wading = true, reflection = 'enabled';
+      // The water's run-time settings: drawn or not, and the technique of its reflections — the
+      // scene's traced front layer, the screen's march, the captures and the sky, or none.
+      const settle = () => {
+        world.singleLayerWater = { singleLayerWater: full, singleLayerWaterReflection: reflection };
+        world.invalidate();
+      };
+      const fill = () => {
+        full = !full;
+        settle();
+      };
+      // From walking to standing and back, a cross-fade of 0.3 s (`action.crossFadeTo`): one clip
+      // fades out and stops as the other fades in, so Hero slows into its stance, never snaps.
+      const wade = () => {
+        wading = !wading;
+        if (wading) idle.crossFadeTo(walk, 0.3);
+        else walk.crossFadeTo(idle, 0.3);
+      };
+      controls(
+        {
+          water: Object.keys(WATERS),
+          absorption: [0, 3, 1, 0.05],
+          scattering: [0, 3, 1, 0.05],
+          index: [1, 1.8, 1.33, 0.01],
+          ripples: [0, 1.5, 0.5, 0.05],
+          reflection: ['enabled', 'screenSpace', 'captures', 'disabled'],
+          fill,
+          wade,
+        },
+        (values) => {
+          const chosen = WATERS[values.water];
+          const absorb = chosen.absorption.map((each) => each * values.absorption);
+          const scatter = chosen.scattering.map((each) => each * values.scattering);
+          // The graph's named parameters, written in place: nothing compiles again.
+          water.graph.set('absorption', [...absorb, 1]);
+          water.graph.set('scattering', [...scatter, 1]);
+          water.graph.set('index', values.index);
+          water.graph.set('ripples', values.ripples);
+          // What this water lets through, colour by colour, as the engine dims what lies behind
+          // it: by e^(−(a + s)·d) along the view ray d under the surface (its transmittance), and
+          // again along the fall from that point straight up to the surface (`toLight`: the light
+          // that reached it crossed the water too). So a metre of water, and the deep end's floor
+          // seen from straight above, 2.3 m down, whose light crosses twice that. The light the
+          // water scatters toward the eye on the way is added over it, and left out here.
+          const extinction = absorb.map((each, k) => each + scatter[k]);
+          lightKept ??= readout('lightKept');
+          deepEnd ??= readout('deepEnd');
+          lightKept(kept(extinction, 1));
+          deepEnd(kept(extinction, 2 * (LEVEL - DEEP)));
+          reflection = values.reflection;
+          settle();
+        },
+      );
+      walk.play();
+      // A key the camera's controls took (a held flight's W, A, S, D, E and Q, which they mark
+      // `defaultPrevented`) or one pressed with a modifier is not the page's.
+      addEventListener('keydown', (event) => {
+        if (event.repeat || event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey) return;
+        if (event.code === 'KeyF') fill();
+        else if (event.code === 'KeyH') wade();
+      });
+
+      // After the clips of each frame, before it is drawn: the step the walk just took, carried
+      // along the oval.
+      world.beforeFrame(() => {
+        along += mixer.rootMotion.position.length();
+        step();
+      });
+
+      // The eye of someone standing on the deck at the shallow end, 1.25 m up and some 3 m from
+      // Hero's path, looking along the pool to the deep end: the water fills most of the picture,
+      // Hero's legs cross the surface large in front, and the tint deepens toward the far wall.
+      // The camera turns round a point over the middle of Hero's oval.
+      world.camera.position.set(1, 1.25, 5.5);
+      world.controls.target.set(OVAL.x, 0.22, OVAL.z);
+      world.controls.minDistance = 2;
+      world.controls.maxDistance = 30;
+      addEventListener('pagehide', () => world.dispose(), { once: true });
+    </script>
+  </body>
+</html>

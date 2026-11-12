@@ -3,130 +3,300 @@
   <head>
     <meta charset="utf-8" />
     <title>A video on a screen</title>
-    <meta name="thumbnail" content="3" />
+    <meta name="thumbnail" content="5" />
     <style>
       html,
       body {
         margin: 0;
         height: 100%;
-        background: #0c0d12;
+        background: #07080c;
       }
       canvas {
         display: block;
         width: 100%;
         height: 100%;
       }
+      p {
+        position: absolute;
+        bottom: 0;
+        margin: 0.5rem;
+        color: white;
+        font: 12px system-ui;
+      }
+      a {
+        color: inherit;
+      }
     </style>
   </head>
   <body>
     <canvas id="view"></canvas>
     <input id="file" type="file" accept="video/*" hidden />
+    <p>
+      Hero © Alban Pasquelin —
+      <a href="https://polyformproject.org/licenses/noncommercial/1.0.0/">PolyForm Noncommercial 1.0.0</a>.
+    </p>
     <script type="module">
-      import { createWorld, geometry, material, object, light, math, texture } from '../runtime/engine.js';
-      import { controls, playPickedVideo, readout, words } from '../runtime/kit.js';
+      import { animation, createWorld, geometry, light, material, math, object, texture, wrap } from '../runtime/engine.js';
+      import { controls, playPickedVideo, readout, seeded, words } from '../runtime/kit.js';
       const say = words();
 
-      // The broadcast: a test card this page draws, filmed as a video stream — a real video
-      // element, playing, and nothing downloaded. "Open video" swaps in a file of your own.
+      // THE BROADCAST: a twelve-second programme this page draws, filmed as a video stream — a
+      // real video element, playing, and nothing downloaded — in three shots of very different
+      // colours: a test card, a sunset over the sea, the deep sea. "Open video" plays a file of
+      // your own instead.
       const W = 640, H = 360;
       const studio = document.createElement('canvas');
       studio.width = W;
       studio.height = H;
       const pen = studio.getContext('2d');
       const BARS = ['#c0c0c0', '#c0c000', '#00c0c0', '#00c000', '#c000c0', '#c00000', '#0000c0'];
-      function film(seconds) {
-        BARS.forEach((colour, k) => {
-          pen.fillStyle = colour;
-          pen.fillRect((k * W) / 7, 0, W / 7 + 1, H * 0.66);
-        });
-        pen.fillStyle = '#10121a';
-        pen.fillRect(0, H * 0.66, W, H * 0.34);
-        // A ball that bounces across the lower band, and the clock of the broadcast.
-        const x = 40 + Math.abs(((seconds * 180) % (2 * (W - 80))) - (W - 80));
-        const y = H * 0.83 - Math.abs(Math.sin(seconds * 3)) * 40;
-        pen.fillStyle = '#ffd23f';
+      const band = (stops, y0, y1) => {
+        const fill = pen.createLinearGradient(0, y0, 0, y1);
+        stops.forEach(([at, colour]) => fill.addColorStop(at, colour));
+        pen.fillStyle = fill;
+        pen.fillRect(0, y0, W, y1 - y0);
+      };
+      const disc = (x, y, r, colour) => {
+        pen.fillStyle = colour;
         pen.beginPath();
-        pen.arc(x, y, 16, 0, Math.PI * 2);
+        pen.arc(x, y, r, 0, Math.PI * 2);
         pen.fill();
-        pen.fillStyle = '#f4f1ea';
-        pen.font = 'bold 44px ui-monospace, monospace';
-        pen.textAlign = 'center';
-        pen.fillText(new Date(seconds * 1000).toISOString().slice(14, 22), W / 2, H * 0.4);
-      }
+      };
+      const SHOTS = [
+        // The test card: its bars, a ball bouncing across the lower band, the programme's clock.
+        (t) => {
+          BARS.forEach((colour, k) => {
+            pen.fillStyle = colour;
+            pen.fillRect((k * W) / 7, 0, W / 7 + 1, H * 0.66);
+          });
+          pen.fillStyle = '#10121a';
+          pen.fillRect(0, H * 0.66, W, H * 0.34);
+          disc(40 + Math.abs(((t * 180) % (2 * (W - 80))) - (W - 80)), H * 0.83 - Math.abs(Math.sin(t * 3)) * 40, 16, '#ffd23f');
+          pen.fillStyle = '#f4f1ea';
+          pen.font = 'bold 44px ui-monospace, monospace';
+          pen.textAlign = 'center';
+          pen.fillText(new Date(t * 1000).toISOString().slice(14, 22), W / 2, H * 0.4);
+        },
+        // A sunset over the sea: the sun going down, its road on the water.
+        (t) => {
+          band([[0, '#2a1d5c'], [0.5, '#d4506a'], [1, '#ffb347']], 0, H * 0.62);
+          disc(W * 0.5, H * 0.5 + t * 6, 46, '#fff0b8');
+          band([[0, '#7a2f4a'], [1, '#14102a']], H * 0.62, H);
+          const road = seeded(Math.floor(t * 8));
+          pen.fillStyle = 'rgba(255, 200, 120, 0.8)';
+          for (let y = H * 0.64; y < H; y += 7) pen.fillRect(W * 0.5 - (20 + (y - H * 0.6) * 0.5) * (0.6 + road()), y, (40 + (y - H * 0.6)) * (0.6 + road()), 2);
+        },
+        // The deep sea: blue light from above, bubbles rising.
+        (t) => {
+          band([[0, '#2a9fd8'], [0.4, '#0c4f9a'], [1, '#04122e']], 0, H);
+          const rise = seeded(5);
+          for (let k = 0; k < 40; k++) {
+            const x = rise() * W, speed = 30 + rise() * 60;
+            disc(x + Math.sin(t * 2 + k) * 6, H - ((t * speed + rise() * H) % (H + 20)), 3 + rise() * 6, 'rgba(200, 240, 255, 0.55)');
+          }
+        },
+      ];
+      const SHOT = 4;
+      const shotAt = (seconds) => Math.floor(seconds / SHOT) % SHOTS.length;
+      const film = (seconds) => SHOTS[shotAt(seconds)](seconds % SHOT);
       film(0);
       const video = document.createElement('video');
       video.muted = true;
       video.loop = true;
       video.playsInline = true;
+      // A picture a rectangle light carries is read at the size its `width` and `height` say: a
+      // video element's are its layout size, so they are set to the frames' own size, again
+      // whenever another video starts.
+      const fitFrames = () => {
+        video.width = video.videoWidth || W;
+        video.height = video.videoHeight || H;
+      };
+      fitFrames();
+      video.addEventListener('loadedmetadata', fitFrames);
       video.srcObject = studio.captureStream(30);
-      video.play();
+      video.play().catch(() => {});
 
       const world = createWorld('view', { controls: 'orbit' });
       world.exposure = 1;
-      world.scene.background = math.color('#0c0d12');
+      world.scene.background = math.color('#07080c');
+      world.scene.sky = { atmosphere: false, sun: false, skyLight: false, clouds: false };
 
-      // The room: a floor, a wall, a low cabinet and the set on it. The picture is the screen's
-      // own light: an unlit surface wearing the video.
-      const wood = material.meshStandard({ color: '#5a3d2b', roughness: 0.55 });
-      const floor = object.mesh(geometry.box(12, 0.1, 9), material.meshStandard({ color: '#2b2522', roughness: 0.9 }));
-      floor.position.y = -0.05;
-      const wall = object.mesh(geometry.box(12, 5, 0.1), material.meshStandard({ color: '#3a3f4f', roughness: 0.95 }));
-      wall.position.set(0, 2.5, -2.5);
-      const cabinet = object.mesh(geometry.box(3.2, 0.6, 0.7), wood);
-      cabinet.position.set(0, 0.3, -1.9);
-      const set = object.mesh(geometry.box(2.5, 1.46, 0.08), material.meshStandard({ color: '#0a0a0c', roughness: 0.3, metalness: 0.4 }));
-      set.position.set(0, 1.45, -1.9);
-      const screen = object.mesh(geometry.plane(2.4, 1.35), material.meshBasic({ map: texture.video(video) }));
-      screen.position.set(0, 1.45, -1.855);
-      // A sofa to watch from: a seat, a back and two arms.
-      const cloth = material.meshStandard({ color: '#7a2f3a', roughness: 0.95 });
+      // THE ROOM, at night: a floor of dark polished boards, which mirror the screen, and walls
+      // of a soft grey that take the screen's colours.
+      const add = (shape, look, x, y, z, parent = world.scene) => {
+        const mesh = object.mesh(shape, look);
+        mesh.position.set(x, y, z);
+        parent.add(mesh);
+        return mesh;
+      };
+      const box = (w, h, d, look, x, y, z, parent) => add(geometry.box(w, h, d), look, x, y, z, parent);
+      const boards = document.createElement('canvas');
+      boards.width = boards.height = 512;
+      const grain = boards.getContext('2d'), next = seeded(9);
+      for (let row = 0; row < 8; row++)
+        for (let x = -next() * 200; x < 512; ) {
+          const long = 140 + next() * 220, tone = 0.8 + next() * 0.35;
+          grain.fillStyle = `rgb(${92 * tone}, ${60 * tone}, ${40 * tone})`;
+          grain.fillRect(x, row * 64, long, 64);
+          grain.fillStyle = 'rgba(15, 8, 4, 0.9)';
+          grain.fillRect(x, row * 64, 2, 64);
+          grain.fillRect(x, row * 64, long, 2);
+          x += long;
+        }
+      const floorMap = texture.canvas(boards);
+      floorMap.wrap = wrap.repeat;
+      floorMap.repeat.set(6, 5);
+      const ROOM = { w: 6.4, d: 5, h: 2.7 };
+      const wallLook = material.meshStandard({ color: '#727783', roughness: 0.92 });
+      box(ROOM.w, 0.1, ROOM.d, material.meshStandard({ map: floorMap, roughness: 0.25 }), 0, -0.05, 0);
+      box(ROOM.w, 0.1, ROOM.d, material.meshStandard({ color: '#575b64', roughness: 0.95 }), 0, ROOM.h + 0.05, 0);
+      box(ROOM.w, ROOM.h, 0.1, wallLook, 0, ROOM.h / 2, -ROOM.d / 2 - 0.05);
+      box(0.1, ROOM.h, ROOM.d, wallLook, -ROOM.w / 2 - 0.05, ROOM.h / 2, 0);
+      box(0.1, ROOM.h, ROOM.d, wallLook, ROOM.w / 2 + 0.05, ROOM.h / 2, 0);
+      box(ROOM.w, ROOM.h, 0.1, wallLook, 0, ROOM.h / 2, ROOM.d / 2 + 0.05);
+
+      // THE SET on a low cabinet against the back wall: a black frame round a 1.6 × 0.9 m screen.
+      const SCREEN = { w: 1.6, h: 0.9, y: 1.25, z: -ROOM.d / 2 + 0.12 };
+      const walnut = material.meshStandard({ color: '#4a2f1f', roughness: 0.4 });
+      const black = material.meshStandard({ color: '#0b0b0d', roughness: 0.3, metalness: 0.5 });
+      box(2.4, 0.5, 0.43, walnut, 0, 0.25, -ROOM.d / 2 + 0.285);
+      box(SCREEN.w + 0.06, SCREEN.h + 0.06, 0.05, material.meshStandard({ color: '#0b0b0d', roughness: 0.25, metalness: 0.5 }), 0, SCREEN.y, SCREEN.z - 0.03);
+      box(0.3, 0.02, 0.2, black, 0, 0.51, SCREEN.z);
+      box(0.05, SCREEN.y - SCREEN.h / 2 - 0.5, 0.04, black, 0, (SCREEN.y - SCREEN.h / 2 + 0.5) / 2, SCREEN.z - 0.03);
+
+      // The screen's face: the video as its glow (`emissiveMap`). It is what the eye sees; it
+      // gives no light of its own to the bounce (`affectIndirectLighting = false`), for the lamp
+      // below already gives the screen's light to the room.
+      const frames = texture.video(video);
+      const faceLook = material.meshStandard({ color: '#000000', emissive: '#ffffff', emissiveMap: frames, emissiveIntensity: 1, roughness: 0.2 });
+      const face = add(geometry.plane(SCREEN.w, SCREEN.h), faceLook, 0, SCREEN.y, SCREEN.z);
+      face.castShadow = false;
+      face.affectIndirectLighting = false;
+
+      // THE SCREEN'S LIGHT: a rectangle light the size of the screen that carries the same video
+      // texture (`sourceTexture`), as Unreal's Rect Light carries a Source Texture. Each new frame
+      // the video presents writes the texture (`needsUpdate`, by itself for a `texture.video`); the
+      // light hears it, and the engine copies the frame into its atlas of pictures: the room takes
+      // the colours of what plays, the bars side by side, the sunset's orange, the sea's blue.
+      const glow = light.rectArea({ color: '#ffffff', intensity: 16, intensityUnits: 'nits', width: SCREEN.w, height: SCREEN.h, castShadow: false, sourceTexture: frames });
+      // A rectangle shines along its -z and lays its picture left to right along its x, the top
+      // edge toward its -y (seen from the front, toward `cross(direction, right)`:
+      // `SceneLight.sourceTexture`). Turned over about its width (`rotation.x`, half a turn), it
+      // faces the room with its x to the room's right and its -y up: the room is lit by the frame
+      // as the screen shows it, the card's grey and yellow bars on the left lighting the left of
+      // the room, its blue the right. It hangs a hand's breadth before the glass, clear of the
+      // set's frame.
+      glow.position.set(0, SCREEN.y, SCREEN.z + 0.06);
+      glow.rotation.x = Math.PI;
+      world.scene.add(glow);
+
+      // The bias light, as the set's owners fit one: a strip of soft white behind the set, turned
+      // to the wall (a second rectangle light, facing -z), 3 cm from it. The wall round the set
+      // glows, and the set no longer floats in the dark; it carries no picture.
+      const bias = light.rectArea({ color: '#e6ebff', intensity: 4, intensityUnits: 'nits', width: 1.3, height: 0.6, castShadow: false });
+      bias.position.set(0, SCREEN.y, -ROOM.d / 2 + 0.03);
+      bias.lookAt(0, SCREEN.y, -10);
+      world.scene.add(bias);
+
+      // A sofa to watch from, a low table, a rug; a floor lamp by the set, turned low, its warm
+      // light a foil to the screen's colours; and the night's blue from every side.
+      const cloth = material.meshStandard({ color: '#8a3b45', roughness: 0.92 });
       const sofa = object.group();
-      for (const [w, h, d, x, y, z] of [[3, 0.45, 1, 0, 0.225, 0], [3, 0.8, 0.25, 0, 0.6, 0.4], [0.25, 0.65, 1, -1.5, 0.33, 0], [0.25, 0.65, 1, 1.5, 0.33, 0]]) {
-        const part = object.mesh(geometry.box(w, h, d), cloth);
-        part.position.set(x, y, z);
-        sofa.add(part);
+      for (const [w, h, d, x, y, z] of [[2.2, 0.22, 0.85, 0, 0.32, 0], [2.3, 0.16, 0.95, 0, 0.13, 0.02], [2.3, 0.62, 0.2, 0, 0.62, 0.42]]) box(w, h, d, cloth, x, y, z, sofa);
+      for (const side of [-1, 1]) {
+        const arm = add(geometry.capsule(0.11, 0.78, 6, 16), cloth, side * 1.15, 0.52, 0.02, sofa);
+        arm.rotation.x = Math.PI / 2;
       }
-      sofa.position.set(0, 0, 2.6);
-      world.scene.add(floor, wall, cabinet, set, screen, sofa);
-      // The screen's glow on the room, a lamp in the corner, and the night outside.
-      const glow = light.rectArea({ color: '#bcd4ff', intensity: 2, intensityUnits: 'nits', width: 2.4, height: 1.35, position: [0, 1.45, -1.8] });
-      glow.lookAt(0, 1.45, 5);
+      sofa.position.set(0, 0, 0.85);
+      world.scene.add(sofa);
+      const TABLE_Z = -0.5;
+      box(1.2, 0.04, 0.6, walnut, 0, 0.4, TABLE_Z);
+      for (const [x, z] of [[-0.55, -0.25], [0.55, -0.25], [-0.55, 0.25], [0.55, 0.25]]) box(0.04, 0.38, 0.04, walnut, x, 0.19, TABLE_Z + z);
+      box(3, 0.012, 2.2, material.meshStandard({ color: '#c9b79a', roughness: 0.95 }), 0, 0.006, -0.1);
+      // The floor lamp: a base, a pole and an open drum shade with its bulb inside. The shade
+      // casts the bulb's shadow (`castShadow`), so the light leaves it up and down, in a pool on
+      // the floor and one on the ceiling; the fabric glows a little.
+      const LAMP = [-1.95, -1.85];
+      add(geometry.cylinder(0.16, 0.18, 0.03, 32), black, LAMP[0], 0.015, LAMP[1]);
+      add(geometry.cylinder(0.012, 0.012, 1.45, 12), material.meshStandard({ color: '#1a1a1a', metalness: 0.6, roughness: 0.4 }), LAMP[0], 0.745, LAMP[1]);
+      const shade = material.meshStandard({ color: '#efdcb8', emissive: '#ffcf8a', emissiveIntensity: 0.35, roughness: 0.85, side: 'double' });
+      add(geometry.cylinder(0.17, 0.24, 0.32, 48, 1, true), shade, LAMP[0], 1.55, LAMP[1]);
       world.scene.add(
-        glow,
-        light.point({ color: '#ffb66b', intensity: 14, intensityUnits: 'candelas', distance: 9, position: [-4.5, 2.2, -1], castShadow: true }),
-        light.hemisphere({ color: '#3b4a7a', groundColor: '#1a1310', intensity: 0.35 }),
+        light.point({ color: '#ffb66b', intensity: 8, intensityUnits: 'candelas', distance: 7, position: [LAMP[0], 1.53, LAMP[1]], castShadow: true }),
+        light.hemisphere({ color: '#3b4a7a', groundColor: '#1a1310', intensity: 0.12 }),
       );
 
-      world.camera.position.set(2.4, 1.9, 5.6);
-      world.camera.lookAt(0, 1.2, -1.5);
-      world.controls.target.set(0, 1.2, -1.5);
-      world.controls.minDistance = 2;
-      world.controls.maxDistance = 10;
-      world.controls.maxPolarAngle = Math.PI / 2 - 0.05;
+      // Hero stands by the sofa and watches, lit from the front by the screen.
+      const hero = await world.scene.load('../assets/examples/hero/cache/native/full/manifest.json');
+      const clips = Object.fromEntries(hero.animations.map((clip) => [clip.name, clip]));
+      if (!clips.idle) throw new Error('Hero must keep its idle');
+      animation.createMixer(hero).clipAction(clips.idle).play();
+      const HERO = [0.95, 0.1];
+      hero.position.set(HERO[0], 0, HERO[1]);
+      // Hero faces its +z: turned toward the screen.
+      hero.rotation.y = Math.atan2(-HERO[0], SCREEN.z - HERO[1]);
+      world.scene.add(hero);
 
+      // The eye stands behind the sofa, over its back, and looks past Hero at the set. It stays
+      // in the room: the orbit is held to a turn of the head (`minAzimuthAngle`,
+      // `maxAzimuthAngle`), to eye heights under the ceiling (`minPolarAngle`, `maxPolarAngle`)
+      // and to 3.85 m, and the pivot does not slide (`enablePan`).
+      world.camera.position.set(-0.85, 1.32, 2.1);
+      world.controls.target.set(0.2, 0.95, -1.55);
+      world.controls.minDistance = 2.4;
+      world.controls.maxDistance = 3.85;
+      world.controls.minPolarAngle = 1.2;
+      world.controls.maxPolarAngle = Math.PI / 2 - 0.02;
+      world.controls.minAzimuthAngle = -0.9;
+      world.controls.maxAzimuthAngle = 0.75;
+      world.controls.enablePan = false;
+
+      // THE PANEL: play or pause, a video of your own, the screen's light with or without the
+      // picture, the screen's brightness.
+      let carried = true;
+      const carry = () => {
+        carried = !carried;
+        // Without its picture (`sourceTexture = null`) the same rectangle lights the room white,
+        // whatever plays.
+        glow.sourceTexture = carried ? frames : null;
+        world.invalidate();
+      };
       const picker = document.getElementById('file');
-      playPickedVideo(picker, video, () => source(say('yourFile')));
+      playPickedVideo(picker, video, () => showing(say('yourFile')));
       const ui = controls({
         playing: true,
         openVideo: () => picker.click(),
+        carry,
+        screenLight: [0, 40, 16, 0.5],
       }, (values, key) => {
-        if (key === 'playing') values.playing ? video.play() : video.pause();
+        if (key === 'playing') values.playing ? video.play().catch(() => {}) : video.pause();
+        // The screen and its light dim together: the light's nits, and the face's glow
+        // (`emissiveIntensity`, the nits over 16).
+        glow.intensity = values.screenLight;
+        faceLook.emissiveIntensity = values.screenLight / 16;
         world.invalidate();
       });
-      const source = readout('playing');
+      addEventListener('keydown', (event) => event.code === 'KeyP' && !event.repeat && carry());
+      const showing = readout('showing');
       const clock = readout('videoTime');
-      source(say('testCard'));
+      const carriedSize = readout('pictureOnLight');
+      showing(say('testCard'));
 
-      // The page films its test card and redraws while the video plays: the texture follows the
-      // video by itself.
+      // The page films its programme and redraws it while the video plays: the texture, and the
+      // light that carries it, follow the video by themselves.
       let seconds = 0;
       world.onFrame(({ delta }) => {
+        carriedSize(carried ? `${video.width} × ${video.height}` : say('off'));
         if (!ui.playing) return;
         seconds += Math.min(delta, 0.1);
-        if (video.srcObject) film(seconds);
+        if (video.srcObject) {
+          film(seconds);
+          showing(say(['testCard', 'sunset', 'deepSea'][shotAt(seconds)]));
+        }
         clock(video.srcObject ? `${seconds.toFixed(1)} s` : `${video.currentTime.toFixed(1)} s`);
         world.invalidate();
       });
+      addEventListener('pagehide', () => world.dispose(), { once: true });
     </script>
   </body>
 </html>

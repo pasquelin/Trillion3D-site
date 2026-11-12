@@ -1,0 +1,503 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Velvet sheen</title>
+    <meta name="thumbnail" content="2" />
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        overflow: hidden;
+        background: #0c0b0a;
+      }
+      canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+      }
+      #labels {
+        position: fixed;
+        inset: 0;
+        pointer-events: none;
+        overflow: hidden;
+        font: 600 12px/1.25 system-ui, sans-serif;
+      }
+      .label {
+        position: absolute;
+        left: 0;
+        top: 0;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        white-space: nowrap;
+        color: #f2eee6;
+        text-shadow: 0 1px 4px #000;
+        will-change: transform;
+        transition: opacity 0.15s;
+      }
+      .label small {
+        font-weight: 400;
+        font-size: 11px;
+        color: #c8c2b8;
+        font-variant-numeric: tabular-nums;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+    <div id="labels" data-example-overlay></div>
+    <script type="module">
+      import { buffer, createWorld, effect, geometry, light, material, math, object, texture, wrap } from '../runtime/engine.js';
+      import { controls, ease, readout, seeded, words } from '../runtime/kit.js';
+
+      const say = words();
+      const world = createWorld('view', { controls: 'orbit' });
+      world.exposure = 1;
+      world.scene.background = math.color('#0c0b0a');
+
+      // THE CLOTH SHADING MODEL, as Unreal's Cloth shading model: a physical material
+      // (`material.meshPhysical`) whose `sheen` is above 0 wears, over its surface, a fuzz of fibres
+      // — an extra lobe of colour `sheenColor` that sends the light back mostly at grazing angles:
+      // the glow on a velvet's folds and edges when the lamp is beside or behind it. The lobe's
+      // weight is the cloth amount, `sheenRoughness`, from 0 (the standard lobes alone) to 1 (the
+      // fuzz over all): the fuzz takes the place of the surface's highlight from the lamps by that
+      // amount, the diffuse and the reflections under it keep what the fuzz lets through, and the
+      // fuzz colour joins the diffuse colour under the room's light. The materials name the model
+      // (`shadingModel: 'cloth'`), but by its TSDoc the cloth model *is* these `sheen` parameters:
+      // the name alone adds nothing.
+      // The fuzz is read from a table — the multiple-scattering sheen of Zeltner et al., as
+      // linearly transformed cosines (`sheenLtc.ts`) — at a fuzz roughness half way between the
+      // surface's `roughness` and 1 (`sheenFuzzRoughness`, `sheenLobeWgsl.ts`): never below 0.5,
+      // so the sharpest rim a cloth can have is the one of `roughness: 0`, which the velvet takes.
+      // That same roughness 0 would make the velvet's base a mirror, whose reflections the fuzz
+      // only dims: its `specularIntensity: 0` gives the base no reflection at all, as a deep pile
+      // has none, and the fuzz alone shines.
+      // The cloth amount need not be even: `sheenRoughnessMap` multiplies it by the alpha of a
+      // picture. The velvet's is its crush, patches where the pile lies flat and the fuzz is thin;
+      // the other cloths' follow their weave.
+      // The cloth model has no anisotropy, and satin's shine is anisotropic: the satin is shown
+      // without the cloth model, for contrast, as an anisotropic surface (`anisotropy`) — its
+      // threads float long one way, so its highlight is drawn out the other way, into bands.
+      const FABRICS = [
+        // Loose fibres everywhere: a soft, wide fuzz the colour of the yarn, a coarse twill.
+        { key: 'wool', color: '#55613e', sheenColor: '#9fae86', cloth: 1, roughness: 1, weave: 'twill', normalScale: 1, pile: [0.7, 1] },
+        // No fuzz: an anisotropic lobe (`anisotropy`, the highlight stretched along the tangent,
+        // which runs round the pouf: `anisotropyRotation` 0) over long floats of the warp.
+        { key: 'satin', color: '#b38b4d', roughness: 0.3, anisotropy: 0.8, weave: 'satin', normalScale: 0.25 },
+        // A short dense pile: a deep base without reflections, a bright fuzz, the cloth amount
+        // whole but crushed in patches.
+        { key: 'velvet', color: '#4a0717', sheenColor: '#ff7a96', cloth: 1, roughness: 0, specularIntensity: 0, weave: 'pile', normalScale: 0.35, pile: [0.45, 1] },
+        // Shot silk: a fuzz of another hue than the weave, which the grazing light turns to; its
+        // reflections a little weaker than the default (`specularIntensity` 0.4, 0.5 by default),
+        // and slubs, the thick threads of a raw silk, in its weave.
+        { key: 'silk', color: '#17255c', sheenColor: '#3f9da0', cloth: 0.55, roughness: 0.32, specularIntensity: 0.4, weave: 'slub', normalScale: 0.5, pile: [0.8, 1] },
+        // Leather has no pile: a hint of fuzz over its own polished lobe, thicker in the hollows
+        // of a pebbled grain.
+        { key: 'leather', color: '#6b391c', sheenColor: '#8a5a3c', cloth: 0.08, roughness: 0.4, weave: 'grain', normalScale: 0.8, pile: [1, 0.5] },
+      ];
+
+      // THE WEAVES, painted here as height fields, each turned into a normal map — each pixel
+      // stores which way the cloth's surface leans there — and, for a cloth, into the picture of
+      // its fuzz: the height mapped onto the cloth amount's share, `pile`. They tile, so a few
+      // repeats cover a pouf.
+      const SIZE = 256, PIXELS = SIZE * SIZE;
+      // An index brought back into 0 … n − 1: a tiling picture goes on past its edge at the other side.
+      const modulo = (i, n) => ((i % n) + n) % n;
+      // Value noise on a lattice of `cells` that wraps round the picture's edges, joined smoothly
+      // between its points (the kit's `ease.smooth`, a smoothstep).
+      function tiledNoise(cells, seed) {
+        const random = seeded(seed), lattice = Float32Array.from({ length: cells * cells }, random);
+        const at = (i, j) => lattice[modulo(j, cells) * cells + modulo(i, cells)];
+        return (x, y) => {
+          const fx = (x / SIZE) * cells, fy = (y / SIZE) * cells, i = Math.floor(fx), j = Math.floor(fy);
+          const su = ease.smooth(fx - i), sv = ease.smooth(fy - j);
+          return math.lerp(math.lerp(at(i, j), at(i + 1, j), su), math.lerp(at(i, j + 1), at(i + 1, j + 1), su), sv);
+        };
+      }
+      // In the pictures, x runs round the pouf and y along its outline (see `poufShape`).
+      const HEIGHTS = {
+        // Velvet: the pile crushed in soft patches, and a fine fuzz.
+        pile: () => {
+          const crush = tiledNoise(6, 11), fuzz = tiledNoise(64, 12);
+          return (x, y) => 0.8 * crush(x, y) + 0.2 * fuzz(x, y);
+        },
+        // Satin: long floats of the warp along the outline, a faint line every thread between them.
+        satin: () => {
+          const drift = tiledNoise(8, 21);
+          return (x, y) => 0.25 * Math.sin((x / SIZE) * Math.PI * 2 * 48) ** 2 + 0.5 * drift(x, y);
+        },
+        // Wool: a coarse twill, ridges running on the diagonal, and the yarn's hairiness.
+        twill: () => {
+          const hair = tiledNoise(48, 31);
+          return (x, y) => 0.7 * Math.abs(Math.sin(((x + y) / SIZE) * Math.PI * 24)) + 0.3 * hair(x, y);
+        },
+        // Raw silk: a fine plain weave, over one thread and under the next, and slubs — a weft
+        // thread every few rows swelling for a stretch, then thinning out again.
+        slub: () => {
+          const ROWS = 32, random = seeded(51);
+          const slubs = Array.from({ length: ROWS }, () => ({ start: random() * SIZE, length: (0.15 + 0.6 * random()) * SIZE, size: random() < 0.5 ? 0 : 0.4 + 0.6 * random() }));
+          return (x, y) => {
+            const row = Math.floor((y / SIZE) * ROWS), across = ((y / SIZE) * ROWS) % 1, s = slubs[row];
+            const into = modulo(x - s.start, SIZE) / s.length;
+            const swell = into < 1 ? s.size * Math.sin(Math.PI * into) * Math.sin(Math.PI * across) : 0;
+            return 0.35 + 0.3 * Math.sin((x / SIZE) * Math.PI * 2 * 32) * Math.sin((y / SIZE) * Math.PI * 2 * 32) + 0.35 * swell;
+          };
+        },
+        // Leather: pebbles of grain, the distance to the nearest of scattered points.
+        grain: () => {
+          const CELLS = 24, random = seeded(41), points = Array.from({ length: CELLS * CELLS }, () => [random(), random()]);
+          return (x, y) => {
+            const fx = (x / SIZE) * CELLS, fy = (y / SIZE) * CELLS, i = Math.floor(fx), j = Math.floor(fy);
+            let nearest = 9;
+            for (let dj = -1; dj <= 1; dj++)
+              for (let di = -1; di <= 1; di++) {
+                const ci = i + di, cj = j + dj, p = points[modulo(cj, CELLS) * CELLS + modulo(ci, CELLS)];
+                nearest = Math.min(nearest, Math.hypot(ci + p[0] - fx, cj + p[1] - fy));
+              }
+            return Math.min(1, nearest * 1.4);
+          };
+        },
+      };
+      // A tiling picture of the engine's (`texture.data`), four bytes a texel.
+      const picture = (pixels) => {
+        const map = texture.data(pixels, SIZE, SIZE, 'rgba');
+        map.wrap = wrap.repeat;
+        return map;
+      };
+      function weaveMaps(kind, pile) {
+        const height = HEIGHTS[kind](), field = new Float32Array(PIXELS);
+        for (let at = 0; at < PIXELS; at++) field[at] = height(at % SIZE, Math.floor(at / SIZE));
+        const read = (x, y) => field[modulo(y, SIZE) * SIZE + modulo(x, SIZE)];
+        // The normal map: each texel the normal's three numbers, −1 … 1 stored as the bytes 0 … 255.
+        const normals = new Uint8Array(PIXELS * 4), byte = (value) => Math.round((0.5 + value / 2) * 255);
+        // The fuzz: white, its alpha the cloth amount's share there — the only channel the engine
+        // reads of a `sheenRoughnessMap`.
+        const fuzz = pile && new Uint8Array(PIXELS * 4).fill(255);
+        for (let at = 0; at < PIXELS; at++) {
+          const x = at % SIZE, y = Math.floor(at / SIZE);
+          const dx = (read(x + 1, y) - read(x - 1, y)) * 3, dy = (read(x, y + 1) - read(x, y - 1)) * 3;
+          const length = Math.hypot(dx, dy, 1), texel = at * 4;
+          normals[texel] = byte(-dx / length);
+          normals[texel + 1] = byte(-dy / length);
+          normals[texel + 2] = byte(1 / length);
+          normals[texel + 3] = 255;
+          if (fuzz) fuzz[texel + 3] = Math.round(255 * math.clamp(math.lerp(pile[0], pile[1], field[at]), 0, 1));
+        }
+        return { normal: picture(normals), fuzz: fuzz && picture(fuzz) };
+      }
+
+      // ONE POUF, made here: a round footstool upholstered in the cloth. Its outline — the
+      // bottom, a rounded edge, the band round its side, a rounded edge, the top — is turned
+      // about the vertical; the top is gathered into pleats toward a button in its middle, and
+      // the band is drawn in a little where the cloth wrinkles. Every slope a pleat or an edge
+      // turns toward the lamp is one more place for the fuzz to catch it.
+      const RADIUS = 0.25, TALL = 0.42, EDGE = 0.075, PLEATS = 14, AROUND = 224;
+      function outline() {
+        const points = [[0, 0.004], [RADIUS - EDGE, 0]];
+        for (let k = 1; k <= 12; k++) {
+          const a = -Math.PI / 2 + (k / 12) * (Math.PI / 2);
+          points.push([RADIUS - EDGE + EDGE * Math.cos(a), EDGE + EDGE * Math.sin(a)]);
+        }
+        for (let k = 1; k < 12; k++) {
+          const t = k / 12;
+          points.push([RADIUS + 0.012 * Math.sin(Math.PI * t), EDGE + t * (TALL - 2 * EDGE)]);
+        }
+        for (let k = 0; k <= 12; k++) {
+          const a = (k / 12) * (Math.PI / 2);
+          points.push([RADIUS - EDGE + EDGE * Math.cos(a), TALL - EDGE + EDGE * Math.sin(a)]);
+        }
+        for (let k = 1; k <= 20; k++) {
+          const t = k / 20, r = (RADIUS - EDGE) * (1 - t);
+          points.push([r, TALL + 0.03 * (1 - (r / (RADIUS - EDGE)) ** 2)]);
+        }
+        // Each point's distance along the outline: where the weave is laid.
+        let along = 0;
+        return points.map(([r, y], k) => {
+          if (k) along += Math.hypot(r - points[k - 1][0], y - points[k - 1][1]);
+          return { r, y, along };
+        });
+      }
+      // The outline, once for the five poufs; the weave's repeats round the band, about ten
+      // centimetres each and a whole number of them, so that the weave meets itself at the seam.
+      const PROFILE = outline(), RING = AROUND + 1, REPEATS = Math.round((2 * Math.PI * RADIUS) / 0.1);
+      function poufShape(seed) {
+        const random = seeded(seed), phase = [random(), random(), random()].map((value) => value * Math.PI * 2);
+        // The outline turned about the vertical by the engine (`geometry.lathe`): a ring of
+        // AROUND + 1 vertices for each of its points, the last one on the first, so that the weave
+        // runs on round the pouf across that seam instead of folding back on itself. The lathe's
+        // own texture point tells how far round each vertex stands, `turn` from 0 to 1, and which
+        // point of the outline it turns; the vertex is then moved into the pleats and wrinkles.
+        const shape = geometry.lathe(PROFILE.map(({ r, y }) => [r, y]), AROUND);
+        const position = shape.getAttribute('position'), uv = shape.getAttribute('uv');
+        for (let k = 0; k < position.count; k++) {
+          const turn = uv.getX(k), { r, y, along } = PROFILE[Math.round(uv.getY(k) * (PROFILE.length - 1))];
+          // The last column, a whole turn round, is placed at the angle 0 again: the very numbers
+          // of the first (the sine of 2π is not quite 0), or the drawn surface cracks open in
+          // specks along the seam.
+          const theta = (turn % 1) * Math.PI * 2;
+          let out = r, up = y;
+          if (y > TALL - 0.001 && r < RADIUS - EDGE) {
+            // The top: pleats running in to the button, deepest half way, and the button's dip.
+            const share = r / (RADIUS - EDGE);
+            up += 0.016 * Math.sin(Math.PI * share) ** 1.5 * Math.cos(PLEATS * theta + 0.6 * Math.sin(2 * theta + phase[0]));
+            up -= 0.03 * Math.exp(-((share / 0.16) ** 2));
+          } else if (y > EDGE && y < TALL - EDGE) {
+            // The band: soft wrinkles where the cover is drawn round the filling.
+            const middle = Math.sin(Math.PI * ((y - EDGE) / (TALL - 2 * EDGE)));
+            out -= 0.005 * middle * (1 + Math.cos(9 * theta + phase[1] + 4 * y)) * (0.6 + 0.4 * Math.sin(3 * theta + phase[2]));
+          }
+          // Turned as the lathe turns its profile, from +z toward +x.
+          position.setXYZ(k, out * Math.sin(theta), up, out * Math.cos(theta));
+          // The weave laid in repeats of about ten centimetres: round the pouf (u, the texture's
+          // x and the tangent's way), and along its outline (v).
+          uv.setXY(k, turn * REPEATS, along / 0.1);
+        }
+        position.needsUpdate = uv.needsUpdate = true;
+        shape.computeVertexNormals();
+        // The lathe lays its vertices ring by ring, and a ring's first and last are one place on
+        // the seam: each takes the faces of both its sides, so that the light shows no line there.
+        const normal = shape.getAttribute('normal');
+        for (let first = 0; first < normal.count; first += RING) {
+          const last = first + AROUND;
+          const x = normal.getX(first) + normal.getX(last), y = normal.getY(first) + normal.getY(last), z = normal.getZ(first) + normal.getZ(last);
+          const length = Math.hypot(x, y, z) || 1;
+          normal.setXYZ(first, x / length, y / length, z / length).setXYZ(last, x / length, y / length, z / length);
+        }
+        normal.needsUpdate = true;
+        return shape;
+      }
+      // The piping: a cord of the same cloth round each seam, where the band meets the top and the bottom.
+      const SEAM = Math.PI / 4, pipe = geometry.torus(RADIUS - EDGE + EDGE * Math.cos(SEAM) + 0.004, 0.009, 10, 160);
+      const seams = [TALL - EDGE + EDGE * Math.sin(SEAM), EDGE - EDGE * Math.sin(SEAM)];
+
+      // The studio: a photographer's cove, a floor that curves up into the wall behind with no
+      // corner, nearly black, so that the edges of the cloths stand out against it and the floor
+      // takes little of the lamp. Its faces look into the studio only: from behind the wall the
+      // view passes through.
+      function coveShape() {
+        // 14 m wide, from 5 m before the poufs to a wall 3.9 m behind them and 5 m high, the
+        // floor turning up into it on a curve 1.2 m in radius: the lamp, circling, stays on the flat.
+        const width = 14, front = 5, back = -3.9, bend = 1.2, tall = 5, profile = [];
+        for (let k = 0; k <= 8; k++) profile.push([front - (k / 8) * (front - back - bend), 0]);
+        for (let k = 1; k <= 16; k++) {
+          const a = (k / 16) * (Math.PI / 2);
+          profile.push([back + bend - bend * Math.sin(a), bend - bend * Math.cos(a)]);
+        }
+        for (let k = 1; k <= 6; k++) profile.push([back, bend + (k / 6) * (tall - bend)]);
+        const positions = [], index = [];
+        profile.forEach(([z, y], k) => {
+          positions.push(-width / 2, y, z, width / 2, y, z);
+          if (k) index.push(2 * k - 2, 2 * k - 1, 2 * k, 2 * k - 1, 2 * k + 1, 2 * k);
+        });
+        const shape = geometry.createBuffer({ position: buffer.float32(positions, 3), index: buffer.uint16(index, 1) });
+        shape.computeVertexNormals();
+        return shape;
+      }
+      world.scene.add(object.mesh(coveShape(), material.meshStandard({ color: '#22201d', roughness: 0.92 })));
+
+      // Five poufs in a half circle a metre in radius, one fabric each, the velvet in the middle
+      // and nearest.
+      const ARC = 1, STEP = 0.6;
+      const fabrics = FABRICS.map((fabric, n) => {
+        const maps = weaveMaps(fabric.weave, fabric.pile);
+        const isCloth = fabric.cloth !== undefined;
+        const cover = material.meshPhysical({
+          color: fabric.color,
+          roughness: fabric.roughness,
+          normalMap: maps.normal,
+          normalScale: fabric.normalScale,
+          ...(fabric.specularIntensity !== undefined && { specularIntensity: fabric.specularIntensity }),
+          ...(isCloth
+            ? {
+                shadingModel: 'cloth',
+                sheen: 1,
+                sheenColor: fabric.sheenColor,
+                sheenRoughness: fabric.cloth,
+                // With a map, the material wears the cloth lobe whatever its amount: the slider
+                // can take the amount to 0 without the engine compiling the material again.
+                sheenRoughnessMap: maps.fuzz,
+              }
+            : { anisotropy: fabric.anisotropy, anisotropyRotation: 0 }),
+        });
+        const pouf = object.group();
+        const a = (n - 2) * STEP;
+        pouf.position.set(ARC * Math.sin(a), 0, ARC * Math.cos(a) - ARC);
+        pouf.rotation.y = n * 1.3;
+        pouf.add(object.mesh(poufShape(n + 1), cover));
+        for (const y of seams) {
+          const cord = object.mesh(pipe, cover);
+          cord.rotation.x = Math.PI / 2;
+          cord.position.y = y;
+          pouf.add(cord);
+        }
+        world.scene.add(pouf);
+        return { ...fabric, isCloth, material: cover, pouf };
+      });
+
+      // THE LAMP the reader turns: a spot light on a stand, circling the poufs low beside them,
+      // aimed at the middle of the half circle. In front the cloths show their colour; beside and
+      // behind, the fuzz lights their edges, their pleats and their tops. Its cone, 34° wide each
+      // way, takes in the poufs and little of the floor round them.
+      const CENTRE = math.vector3(0, 0.25, -0.32), REACH = 2.2;
+      const lamp = light.spot({ color: '#ffe3bd', intensity: 80, intensityUnits: 'candelas', distance: 9, outerConeAngle: 0.6, innerConeAngle: 0.32, castShadow: true, radius: 0.04 });
+      // Its head: a black can, its glowing lens toward the poufs.
+      const head = object.group();
+      const steel = material.meshStandard({ color: '#18181a', metalness: 0.6, roughness: 0.4 });
+      const can = object.mesh(geometry.cylinder(0.06, 0.042, 0.13, 32), steel);
+      const lens = object.mesh(geometry.circle(0.05, 32), material.meshBasic({ color: '#fff4e2' }));
+      // A head turned to a point (`lookAt`) faces it with its +z: the lens is its front.
+      can.rotation.x = Math.PI / 2;
+      lens.position.z = 0.067;
+      head.add(can, lens);
+      // Its stand: a weighted round foot on the floor and a pole up to the head, stretched to the
+      // lamp's height each image.
+      const stand = object.group();
+      const foot = object.mesh(geometry.cylinder(0.14, 0.16, 0.025, 40), steel);
+      foot.position.y = 0.0125;
+      const pole = object.mesh(geometry.cylinder(0.011, 0.011, 1, 12), steel);
+      stand.add(foot, pole);
+      // The lamp's own parts cast nothing: they stand behind its light.
+      for (const part of [can, lens, foot, pole]) part.castShadow = false;
+      world.scene.add(lamp, head, stand);
+      // A dim, cool fill from the room and a softbox overhead, so the side away from the lamp is
+      // not black.
+      world.scene.add(light.hemisphere({ color: '#8f99b4', groundColor: '#2a221a', intensity: 0.35 }));
+      const softbox = light.rectArea({ color: '#dfe6ff', intensity: 1, intensityUnits: 'nits', width: 3, height: 0.8, position: [0, 3.4, 1.4] });
+      softbox.lookAt(0, 0.9, 0);
+      world.scene.add(softbox);
+      // And a background light, as a photographer sets one: a wide, soft spot on the wall behind,
+      // so that the poufs stand against a glow and not against the dark.
+      const backdrop = light.spot({ color: '#c9d2ff', intensity: 30, intensityUnits: 'candelas', distance: 12, outerConeAngle: 0.9, innerConeAngle: 0.1, castShadow: false, position: [0, 0.2, -1.4] });
+      backdrop.lookAt(0, 1.8, -3.9);
+      world.scene.add(backdrop);
+      world.effects.add(effect.bloom({ intensity: 0.05 }));
+
+      // The camera a little to the left and above, looking down on the half circle; turned
+      // round a point left of its middle, so that at the first view the poufs sit to the right
+      // of the stats panel, under the banner.
+      world.camera.position.set(-0.2, 1, 1.7);
+      world.controls.target.set(-0.38, 0.2, -0.38);
+      world.controls.minDistance = 0.8;
+      world.controls.maxDistance = 6;
+      world.controls.maxPolarAngle = Math.PI / 2 - 0.04;
+
+      // Each pouf's fabric named above it, with the cloth amount its material holds now — or, for
+      // the satin, that it has none.
+      const layer = document.getElementById('labels');
+      for (const fabric of fabrics) {
+        const tag = document.createElement('div'), name = document.createElement('b'), amount = document.createElement('small');
+        tag.className = 'label';
+        name.textContent = say(fabric.key);
+        if (!fabric.isCloth) amount.textContent = say('anisotropic');
+        tag.append(name, amount);
+        layer.append(tag);
+        fabric.anchor = math.vector3(fabric.pouf.position.x, TALL + 0.1, fabric.pouf.position.z);
+        fabric.tag = { amount, element: tag, place: '', shown: true, seen: true };
+      }
+
+      // The lamp's place: its angle round the poufs, counted from the side the camera stands
+      // on (0° in front, ±180° behind), and its height. The slider puts the lamp at its angle;
+      // turning, the lamp goes on round from there, and the readout says where it is.
+      let around;
+      const ui = controls(
+        { lamp: [-180, 180, 140, 1], height: [0.2, 2.4, 0.55, 0.05], turning: false, cloth: [0, 1, 1, 0.01] },
+        (values, key) => {
+          if (key === undefined || key === 'lamp') around = values.lamp;
+          // The cloth slider scales every cloth's own amount: at 0 they fall back to their
+          // standard lobes, and only their colour, roughness and weave tell them apart.
+          if (key === undefined || key === 'cloth')
+            for (const fabric of fabrics) {
+              if (!fabric.isCloth) continue;
+              fabric.material.sheenRoughness = fabric.cloth * values.cloth;
+              fabric.tag.amount.textContent = say('clothAmount', { amount: fabric.material.sheenRoughness.toFixed(2) });
+            }
+          world.invalidate();
+        },
+      );
+      const lampReadout = readout('lamp');
+
+      // The world draws the picture at the canvas's shape whatever the camera declares (its
+      // `aspect` binds the picture only under `constrainAspectRatio`): the page declares that
+      // shape too, so that the camera's projection matrix is the one the picture is drawn with.
+      let left = 0, top = 0, width = 1, height = 1;
+      const measure = () => {
+        ({ left, top, width, height } = world.canvas.getBoundingClientRect());
+        world.camera.aspect = width / Math.max(1, height);
+      };
+      measure();
+      new ResizeObserver(measure).observe(world.canvas);
+      // Where a world point lands on the page: into the camera's own frame (`view`, its
+      // `matrixWorldInverse`, read once a frame), where ahead is −z; then through its lens, the
+      // projection the engine draws with (`camera.projectionMatrix`), −1 to 1 across the picture.
+      const eye = math.vector3();
+      function onScreen(point, view) {
+        eye.copy(point).applyMatrix4(view);
+        if (-eye.z <= world.camera.near) return null;
+        eye.applyMatrix4(world.camera.projectionMatrix);
+        return { x: left + ((1 + eye.x) / 2) * width, y: top + ((1 - eye.y) / 2) * height };
+      }
+      // Whether a pouf stands between the camera at `from` and the point `to`: the segment
+      // between them crosses a pouf's upright cylinder (its radius, a hair more for the
+      // piping, from the floor to the top of its pleats) at a height inside it.
+      const BODY = RADIUS + 0.015, CROWN = TALL + 0.04;
+      function hidden(from, to) {
+        const dx = to.x - from.x, dz = to.z - from.z, a = dx * dx + dz * dz;
+        if (a < 1e-9) return false;
+        for (const { pouf } of fabrics) {
+          const ox = from.x - pouf.position.x, oz = from.z - pouf.position.z;
+          const b = 2 * (ox * dx + oz * dz), c = ox * ox + oz * oz - BODY * BODY, disc = b * b - 4 * a * c;
+          if (disc <= 0) continue;
+          const t0 = Math.max(0, (-b - Math.sqrt(disc)) / (2 * a)), t1 = Math.min(0.999, (-b + Math.sqrt(disc)) / (2 * a));
+          if (t0 > t1) continue;
+          const y0 = from.y + t0 * (to.y - from.y), y1 = from.y + t1 * (to.y - from.y);
+          if (Math.min(y0, y1) <= CROWN && Math.max(y0, y1) >= 0) return true;
+        }
+        return false;
+      }
+
+      // The lamp is placed before each image is drawn (`world.beforeFrame`), from the camera's
+      // bearing round the poufs, so that it keeps its angle to the view while the reader turns
+      // round them; turning, it goes on round 18° a second, a slow frame counting 50 ms at most.
+      const place = math.vector3();
+      world.beforeFrame(({ delta }) => {
+        if (ui.turning) {
+          around += Math.min(delta, 0.05) * 18;
+          if (around > 180) around -= 360;
+          world.invalidate();
+        }
+        const bearing = Math.atan2(world.camera.position.x - CENTRE.x, world.camera.position.z - CENTRE.z);
+        const angle = bearing + math.degToRad(around);
+        place.set(CENTRE.x + REACH * Math.sin(angle), ui.height, CENTRE.z + REACH * Math.cos(angle));
+        lamp.position.copy(place);
+        lamp.lookAt(CENTRE.x, CENTRE.y, CENTRE.z);
+        head.position.copy(place);
+        head.lookAt(CENTRE.x, CENTRE.y, CENTRE.z);
+        // The pole from the foot up to the underside of the can.
+        stand.position.set(place.x, 0, place.z);
+        pole.scale.y = Math.max(0.02, ui.height - 0.05);
+        pole.position.y = pole.scale.y / 2;
+      });
+      world.onFrame(() => {
+        const side = Math.abs(around) < 50 ? 'front' : Math.abs(around) > 130 ? 'behind' : 'side';
+        lampReadout(say('lampAt', { angle: Math.round(around), side: say(side) }));
+        world.camera.updateWorldMatrix(true, false);
+        const view = world.camera.matrixWorldInverse;
+        for (const fabric of fabrics) {
+          // A pouf behind the camera has no place on the page: its label hides until it comes
+          // back. One whose top another pouf hides fades out.
+          const seen = onScreen(fabric.anchor, view), tag = fabric.tag;
+          if (tag.shown !== (seen !== null)) tag.element.style.display = (tag.shown = seen !== null) ? '' : 'none';
+          if (!seen) continue;
+          const clear = !hidden(world.camera.position, fabric.anchor);
+          if (tag.seen !== clear) tag.element.style.opacity = (tag.seen = clear) ? '1' : '0';
+          const at = `translate(${seen.x.toFixed(1)}px, ${seen.y.toFixed(1)}px) translate(-50%, -100%)`;
+          if (tag.place !== at) tag.element.style.transform = tag.place = at;
+        }
+      });
+      world.invalidate();
+      addEventListener('pagehide', () => world.dispose(), { once: true });
+    </script>
+  </body>
+</html>

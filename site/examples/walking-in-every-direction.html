@@ -1,0 +1,311 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Walking in every direction</title>
+    <meta name="thumbnail" content="16" />
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #141a26;
+      }
+      canvas#view {
+        display: block;
+        width: 100%;
+        height: 100%;
+      }
+      canvas#space {
+        position: absolute;
+        right: 0.75rem;
+        bottom: 0.75rem;
+        width: 200px;
+        height: 200px;
+        border-radius: 0.5rem;
+        background: rgb(12 16 26 / 0.62);
+        pointer-events: none;
+      }
+      p {
+        position: absolute;
+        bottom: 0;
+        margin: 0.5rem;
+        color: white;
+        font: 12px system-ui;
+      }
+      a {
+        color: inherit;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+    <canvas id="space" width="400" height="400" data-example-overlay></canvas>
+    <p>
+      Hero © Alban Pasquelin —
+      <a href="https://polyformproject.org/licenses/noncommercial/1.0.0/">PolyForm Noncommercial 1.0.0</a>.
+    </p>
+    <script type="module">
+      import { animation, createWorld, effect, geometry, light, material, math, object } from '../runtime/engine.js';
+      import { controls, readout, words } from '../runtime/kit.js';
+      const say = words();
+
+      // A BLEND SPACE OF TWO PARAMETERS. Hero keeps its eyes on the lamp while it walks round it:
+      // ahead, back, sideways or on a slant, the body never turning. Eight clips stand in a plane
+      // whose two axes are its speed to its right (`strafe`) and its speed ahead (`forward`), both
+      // measured in its own frame: the walk in eight directions round a ring. Each update the
+      // graph (`animation.graph`) reads the two parameters, finds the triangle of clips the
+      // reading falls in and weighs them by how near it stands to each — Unreal's Blend Space 2D,
+      // its samples triangulated once (Delaunay) and read by barycentric weights.
+      const world = createWorld('view', { controls: 'orbit' });
+      world.exposure = 1;
+      const space = document.getElementById('space').getContext('2d');
+      const dusk = math.color('#141a26');
+      world.scene.background = dusk;
+      world.scene.sky = { atmosphere: false, sun: false, skyLight: false, clouds: false, heightFog: { color: dusk.toArray(), near: 9, far: 26 } };
+      world.effects.add(effect.bloom({ intensity: 0.07 }));
+
+      // A courtyard at dusk: honed dark stone, rings inlaid round the lamp a metre apart, the lamp
+      // on its post in the middle, moonlight from the side.
+      const floor = object.mesh(geometry.cylinder(30, 30, 0.2, 128), material.meshStandard({ color: '#2a2e36', roughness: 0.58 }));
+      floor.position.y = -0.1;
+      floor.castShadow = false;
+      world.scene.add(floor);
+      const inlay = material.meshStandard({ color: '#8c7a5c', roughness: 0.4, metalness: 0.6 });
+      for (let ring = 1; ring <= 5; ring++) {
+        const band = object.mesh(geometry.ring(ring - 0.02, ring + 0.02, 160), inlay);
+        band.rotation.x = -Math.PI / 2;
+        band.position.y = 0.002;
+        band.castShadow = false;
+        world.scene.add(band);
+      }
+      const iron = material.meshStandard({ color: '#1b1d22', metalness: 0.8, roughness: 0.35 });
+      const post = object.mesh(geometry.cylinder(0.05, 0.08, 2.2, 24), iron);
+      post.position.y = 1.1;
+      const base = object.mesh(geometry.cylinder(0.22, 0.28, 0.12, 32), iron);
+      base.position.y = 0.06;
+      const globe = object.mesh(geometry.sphere(0.17, 32, 20), material.meshStandard({ color: '#000000', emissive: '#ffcf8a', emissiveIntensity: 9 }));
+      globe.position.y = 2.32;
+      // The lamp's own post and globe cast nothing: the post right under the light would shade a
+      // whole disc of the floor.
+      globe.castShadow = post.castShadow = base.castShadow = false;
+      const lamp = light.point({ color: '#ffc57a', intensity: 70, intensityUnits: 'candelas', distance: 14, castShadow: true, position: [0, 2.32, 0] });
+      const moon = light.directional({ color: '#9cb4ff', intensity: 0.9, castShadow: true, position: [-6, 7, -4] });
+      world.scene.add(post, base, globe, lamp, moon, light.hemisphere({ color: '#4c5b80', groundColor: '#1a1612', intensity: 0.6 }));
+
+      const hero = await world.scene.load('../assets/examples/hero/cache/native/full/manifest.json');
+      const clips = Object.fromEntries(hero.animations.map((clip) => [clip.name, clip]));
+      // The eight samples, each at the speeds it walks: 0.8 m/s, Hero's walk, in eight directions
+      // round a ring. Its right is +strafe (the body's −x, as a graph's `body` reads it), ahead is
+      // +forward. Standing still is no sample of the ring: it is a state of its own.
+      const S = 0.8, D = 0.8 * Math.SQRT1_2;
+      const RING = [
+        ['walk', 0, S],
+        ['walkForwardRight', D, D],
+        ['strafeRight', S, 0],
+        ['walkBackRight', D, -D],
+        ['walkBack', 0, -S],
+        ['walkBackLeft', -D, -D],
+        ['strafeLeft', -S, 0],
+        ['walkForwardLeft', -D, D],
+      ];
+      for (const [name] of [['idle'], ...RING]) if (!clips[name]) throw new Error(`Hero must keep its ${name}`);
+
+      // The graph: two states. `idle` plays the stance; `move` is the blend space, entered once
+      // the speed asked passes 0.15 m/s and left below it, each way a cross-fade of 0.25 s. Its
+      // parameters are functions, read by the graph once an update (Unreal's property access on
+      // the anim instance): the page never sets them, it says where to read them.
+      //  - `strafe` and `forward`: the way asked, read on the ring, where the clips stand. The
+      //    space mixes the two clips either side of it (a third counts nothing on the ring's
+      //    edge), and their steps added together go that way.
+      //  - `pace` (`speedFrom`): how fast the mixed clips play. A blend space's pace is its clips'
+      //    paces blended by their weights, so on the ring it covers about the ring's speed that
+      //    way (the clips' lengths differ, 0.6 to 0.9 s, which tilts it by a few per cent); played
+      //    at the speed asked over that speed, its steps cover about the ground asked. Below 0.3
+      //    the steps would crawl: the robot then walks a little faster than asked.
+      // Every clip lands its left foot as it starts and its right foot half way, so the clips the
+      // space mixes, lined up on the same share of their lengths, step together. Their root
+      // motion moves the robot (`applyRootMotion`): no foot slides, and the robot covers what its
+      // steps cover — the readout "Moved" is that, as the mixer took it (`mixer.rootMotion`).
+      const mixer = animation.createMixer(hero);
+      mixer.rootBone = 'Root';
+      mixer.applyRootMotion = true;
+      const going = { strafe: 0, forward: 0, speed: 0, ringX: 0, ringY: S, pace: 0.3 };
+      const graph = await animation.graph(mixer, {
+        parameters: { speed: () => going.speed, strafe: () => going.ringX, forward: () => going.ringY, pace: () => going.pace },
+        states: {
+          idle: { clip: clips.idle },
+          move: {
+            blend: { x: 'strafe', y: 'forward', samples: RING.map(([name, x, y]) => ({ clip: clips[name], x, y })) },
+            speedFrom: 'pace',
+            rootMotion: true,
+          },
+        },
+        transitions: [
+          { from: 'idle', to: 'move', when: [{ param: 'speed', op: '>', value: 0.15 }], blend: 0.25 },
+          { from: 'move', to: 'idle', when: [{ param: 'speed', op: '<=', value: 0.15 }], blend: 0.25 },
+        ],
+      });
+
+      // The ring's edge along the way asked, `angle` from ahead toward the right: the samples
+      // stand every eighth of a turn at 0.8 m/s, so the edge between two of them lies
+      // 0.8 · cos(π/8) out at its middle and 0.8 out at each sample.
+      const EIGHTH = Math.PI / 4;
+      const edge = (angle) => (S * Math.cos(EIGHTH / 2)) / Math.cos((((angle % EIGHTH) + EIGHTH) % EIGHTH) - EIGHTH / 2);
+
+      // What it keeps its eyes on: the lamp, the way the camera looks (a shooter's aim), or the
+      // way it walks — then it only ever walks ahead.
+      const ui = controls({ facing: ['lamp', 'camera', 'way'], autopilot: () => pilot(!piloting), chart: true }, (values) => {
+        space.canvas.hidden = !values.chart;
+      });
+      const sideways = readout('strafe'), ahead = readout('forward'), moved = readout('moved'), playing = readout('playing'), walkedBy = readout('walkedBy');
+
+      // The keys ask for a walk relative to the camera; the autopilot for a figure round the lamp
+      // that goes through all eight directions: round it one way, back from it, round it the other
+      // way, toward it. Either asks a velocity on the floor, eased in and out.
+      const held = new Set();
+      let piloting = true, clock = 0;
+      const pilot = (on) => (piloting = on);
+      const KEYS = { KeyW: [0, 1], ArrowUp: [0, 1], KeyS: [0, -1], ArrowDown: [0, -1], KeyA: [-1, 0], ArrowLeft: [-1, 0], KeyD: [1, 0], ArrowRight: [1, 0] };
+      addEventListener('keydown', (event) => {
+        if (event.code === 'KeyP' && !event.repeat) return pilot(!piloting);
+        if (!KEYS[event.code]) return;
+        pilot(false);
+        held.add(event.code);
+      });
+      addEventListener('keyup', (event) => held.delete(event.code));
+      addEventListener('blur', () => held.clear());
+
+      // The autopilot's figure, in rounds of 7.9 s: the distance from the lamp swings between 1.5
+      // and 3.5 m (`out`, speed along the radius) while the angle round it swings back and forth
+      // and creeps on (`round`, speed across): a path the page integrates as it goes.
+      const figure = { angle: 0, radius: 1.5 };
+      const W = 0.8;
+      hero.position.set(0, 0, figure.radius);
+      let yaw = Math.PI;
+      const velocity = math.vector3(), wish = math.vector3(), look = math.vector3(), follow = math.vector3();
+      world.beforeFrame(({ delta }) => {
+        const p = hero.position;
+        world.camera.getWorldDirection(look);
+        if (piloting) {
+          clock += delta;
+          const out = 0.8 * Math.sin(W * clock), round = 0.62 * Math.cos(W * clock) + 0.22;
+          figure.radius = 2.5 - Math.cos(W * clock);
+          figure.angle += (round / figure.radius) * delta;
+          const ax = Math.sin(figure.angle), az = Math.cos(figure.angle);
+          // Its velocity there, and a pull back onto it: the steps carry the body, not the page.
+          wish.set(ax * out + az * round + (ax * figure.radius - p.x) * 1.5, 0, az * out - ax * round + (az * figure.radius - p.z) * 1.5);
+        } else {
+          const fx = look.x / Math.hypot(look.x, look.z), fz = look.z / Math.hypot(look.x, look.z);
+          let right = 0, up = 0;
+          for (const code of held) [right, up] = [right + KEYS[code][0], up + KEYS[code][1]];
+          wish.set(fx * up - fz * right, 0, fz * up + fx * right);
+        }
+        if (wish.length() > S) wish.setLength(S);
+        velocity.lerp(wish, 1 - Math.exp(-6 * delta));
+
+        // Where it looks, turned to quickly; then the velocity read in its own frame: ahead along
+        // where it faces (+z turned by its yaw), to its right along its −x turned the same way.
+        let want = yaw;
+        if (ui.facing === 'lamp') want = Math.atan2(-p.x, -p.z);
+        else if (ui.facing === 'camera') want = Math.atan2(look.x, look.z);
+        else if (velocity.length() > 0.15) want = Math.atan2(velocity.x, velocity.z);
+        yaw += Math.atan2(Math.sin(want - yaw), Math.cos(want - yaw)) * (1 - Math.exp(-8 * delta));
+        hero.rotation.set(0, yaw, 0);
+        going.forward = velocity.x * Math.sin(yaw) + velocity.z * Math.cos(yaw);
+        going.strafe = -velocity.x * Math.cos(yaw) + velocity.z * Math.sin(yaw);
+        going.speed = Math.hypot(going.strafe, going.forward);
+        // Standing, the way last asked is kept: the ring's reading does not jump as it stops.
+        if (going.speed > 0.02) {
+          const angle = Math.atan2(going.strafe, going.forward), reach = edge(angle);
+          going.ringX = Math.sin(angle) * reach;
+          going.ringY = Math.cos(angle) * reach;
+          going.pace = Math.max(0.3, going.speed / reach);
+        }
+        sideways(`${going.strafe.toFixed(2)} m/s`);
+        ahead(`${going.forward.toFixed(2)} m/s`);
+        // What the clips' root motion moved the robot by this frame, as the mixer took it.
+        moved(delta > 0 ? `${(mixer.rootMotion.position.length() / delta).toFixed(2)} m/s` : '—');
+        playing(say(graph.state));
+        walkedBy(say(piloting ? 'autopilot' : 'keys'));
+        if (!space.canvas.hidden) drawSpace();
+        // Walked by the keys, it may wander off: the camera keeps its angle and drifts after it.
+        if (!piloting) {
+          follow.set(p.x - world.controls.target.x, 0, p.z - 0.55 - world.controls.target.z).multiplyScalar(1 - Math.exp(-0.8 * delta));
+          world.controls.target.add(follow);
+          world.camera.position.add(follow);
+        }
+      });
+
+      // THE CHART: the blend space as the graph reads it — its two axes, the eight clips where they
+      // stand, an arrow for the way each walks, the idle state in the middle (filled as much as it
+      // counts), the speed asked moving among them with its recent path trailing, and, on the
+      // ring's edge, the reading the space mixes.
+      const trail = [];
+      function drawSpace() {
+        const { width, height } = space.canvas, middle = width / 2, scale = (width / 2 - 56) / S;
+        const at = (x, y) => [middle + x * scale, middle - y * scale];
+        space.clearRect(0, 0, width, height);
+        space.strokeStyle = 'rgb(255 255 255 / 0.18)';
+        space.lineWidth = 2;
+        space.beginPath();
+        for (let k = 0; k <= RING.length; k++) space.lineTo(...at(RING[k % RING.length][1], RING[k % RING.length][2]));
+        space.stroke();
+        space.beginPath();
+        space.moveTo(...at(-S - 0.15, 0));
+        space.lineTo(...at(S + 0.15, 0));
+        space.moveTo(...at(0, -S - 0.15));
+        space.lineTo(...at(0, S + 0.15));
+        space.stroke();
+        space.fillStyle = 'rgb(255 255 255 / 0.65)';
+        space.font = '22px system-ui';
+        space.textAlign = 'center';
+        space.fillText(say('forward'), middle, 26);
+        space.fillText(say('right'), width - 30, middle + 52);
+        for (const [, x, y] of RING) {
+          const [u, v] = at(x, y);
+          space.fillStyle = '#4f8cff';
+          space.beginPath();
+          space.arc(u, v, 9, 0, Math.PI * 2);
+          space.fill();
+          // An arrow from the dot, the way the clip walks.
+          space.strokeStyle = '#4f8cff';
+          space.beginPath();
+          space.moveTo(u + (x / S) * 12, v - (y / S) * 12);
+          space.lineTo(u + (x / S) * 26, v - (y / S) * 26);
+          space.stroke();
+        }
+        space.strokeStyle = '#4f8cff';
+        space.fillStyle = `rgb(79 140 255 / ${graph.stateWeight('idle').toFixed(2)})`;
+        space.beginPath();
+        space.arc(middle, middle, 12, 0, Math.PI * 2);
+        space.fill();
+        space.stroke();
+        trail.push(at(going.strafe, going.forward));
+        if (trail.length > 90) trail.shift();
+        space.strokeStyle = 'rgb(255 190 110 / 0.55)';
+        space.lineWidth = 3;
+        space.beginPath();
+        trail.forEach(([u, v], k) => (k ? space.lineTo(u, v) : space.moveTo(u, v)));
+        space.stroke();
+        const [u, v] = trail[trail.length - 1];
+        space.fillStyle = '#ffbe6e';
+        space.beginPath();
+        space.arc(u, v, 11, 0, Math.PI * 2);
+        space.fill();
+        space.strokeStyle = '#ffbe6e';
+        space.beginPath();
+        space.arc(...at(going.ringX, going.ringY), 8, 0, Math.PI * 2);
+        space.stroke();
+      }
+
+      // From the front, a little to the right: the lamp and the robot in the middle of the frame,
+      // the robot three-quarters on as it steps sideways past the lamp.
+      world.camera.position.set(0.62, 2.45, 5.6);
+      world.controls.target.set(0.45, 0.95, -0.55);
+      world.controls.maxPolarAngle = Math.PI / 2 - 0.08;
+      world.controls.maxDistance = 18;
+      addEventListener('pagehide', () => world.dispose(), { once: true });
+    </script>
+  </body>
+</html>

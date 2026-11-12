@@ -1,0 +1,345 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Every behaviour of a ragdoll</title>
+    <meta name="thumbnail" content="3" />
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #1d2430;
+      }
+      canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+      }
+      p {
+        position: absolute;
+        bottom: 0;
+        margin: 0.5rem;
+        color: white;
+        font: 12px system-ui;
+      }
+      a {
+        color: inherit;
+      }
+      ol {
+        position: absolute;
+        top: 4.5rem;
+        left: 0.5rem;
+        max-height: calc(100% - 7rem);
+        overflow: auto;
+        margin: 0;
+        padding: 0.4rem 0.6rem 0.4rem 2rem;
+        background: rgb(10 14 20 / 0.72);
+        border-radius: 6px;
+        color: #e8edf5;
+        font: 12px ui-monospace, monospace;
+      }
+      ol:empty {
+        display: none;
+      }
+      li.passed::marker {
+        color: #59d18a;
+      }
+      li.failed {
+        color: #ff8a7a;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+    <ol id="tour" data-example-overlay></ol>
+    <p>
+      Hero © Alban Pasquelin —
+      <a href="https://polyformproject.org/licenses/noncommercial/1.0.0/">PolyForm Noncommercial 1.0.0</a>.
+    </p>
+    <script type="module">
+      import { RAGDOLL_BEHAVIOURS, RAGDOLL_EVENTS, RAGDOLL_TUNING, animation, createWorld, geometry, helper, light, material, math, object, texture, wrap } from '../runtime/engine.js';
+      import { controls, readout, stage, words } from '../runtime/kit.js';
+      const say = words();
+
+      // Every behaviour the engine's ragdoll has, one row of its catalogue each
+      // (`RAGDOLL_BEHAVIOURS`): what starts it — a reflex's
+      // weight, a shot's reaction, a call, a setting, a joint —, the scene it needs, the state it
+      // ends in and the events it tells. `ragdoll.show(id, params)` plays a row whole: its reflexes,
+      // its trigger, then what is done to the body. The page builds the scene each row needs,
+      // plays it on Hero and checks the row's own promise: the events told in their order and
+      // `ragdoll.is(row.ends)` within `row.within` seconds. "Play them all" runs the 33 rows.
+      const world = createWorld('view', { controls: 'orbit', physics: true });
+      world.exposure = 1;
+      stage(world, { geometry, light, material, math, object, texture, wrap }, { width: 14, depth: 14 });
+
+      // Hero standing in its breath, its ragdoll the one the compiler fitted to its skin
+      // (`model.ragdoll()`): active, so its muscles drive each part toward the animation.
+      const model = await world.scene.load('../assets/examples/hero/cache/native/full/manifest.json');
+      const clip = (name) => model.animations.find((each) => each.name === name);
+      animation.createMixer(model).clipAction(clip('idle')).play();
+      const ragdoll = await model.ragdoll();
+      ragdoll.mode = 'active';
+      ragdoll.getUpClips = { faceUp: clip('getUpFaceUp'), faceDown: clip('getUpFaceDown') };
+      // The body's own measures, which every length of a row is given in: a row shows the same
+      // on any body (`ragdoll.measures`: height, leg and arm, metres).
+      const { height, leg } = ragdoll.measures;
+
+      // Its capsules and joint cones, as Unreal's Physics Asset editor draws them, on demand.
+      const guides = helper.ragdoll(ragdoll);
+      guides.visible = false;
+      world.scene.add(guides);
+
+      // What the rows change and the next row must find as it was: its settings, each part's
+      // strength and blend, and its joints (a row of limits sets them in place).
+      const rest = {
+        strength: ragdoll.strength,
+        hold: ragdoll.hold,
+        damping: { linear: ragdoll.damping.linear, angular: ragdoll.damping.angular, tumble: ragdoll.damping.tumble, tumbleAbove: ragdoll.damping.tumbleAbove },
+        parts: ragdoll.parts.map((part) => [part.strength, part.blend]),
+        asset: ragdoll.asset,
+      };
+      const restore = (row) => {
+        ragdoll.strength = rest.strength;
+        ragdoll.hold = rest.hold;
+        ragdoll.damping = rest.damping;
+        ragdoll.parts.forEach((part, k) => ([part.strength, part.blend] = rest.parts[k]));
+        if (row === 'limits' || row === 'softLimits') ragdoll.setAsset(rest.asset);
+      };
+
+      // The scene a row needs, built where Hero stands, facing +Z (its right is −X): a platform
+      // whose edge is `ahead` legs past its soles' front with the ground `height` heights below, a
+      // wall, a bar to take hold of, a lantern to hang on it, a pistol in its right hand.
+      const concrete = material.meshStandard({ color: '#9aa1ab', roughness: 0.85 });
+      const steel = material.meshStandard({ color: '#3a3f47', metalness: 0.85, roughness: 0.3 });
+      const brass = material.meshStandard({ color: '#b08a3e', metalness: 1, roughness: 0.35 });
+      const props = [];
+      const place = (mesh, physics) => {
+        if (physics) mesh.physics = physics;
+        world.scene.add(mesh);
+        props.push(mesh);
+        return mesh;
+      };
+      // Where the front of its soles is, from the toes' joints: the ledge and the wall are
+      // measured from there, as the catalogue measures them.
+      const TOE_TIP = 0.06;
+      const at = math.vector3();
+      const solesFront = () => Math.max(model.bone('LeftToes').getWorldPosition(at).z, model.bone('RightToes').getWorldPosition(at).z) + TOE_TIP - model.position.z;
+      const front = solesFront();
+      // A point of the body (`RagdollBodyPoint`, heights to its right, up and front) where it
+      // stands, from the ground under its pelvis.
+      const bodyPoint = ({ right, up, front: ahead }, base) => math.vector3(-right * height, base + up * height, ahead * height);
+
+      function build(row) {
+        let base = 0;
+        const given = {};
+        for (const need of row.needs) {
+          if (need.kind === 'ledge') {
+            base = need.height * height;
+            const block = object.mesh(geometry.box(3, base, 3), concrete);
+            block.position.set(0, base / 2, front + need.ahead * leg - 1.5);
+            place(block, { type: 'static' });
+          } else if (need.kind === 'wall') {
+            const tall = need.height * height;
+            const wall = object.mesh(geometry.box(2.4, tall, 0.16), concrete);
+            // A wall's `ahead` counts from where the body stands (a ledge's, from its soles' front),
+            // as the engine's own rows test measures it.
+            wall.position.set(0, base + tall / 2, need.ahead * leg + 0.08);
+            place(wall, { type: 'static' });
+          } else if (need.kind === 'anchor') {
+            // A bar on two posts, its middle at the row's own point to take hold of.
+            given.at = bodyPoint(row.params.at.default, base);
+            const bar = object.mesh(geometry.cylinder(0.025, 0.025, 1.2, 16), steel);
+            bar.rotation.z = Math.PI / 2;
+            bar.position.copy(given.at);
+            place(bar, { type: 'static' });
+            for (const side of [-0.6, 0.6]) {
+              const post = object.mesh(geometry.box(0.06, given.at.y - base, 0.06), steel);
+              post.position.set(given.at.x + side, base + (given.at.y - base) / 2, given.at.z);
+              place(post, { type: 'static' });
+            }
+          } else if (need.kind === 'object') {
+            // A lantern within reach of its right hand, simulated: the row joints it to the body.
+            const lantern = object.mesh(geometry.box(0.16, 0.24, 0.16), brass);
+            model.bone('RightHand').getWorldPosition(lantern.position);
+            lantern.position.z += 0.15;
+            given.object = place(lantern, { type: 'dynamic', mass: 1.5 });
+          } else if (need.kind === 'weapon') {
+            // A pistol, simulated, in its right hand: the row registers it as the hand's weapon.
+            const pistol = object.mesh(geometry.box(0.04, 0.12, 0.2), steel);
+            model.bone('RightHand').getWorldPosition(pistol.position);
+            given.object = place(pistol, { type: 'dynamic', mass: 0.9 });
+          }
+        }
+        return { base, given };
+      }
+
+      // Waiting on the simulation, never for ever: an event told, or `seconds` gone by.
+      const pause = (seconds) => new Promise((done) => setTimeout(done, seconds * 1000));
+      const told = (event, seconds) =>
+        new Promise((done) => {
+          const stop = ragdoll.on(event, () => finish(true));
+          const timer = setTimeout(() => finish(false), seconds * 1000);
+          const finish = (heard) => {
+            clearTimeout(timer);
+            stop?.();
+            done(heard);
+          };
+        });
+
+      // Every event the ragdoll tells, kept for the row being shown.
+      let heard = [];
+      for (const event of RAGDOLL_EVENTS)
+        ragdoll.on(event, () => {
+          heard.push(event);
+          shownEvents(heard.map((name) => say(name)).join(' → '));
+        });
+
+      // One row: the scene and the body made ready, then shown, then judged on its own terms.
+      const BY_ID = new Map(RAGDOLL_BEHAVIOURS.map((row) => [row.id, row]));
+      let running = 0;
+      async function play(id) {
+        const turn = ++running;
+        const row = BY_ID.get(id);
+        for (const prop of props.splice(0)) world.scene.remove(prop);
+        restore(id);
+        const { base, given } = build(row);
+        // Up on its spot, eased onto its clip (`recover`, animated while it eases), then active.
+        model.position.set(0, base, 0);
+        ragdoll.recover(0.4);
+        frame(base);
+        await pause(0.7);
+        if (turn !== running) return null;
+        ragdoll.mode = 'active';
+        await pause(0.4);
+        // The state a row starts from: lying, after a fall that comes to rest; gripping, after
+        // the grab of the same bar.
+        if (row.from === 'lying') {
+          ragdoll.fall();
+          await told('settled', 8);
+        } else if (row.from === 'gripping') {
+          ragdoll.show('grab', { at: given.at });
+          await told('grabbed', 4);
+          await pause(0.6);
+        }
+        if (turn !== running) return null;
+        heard = [];
+        shownEvents('');
+        verdict(say('watching'));
+        ragdoll.show(id, given);
+        await pause(row.within + 0.25);
+        if (turn !== running) return null;
+        // Its promise: every event it names, in its order (others may come between), and the
+        // state it ends in.
+        let next = 0;
+        for (const event of heard) if (event === row.events[next]) next++;
+        const passed = next === row.events.length && ragdoll.is(row.ends);
+        verdict(say(passed ? 'passed' : 'failed', { ends: say(row.ends), events: `${next}/${row.events.length}` }));
+        return passed;
+      }
+
+      // All of them, one after another, each line of the list a row and how it went.
+      const list = document.getElementById('tour');
+      async function tour() {
+        list.replaceChildren();
+        for (const row of RAGDOLL_BEHAVIOURS) {
+          describe(row);
+          const passed = await play(row.id);
+          if (passed === null) return;
+          const line = document.createElement('li');
+          line.className = passed ? 'passed' : 'failed';
+          line.textContent = `${passed ? '✓' : '✗'} ragdoll.show('${row.id}')`;
+          list.append(line);
+          line.scrollIntoView({ block: 'nearest' });
+        }
+      }
+
+      // The camera kept on the body, the ledges' height included.
+      const frame = (base) => {
+        world.controls.target.set(0, base + 0.95, 0.3);
+        world.camera.position.set(3.2, base + 1.8, 4.4);
+      };
+
+      // The row's own words: what it does, the family it is of and what starts
+      // it.
+      const describe = (row) => {
+        summary(say(`summary-${row.id}`));
+        family(say(`family-${row.family}`));
+        const { kind, key, method, path } = row.trigger;
+        trigger(kind === 'reflex' ? `ragdoll.reflexes.${key}` : kind === 'shot' ? `ragdoll.shot(…, { ${key} })` : kind === 'call' ? `ragdoll.${method}()` : kind === 'setting' ? `ragdoll.${path}` : say('joint'));
+      };
+
+      // The tuning that fits each behaviour to a body (`ragdoll.tuning`, `RAGDOLL_TUNING`): every
+      // value by group then name, with its default and bounds in its unit. One value at a time is set here, the others at their defaults; picking one plays
+      // the first row its group tunes.
+      const TUNING_WORDS = Object.entries(RAGDOLL_TUNING).flatMap(([group, values]) => Object.keys(values).map((name) => `${group}.${name}`));
+      let tuned = null;
+      const tune = (key, share) => {
+        if (tuned && tuned !== key) {
+          const [group, name] = tuned.split('.');
+          ragdoll.tuning = { [group]: { [name]: RAGDOLL_TUNING[group][name].default } };
+        }
+        const [group, name] = key.split('.');
+        const spec = RAGDOLL_TUNING[group][name];
+        const value = share === null ? spec.default : spec.minimum + share * (spec.maximum - spec.minimum);
+        ragdoll.tuning = { [group]: { [name]: value } };
+        tuned = key;
+        tuningShown(`${key} = ${value.toFixed(3)} ${say(`unit-${spec.unit}`)} (${spec.minimum} – ${spec.maximum}, ${say('byDefault')} ${spec.default})`);
+      };
+      const rowTuning = (group) => RAGDOLL_BEHAVIOURS.find((row) => row.tuning.includes(group));
+
+      const ui = controls(
+        {
+          behaviour: RAGDOLL_BEHAVIOURS.map(({ id }) => id),
+          show: () => play(ui.behaviour),
+          playAll: () => tour(),
+          tuningWord: TUNING_WORDS,
+          tuningValue: [0, 1, 0.5, 0.01],
+          capsules: false,
+        },
+        (values, key) => {
+          if (key === 'behaviour') {
+            list.replaceChildren();
+            describe(BY_ID.get(values.behaviour));
+            play(values.behaviour);
+          } else if (key === 'tuningWord' || key === 'tuningValue') {
+            tune(values.tuningWord, key === 'tuningWord' ? null : values.tuningValue);
+            const row = rowTuning(values.tuningWord.split('.')[0]);
+            if (row) {
+              describe(row);
+              play(row.id);
+            }
+          }
+          guides.visible = values.capsules;
+        },
+      );
+      // The readouts, under the panel's controls (the kit lays them there, so the panel comes first).
+      const summary = readout('summary'),
+        family = readout('family'),
+        trigger = readout('trigger'),
+        shownEvents = readout('events'),
+        verdict = readout('verdict');
+      const tuningShown = readout('tuning');
+      tune(TUNING_WORDS[0], null);
+      // Space plays the row again.
+      addEventListener('keydown', (event) => {
+        if (event.repeat) return;
+        if (event.code === 'Space') {
+          event.preventDefault();
+          play(ui.behaviour);
+        }
+      });
+
+      world.onFrame(() => {
+        if (guides.visible) guides.update();
+      });
+      world.controls.minDistance = 1.5;
+      world.controls.maxDistance = 14;
+      world.controls.maxPolarAngle = Math.PI / 2 - 0.05;
+      describe(RAGDOLL_BEHAVIOURS[0]);
+      frame(0);
+      play(RAGDOLL_BEHAVIOURS[0].id);
+      addEventListener('pagehide', () => world.dispose(), { once: true });
+    </script>
+  </body>
+</html>

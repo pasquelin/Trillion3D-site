@@ -3,12 +3,13 @@
   <head>
     <meta charset="utf-8" />
     <title>Brushed metal</title>
+    <meta name="thumbnail" content="8" />
     <style>
       html,
       body {
         margin: 0;
         height: 100%;
-        background: #161922;
+        background: #121418;
       }
       canvas {
         display: block;
@@ -20,67 +21,333 @@
   <body>
     <canvas id="view"></canvas>
     <script type="module">
-      import { createWorld, geometry, material, object, light, math } from '../runtime/engine.js';
-      import { controls } from '../runtime/kit.js';
+      import { createWorld, geometry, material, object, light, math, texture } from '../runtime/engine.js';
+      import { controls, readout, sineHash } from '../runtime/kit.js';
 
       const world = createWorld('view', { controls: 'orbit' });
       world.exposure = 1;
-      world.scene.background = math.color('#161922');
-      // Steel: a metal (`metalness`) whose roughness spreads every light it mirrors into a soft
-      // sheen. The engine declares `anisotropy`, the brushed grain that would draw each light out
-      // into a streak, but does not draw it yet: the discs show the roughness alone.
-      const steel = material.meshStandard({ color: '#aab4be', metalness: 1, roughness: 0.32 });
-      const discs = [];
-      const discShape = geometry.cylinder(0.82, 0.82, 0.18, 96);
-      for (let column = -2; column <= 2; column++) {
-        // Leant back to mirror the softbox overhead, then turned about the vertical.
-        const disc = object.mesh(discShape, steel);
-        disc.position.set(column * 1.75, 0.72, 0);
-        disc.rotation.order = 'YXZ';
-        disc.rotation.set(Math.PI / 2 - 0.63, column * 0.22, 0);
-        world.scene.add(disc);
-        discs.push(disc);
-      }
-      const bench = object.mesh(
-        geometry.box(10, 0.35, 3.2),
-        material.meshStandard({ color: '#403329', roughness: 0.88 }),
-      );
-      bench.position.y = -0.18;
-      world.scene.add(bench);
-      world.scene.add(
-        light.directional({
-          intensity: 2,
-          color: '#fff2db',
-          position: [-4, 9, -5],
-          castShadow: true,
-        }),
-      );
-      // Two long softboxes, as in a product studio: one over the bench, one low behind it, which
-      // draws a bright rim along the discs' edges. A softbox is a rectangle light (`rectArea`)
-      // aimed at the bench; a sky and floor fill (`hemisphere`) gives the steel a world to mirror.
-      for (const [width, height, position, intensity] of [[9, 0.8, [0, 4.6, 2.6], 2], [9, 0.4, [0, 2.2, -3.2], 2.5]]) {
-        const softbox = light.rectArea({ color: '#f2f5ff', intensity, intensityUnits: 'nits', width, height, position });
-        softbox.lookAt(0, 0.9, 0);
-        world.scene.add(softbox);
-      }
-      world.scene.add(light.hemisphere({ color: '#9fb8e0', groundColor: '#5a4030', intensity: 1.2 }));
-      world.camera.position.set(0, 2.7, 6.3);
-      world.controls.target.set(0, 0.7, 0);
+      world.scene.background = math.color('#121418');
 
+      // BRUSHED METAL IS AN ANISOTROPIC HIGHLIGHT. A brush leaves fine grooves in the metal; across
+      // each groove the surface tilts, along it the surface stays flat, so a lamp's reflection is
+      // drawn out into a streak across the grain. The physical material (`material.meshPhysical`)
+      // has that lobe. Its three parameters are the ones the glTF extension KHR_materials_anisotropy
+      // names: `anisotropy`, the strength s (0 to 1); `anisotropyRotation`, the direction the lobe
+      // is widened along, turned from the surface's tangent (the way its UVs' u runs); and
+      // `anisotropyMap`, the same per texel — its red and green a direction, turned further from
+      // there, its blue a share of the strength. The law that widens the GGX lobe is Unreal's (its
+      // `Anisotropy` input, and Filament's): α(1 + s) along that direction, α(1 − s) across it, α
+      // the roughness squared. The glTF extension's own law is another: it widens the lobe along
+      // that direction alone, to α + s²(1 − α), and keeps α across.
+
+      // The maps are written here, texel by texel, as linear data (`texture.data`). `texel(u, v)`
+      // answers the red, green and blue at the texel's centre, each 0 to 1; row 0 is v = 0. The mean
+      // blue of each map is kept (`meanBlue`) for the readouts below.
+      const meanBlue = new Map();
+      function paint(width, height, texel) {
+        const bytes = new Uint8Array(width * height * 4);
+        let blue = 0;
+        for (let j = 0; j < height; j++)
+          for (let i = 0; i < width; i++) {
+            const rgb = texel((i + 0.5) / width, (j + 0.5) / height);
+            for (let c = 0; c < 3; c++) bytes[(j * width + i) * 4 + c] = Math.round(Math.min(1, Math.max(0, rgb[c])) * 255);
+            bytes[(j * width + i) * 4 + 3] = 255;
+            blue += bytes[(j * width + i) * 4 + 2] / 255;
+          }
+        const map = texture.data(bytes, width, height, 'rgba');
+        meanBlue.set(map, blue / (width * height));
+        return map;
+      }
+      // A direction in the map: x along the tangent, y along the bitangent, from −1..1 to 0..1.
+      const direction = (x, y) => {
+        const length = Math.hypot(x, y) || 1;
+        return [(x / length) * 0.5 + 0.5, (y / length) * 0.5 + 0.5];
+      };
+      const smooth = (from, to, x) => {
+        const t = Math.min(1, Math.max(0, (x - from) / (to - from)));
+        return t * t * (3 - 2 * t);
+      };
+
+      // THE FACEPLATE, 47 cm by 15.5 cm of aluminium (a hi-fi amplifier's), has two finishes to
+      // choose from.
+      const FACE = [0.47, 0.155];
+      // Brushed: the brush ran along the plate (u), one stroke a row. Every texel says the tangent
+      // itself (red 1, green ½), and the strokes differ by their blue — some grooves cut deeper —
+      // and by their roughness (`roughnessMap`, a grey that scales the material's `roughness`). The
+      // grain runs along u, so the highlight stretches across it: `anisotropyRotation` π/2 turns the
+      // lobe to v.
+      const stroke = (row, u) => 0.55 * sineHash(row, 1) + 0.45 * sineHash(row + Math.floor(u * 6 + sineHash(row, 2) * 6), 3);
+      const brushedLines = paint(64, 1024, (u, v) => [1, 0.5, 0.62 + 0.38 * stroke(Math.floor(v * 1024), u)]);
+      const brushedGrain = paint(64, 1024, (u, v) => {
+        const rough = 0.78 + 0.22 * stroke(Math.floor(v * 1024) + 5000, u);
+        return [rough, rough, rough];
+      });
+      // Engine-turned (perlage, as on a watch movement or a vintage car's dashboard): a spinning
+      // abrasive pressed on the plate again and again in rows, each spot overlapping the last. Each
+      // spot's grooves are circles round its centre, so its highlight stretches outward: the map's
+      // direction points away from the centre of the spot on top, in metres so the spots are round
+      // (1024 × 338 texels over the plate: square ones, about half a millimetre). It is painted the
+      // first time the finish is chosen, not before the first frame.
+      const SPOT = 0.0072, STEP = 0.0092;
+      let perlage = null;
+      const perlageMap = () =>
+        (perlage ??= paint(1024, 338, (u, v) => {
+          const x = u * FACE[0], y = v * FACE[1];
+          let best = -1, dx = 0, dy = 0, r = 0;
+          for (let row = Math.floor(y / STEP) - 1; row <= Math.floor(y / STEP) + 1; row++)
+            for (let col = Math.floor(x / STEP) - 1; col <= Math.floor(x / STEP) + 1; col++) {
+              const cx = (col + 0.5) * STEP, cy = (row + 0.5) * STEP;
+              const d = Math.hypot(x - cx, y - cy), order = row * 1000 + col;
+              if (d < SPOT && order > best) [best, dx, dy, r] = [order, x - cx, y - cy, d / SPOT];
+            }
+          if (best < 0) return [1, 0.5, 0.6];
+          const ring = 0.6 + 0.4 * sineHash(Math.floor(r * 10) + best * 31, 4);
+          return [...direction(dx, dy), ring * smooth(0.02, 0.18, r)];
+        }));
+      const perlageGrain = paint(4, 4, () => [1, 1, 1]);
+
+      // THE KNOBS' CAPS are spun: turned on a lathe against a brush, so the grooves are circles round
+      // the centre and every lamp draws one bright spoke on them. The cap is a disc whose UVs lie flat
+      // on it (`geometry.circle`); the map points each texel away from the middle, its blue the
+      // rings the brush left, and fades out at the centre, where the grooves are too tight to tell.
+      const spun = paint(256, 256, (u, v) => {
+        const r = Math.hypot(u - 0.5, v - 0.5) * 2;
+        const ring = 0.7 + 0.3 * sineHash(Math.floor(r * 70), 5);
+        return [...direction(u - 0.5, v - 0.5), ring * smooth(0.03, 0.2, r)];
+      });
+
+      const ALUMINIUM = '#d5d8dd';
+      const plate = material.meshPhysical({
+        color: ALUMINIUM,
+        metalness: 1,
+        roughness: 0.28,
+        roughnessMap: brushedGrain,
+        anisotropy: 0.8,
+        anisotropyRotation: Math.PI / 2,
+        anisotropyMap: brushedLines,
+      });
+      const cap = material.meshPhysical({ color: ALUMINIUM, metalness: 1, roughness: 0.28, anisotropy: 0.8, anisotropyMap: spun });
+      // The knobs' sides are turned too: grooves round the knob, so the lobe stretches along its
+      // axis. A cylinder's u runs round it, the tangent with it: the lobe is turned a quarter.
+      const skirt = material.meshPhysical({ color: '#c3c7cd', metalness: 1, roughness: 0.28, anisotropy: 0.8, anisotropyRotation: Math.PI / 2 });
+      const brushed = [plate, cap, skirt];
+
+      // THE AMPLIFIER, at its real size: the faceplate (1 cm thick, its front at z = 5 mm), a black
+      // steel case behind it between two walnut cheeks, on four feet, on a walnut sideboard against
+      // a dark wall.
+      const amp = object.group();
+      const face = object.mesh(geometry.box(FACE[0], FACE[1], 0.01), plate);
+      face.position.set(0, FACE[1] / 2 + 0.006, 0);
+      const walnut = material.meshStandard({ color: '#2e180c', roughness: 0.45 });
+      const caseMesh = object.mesh(geometry.box(0.45, 0.145, 0.26), material.meshStandard({ color: '#141518', roughness: 0.42 }));
+      caseMesh.position.set(0, 0.078, -0.135);
+      amp.add(face, caseMesh);
+      for (const side of [-1, 1]) {
+        const cheek = object.mesh(geometry.box(0.022, 0.162, 0.278), walnut);
+        cheek.position.set(side * 0.246, 0.082, -0.133);
+        amp.add(cheek);
+      }
+      const rubber = material.meshStandard({ color: '#0c0c0e', roughness: 0.6 });
+      for (const [x, z] of [[-0.2, 0.03], [0.2, 0.03], [-0.2, -0.24], [0.2, -0.24]]) {
+        const foot = object.mesh(geometry.cylinder(0.014, 0.016, 0.006, 32), rubber);
+        foot.position.set(x, 0.003, z - 0.025);
+        amp.add(foot);
+      }
+      const sideboard = object.mesh(geometry.box(1.4, 0.03, 0.6), material.meshStandard({ color: '#1e120a', roughness: 0.4 }));
+      sideboard.position.set(0, -0.015, -0.12);
+      const wall = object.mesh(geometry.box(1.6, 0.9, 0.02), material.meshStandard({ color: '#1b1d22', roughness: 0.9 }));
+      wall.position.set(0, 0.4, -0.44);
+      world.scene.add(amp, sideboard, wall);
+
+      // A knob: a turned skirt (a cylinder open at both ends, laid along z), a spun cap on its front
+      // and a dark notch, a little proud of the cap, that shows it turning.
+      const notchMatter = material.meshStandard({ color: '#18191c', roughness: 0.5 });
+      function knob(radius, x, y) {
+        const depth = radius * 0.55;
+        const turning = object.group();
+        const side = object.mesh(geometry.cylinder(radius * 0.97, radius, depth, 96, 1, true), skirt);
+        side.rotation.x = Math.PI / 2;
+        side.position.z = depth / 2;
+        const front = object.mesh(geometry.circle(radius * 0.97, 96), cap);
+        front.position.z = depth;
+        const notch = object.mesh(geometry.box(radius * 0.06, radius * 0.32, 0.0016), notchMatter);
+        notch.position.set(0, radius * 0.68, depth + 0.0004);
+        turning.add(side, front, notch);
+        turning.position.set(x, y, 0.005);
+        amp.add(turning);
+        return turning;
+      }
+      const selector = knob(0.03, -0.178, 0.086);
+      const volume = knob(0.04, 0.16, 0.084);
+      const small = [-0.098, -0.028, 0.042].map((x) => knob(0.012, x, 0.036));
+
+      // Two meters, lit from behind: a dial painted on a canvas and shown unlit (`meshBasic`), a black
+      // bezel round it, a needle that swings with the music and a shroud over the needle's pivot.
+      // Front to back, a millimetre or less apart and never in one plane: the shroud, the needle,
+      // the dial, the bezel's front.
+      const dial = document.createElement('canvas');
+      dial.width = 512;
+      dial.height = 280;
+      {
+        const g = dial.getContext('2d');
+        const glow = g.createRadialGradient(256, 210, 20, 256, 210, 330);
+        glow.addColorStop(0, '#ffe7b0');
+        glow.addColorStop(0.7, '#f6b75a');
+        glow.addColorStop(1, '#b86a22');
+        g.fillStyle = glow;
+        g.fillRect(0, 0, 512, 280);
+        g.translate(256, 290);
+        g.lineCap = 'round';
+        for (let k = 0; k <= 20; k++) {
+          const a = -0.78 + (k / 20) * 1.56, major = k % 5 === 0;
+          g.strokeStyle = k >= 15 ? '#b0151a' : '#3a2412';
+          g.lineWidth = major ? 5 : 2.5;
+          g.beginPath();
+          g.moveTo(Math.sin(a) * 214, -Math.cos(a) * 214);
+          g.lineTo(Math.sin(a) * (major ? 250 : 236), -Math.cos(a) * (major ? 250 : 236));
+          g.stroke();
+        }
+        g.lineWidth = 4;
+        g.strokeStyle = '#3a2412';
+        g.beginPath();
+        g.arc(0, 0, 214, -Math.PI / 2 - 0.78, -Math.PI / 2 + 0.39);
+        g.stroke();
+        g.strokeStyle = '#b0151a';
+        g.lineWidth = 9;
+        g.beginPath();
+        g.arc(0, 0, 218, -Math.PI / 2 + 0.39, -Math.PI / 2 + 0.78);
+        g.stroke();
+      }
+      const dialFace = texture.canvas(dial);
+      dialFace.colorSpace = 'srgb';
+      const dialMatter = material.meshBasic({ map: dialFace });
+      const bezelMatter = material.meshStandard({ color: '#08090b', roughness: 0.2 });
+      const needleMatter = material.meshBasic({ color: '#1a0e08' });
+      // The needle: a flat blade (`geometry.shape`, facing +z) 4.2 cm long, 1.6 mm wide at the pivot
+      // and tapered to a 0.5 mm tip — two or three pixels across at the opening view, so the
+      // temporal antialiasing keeps it whole as it swings.
+      const blade = geometry.shape(math.shape([[-0.0008, 0], [0.0008, 0], [0.00025, 0.042], [-0.00025, 0.042]]));
+      const needles = [-0.066, 0.036].map((x) => {
+        const bezel = object.mesh(geometry.box(0.098, 0.056, 0.005), bezelMatter);
+        bezel.position.set(x, 0.102, 0.0075);
+        const lit = object.mesh(geometry.plane(0.088, 0.048), dialMatter);
+        lit.position.set(x, 0.102, 0.0106);
+        lit.castShadow = false;
+        const pivot = object.group();
+        pivot.position.set(x, 0.0763, 0.0114);
+        const needle = object.mesh(blade, needleMatter);
+        needle.castShadow = false;
+        pivot.add(needle);
+        const shroud = object.mesh(geometry.box(0.088, 0.0075, 0.002), bezelMatter);
+        shroud.position.set(x, 0.08, 0.0127);
+        amp.add(bezel, lit, pivot, shroud);
+        return pivot;
+      });
+      // A pilot lamp and a power lever.
+      const pilot = object.mesh(geometry.sphere(0.0035, 24, 12), material.meshStandard({ color: '#200800', emissive: '#ff8a2a', emissiveIntensity: 6 }));
+      pilot.position.set(-0.178, 0.03, 0.006);
+      const lever = object.mesh(geometry.cylinder(0.0018, 0.0026, 0.016, 24), material.meshStandard({ color: '#e8ebef', metalness: 1, roughness: 0.12 }));
+      lever.rotation.x = Math.PI / 2 - 0.45;
+      lever.position.set(-0.15, 0.03, 0.013);
+      amp.add(pilot, lever);
+
+      // THE LIGHT. Two small lamps sweep across in front of the plate, a warm one and a cool one:
+      // small (`radius` 2 mm) so their reflections are sharp enough to show their shape, and soft
+      // (0.06 candela, a tenth of a candle's, 20 to 30 cm from the metal), so a reflection's core is
+      // white and the rest of its lobe still reads. On the brushed plate each draws a tall streak
+      // across the grain; on a spun cap, a spoke from the centre toward the lamp's mirror image.
+      // Where that image falls on a cap's centre every groove catches it at once and the whole cap
+      // flashes; the lamps sweep at heights that, from the opening view, mirror them above the
+      // knobs' centres, on the meters' line. A softbox above lights the case and the sideboard, and
+      // the sky and floor fill (`hemisphere`) gives the metal a dim world to mirror between the
+      // lamps.
+      const lamps = [
+        { colour: '#ffd6a8', height: 0.15, depth: 0.25, phase: 0 },
+        { colour: '#c8dcff', height: 0.125, depth: 0.17, phase: Math.PI },
+      ].map((spec) => {
+        const lamp = light.point({ color: spec.colour, intensity: 0.06, intensityUnits: 'candelas', distance: 1.4, radius: 0.002, castShadow: false });
+        world.scene.add(lamp);
+        return { lamp, ...spec };
+      });
+      const softbox = light.rectArea({ color: '#fff3e2', intensity: 1.6, intensityUnits: 'nits', width: 0.6, height: 0.12, position: [0, 0.42, 0.18] });
+      softbox.lookAt(0, 0.06, -0.06);
+      world.scene.add(softbox);
+      world.scene.add(light.directional({ intensity: 0.8, color: '#fff0dc', position: [-0.3, 0.7, 0.5], castShadow: true }));
+      world.scene.add(light.hemisphere({ color: '#8e9bb4', groundColor: '#2a1a10', intensity: 0.7 }));
+      // The bloom the world starts with, in its effect chain (`world.effects`), turned down: the
+      // reflections glow a little and never wash a cap out. The page adds no second one.
+      world.effects.passes.find((pass) => pass.kind === 'bloom').intensity = 0.15;
+
+      // The camera stands half a metre off, a little to the left and above, as at a shop's counter.
+      world.camera.near = 0.01;
+      world.camera.position.set(-0.1, 0.15, 0.44);
+      world.controls.target.set(0, 0.085, 0);
+      world.controls.minDistance = 0.2;
+      world.controls.maxDistance = 0.9;
+      world.controls.maxPolarAngle = Math.PI / 2 - 0.05;
+
+      // THE CONTROLS: the strength every brushed part shares, the roughness under it, the plate's
+      // finish (a new map on the same material) and the lamps' sweep. The readouts say the lobe the
+      // engine draws on the faceplate at its maps' mean texel — the strength times the anisotropy
+      // map's mean blue, the roughness times the roughness map's mean grey —: its width α along
+      // the stretch and across it (each α(1 ± s), held above 0.001, the roughness above 0.02), and
+      // their ratio. Each texel's lobe differs from it as its blue and grey do.
+      let showLobe = () => {};
       const ui = controls(
         {
-          roughness: [0.05, 0.8, 0.32, 0.01],
-          spin: true,
+          anisotropy: [0, 1, 0.8, 0.01],
+          roughness: [0.1, 0.6, 0.28, 0.01],
+          faceplate: ['brushed', 'engineTurned'],
+          sweep: true,
         },
         (values) => {
-          steel.roughness = values.roughness;
+          for (const matter of brushed) {
+            matter.anisotropy = values.anisotropy;
+            matter.roughness = values.roughness;
+          }
+          const turned = values.faceplate === 'engineTurned';
+          plate.anisotropyMap = turned ? perlageMap() : brushedLines;
+          plate.roughnessMap = turned ? perlageGrain : brushedGrain;
+          // The perlage's directions are written whole in its map; the brushed lines' only say "the
+          // tangent", and the rotation turns them across the grain.
+          plate.anisotropyRotation = turned ? 0 : Math.PI / 2;
+          showLobe(values);
+          world.invalidate();
         },
       );
+      const lobe = readout('lobe'), stretch = readout('stretch');
+      showLobe = ({ roughness, anisotropy, faceplate }) => {
+        const [lines, grain] = faceplate === 'engineTurned' ? [perlageMap(), perlageGrain] : [brushedLines, brushedGrain];
+        const s = anisotropy * meanBlue.get(lines), alpha = Math.min(1, Math.max(0.02, roughness * meanBlue.get(grain))) ** 2;
+        const along = Math.max(alpha * (1 + s), 0.001), across = s > 0 ? Math.max(alpha * (1 - s), 0.001) : alpha;
+        lobe(`${along.toFixed(3)} × ${across.toFixed(3)}`);
+        stretch(`${(along / across).toFixed(1)} : 1`);
+      };
+      showLobe(ui);
+
+      let sweep = 1.6, time = 0;
+      const placeLamps = () => {
+        for (const { lamp, height, depth, phase } of lamps) lamp.position.set(Math.sin(sweep + phase) * 0.26, height, depth);
+      };
+      placeLamps();
       world.onFrame(({ delta }) => {
-        if (!ui.spin) return;
-        for (const disc of discs) disc.rotation.y += delta * 0.24;
+        const step = Math.min(delta, 0.05);
+        time += step;
+        if (ui.sweep) {
+          sweep += step * 0.32;
+          placeLamps();
+        }
+        // The needles follow a made-up programme: two slow swells and a light flutter.
+        needles.forEach((pivot, k) => {
+          const level = 0.52 + 0.22 * Math.sin(time * 0.9 + k) + 0.12 * Math.sin(time * 2.3 + k * 2) + 0.04 * Math.sin(time * 5.1 + k * 5);
+          pivot.rotation.z = 0.78 - level * 1.56;
+        });
+        volume.rotation.z = -0.6 + 0.08 * Math.sin(time * 0.4);
         world.invalidate();
       });
+      selector.rotation.z = 0.9;
+      small.forEach((part, k) => (part.rotation.z = [-0.5, 0.3, 0][k]));
+      addEventListener('pagehide', () => world.dispose(), { once: true });
       world.invalidate();
     </script>
   </body>
