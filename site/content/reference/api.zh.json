@@ -24,14 +24,14 @@
       "weight": "这个动作占多大比重,从 0 到 1。改变它的写入会向其混合器请求一帧。",
       "timeScale": "速度:2 表示以两倍速播放;0 保持其当前所处的时间,且不请求帧。",
       "time": "到目前为止已播放的秒数。改变它的写入会向其混合器请求一帧。",
-      "fadeIn": "在 `seconds` 内淡入:其权重从其淡化因子当前值起算——对已停止的动作为 0,它将开始播放——线性增长到全部权重(Unreal 的蒙太奇混入)。",
-      "fadeOut": "在 `seconds` 内线性淡出,然后停止(`onFinished`);已停止的动作保持停止。零时长的淡化在下一次更新时即告完成,如同 Unreal 中无混合地停止蒙太奇。",
+      "fadeIn": "在 `seconds` 内淡入:其权重从其淡化因子当前值起算——对已停止的动作为 0,它将开始播放——线性增长到全部权重(Unreal 的蒙太奇混入)。小于 0 或为 `NaN` 的秒数视为无,如同 Unreal 的 `FAlphaBlend::SetBlendTime`。",
+      "fadeOut": "在 `seconds` 内线性淡出,然后停止(`onFinished`);已停止的动作保持停止。零时长的淡化——0、小于 0 或 `NaN`——在下一次更新时即告完成,如同 Unreal 中无混合地停止蒙太奇。",
       "crossFadeTo": "在同样的 `seconds` 内使此动作淡出而 `other` 淡入:交叉淡化。",
       "unbindStale": "丢弃绑定,以及由它们构成的插槽——其节点已被销毁或已从根上移除的那些;下一次更新会重新解析它们的轨道。被丢弃的目标由最后一个顶替其位置:它们的顺序无关紧要。",
       "bindingOf": "片段的轨道 `at` 所写入的 `tr`,在其节点消失之前一直保留;目标不在根之下时为 null。",
       "play": "开始播放;它除混合之外向其混合器要求的内容在此刻获取。",
       "stop": "停止,并回到开头;淡化或蒙太奇的混出随之结束。",
-      "seek": "立即按循环模式把片段摆放到 `time` 秒处的姿势,无论是否在播放:正在播放的动作从那里继续,停止的动作则保持该姿势,直到其混合器中某个正在播放的动作覆盖它。",
+      "seek": "立即按循环模式把片段摆放到 `time` 秒处的姿势,无论是否在播放:正在播放的动作从那里继续,停止的动作则保持该姿势,直到其混合器中某个正在播放的动作覆盖它。根运动的骨骼保持在其片段的第一个关键帧,不再移动任何东西(`rootMotion`),如同 Unreal 的 `SetPosition`。只有当层与遮罩的更新正在进行、且混合器中某个正在播放的动作在基础层之上或遮罩之上叠加了一层(`layer`、`bones`、`trackWeights`)时,姿势才会在更新到来后写入,世界的下一帧会等待它。",
       "clipTime": "动作在片段中所处的位置,按其循环模式计算。"
     }
   },
@@ -49,6 +49,9 @@
   },
   "AmbientOcclusionFrameMetrics": {
     "summary": "上一幅图像的屏幕空间环境光遮蔽(`ShadowFrameMetrics.ambientOcclusion`):所运行的方法、图像是否绘制了它、其纹理占用的字节数,以及当设备的内存预算使视图无法创建时的原因。"
+  },
+  "AmbientOcclusionMethod": {
+    "summary": "环境光遮蔽的一种方法。"
   },
   "AnimationBanks": {
     "summary": "场景的 bank 以及其轨道所依据的时钟(`createBankClock`)。",
@@ -265,12 +268,16 @@
     }
   },
   "BeforeFrameInfo": {
-    "summary": "beforeFrame 钩子接收到的内容:控制器刚刚积分过的秒数,以及自世界开始以来经过的秒数。",
+    "summary": "帧前钩子收到的内容:控制器刚刚积分过的世界秒数、真实秒数,以及世界的时间。",
     "description": "这是世界拥有的唯一一个对象,每一帧都会被重写:想要保留某个值的钩子需要自行复制它。",
     "members": {
-      "delta": "自上一帧以来世界前进的秒数——其剪辑和控制器所积分的量——,暂停之后为一个运行中的间隔;第一帧为 0。",
-      "time": "自世界开始以来的秒数,取该帧的时间(`frameGrid.ts`)。"
+      "time": "该帧处世界的时间,单位为秒(`world.clock.time`):它自开始以来所经历的时间。",
+      "delta": "自上一帧以来世界前进的秒数——其片段和控制器所积分的量——,循环暂停之后为一个正常运行的间隔;第一帧以及世界时钟暂停期间为 0;每一真实秒对应 `world.clock.timeDilation` 秒。",
+      "realDelta": "自上一帧以来的真实秒数,与世界时钟无关(Unreal 的 `FApp::GetDeltaTime`):显示器的间隔、循环暂停之后的一个正常运行间隔,或固定时间步;第一帧为 0。页面自己的相机或界面在世界暂停或时间膨胀时所依据的步长。"
     }
+  },
+  "BlendableLocation": {
+    "summary": "后处理材质汇入图像的位置。"
   },
   "Blendables": {
     "summary": "图像的可混合项(`world.effects.blendables`):加入图像的后处理材质(`material.postProcess`),各带一个权重,如同相机后处理设置中的加权可混合项列表。",
@@ -422,8 +429,8 @@
       "matrixWorld": "节点在世界中所处的位置,以矩阵表示。",
       "localBounds": "节点自身内容在其局部坐标系中的包围盒;不含任何内容的节点为 null。",
       "instanceMatrix": "以多次放置绘制的节点:`instanceMatrix` 中每个放置对应一个含十六个数的矩阵,共绘制 `count` 个。",
-      "skeleton": "网格的骨骼(`Mesh.skeleton`):每根骨骼在世界中的位置同样计入包围盒。其他节点可以在 `skeleton` 中指定别的东西(编译模型的静止节点,即 `LoadedModel.skeleton`,它们不占据世界中的任何位置),此处不予读取。",
-      "isMesh": "节点是否为网格:只有网格会被其 `skeleton` 的骨骼弯曲。"
+      "isMesh": "节点是否为网格:只有网格会被其 `skeleton` 的骨骼弯曲。",
+      "skeleton": "网格的骨骼(`Mesh.skeleton`):每根骨骼在世界中的位置同样计入包围盒。其他节点可以在 `skeleton` 中指定别的东西(编译模型的静止节点,即 `LoadedModel.skeleton`,它们不占据世界中的任何位置),此处不予读取。"
     }
   },
   "Box3": {
@@ -486,13 +493,13 @@
     "summary": "节点列表在页面中如何运行:`prepareInBrowser` 的选项——转换和装配都会读取它们——,均不需要 `resourceBaseUrl`。",
     "members": {
       "hlod": "世界的 HLOD:简单形式(`levels`、`default`)或专家形式(`layers`、`assign`、`default`),作用于节点的 `extras.hlod` 标记或规则所指定的对象,或默认层。省略则任务不构建 HLOD。",
+      "responsive": "在时间抗锯齿中材质具有响应性的对象——其像素的历史每帧重新开始(`'full'`):节点名称、节点上的模式,或匹配项(`resolveResponsive`)。省略则无。",
       "materials": "按材质名称的设置——`{ name: { responsive } }`,即时间抗锯齿对其像素历史的信任程度:`'off'`、`'medium'`、`'full'`,`true` 等同于 `'full'`,`false` 等同于 `'off'`——优先于 `responsive` 与材质自身的 `extras`(`resolveMaterials`)。省略则无。",
       "simplification": "网格如何被简化。",
       "temporalAntialiasing": "场景的时间抗锯齿级别,写在其清单中——`'off'`、`'low'`、`'medium'`、`'high'`、`'max'`,`true` 为默认级别,`false` 为关闭:它是运行时的 `'scene'` 设置,位于质量、页面与编辑器之下;第一个载入且指定了它的场景决定其值(`resolveTemporalAntialiasing`)。省略则取运行时自身的 `'max'`。",
       "scope": "完整加载还是流式加载。",
       "threads": "编译器可使用的线程数,每个线程是一个 worker,最多 `MAX_THREADS`;省略则取页面所在的核心数,至多 `MAX_THREADS`。",
       "ramBudgetMb": "编译器可使用的内存,单位 MB,最多 `MAX_WASM_RAM_BUDGET_MB`;省略则为 `BROWSER_RAM_BUDGET_MB`。",
-      "responsive": "在时间抗锯齿中材质具有响应性的对象——其像素的历史每帧重新开始(`'full'`):节点名称、节点上的模式,或匹配项(`resolveResponsive`)。省略则无。",
       "voxelize": "远处网格被体素化的对象——其粗略层级为体素砖块,保留叶子的镂空——:节点名称、节点上的模式,或匹配项(`resolveVoxelize`);HLOD 的 `foliage` 组中的对象不适用此项。省略则无。",
       "partitionScheme": "空间加载的对象如何切分为单元并流式加载:`'hashSet'`(参考实现的默认值)——一个没有顶层的松散层级网格,每个单元在视图进入其网格范围内、包围其内容的包围盒时加载,较高层级的单元先加载,每个 HLOD 层级 `i` 位于 `(2 << i)` 倍于主网格单元与范围的网格上——或 `'spatialHash'`——较早的覆盖整个世界的方形网格,每个单元按其方形范围加载,不属于任何顶层单元的对象始终加载,每个 HLOD 层位于其 `cellSize` 与 `loadingRange` 所指定的网格上;`true` 即默认值(`resolvePartitionScheme`)。省略则为 `'hashSet'`,缓存键不变。",
       "partitionGrid": "分区的主网格,所有空间加载的对象都在其上流式加载:`{ cellSize, loadingRange, priority, origin, blockOnSlowStreaming }`——以米计的单元边长与加载范围、在各网格中的加载优先级(越低越早)、原点(glTF 的 `x`、`z`,或在 `hashSet` 下为 `x`、`y`、`z`)、会话中 `worldStreamingBlockOnSlowStreaming` 开启时加载是否等待视点附近的单元——以及各方案自身的设置:在 `hashSet` 下为 `{ streamBounds, flat, hlodGrids, hlodLayers, hlodLayerGrids }`,在 `spatialHash` 下为 `{ nestedLevels, pullCoarser, smallByCentre }`,另一方案的设置会被拒绝——省略的每一项都取参考实现的值(128 米、256 米、0、原点、`false`、`'content'`、`true`、主网格的 `2 << level`、HLOD 的每一层、无、`false`、`false`、`true`);`true` 表示全部取默认值,`false` 表示关闭流式加载:所有对象随场景一同加载,不构建 HLOD(`resolvePartitionGrid`)。省略则取参考实现的主网格,缓存键不变。",
@@ -569,7 +576,7 @@
     "summary": "从输入上发出协作式取消请求到强制停止之间的宽限期。"
   },
   "CINE_CAMERA_SCHEMA": {
-    "summary": "电影相机的 schema：其镜头字段、取自其校验写入所用数据表的范围与默认值，以及其对焦方法。"
+    "summary": "电影相机的模式:其镜头字段、界限和默认值——来自它校验写入所依据的表——、它们的单位(`LENS_UNITS`),以及它的对焦方法。"
   },
   "CLUSTERED_BLEND_FORMAT_VERSION": {
     "summary": "分簇 BLEND 所需的外层缓存格式版本(清单分页之前为 8,格式 11 之前为 10);源清单保留自己的格式版本。"
@@ -658,8 +665,8 @@
     "members": {
       "isCamera": "始终为 `true`：用以区分相机与其他对象。",
       "fov": "从上到下的视野角,以度计;写入另一个值时重新绘制。",
-      "near": "所绘制的最近距离。",
-      "far": "正交相机所绘制的最远距离；透视相机则绘制至无穷远（参见 `CameraParameters.far`）。",
+      "near": "绘制的最近距离,单位为米。",
+      "far": "正交相机绘制的最远距离,单位为米;透视相机则绘制到无穷远(见 `CameraParameters.far`)。",
       "aspect": "画面的宽高比:保持自身形状的相机绘制时所用的形状(`constrainAspectRatio`)。",
       "zoom": "视图的放大倍数。",
       "left": "正交盒的左边缘。",
@@ -763,7 +770,7 @@
     "members": {
       "family": "它所属的世界设置系列（`WORLD_SETTINGS_SCHEMA`）；暗角与锐化（`world.vignette`、`world.sharpness`）属于 `'display'`。",
       "blend": "相机的权重（`postProcessBlendWeight`）如何采用它：`'lerp'`，按该权重的比例从世界的值过渡到相机的值（Unreal 的 `LERP_PP`）；`'set'`，权重大于 0 时整个采用相机的值（`SET_PP`）。",
-      "property": "它的类型、默认值、范围或名称及含义：与世界设置的相同。"
+      "property": "它的类型、默认值、界限或名称、含义和单位:世界设置中的那一项。"
     }
   },
   "CameraPostProcessSettings": {
@@ -790,6 +797,9 @@
       "height": "图像高度,单位像素。"
     }
   },
+  "CastRayTracedShadow": {
+    "summary": "一盏灯对光线追踪阴影的要求(`castRayTracedShadow`),如同 Unreal 的 `CastRaytracedShadow`:`'disabled'` 不要,`'useProjectSetting'` 取视图的设置,`'enabled'` 始终要。"
+  },
   "CellBudget": {
     "summary": "结构上是一个 `FrameBudget`,保持为内部使用。"
   },
@@ -803,13 +813,15 @@
       "initialLoad": "该帧是否处于初始加载期间——开场(`primeFrames`),或会话首幅图像显示之前的一帧(`Engine.initialLoad`)——,此时不会阻止任何单元加载,也不计入慢速流式加载(`slowStreaming.ts`)。",
       "time": "会话的时钟,以秒计,视图的速度依此测量(`sourceVelocity.ts`);缺省时视图视为静止。",
       "streaming": "视图如何流式加载单元,即会话当前的设置(`WORLD_STREAMING_SETTINGS`):自本帧起采用,未给出时全部取默认值。",
-      "hlodCell": "视图单独显示或覆盖在其余部分之上的 HLOD 单元(`world.diagnostic.hlodCell`),缺省时为无(`../hlod/hlodSolo.ts`)。"
+      "hlodCell": "视图单独显示或覆盖在其余部分之上的 HLOD 单元(`world.diagnostic.hlodCell`),缺省时为无(`../hlod/hlodSolo.ts`)。",
+      "partition": "世界的流送源以及监听其单元的对象(`world.partition()`):缺省时,仅由相机进行流送,不通知任何对象。"
     }
   },
   "CellPrimeIo": {
     "summary": "与帧的相同,保持为内部使用:流送器已验证的读取、解码、目录;对于加入正在运行会话的分区(`running`),还包括会话的增长和更新。",
     "members": {
       "streaming": "视图如何流式加载单元,即会话当前的设置(`WORLD_STREAMING_SETTINGS`):自本帧起采用,未给出时全部取默认值。",
+      "partition": "世界的流送源以及监听其单元的对象(`world.partition()`):缺省时,仅由相机进行流送,不通知任何对象。",
       "running": "分区加入的会话,其引擎已经读取行——包括与同一模型的另一个放置共享的行(`PartitionCells.placement`):它们在其增长(`grow`)下原地增长,写入的行会告知它(`update`),与任何帧一样。开启时为空:引擎在放置后整体读取行。"
     }
   },
@@ -827,6 +839,9 @@
       "rootParents": "替换单元所含装配体实例的根的分组(`CellNode.rootParents`):每项七个浮点数——节点、其网格的图元、误差、球的中心和半径——;没有则缺省。"
     }
   },
+  "CellTold": {
+    "summary": "帧所报告的单元事件:该事件,以及该单元所属的分区放置——世界据此得出模型的名称。"
+  },
   "ChainedBlendable": {
     "summary": "链中的一个可混合项,可供绘制:其材质、其在链中的位置,以及其权重所留下的参数值。",
     "members": {
@@ -835,6 +850,17 @@
   },
   "ChangeListener": {
     "summary": "当控制器移动摄像机时被调用的函数。"
+  },
+  "ChangedRuns": {
+    "summary": "自上次刷新发送以来表中发生变化的索引,每个只出现一次(`createChangedRuns`):逐个标记,按相邻索引的连续段(`runs`)或按列表(`take`)取出,然后清除。",
+    "members": {
+      "count": "有多少个索引发生了变化。",
+      "byteLength": "标记、列表和连续段所占的字节数。",
+      "mark": "`index` 自上次 `clear` 以来发生了变化。",
+      "runs": "变化索引的连续段,按升序,以 `[first, last]` 对的形式:共 `count` 个,即 `pairs` 的前 `2 × count` 个字。",
+      "take": "发生变化的索引,按升序,所有标记随之清除:这是一个视图,下一次 take 会将其覆盖。",
+      "clear": "所有变化都已发送:没有任何标记。"
+    }
   },
   "CharacterArmSettings": {
     "summary": "角色的弹簧臂,即引擎唯一的臂(`SpringArmSettings`):`world.controls.arm…`,取 `ARM_DEFAULTS`,第一人称相机位于眼睛处——其两个默认值不同于 Unreal 的字段与角色的一起重新声明。",
@@ -940,9 +966,18 @@
     "summary": "引擎所持有的平面,`[nx, ny, nz, w]`,其中 `(nx, ny, nz)` 为单位向量或零:当 `n · p - w >= 0` 时,点 `p` 被绘制。",
     "description": "四个全为零则没有平面。"
   },
+  "ClipPlaneVector": {
+    "summary": "页面所写的一个点或一个方向:`[x, y, z]` 或任何带有这三个字段的对象。"
+  },
   "ClosureNode": {
     "summary": "闭包树的一个节点,按其在图中的序号保存(`GraphStore.closureNodes`),子节点以序号指称,并先于其父节点创建:一个板层叶节点(其属性的连线)、背景与前景按 `mix`(前景的份额)进行的水平混合、顶层在基层之上的垂直分层、两个闭包之和,以及对一个闭包的加权。",
     "description": "`blend` 要求将该运算符的子树混合为一个闭包(其参数被混合),而不是保持为多个闭包。"
+  },
+  "ClosureNodeInput": {
+    "summary": "尚未获得序号的节点。"
+  },
+  "ClosureOutput": {
+    "summary": "闭包所拥有的某个输出的名称。"
   },
   "ClusterGroup": {
     "summary": "簇 DAG 的一次简化结果。",
@@ -1212,7 +1247,8 @@
       "autoForward": "仅飞行：无按键时以 `movementSpeed` 向前飞行，按 W 加速，按 S 减速至停止。",
       "gestures": "枢轴控制器:何种按键执行何种操作——`{ rotate, pan, dolly, fly }`,每项都是一组按钮(`PointerEvent.button`)与所按住修饰键(`alt`、`shift`、`ctrl`、`meta`:`true` 为按住,`false` 为未按,缺省则不论)构成的组合列表;一次按下采用其所匹配的约束最多的组合的手势,在约束程度相同的组合之间,顺序为 `dolly`、`fly`、`rotate`、`pan`。`null`(默认)即控制器自身的设置:主按钮旋转,Shift 加主按钮或其他任何情况都平移(平移缩放则任何情况下都平移)。`fly` 仅属于轨道环绕。",
       "pivot": "仅限轨道环绕:旋转所围绕的点,不同于随视线转动并停留在视线上的 `target`;`null`(默认)则围绕 `target` 旋转。",
-      "pivotAtPointer": "仅限轨道环绕:每次按下时,是将 `pivot` 设为指针下的点,还是在空处设为 `null`(即目标)。该点在按下的那一刻即已知:指针在画布上移动且没有按钮被按下时,世界会在其下投射一条射线(同一时间只有一条进行中的 `world.raycast`),按下时取最后一次的答案——GPU 射线从不会即时返回。默认关闭:不投射任何射线。"
+      "pivotAtPointer": "仅限轨道环绕:每次按下时,是将 `pivot` 设为指针下的点,还是在空处设为 `null`(即目标)。该点在按下的那一刻即已知:指针在画布上移动且没有按钮被按下时,世界会在其下投射一条射线(同一时间只有一条进行中的 `world.raycast`),按下时取最后一次的答案——GPU 射线从不会即时返回。默认关闭:不投射任何射线。",
+      "realTime": "控制器是按真实秒数还是按世界的秒数步进:为真时,它在世界时钟暂停(`world.clock.paused`)时仍会移动,并且无论时间膨胀如何都按真实节奏运行,如同 Unreal 的调试相机即使暂停也会更新并忽略时间膨胀(`bTickEvenWhenPaused`、`bIgnoreTimeDilation`)。`null`,即默认值,取决于其类型:相机的控制器为 true(`'orbit'`、`'fly'`、`'firstPerson'`、`'trackball'`、`'panZoom'`),pawn 的控制器为 false(`'character'`、`'vehicle'`、被附身的 `'pawn'`),它随其世界一同静止、一同变慢。"
     }
   },
   "Counts": {
@@ -1246,11 +1282,11 @@
   "CreatedMaterial": {
     "summary": "`createMaterial` 为页面新材质接受的属性值。",
     "members": {
-      "metalness": "表面的金属度,0 到 1。",
-      "roughness": "表面的粗糙度,0(镜面)到 1(哑光)。",
       "baseColor": "基础颜色;用 `set` 原地修改它。",
+      "roughness": "表面的粗糙度,0(镜面)到 1(哑光)。",
       "emissive": "表面自身发出的颜色。",
       "opacity": "表面的不透明度,0 到 1。",
+      "metalness": "表面的金属度,0 到 1。",
       "alphaMode": "表面的 alpha 通道如何被读取:opaque 忽略它,`mask` 按 `alphaCutoff` 裁切,`blend` 进行合成。",
       "alphaCutoff": "不透明度低于此值的像素会被丢弃。",
       "name": "供页面自己使用的一个名字。",
@@ -1299,6 +1335,12 @@
       "defaultValue": "没有关键帧的通道的数值;省略时此类通道不写入任何内容。"
     }
   },
+  "CustomDepthStencilWriteMask": {
+    "summary": "对象可以设置的一个遮罩。"
+  },
+  "CutOptions": {
+    "summary": "宿主按字段所写的切割设置:每个字段取其值,或不写以取默认值。"
+  },
   "DAG_ERROR_MODEL": {
     "summary": "每簇 DAG 误差的缓存标识:组误差,即简化器自己在位置、法线和纹理坐标上的误差,绝不低于子簇的误差;v1 到 v3 的缓存会被拒绝。"
   },
@@ -1310,13 +1352,13 @@
     "members": {
       "bodies": "所有类型的物体同时存在的上限。",
       "decorative": "装饰性物体同时存在的上限。",
+      "ragdolls": "同时模拟的布娃娃(`'active'` 或 `'limp'`,`model.ragdoll`):超过上限后,离眼睛最远的布娃娃被放开——由动画移动,或停留在原地休眠——超出 `world.physics.simulationRange` 的也同样被放开,直到它们重新成为最近的一批。",
       "memoryBytes": "物理模块内存的字节数:硬性上限,模块不能超过它。其一半用于同时容纳静态碰撞:编译模型的瓦片在眼睛与运动物体周围流式加载于其中,最远者最先离开;超出此限的静态三角网格会被拒绝。",
       "bodyPairs": "一步之内包围盒发生重叠的物体对。密集堆叠中每个物体约有四对;若某一步找到的数量更多,则会漏掉接触并触发 `PHYSICS_BUDGET`。",
       "contactConstraints": "一步之内求解的相接物体对。稳定堆叠中每个物体约有两对;若某一步找到的数量更多,则会漏掉接触并触发 `PHYSICS_BUDGET`。",
       "contactEvents": "一步内报告的接触事件(`enter`、`leave`)。超过上限的 `enter` 会被丢弃并计数(`world.physics.stats.droppedEvents`),其对应的 `leave` 也永远不会发送;`leave` 只是被延迟。",
       "threads": "推进模拟的线程数,包括物理 worker 在内。大于 1 时需要跨源隔离的页面(共享内存);在其他情况下模拟只在一个线程上推进。上限为机器的逻辑核心数减去页面自身所用的数量;若测得某一步在更少的线程上竞争更少,则它分到更少的线程上,结果相同。",
-      "softVertices": "所有软体(布料、绳索、体积)同时存在的顶点数。每个顶点每一步都会被求解并回读到页面,每步 12 字节:worker 的每步耗时随之线性增长(默认值下原生为 6.5–8.2 毫秒,4096 时为 2.4–2.8 毫秒)。超过此数的软体会被拒绝,并指明其名称。",
-      "ragdolls": "同时模拟的布娃娃(`'active'` 或 `'limp'`,`model.ragdoll`):超过上限后,离眼睛最远的布娃娃被放开——由动画移动,或停留在原地休眠——超出 `world.physics.simulationRange` 的也同样被放开,直到它们重新成为最近的一批。"
+      "softVertices": "所有软体(布料、绳索、体积)同时存在的顶点数。每个顶点每一步都会被求解并回读到页面,每步 12 字节:worker 的每步耗时随之线性增长(默认值下原生为 6.5–8.2 毫秒,4096 时为 2.4–2.8 毫秒)。超过此数的软体会被拒绝,并指明其名称。"
     }
   },
   "DEFAULT_SCOPE": {
@@ -1329,25 +1371,28 @@
     "summary": "每一层把一个簇朝摄像机方向推移的硬件深度单位数。",
     "description": "参见上面的校准说明。"
   },
+  "DEVICE_ANSWERS": {
+    "summary": "设备可能欠一帧的答复,帧会因它们而被留空(`heldOnAnswer`、`targetsAwaited`):首先是它的拒绝,然后是每个尚在途中的答复;最后是设备拒绝的目标尺寸,它会使已得到答复的帧一直被扣留,直到再次询问。"
+  },
   "DIAGNOSTICS": {
     "summary": "世界可以显示以代替普通图像的视图模式,每种模式都标明是否可用。",
     "members": {
+      "visibility": "本帧所见的页面。",
+      "shadows": "被阴影的光源有多少能到达每个表面,以灰度表示:完全受光为白色,完全处于阴影为黑色,不含材质颜色。",
+      "hlod": "各 HLOD 层级从哪里开始:靠近的对象为白色,HLOD 0 为蓝色(对象本身,超出主加载范围之后),之后为黄色起的世界 DAG 各层级。",
+      "reflections": "仅为反射光——反射追踪及其背后的探针——在每个受光表面上的值,其他位置为黑色。",
       "beauty": "普通图像。",
       "xray": "GPU 裁剪后提交的所有三角形的边,透过表面可见:被视锥、细节层级、HLOD 和遮挡测试丢弃的部分不显示,被保留的部分即使被遮挡也会显示。",
       "wireframe": "图像所显示的每个三角形的边,每条边取其表面的基础颜色,绘制于视图背景之上,不对任何表面着色:被更近的表面遮挡的边会被省略,如同参考实现对其簇网格的线框;在时间 pass 之后以显示器的分辨率绘制,无抖动,运动中稳定。透视表面会以 X 光视图的绘制方式显示其边。",
       "triangles": "每个三角形一种颜色。",
       "clusters": "每个簇一种颜色。",
       "lod": "每个簇以哪一级细节绘制。",
-      "hlod": "各 HLOD 层级从哪里开始:靠近的对象为白色,HLOD 0 为蓝色(对象本身,超出主加载范围之后),之后为黄色起的世界 DAG 各层级。",
       "voxels": "图像以体素绘制的部分——对象较远的层级、体素 HLOD 单元格——每个体素按其层级颜色绘制,与 LOD 视图对层级的着色一致;三角形为灰色。",
       "screen-error": "每个簇在屏幕上距离完整细节有多远。",
       "materials": "每种材质类型一种颜色。",
-      "visibility": "本帧所见的页面。",
       "texture-mip": "每个像素读取的纹理尺寸。",
       "overdraw": "每个像素被绘制的次数。",
       "frame-difference": "每个显示的像素相对上一幅图像变化了多少:灰度表示,静止的像素为黑色,从一幅图像到下一幅图像的任何变化都会点亮,并放大八倍。",
-      "reflections": "仅为反射光——反射追踪及其背后的探针——在每个受光表面上的值,其他位置为黑色。",
-      "shadows": "被阴影的光源有多少能到达每个表面,以灰度表示:完全受光为白色,完全处于阴影为黑色,不含材质颜色。",
       "lighting": "白色表面上每个表面接收到的全部光——直接光、反射光、弹射光、环境光——不含材质颜色。",
       "indirect-diffuse": "仅表面上的间接光,且仅限漫反射颜色为灰度 0.18 的表面,其他位置为黑色:没有直接光、没有自发光,金属的漫反射颜色与其他材质一样对待;镜面间接光保留表面自身的颜色。",
       "no-temporal-aa": "没有时间累积的普通图像:即本帧的原始图像。",
@@ -1498,25 +1543,28 @@
   "DepthOfFieldOptions": {
     "summary": "页面可以传给 `effect.depthOfField` 的内容:任意标量设置(`DEPTH_OF_FIELD_VOLUME_RULES`)和遮光斗的三个标志;省略的字段取默认值。"
   },
+  "DeviceAnswer": {
+    "summary": "`DEVICE_ANSWERS` 之一。"
+  },
   "DiagnosticCapabilities": {
     "summary": "每种视图模式,各自标明是否可用。",
     "members": {
+      "visibility": "所见的页面。",
+      "shadows": "阴影的光。",
+      "hlod": "HLOD 着色:没有代理,或绘制的代理层级。",
+      "reflections": "仅反射光。",
       "beauty": "普通图像。",
       "xray": "所有提交三角形的边,包括被遮挡的。",
       "wireframe": "每个可见三角形的边,取其表面的颜色,绘制于背景之上。",
       "triangles": "每个三角形一种颜色。",
       "clusters": "每个簇一种颜色。",
       "lod": "绘制的细节层级。",
-      "hlod": "HLOD 着色:没有代理,或绘制的代理层级。",
       "voxels": "按层级以体素绘制的部分,三角形为灰色。",
       "screen-error": "屏幕上的误差。",
       "materials": "每种材质一种颜色。",
-      "visibility": "所见的页面。",
       "texture-mip": "读取的纹理尺寸。",
       "overdraw": "再次绘制的像素。",
       "frame-difference": "自上一幅图像以来发生的变化。",
-      "reflections": "仅反射光。",
-      "shadows": "阴影的光。",
       "lighting": "白色表面上的光。",
       "indirect-diffuse": "仅灰度 0.18 的间接光。",
       "no-temporal-aa": "没有累积的图像。",
@@ -1632,6 +1680,9 @@
   "DiagnosticObserver": {
     "summary": "监听诊断通道所报告的每一件事的函数。"
   },
+  "DisplacementEdgeSplit": {
+    "summary": "细分如何共享它在边上添加的顶点。"
+  },
   "DisplacementMapWire": {
     "summary": "编译器所读取的高度图:未指明的大小和中心被省略。"
   },
@@ -1644,6 +1695,15 @@
   },
   "DrawAssociations": {
     "summary": "图的加载器对其绘制节点给出的信息：每个节点的关联。"
+  },
+  "DrawDistance": {
+    "summary": "根对象被绘制时距眼睛的距离,单位为场景单位:当其包围盒的球体整体比 `min` 更近或整体比 `max` 更远时不绘制——对于 `perInstance` 根对象,则看其包围盒的中心——,`max` 为 0 表示它没有这一端。",
+    "description": "不指定任何距离的根对象不带距离:`max` 大于 0,或对不是实例的根对象 `min` 大于 0。",
+    "members": {
+      "min": "小于该距离则不绘制对象:其包围盒的球体整体更近。",
+      "max": "超过该距离则不绘制对象:其包围盒的球体整体更远;0 表示无。",
+      "perInstance": "对象是否是实例化网格的一个实例:测试的是其包围盒的中心,并且在没有 `max` 的任何距离下都会绘制,无论其 `min` 为何。"
+    }
   },
   "DrawDistanceSettings": {
     "summary": "对象被绘制的距离,从眼睛到其包围盒,以场景单位计。",
@@ -1884,6 +1944,9 @@
       "INVALID_OPTIONS": "编译已通过其 signal 被取消。"
     }
   },
+  "EngineErrorCode": {
+    "summary": "`EngineError` 可能携带的每个错误码:tsc 会拒绝表中未列出的错误码。"
+  },
   "EngineProfiler": {
     "summary": "引擎唯一的分析器:它逐帧观察,说明引擎运行得有多流畅,以及是什么在拖慢它。",
     "description": "它的帧是刷新时钟测得的显示间隔(`rafIntervalMs`),保存在一个环形缓冲区中——每帧一次写入,绝不移动整个数组——,其报告在被请求时才计算(`frameReport`)。页面只在调试模式下向其中登记帧(`../../frame/schedule/render.ts`),因此发布的页面不记录任何东西。",
@@ -1974,6 +2037,9 @@
   "ExposureCurveWeightMode": {
     "summary": "关键帧的哪些切线带有权重(切线手柄的长度)。"
   },
+  "ExposureMeterMaskImage": {
+    "summary": "宿主提供给测光遮罩的图片(`HostImage`)。"
+  },
   "Extrapolation": {
     "summary": "通道的外推方式(`EXTRAPOLATIONS`)。"
   },
@@ -2002,6 +2068,9 @@
   "FRUSTUM_PLANE_VALUES": {
     "summary": "视锥体六个平面所对应的浮点数个数。"
   },
+  "FamilyName": {
+    "summary": "`SETTING_FAMILIES` 中的一个族。"
+  },
   "FieldInput": {
     "summary": "类型 `T` 的字段 `N` 所接受的内容:颜色为任意 `ColorInput`,`null` 用于取消设置可取消设置的字段;运行时读取的值,在运行时检查,其名称在此处,或不属于 `T`,则为多者之一。"
   },
@@ -2024,10 +2093,12 @@
     "summary": "按名称访问的字段,已加载(`fields()`):在运行时指明的字段——由表单、已保存的文件或智能体——如同 Unreal 的 Details 面板按名称写入属性,在调用时读取和写入,通过页面代码所写入的同一个成员——就地设置的颜色、同样被拒绝的界限、被通知的穿戴者与世界相同、请求的帧相同——,其名称和值在写入任何内容之前就按名称被拒绝。",
     "description": "按名称写入与其他写入无异:最后一次写入生效,无论是键入的还是按名称的。字面量名称及其值也会由 TypeScript 检查。",
     "members": {
-      "set": "按名称写入 `target`——材质、光源、网格或效果 pass(`world.effects`:bloom、景深、运动模糊、描边;其 `passes` 之一,其类在运行时读取,接受任意 pass 的名称,其自身的名称在那里检查)——的字段 `name`,该名称须是 LLM 套件所发布(`OBJECT_DEFAULTS_SCHEMA.fields`)且未标记为只读的;`null` 取消设置对象可以保持未设置的字段。一组开关(`lightingChannels`)整体写入。",
-      "get": "按名称取得 `target` 的字段 `name`,与 `set` 所接受的形式一致:颜色为其线性 `[r, g, b]`,列表或开关组为副本,未设置的字段为 `null`。",
+      "set": "按名称、通过其成员写入世界时钟(`world.clock`:`paused`、`timeDilation`)的字段 `name`:规则相同,`TypeError` 也与带类型的写入相同。按名称、通过其成员写入世界监听器(`world.listener`:`volume`、`paused`、`timeScale`、`maxVoices`、`occlusionTraces`、`hrtf`)的字段 `name`:规则相同,`TypeError` 也与带类型的写入相同。按名称写入 `target` 的字段 `name`——可以是材质、灯光、网格或效果通道(`world.effects`:泛光、景深、运动模糊、描边;其 `passes` 之一,其类在运行时读取,接受任何通道的名称,其自身的名称在那里检查)——限于 LLM 套件公布(`OBJECT_DEFAULTS_SCHEMA.fields`)且未标为只读的字段;`null` 取消设置对象可以不设置的字段。一组开关(`lightingChannels`)作为整体写入。",
+      "get": "按名称读取世界时钟(`world.clock`:`time`、`paused`、`timeDilation`)的字段 `name`,与其成员读取的结果相同。按名称读取世界监听器(`world.listener`)的字段 `name`,与其成员读取的结果相同。按名称读取 `target` 的字段 `name`,与 `set` 接受的形式一致:颜色为其线性 `[r, g, b]`,列表或一组开关为副本,未设置的字段为 `null`。",
       "settings": "世界的设置,按规则,按其族名与其自身的名称(`WorldSettingsByName`)。",
-      "physics": "世界正在运行的物理的字段,按名称(`PhysicsByName`)。"
+      "physics": "世界正在运行的物理的字段,按名称(`PhysicsByName`)。",
+      "partitionGrid": "按名称读取分区模型的网格的实时字段(`PartitionGridByName`):其加载范围。",
+      "partitionSource": "按名称读取页面流送源的设置(`PartitionSourceByName`):规定其流送的各条规则各占一项。"
     }
   },
   "Filter": {
@@ -2076,8 +2147,9 @@
     "summary": "帧钩子接收的内容:距上一帧以及距世界开始的秒数。",
     "description": "世界的唯一对象,每帧被改写:保留某个值的钩子需复制它。",
     "members": {
-      "delta": "自上一帧以来世界推进的秒数——即其剪辑和控制器所积分的量——,暂停之后为一个连续的间隔;第一帧为 0。",
-      "time": "距世界开始的秒数,取该帧的时间(`frameGrid.ts`)。",
+      "delta": "自上一帧以来世界前进的秒数——其片段和控制器所积分的量——,循环暂停之后为一个正常运行的间隔;第一帧以及世界时钟暂停期间为 0;每一真实秒对应 `world.clock.timeDilation` 秒。",
+      "realDelta": "自上一帧以来的真实秒数,与世界时钟无关(Unreal 的 `FApp::GetDeltaTime`):显示器的间隔、循环暂停之后的一个正常运行间隔,或固定时间步;第一帧为 0。页面自己的相机或界面在世界暂停或时间膨胀时所依据的步长。",
+      "time": "该帧处世界的时间,单位为秒(`world.clock.time`):它自开始以来所经历的时间。",
       "frame": "世界已绘制的帧数,包括保持的帧:即其钩子的计数,而非图像的编号(`FrameMetrics.image` 是本帧所显示图像在世界中的编号)。",
       "metrics": "上一帧的开销:三角形、页面、耗时,由宿主从引擎复制;路径不计数时为 `null`。"
     }
@@ -2139,6 +2211,11 @@
       "image": "同一图像在其世界中的编号,任何会话都不会重置:自世界创建以来绘制或仍被保持的图像(`ImageClock`;未绑定世界而绘制的会话自行计数)。不为图像编号的引擎中不存在此字段。",
       "imageAtMs": "该图像自其世界开始以来的时间,整毫秒,位于其所属的显示帧:与 `image` 一起,即图像每条记录所携带的时间戳(其帧时间的一行、其原因),由仪器面板显示(`#image · mm:ss.mmm`)。没有 `image` 时缺省。",
       "drawnBecause": "主视图图像被绘制的原因,即保持决定所依据的那个名称;被保持时为 `null`:每幅图像都绘制一个安静视图的项(`clouds`、`taaConverging`、`frameDifference`,…),否则为仍未稳定的第一项工作(`texturesPending`、`noisePhase`,…),否则为视图的 `firstImage`,即自上一幅保留图像以来第一个发生变化的修订(`scene`、`view`、`resources`),`confirming`(变化之后的图像,用以证明其已稳定)或 `unstable`(最后两幅图像的工作不同),否则为 `noiseClock`(噪声的时钟发生了变化);`swapped` 表示绘制进目标并被交换的安静图像,`forced` 表示测量无论保持如何都绘制的图像。完整的过程、每个原因和每个成因,即 `world.diagnostic.why`。",
+      "imagesHeldEmpty": "自会话打开以来主视图被留空的图像数(`heldOnAnswer`、`targetsAwaited`):什么也没绘制的帧,屏幕上保留的是其前一幅图像。不扣留帧的引擎则没有此项。",
+      "heldEmptyByAnswer": "同样这些图像,按每幅被扣留所等待的答复分类(`DEVICE_ANSWERS`),没有被扣留过的答复省略:每当有被留空的图像计入时便是一个新对象,期间则是同一个。",
+      "heldOn": "主视图的图像此刻被留空所等待的答复,图像已绘制或被保持静止时为 `null`。",
+      "programsAskedLate": "自第一幅图像显示以来向会话的设备提出的编译数,每个在加入设备的编译账本时计一次,是一帧可能为之被扣留的等待:一同提出的一组程序计为一个(混合模式的程序在可及范围变化时),账本不跟踪的编译不计;第一幅图像之前为 0。",
+      "lastProgramAskedLate": "其中最后一个的标签,尚无提出时为 `null`。",
       "streamingError": "粘性的加载错误;失败的 URL 在三次尝试后需要重新加载浏览器。",
       "gpuPassMs": "该后端最近一次的 GPU pass 采样。设备仅为读取者计时图像——自动渲染比例、`world.diagnostic.time`、阶段概要、被监听的通道、跟踪、调试模式——:固定渲染比例下若无任何读取者,此处每个 `gpu*` 字段都保持为 null。设备不提供时间戳查询时同样为 null。",
       "gpuDeformationMs": "由 gpuPassMs 命名的帧的变形计算时长;未计时或不支持时为 null。",
@@ -2239,7 +2316,7 @@
       "attributes": "按名称列出的逐顶点列表：`position`、`normal`、`uv`、`color`；每个列表拥有自己的数值，或引用一个交错缓冲区。",
       "morphAttributes": "对每个被变形的属性，每个变形目标各有一个属性。",
       "morphTargetsRelative": "当一个变形目标保存的是位移而非位置时为 true。",
-      "index": "每个三角形由哪些顶点组成，每个三角形三个数；`null` 则按顺序读取。",
+      "index": "哪些顶点构成每个三角形,每个三角形三个数字;`null` 表示按顺序读取。通过 `setIndex` 设置:直接写该字段本身不会通知该几何体的任何读取方。",
       "groups": "当一个网格带有多个材质时，用 `material[materialIndex]` 绘制的索引范围。",
       "drawRange": "绘制的范围：`count` 个角，取自索引中的 `start` 处，若没有索引则取按顺序排列的顶点；`Infinity` 绘制到末尾。写入它，或写入其任一字段，都会重新绘制。",
       "userData": "为几何体构建者的数据留出的自由空间。",
@@ -2258,7 +2335,7 @@
       "addGroup": "绘制 `count` 个索引，自 `start` 起，使用网格的材质编号 `materialIndex`。",
       "setDrawRange": "绘制 `count` 个角，自 `start` 起（`drawRange`）。",
       "clearGroups": "移除每个材质组。",
-      "computeVertexNormals": "平滑法线：每个顶点按共享它的面的面积加权，平均这些面的法线。",
+      "computeVertexNormals": "平滑法线:每个顶点对共用它的各个面按其面积加权取平均;命名了位置中不存在的顶点的三角形不贡献任何内容(`normalCorners`)。",
       "computeBoundingBox": "测量包围每个顶点的盒子，以及变形目标赋予它的每个形状，并保存在 `boundingBox` 中。",
       "computeBoundingSphere": "测量以盒子中心为球心、伸及最远顶点或变形顶点的球，并保存在 `boundingSphere` 中。",
       "applyMatrix4": "移动每个位置，转动每个法线：几何体本身发生变化，而非姿态。",
@@ -2270,7 +2347,7 @@
       "center": "移动几何体，使其盒子以原点为中心。",
       "loadVertices": "读取已加载网格的顶点，任何会话都不会预先取回；其他几何体则立即可读。在此之前读取它们（`array`、`getX`）会抛出 `VERTICES_NOT_LOADED`。",
       "clone": "一个新几何体，含每个列表、其组、范围、数据和包围盒的副本，以及仍在构建它的配方。",
-      "toNonIndexed": "绘制相同三角形、但不带索引的几何体：每个角都是其自身的顶点。",
+      "toNonIndexed": "返回一个绘制相同拐角但没有索引的几何体:索引中的每个拐角按顺序各自成为一个顶点,其绘制范围保持不变。拐角指向不存在的顶点时(`refusedGroups`)会被拒绝:否则副本中会含有一个并不存在的顶点。",
       "dispose": "释放几何体：每个释放钩子运行一次，并忘记其持有者；已释放的几何体不再被任何人绘制。"
     }
   },
@@ -2309,11 +2386,11 @@
     "members": {
       "budgetBytes": "宿主为流式槽位请求的字节数：根覆盖的字节数与之并列。",
       "slots": "流式页面槽位：流式槽位及根覆盖的颗粒。",
+      "budgetSlots": "池为任意规模的场景所保有的槽位——预算的流式槽位（受页面上限和设备限制）以及根覆盖的颗粒——，无论场景占用多少，绝不少于 `slots`：池的压力据此衡量各项请求（`pressureSlots`，`../../geometry/residency/poolPressure.ts`）。",
       "pageBytes": "每个流式槽位的字节数：取最宽的流式页面。",
       "roots": "根覆盖的颗粒位于流式槽位之后、与之同列其中，并给出每个颗粒的字节数（`../../geometry/pages/pool/placement.ts`）。",
       "allocatedBytes": "已占用的字节数。",
-      "clamp": "大小为何受到限制。",
-      "budgetSlots": "池为任意规模的场景所保有的槽位——预算的流式槽位（受页面上限和设备限制）以及根覆盖的颗粒——，无论场景占用多少，绝不少于 `slots`：池的压力据此衡量各项请求（`pressureSlots`，`../../geometry/residency/poolPressure.ts`）。"
+      "clamp": "大小为何受到限制。"
     }
   },
   "GestureChord": {
@@ -2373,7 +2450,7 @@
     }
   },
   "GltfSkipReason": {
-    "summary": "导出为何省略了某些内容,或以不同于引擎绘制的方式写出它:- `loaded-model`:已编译模型的内容,它位于 GPU 页面中,在 CPU 上没有顶点;其节点会被写出且为空,附带其清单地址(`extras.manifestUrl`),页面放在它之下的内容则作为任意子节点写出;- `sprite`:精灵,glTF 无法绘制;其节点写出时不含它;- `empty-geometry`:几何体中没有可绘制的位置或三角形的网格;- `morph-targets`:几何体的形变列表未被完整写出(`field` 指明是哪一项):引擎不做形变的列表(UV 集、颜色、切线、蒙皮、页面自有的列表:只绘制位置的目标及其法线),其静止列表未写出的,目标的顶点数或宽度与其静止列表不同的,法线缺少位置目标或超出其范围的;位置的目标及其法线会被写出;- `skin-outside`:蒙皮网格受到导出范围之外的骨骼弯曲:以未弯曲的状态写出;- `light-kind`:环境光、天空光、探针或矩形光,这些是 `KHR_lights_punctual` 所没有的;- `material-kind`:glTF 没有的种类或着色模型(Phong、normal、depth、matcap、toon 等),以与引擎照明方式最接近的金属-粗糙度表面写出;- `material-domain`:体积材质、光照函数或后处理材质,它们不绘制表面;- `material-graph`:材质图,其输出 glTF 无法承载:其参数会被写出;- `material-map`:glTF 没有对应槽位的贴图(`field` 指明:`alphaMap`、`matcap` 等);- `material-side`:背面材质,以双面形式写出;- `material-blending`:非 `normal` 的混合方式(additive 等),以 alpha 混合写出;- `metal-rough-split`:金属度贴图与粗糙度贴图无法被 glTF 打包进同一张图片(尺寸、UV 集、放置或采样器不同),粗糙度贴图单独写出,金属度则以其系数写出;- `normal-scale`:法线贴图受两个不同大小的强度作用(`field`:`normalScale`、`clearcoatNormalScale`),而 glTF 只保存一个:写出的是第一个;- `texture-transform`:贴图被不均匀地旋转并拉伸(`rotation` 且 `repeat.x` ≠ `repeat.y`)且先旋转(非 `repeatFirst`):glTF 先拉伸后旋转(`KHR_texture_transform`);按其数值写出,而每个读取者都会先拉伸;- `uv-set`:贴图所读取的 UV 集(`channel`),其所附着的几何体并不持有该集(`field` 指明):glTF 不会为缺少该集的图元指定集,槽位留空;- `texture-image`:此处无法读取的图片(视频、立方体贴图、压缩或浮点纹素,或不具备 `OffscreenCanvas` 的页面),其槽位留空。"
+    "summary": "导出为何遗漏了某些内容,或为何写出的与引擎绘制的不同:- `loaded-model`:已编译模型的内容,它存在于 GPU 页中,在 CPU 上没有顶点;其节点被写出,为空,并带有其清单地址(`extras.manifestUrl`),页面放在其下的内容则像任何子节点一样写出;- `sprite`:精灵,glTF 无法绘制;其节点被写出,但不带它;- `empty-geometry`:几何体没有位置或没有可绘制三角形的网格;- `missing-vertices`:索引指向它并不持有的顶点的几何体:指向此类顶点的点、线段或三角形被略去,如同引擎的绘制,其余照常写出;- `morph-targets`:几何体的形变列表未被完整写出(`field` 指明是哪个):引擎不做形变的(UV 集、颜色、切线、蒙皮、页面自己的列表:它只绘制位置的目标及其法线)、其静止列表未被写出的、某个目标的顶点数或宽度与其静止列表不同的、法线没有位置的目标或超出位置的目标的;位置的目标及其法线会被写出;- `skin-outside`:被导出范围之外的骨骼所弯曲的蒙皮网格:以未弯曲的状态写出;- `light-kind`:环境光、天空光、探针光或矩形光,`KHR_lights_punctual` 没有这些;- `material-kind`:glTF 没有的类型或着色模型(Phong、法线、深度、matcap、卡通……),写成最接近引擎对其打光方式的金属-粗糙度表面;- `material-domain`:体积、光函数或后处理材质,它们不绘制表面;- `material-graph`:材质图,其输出 glTF 无法承载:写出它的参数;- `material-map`:glTF 没有对应槽位的贴图(`field` 指明:`alphaMap`、`matcap`……);- `material-side`:背面材质,写成双面;- `material-blending`:`normal` 之外的混合(叠加……),写成 alpha 混合;- `metal-rough-split`:glTF 无法把金属度贴图与粗糙度贴图打包进一张图——它们尺寸、UV 集、放置或采样器不同——:只写出粗糙度贴图,金属度取其因子;- `normal-scale`:被两个大小不同的强度弯曲的法线贴图(`field`:`normalScale`、`clearcoatNormalScale`),glTF 只保存一个:写出第一个;- `texture-transform`:被旋转并不均匀拉伸的纹理(`rotation` 且 `repeat.x` ≠ `repeat.y`),且先旋转(不是 `repeatFirst`):glTF 在拉伸之后才旋转(`KHR_texture_transform`);按其数值写出,而每个读取方都先拉伸;- `uv-set`:读取一个 UV 集(`channel`)的贴图,但穿着它的几何体并不持有该集(`field` 指明):glTF 不会指名图元所没有的集,该槽位留空;- `texture-image`:此处无法读取的图片——视频、立方体、压缩或浮点纹素,或没有 `OffscreenCanvas` 的页面——其槽位留空。"
   },
   "GltfSkipped": {
     "summary": "导出时遗漏或近似写入的一项内容（`GltfSkipReason`）。",
@@ -2584,6 +2661,9 @@
       "output": "将 `pin` 接入图的输出 `name`；该域必须读取它。"
     }
   },
+  "GraphMaterial": {
+    "summary": "任务所指明的、由图绘制的材质:图——由 `MaterialGraph` 制作,或其保存形式——、其每个纹理节点按节点序号所读取的图像,以及材质自身的裁切值(`Material.opacityMaskClipValue`,若指明了的话):其 HLOD 在运行时所裁切之处裁切蒙版(`maskClipValue`),如同 Unreal 按裁切值烘焙蒙版材质。"
+  },
   "GraphNode": {
     "summary": "图所持有并保存的节点:它的序号、种类、属性和输入连线。"
   },
@@ -2602,6 +2682,9 @@
       "time": "时间节点读取的秒数:默认 0。",
       "device": "用于绘制的设备:为预览打开的一个设备,在未指定时只打开一次。"
     }
+  },
+  "GraphOutput": {
+    "summary": "图的某个输出的名称。"
   },
   "GraphParameter": {
     "summary": "图所读取的参数值,或每次更新读取它的来源。"
@@ -2640,6 +2723,9 @@
       "rootMotion": "其剪辑是否取用根运动(`Action.rootMotion`)。",
       "syncGroup": "同步组:当组内另一个状态被计入时进入,它从该状态所处的位置开始——依据它们共有的标记,否则按同一比例——,如同 Unreal 对加入其组的播放器重新同步。"
     }
+  },
+  "GraphTextureFile": {
+    "summary": "图的纹理节点所读取的图像:其文件,以相对于源文件夹(世界的则为其文件夹)的路径给出;以及(若指明了的话)它如何在节点自身纹理的设置之上被读取——保存的图不持有纹理:取一个新的——,正如 `Texture` 所命名的:其颜色是 sRGB 还是数据(`colorSpace`)、沿每个轴如何环绕(`wrapS`、`wrapT`)、其行是否从最后一行读起(`flipY`,引擎的默认值),以及它的放置(`repeat`、`offset`、`rotation`、`repeatFirst`)。"
   },
   "GraphTransition": {
     "summary": "从一个状态到另一个状态的路径。",
@@ -2730,14 +2816,23 @@
   "HALF_PI": {
     "summary": "四分之一圈,单位为弧度。"
   },
+  "HELD_EMPTY_VERDICTS": {
+    "summary": "被留空的帧的判定:它什么也没绘制,被扣留以等待设备所欠的答复。"
+  },
   "HELD_FRAME_VERDICTS": {
     "summary": "未绘制图像的帧的判定:其视图保持了前一幅图像。"
   },
   "HETEROGENEOUS_VOLUME_GRID_VIEWS": {
     "summary": "异质体积体素网格的诊断视图,每个对应一个调试模式(1 到 9,`heterogeneousVolumesDebug`),该模式以其名称所示的方式求出穿过网格的透射率:它们在网格构建期间(`heterogeneousVolumesShadowsPipeline` 为 1)取代体积的图像。"
   },
+  "HairEndingPointOption": {
+    "summary": "宿主所写的终点。"
+  },
   "HairGroupOption": {
     "summary": "宿主所写入的一组设置。"
+  },
+  "HairGroupsOption": {
+    "summary": "宿主按组号所写的各组设置。"
   },
   "HardwareBenchmarkOptions": {
     "summary": "一次硬件基准测试运行所要求的内容:其工作量,1 到 1000 的整数(默认为 10:每个处理器测试运行十次,图形 pass 为其基本工作量的十倍,是设备几秒钟的工作),以及处理器和图形指数所乘的系数(默认为 1)。"
@@ -2810,6 +2905,12 @@
       "useRenderLODMeshes": "每个源网格是否按其顶点缓冲区的原样读取,在其属性所在处拆分顶点,而不是按位置焊接。"
     }
   },
+  "HlodApproximationUvMethod": {
+    "summary": "`HLOD_APPROXIMATION_UV_METHODS` 之一。"
+  },
+  "HlodBaseCapping": {
+    "summary": "`HLOD_BASE_CAPPINGS` 之一。"
+  },
   "HlodBuilder": {
     "summary": "`HLOD_BUILDERS` 之一。"
   },
@@ -2830,6 +2931,9 @@
   "HlodCellView": {
     "summary": "世界链中一个 HLOD 单元的显示（`world.diagnostic.hlodCell`），或一次命中的 `hlod`（按其原样，`Intersection.hlod`）或更多：`cell` 为其在链中的序号（`WorldRoots.chain`）；`level` 为所显示替身的 HLOD 层级——0 为 HLOD 0 单元自身的行（其角色属于更高层级时），其他任何值（-1 表示对象自身）或无（其角色无）——；`over` 表示绘制在距离规则所绘制的内容之上，否则单独绘制。"
   },
+  "HlodEmptyTexels": {
+    "summary": "`HLOD_EMPTY_TEXELS` 之一。"
+  },
   "HlodExpert": {
     "summary": "专家形式:具名的层,以及把对象分配给它们的规则(`HlodExpertOf`)。"
   },
@@ -2841,6 +2945,9 @@
       "assign": "规则,按顺序。",
       "default": "没有任何规则匹配的对象所属的层;省略时,此类对象没有 HLOD。"
     }
+  },
+  "HlodGroundClipping": {
+    "summary": "`HLOD_GROUND_CLIPPINGS` 之一。"
   },
   "HlodHit": {
     "summary": "命中所在的 HLOD 单元（`WorldRoots.chain`，即其在链中的序号）及其绘制的层级，即 HLOD 视图的颜色：-1 为对象自身，0 为其 HLOD 0 单元的角色，n 为层级 n 的角色——对象的单元是其自身的 HLOD 0 单元，角色的单元则为其自身所在的单元。"
@@ -2890,19 +2997,28 @@
       "loadingRange": "视图在该单元加载之前距其网格单元多近,米;不做空间加载的层则不指定。在 `hashSet` 下,与 `cellSize` 相同:先取主网格的,未指定者取其范围的 `2 << i` 倍。在 `spatialHash` 下省略时,取 `DEFAULT_HLOD_LOADING_RANGE`。"
     }
   },
+  "HlodLodSelection": {
+    "summary": "`HLOD_LOD_SELECTIONS` 之一。"
+  },
   "HlodMatchOf": {
     "summary": "规则所匹配的 glTF 已携带的内容，每个名称为一个模式 `P`：节点的序号、其名称、其网格的名称、其图元之一的材质名称，以及其 `extras` 所持有的值（对字符串使用模式，否则使用精确值）。",
     "description": "所指定的每个字段都必须匹配；未指定任何字段的规则被拒绝。",
     "members": {
+      "index": "节点在编译后场景中的序号，与节点列表（`listNodes`）给出的一致：仅该节点本身，无论是否命名。",
       "node": "节点的名称。",
       "mesh": "其网格的名称。",
       "material": "其图元之一的材质名称。",
-      "extras": "其 `extras` 必须持有的值。",
-      "index": "节点在编译后场景中的序号，与节点列表（`listNodes`）给出的一致：仅该节点本身，无论是否命名。"
+      "extras": "其 `extras` 必须持有的值。"
     }
+  },
+  "HlodMergeUvMethod": {
+    "summary": "`HLOD_MERGE_UV_METHODS` 之一。"
   },
   "HlodMeshBuildWire": {
     "summary": "编译器所读取的层的 `meshBuild`:`merge` 或 `simplify` 层的,指明其所构建的每个角色的网格如何构建;或 `voxel` 层的,仅指明其单元的体素如何采样(`MeshVoxelSettingsWire`);未指明的设置被省略。"
+  },
+  "HlodOcclusion": {
+    "summary": "`HLOD_OCCLUSIONS` 之一。"
   },
   "HlodOptions": {
     "summary": "作业的 HLOD:简单形式或专家形式(`layers`),不可同时使用。",
@@ -2910,6 +3026,9 @@
   },
   "HlodPattern": {
     "summary": "要匹配的名称(`NamePattern`):字符串为精确名称,正则表达式为它所匹配的任何名称 —— `{ regex, flags }` 是其 JSON 形式,用于命令行的 `--hlod=`。"
+  },
+  "HlodShapePreservation": {
+    "summary": "`HLOD_SHAPE_PRESERVATIONS` 之一。"
   },
   "HlodSimple": {
     "summary": "简单形式：唯一的链有多少层级、未被任何标记或规则命名的对象是否进入它，以及按名称将对象分配给其层的规则（`HlodSimpleOf`）。"
@@ -2922,6 +3041,9 @@
       "default": "`'none'` 使未被任何标记或规则命名的对象不进入任何 HLOD 角色：它只在其单元中绘制，超出该单元范围后不再有替身代表它；省略时，此类对象进入 `hlod0`。",
       "assign": "将其所匹配的对象分配到链中某层的规则，即 `hlod0` 至 `hlod{levels - 1}`，第一个匹配者胜出，与专家形式相同。"
     }
+  },
+  "HlodSimplification": {
+    "summary": "`HLOD_SIMPLIFICATIONS` 之一。"
   },
   "HlodSimplifySettings": {
     "summary": "`simplify` 层自己的设置,即其 `simplification`,省略的各取其默认值。",
@@ -2938,6 +3060,15 @@
       "separateFoldedWalls": "被简化折叠到彼此之内的面 —— 一个面的边穿过朝向相反的另一个面 —— 是否被推开,每个沿其法线推开体素的七分之一。",
       "serialSimplify": "简化是否作为对整个网格的一次 pass 运行,而不是先分块。"
     }
+  },
+  "HlodSizeFilter": {
+    "summary": "`HLOD_SIZE_FILTERS` 之一。"
+  },
+  "HlodTextureSizing": {
+    "summary": "`HLOD_TEXTURE_SIZINGS` 之一。"
+  },
+  "HlodTranslucency": {
+    "summary": "`HLOD_TRANSLUCENCIES` 之一。"
   },
   "HlodWire": {
     "summary": "编译器所读取的 HLOD（`resolveHlod` 写入它）：两种形式之一，其模式以 JSON 形式给出。",
@@ -3097,8 +3228,8 @@
       "clone": "一个具有相同数值的此类节点,并复制其子节点,除非另行指定。",
       "copy": "取 `source` 的数值,并复制其子节点,除非另行指定。",
       "clear": "将此节点的所有子节点移除:逐个 `remove`,因此无论有多少子节点的节点都会被清空。",
-      "traverse": "在此节点及其下方的所有节点上调用 `fn`。",
-      "traverseVisible": "在从此处往下的每个可见节点上调用 `fn`。",
+      "traverse": "对此节点及其下所有节点调用 `fn`,每个子节点列表按索引读取:每帧运行的遍历不会产生迭代器。",
+      "traverseVisible": "对从此处往下的每个可见节点调用 `fn`,按索引,与 `traverse` 相同。",
       "getObjectByName": "下方第一个具有此名称的节点。",
       "updateMatrix": "根据姿态组合局部矩阵。",
       "applyMatrix4": "将 `m` 施加在节点姿态之上,然后从乘积中读回姿态。",
@@ -3208,7 +3339,7 @@
   },
   "Joint": {
     "summary": "两个刚体之间,或一个刚体与世界之间(`b` 为 null)的关节,由 `joint.*` 创建,并由 `world.physics.add` 加入模拟。",
-    "description": "只要两个刚体都在模拟中,它便保持有效,直到断开为止。",
+    "description": "一个物体是某个节点的,或某个布娃娃部件的(`ragdoll.part('hand', 1)`)。只要两个物体都在模拟中,它就一直保持,直到断裂。",
     "parameters": {
       "options": "`joint.*` 所接受的内容。点与轴位于世界中,在关节首次创建时读取。",
       "options.anchor": "刚体的连接位置:铰链的销轴、点关节的球心,或 `a` 上距离约束或滑轮绳索的端点;省略时取 a 的位置。",
@@ -3225,7 +3356,8 @@
       "options.over": "滑轮在世界中的两个轮子:`a` 的绳索延伸至第一个轮子,`b` 的绳索延伸至第二个。",
       "options.ratio": "齿轮中 `b` 每 `a` 转一圈的转数(`a` 的齿数除以 `b` 的齿数,也可以反过来算);小齿轮为每米齿条的弧度数,即 1 除以其半径;滑轮为 `b` 的绳索每 `a` 的绳索一米所对应的米数。",
       "options.breakForce": "超过此拉力(牛顿)关节即断开(齿轮或齿条齿之间的扭矩,单位 N·m);省略时永不断开。",
-      "options.breakTorque": "超过此扭矩(N·m)关节即断开,包括纯扭转或弯曲(点、距离、滑轮、齿轮以及齿轮齿条均不承受此项);省略时永不断开。"
+      "options.breakTorque": "超过此扭矩(N·m)关节即断开,包括纯扭转或弯曲(点、距离、滑轮、齿轮以及齿轮齿条均不承受此项);省略时永不断开。",
+      "options.collide": "它保持期间,它所连接的两个物体是否仍然相互碰撞;`false` 让它们相互穿过——例如焊接在手上的物体——,如同 Unreal 的约束会停用它所连接的两个物体之间的碰撞;与布娃娃部件这样相连的物体会穿过该布娃娃的每个部件,如同 Unreal 中附着的物体会忽略它所悬挂的骨架。"
     },
     "members": {
       "kind": "关节是什么的描述。",
@@ -3236,6 +3368,9 @@
       "broken": "是否已断开:拉力超过其 `breakForce`,或其装饰刚体离开模拟而处于休眠。断开的关节不再起作用。",
       "on": "关节断开时调用 `handler`。"
     }
+  },
+  "JointEnd": {
+    "summary": "关节所连接的对象:某个节点的物体,或某个布娃娃的部件。"
   },
   "JointKind": {
     "summary": "物体之间的关节，每种都是该模块自己的约束之一。"
@@ -3275,7 +3410,15 @@
       "over": "滑轮在世界中的两个轮子:`a` 的绳索延伸至第一个轮子,`b` 的绳索延伸至第二个。",
       "ratio": "齿轮中 `b` 每 `a` 转一圈的转数(`a` 的齿数除以 `b` 的齿数,也可以反过来算);小齿轮为每米齿条的弧度数,即 1 除以其半径;滑轮为 `b` 的绳索每 `a` 的绳索一米所对应的米数。",
       "breakForce": "超过此拉力(牛顿)关节即断开(齿轮或齿条齿之间的扭矩,单位 N·m);省略时永不断开。",
-      "breakTorque": "超过此扭矩(N·m)关节即断开,包括纯扭转或弯曲(点、距离、滑轮、齿轮以及齿轮齿条均不承受此项);省略时永不断开。"
+      "breakTorque": "超过此扭矩(N·m)关节即断开,包括纯扭转或弯曲(点、距离、滑轮、齿轮以及齿轮齿条均不承受此项);省略时永不断开。",
+      "collide": "它保持期间,它所连接的两个物体是否仍然相互碰撞;`false` 让它们相互穿过——例如焊接在手上的物体——,如同 Unreal 的约束会停用它所连接的两个物体之间的碰撞;与布娃娃部件这样相连的物体会穿过该布娃娃的每个部件,如同 Unreal 中附着的物体会忽略它所悬挂的骨架。"
+    }
+  },
+  "JointPart": {
+    "summary": "关节所连接的、并非场景节点的物体:布娃娃的部件(`RagdollPartControl`)——它在被模拟时为其物体的引擎 id,否则为 -1——,以及它在世界中的位置。",
+    "members": {
+      "position": "其物体此刻在世界中的位置:关节在它上面的框架从这里读取。",
+      "quaternion": "其物体此刻在世界中的朝向。"
     }
   },
   "JsonSchemaObject": {
@@ -3297,6 +3440,7 @@
       "enum": "允许的值。",
       "default": "未给出时的值。",
       "format": "除类型之外，值所代表的含义：`'color'`，由三个数字（带不透明度时为四个）组成的数组，是供人选取的线性 RGB 颜色，每个通道为 0 到 1，表单将其绘制为取色器；`'linear-rgb'`，每通道一个的三个线性量（带不透明度时为四个），即系数或缩放，各自处于其元素的范围内，表单将其绘制为数字，而不是取色器。",
+      "unit": "数字——或列表中的每个数字——所计的单位,如同 Unreal 的 `meta=(Units=…)` 为属性命名的那样(`SettingUnit`):`'metres'`、`'centimetres'`、角度的 `'radians'` 或 `'degrees'`、`'seconds'`、`'kilograms'`、`'kelvin'`、`'percent'`……,表单会把它显示在数字旁并为读者换算,值本身以此单位保存;缺省时则是计数、因子或比率。表单读取的每个模式都带有它(`OBJECT_DEFAULTS_SCHEMA`、`WORLD_SETTINGS_SCHEMA`、`SKY_SCHEMA`、`CAMERA_POST_PROCESS_SCHEMA`、`PARTICLE_EMITTER_SCHEMA`、`RAGDOLL_SCHEMA`、`SPRING_ARM_SCHEMA`、`SEQUENCE_SCHEMA`、`CINE_CAMERA_SCHEMA`、`STRUCTURED_FIELDS_SCHEMA`);工具的参数是普通的 JSON Schema,从不带它。",
       "minimum": "最小值。",
       "exclusiveMinimum": "值必须大于此值。",
       "maximum": "最大值。",
@@ -3354,9 +3498,9 @@
       "exposureBlend": "第八个 `vec4f`(`traits`)从此处开始,位于 `x` 分量:其强度与曝光倒数的混合(`SceneLight.inverseExposureBlend`),着色器在读取强度(`lightStrength`)时将其与视图的曝光一并应用。",
       "tubeHalfLength": "位于 `y` 分量:点光源或聚光灯灯管长度的一半,沿其 `emitterAxis` 以光源为中心(两端即光源位置减去和加上该轴乘以此长度),单位为米;球体或点光源(包括带配光者)为 0。",
       "sourceTerm": "位于 `z` 分量:对于平行光,为其角半径的正弦,其圆盘由此照亮;对于点光源或聚光灯,为其粗糙漫反射的权重,无尺寸光源取 1,随其半径或长度达到 `ROUGH_DIFFUSE_FADE_METRES` 而衰减至 0;矩形光的通道保存其挡板的长度(`barnDoorLength`)。",
+      "barnDoorCosine": "矩形光的挡板(`SceneLight.barnDoorAngle`、`barnDoorLength`),位于灯管半长与光源项的通道中,而矩形光并不具备这些通道:在 `traits.y` 中为其与发光面法线夹角的余弦,在 `traits.z` 中为其长度,单位为米;若不遮挡任何光,则两者均为 0(`barnDoorCosineOf`)。",
       "rectAtlasOriginX": "矩形光在图集中的源纹理槽位,以纹素计:其原点的横向与纵向坐标(`capsule.xy`,即矩形光不具备的灯管轴通道),然后是其宽度(`params.w`,即矩形光不具备的聚光灯内锥)与高度(`traits.w`,未占用);以浮点数形式表示精确整数,图集中无图片的矩形光宽度为 0。",
-      "simpleWord": "简单光源的字(`simpleLights.ts`、`SIMPLE_WORD`),即矩形光图集高度所在之处,以其整数值的浮点数保存(以 `u32(...)` 读取,不做位转换)。场景光源的此项保持为 0。",
-      "barnDoorCosine": "矩形光的挡板(`SceneLight.barnDoorAngle`、`barnDoorLength`),位于灯管半长与光源项的通道中,而矩形光并不具备这些通道:在 `traits.y` 中为其与发光面法线夹角的余弦,在 `traits.z` 中为其长度,单位为米;若不遮挡任何光,则两者均为 0(`barnDoorCosineOf`)。"
+      "simpleWord": "简单光源的字(`simpleLights.ts`、`SIMPLE_WORD`),即矩形光图集高度所在之处,以其整数值的浮点数保存(以 `u32(...)` 读取,不做位转换)。场景光源的此项保持为 0。"
     }
   },
   "LIGHT_KIND": {
@@ -3621,6 +3765,12 @@
   "LightContactShadowParameters": {
     "summary": "页面可以就光源的接触阴影及其间接光照系数传给光源的内容:`LIGHT_CONTACT_SHADOW_RULES` 的字段,其规则说明每个字段接受什么;每种光源都有。"
   },
+  "LightMobility": {
+    "summary": "一盏灯可以如何移动、如何被照亮(`SceneLight.mobility`),如同 Unreal 的移动性:`'static'` 已烘焙且永不改变,`'stationary'` 位置固定、颜色和强度自由,`'movable'` 一切自由。"
+  },
+  "LightNumber": {
+    "summary": "灯所携带的某个数值的名称(`NUMBERS`):一个写入后立即作用于世界的属性,按该名称读写。"
+  },
   "LightParameters": {
     "summary": "页面可以传给光源成员的内容。",
     "members": {
@@ -3645,6 +3795,14 @@
       "specularShare": "光源给出的镜面反射光所占的比例,范围 0 到 1;默认为 1。",
       "inverseExposureBlend": "仅适用于点光源、聚光灯和矩形光源:光源强度除以图像曝光的比例,范围 0 到 1:为 1 时,光源在暗场景和亮场景中看起来相同;为 0 时,无论曝光如何都保持其强度,这是默认值。",
       "maxDrawDistance": "仅适用于点光源、聚光灯和矩形光源:从透视视图起算的距离,单位为米,超过该距离的光源将被忽略;0 为默认值,即无限制。",
+      "maxDistanceFadeRange": "仅适用于点光源、聚光灯与矩形光:在 `maxDrawDistance` 之前的距离(米),光源及其阴影在此距离内逐渐淡出;默认值 0 则直接整体切断。",
+      "shadowBias": "光源经典阴影的常量深度偏移系数,0 到 4;默认 0.5。",
+      "shadowSlopeBias": "光源经典阴影的斜率深度偏移系数,0 到 4;默认 0.5。",
+      "shadowSharpen": "光源经典阴影滤波的锐化程度,0 到 1;默认 0。",
+      "barnDoorAngle": "仅矩形光:其挡板相对于发光面法线的角度,单位为度,0 到 90;默认 88,即近乎平放。",
+      "barnDoorLength": "仅矩形光:其挡板的长度,单位为米;默认 0.2。",
+      "iesBrightness": "与 `iesProfile` 同时使用:该配光文件的亮度,即其最大光强(坎德拉);默认 0 表示不使用。",
+      "iesBrightnessScale": "与 `iesProfile` 和 `useIesBrightness` 同时使用:配光文件亮度的系数;默认 1。",
       "angularRadius": "平行光源的角半径,单位为弧度。",
       "softAngle": "仅适用于平行光:光源圆盘的柔和角度,单位为度,范围 0 到 180:它会加宽太阳在光泽表面上留下的高光,但不会照亮更多表面;默认为 0。",
       "hairDeepShadowLayerDistribution": "光源毛发深阴影四个层次的分布方式,范围 0 到 1;默认为 0.5。",
@@ -3664,15 +3822,7 @@
       "castHairDeepShadow": "光源是否为其所照到的毛发绘制深阴影;默认关闭。",
       "lightingChannels": "光源所处的照明通道(`{ channel0, channel1, channel2 }`,各为 true 或 false):只有当物体表面与光源共享一个通道时,光源才照亮它,其阴影也只遮蔽共享通道的物体;默认仅为通道 0。",
       "sunDiskTint": "仅适用于平行光:太阳圆盘在天空中的颜色所乘的系数,线性;默认为白色。",
-      "sh": "探针的辐照度:27 个数,即辐射的九个 RGB 球谐系数,按波段顺序为常数项、`y`、`z`、`x`、`xy`、`yz`、`3z² − 1`、`xz`、`x² − y²`,并乘以 `intensity`;由 `emptyIrradiance` 和 `add…Irradiance` 辅助函数构建。未设置时,探针为均匀的。",
-      "maxDistanceFadeRange": "仅适用于点光源、聚光灯与矩形光:在 `maxDrawDistance` 之前的距离(米),光源及其阴影在此距离内逐渐淡出;默认值 0 则直接整体切断。",
-      "shadowBias": "光源经典阴影的常量深度偏移系数,0 到 4;默认 0.5。",
-      "shadowSlopeBias": "光源经典阴影的斜率深度偏移系数,0 到 4;默认 0.5。",
-      "shadowSharpen": "光源经典阴影滤波的锐化程度,0 到 1;默认 0。",
-      "barnDoorAngle": "仅矩形光:其挡板相对于发光面法线的角度,单位为度,0 到 90;默认 88,即近乎平放。",
-      "barnDoorLength": "仅矩形光:其挡板的长度,单位为米;默认 0.2。",
-      "iesBrightness": "与 `iesProfile` 同时使用:该配光文件的亮度,即其最大光强(坎德拉);默认 0 表示不使用。",
-      "iesBrightnessScale": "与 `iesProfile` 和 `useIesBrightness` 同时使用:配光文件亮度的系数;默认 1。"
+      "sh": "探针的辐照度:27 个数,即辐射的九个 RGB 球谐系数,按波段顺序为常数项、`y`、`z`、`x`、`xy`、`yz`、`3z² − 1`、`xz`、`x² − y²`,并乘以 `intensity`;由 `emptyIrradiance` 和 `add…Irradiance` 辅助函数构建。未设置时,探针为均匀的。"
     }
   },
   "LightProfile": {
@@ -3690,6 +3840,10 @@
   },
   "LightShadowOptions": {
     "summary": "宿主为光源的阴影所写的内容:其任意字段,或什么都不写以取默认值。"
+  },
+  "LightShadowParameters": {
+    "summary": "页面可以向灯传递的有关其阴影的内容(`SceneLight` 的阴影字段,`LIGHT_SHADOW_RULES` 的每条规则各一个);仅限方向光。",
+    "description": "距离以米计,`true` 取其默认值,`false` 表示无。"
   },
   "LightShadowView": {
     "summary": "除光源之外,光源的阴影值还取决于什么(`SceneLightStore.setShadowView`):`dynamicShadows`,即阴影质量大于 0;没有任何设置规则会设定它,帧会从阴影设置中读取它。"
@@ -3747,13 +3901,13 @@
     "summary": "节点列表如何运行:`prepare` 的选项——转换与装配会读取它们——,均不需要 `resourceBaseUrl`。",
     "members": {
       "hlod": "世界的 HLOD:简单形式(`levels`、`default`)或专家形式(`layers`、`assign`、`default`),作用于节点的 `extras.hlod` 标记或规则所指定的对象,或默认层。省略则任务不构建 HLOD。",
+      "responsive": "在时间抗锯齿中材质具有响应性的对象——其像素的历史每帧重新开始(`'full'`):节点名称、节点上的模式,或匹配项(`resolveResponsive`)。省略则无。",
       "materials": "按材质名称的设置——`{ name: { responsive } }`,即时间抗锯齿对其像素历史的信任程度:`'off'`、`'medium'`、`'full'`,`true` 等同于 `'full'`,`false` 等同于 `'off'`——优先于 `responsive` 与材质自身的 `extras`(`resolveMaterials`)。省略则无。",
       "simplification": "网格如何被简化。",
       "temporalAntialiasing": "场景的时间抗锯齿级别,写在其清单中——`'off'`、`'low'`、`'medium'`、`'high'`、`'max'`,`true` 为默认级别,`false` 为关闭:它是运行时的 `'scene'` 设置,位于质量、页面与编辑器之下;第一个载入且指定了它的场景决定其值(`resolveTemporalAntialiasing`)。省略则取运行时自身的 `'max'`。",
       "executable": "要运行的编译器程序。",
       "threads": "编译器可使用的线程数;省略时使用机器的每个核心。",
       "ramBudgetMb": "编译器可使用的内存,单位 MB。",
-      "responsive": "在时间抗锯齿中材质具有响应性的对象——其像素的历史每帧重新开始(`'full'`):节点名称、节点上的模式,或匹配项(`resolveResponsive`)。省略则无。",
       "voxelize": "远处网格被体素化的对象——其粗略层级为体素砖块,保留叶子的镂空——:节点名称、节点上的模式,或匹配项(`resolveVoxelize`);HLOD 的 `foliage` 组中的对象不适用此项。省略则无。",
       "partitionScheme": "空间加载的对象如何切分为单元并流式加载:`'hashSet'`(参考实现的默认值)——一个没有顶层的松散层级网格,每个单元在视图进入其网格范围内、包围其内容的包围盒时加载,较高层级的单元先加载,每个 HLOD 层级 `i` 位于 `(2 << i)` 倍于主网格单元与范围的网格上——或 `'spatialHash'`——较早的覆盖整个世界的方形网格,每个单元按其方形范围加载,不属于任何顶层单元的对象始终加载,每个 HLOD 层位于其 `cellSize` 与 `loadingRange` 所指定的网格上;`true` 即默认值(`resolvePartitionScheme`)。省略则为 `'hashSet'`,缓存键不变。",
       "partitionGrid": "分区的主网格,所有空间加载的对象都在其上流式加载:`{ cellSize, loadingRange, priority, origin, blockOnSlowStreaming }`——以米计的单元边长与加载范围、在各网格中的加载优先级(越低越早)、原点(glTF 的 `x`、`z`,或在 `hashSet` 下为 `x`、`y`、`z`)、会话中 `worldStreamingBlockOnSlowStreaming` 开启时加载是否等待视点附近的单元——以及各方案自身的设置:在 `hashSet` 下为 `{ streamBounds, flat, hlodGrids, hlodLayers, hlodLayerGrids }`,在 `spatialHash` 下为 `{ nestedLevels, pullCoarser, smallByCentre }`,另一方案的设置会被拒绝——省略的每一项都取参考实现的值(128 米、256 米、0、原点、`false`、`'content'`、`true`、主网格的 `2 << level`、HLOD 的每一层、无、`false`、`false`、`true`);`true` 表示全部取默认值,`false` 表示关闭流式加载:所有对象随场景一同加载,不构建 HLOD(`resolvePartitionGrid`)。省略则取参考实现的主网格,缓存键不变。",
@@ -3792,13 +3946,15 @@
       "animations": "其源文件所播放的剪辑,每条轨道指向模型的一个节点:由模型上的混合器播放(`animation.createMixer(model).clipAction(model.animations[0]).play()`)。",
       "skeleton": "其文件中各节点的静止姿态——序号、名称、父级、姿态——,以及其网格所依附的蒙皮,均读取自其文件的图谱,任何放置都不会写入它们:这是姿态重置的依据,也是插座所挂靠的基准(`bone`,随本次放置的动画而变化)。其记录的每次放置各对应一份。",
       "bone": "其文件中序号为 `bone` 的节点——即 `skeleton.bones` 条目的 `index`——或按序号排第一个名为 `bone` 的节点,即本放置体所摆出的姿态:挂在其下的对象所附着的插座,跟随其剪辑、其页面与其物理刚体,如同 Unreal 将组件附着到骨骼的插座(`USkinnedMeshComponent::GetSocketTransform` 会退回到该名称的骨骼)。每次调用都得到同一个节点,即当其文件为某个名称只给出一个节点时的 `getObjectByName` 结果,首次请求时连同其缺失的祖先一并构建;隐藏它会隐藏其所放置的行(`nodeRows.ts`)。若其骨架没有该序号或名称,则为 `null`:分区的单元格所放置的节点不是其任何骨骼。开销:O(1),记录的名称只索引一次(`boneRank`),其祖先只构建一次。",
-      "ragdoll": "其布娃娃(ragdoll)——其编译结果(`skeleton.ragdoll`),或 `asset`——在所在世界运行物理时由世界的物理模拟:包括其模式、强度与混合、撞击、跌倒与恢复,以及各部件的坐标系(`Ragdoll`)。其代码在首次调用时才获取,自成一个独立的代码块,因此返回 promise。即此模型上的 `ragdoll.make`。对于不带布娃娃的模型,以及无法构成布娃娃的资源,将被拒绝(`RangeError`)。",
+      "ragdoll": "它的布娃娃——取自其编译(`skeleton.ragdoll`)或 `asset`——,当它处于物理运行的世界中时由世界的物理模拟:其模式、强度与混合、命中、跌倒与恢复,其部件的框架(`Ragdoll`)。其代码在第一次调用时获取,自成一族:故返回 promise。即此模型上的 `ragdoll.make`。对不带布娃娃或持有未销毁布娃娃的模型,以及无法制作布娃娃的资产,会被拒绝(`RangeError`)。",
       "materials": "其按序号排列的材质槽位——每个都是其某个网格所穿戴的、表中的材质,并附其名称——以及本放置体在每个槽位中所穿戴的材质(`setMaterial`);对于其文件而言则为 `null`。",
       "setMaterial": "本放置体以 `material` 作为其在 `slot` 中的材质 ——`materials` 的一个序号,或槽位的名称——,自其世界的下一帧起生效,包括贴图在内,与网格相同;`null` 则将其文件的材质归还给它。其清单中的其他放置体保持不变。若它没有该槽位,则按名称拒绝(`UNKNOWN_MATERIAL`);任何表面都不绘制的参数,会按名称指出,与任何材质相同。",
-      "setImage": "其模型的图像 `index`——`metadata.texturePreviews` 某条目的 `image`——从世界的下一帧起,在其世界中该模型的每个副本里显示 `image`:每个放置、其实例、其单元放置的网格,以及稍后加载的放置的网格,取代烘焙链,就像原地更新的 Unreal 纹理资产会传到每个采样它的材质一样(`UTexture::UpdateResource`)。该图像是实时的:再次给出——重新绘制的 canvas——就会原地复制,仅当尺寸变化时才占用新的槽位。它是借用的,按原样读取(不旋转,不预乘:用 `premultiplyAlpha: 'none'` 和 `colorSpaceConversion: 'none'` 解码):保留它直到 `resetImage`。编译产生的远处 HLOD 参与者绘制它们自己的压平图像,按名称说明(`image-override-not-drawn`)。其代码在第一次调用时获取,自成一族:因此返回 promise,图像就位后兑现,对其模型没有的索引(`UNKNOWN_IMAGE`)、未为其获取的那一族,或无像素的图像(`INVALID_IMAGE`)则按名称拒绝——调用时绝不抛出。",
+      "setImage": "其模型的图像 `index`——`metadata.texturePreviews` 某一项的 `image`——自世界的下一帧起,在其世界中该模型的每个副本里显示 `image`:每个放置、其实例、其单元放置的网格以及之后加载的放置的网格,取代烘焙链,如同就地更新的 Unreal 纹理资产会影响每个对其采样的材质(`UTexture::UpdateResource`)。这幅图是实时的:再次给出——例如重新绘制过的画布——时会就地复制,仅在其尺寸变化时才取新的槽位。它是借用的,按原样读取(不翻转、不预乘:用 `premultiplyAlpha: 'none'` 和 `colorSpaceConversion: 'none'` 解码):请保留它,直到 `resetImage`。编译的远处 HLOD 角色绘制它们自己的扁平图像,有名称可查(`image-override-not-drawn`)。其代码在第一次调用时获取,自成一族:故返回 promise,在模型持有该图片后兑现,对其模型没有的索引(`UNKNOWN_IMAGE`)、未能获取的族,或没有像素的图片(`INVALID_IMAGE`)按名称拒绝——调用处绝不抛出。其世界的会话在下一帧采用它:会话拒绝的——纹理预算——会在 `content-refused` 上报告,烘焙链保持不变;页面在诊断通道上收听其世界的通知(`diagnostic.createChannel().observe`)。",
       "resetImage": "其模型的图像 `index` 在每个副本中重新读取其烘焙链(`setImage`),从世界的下一帧起,实时图像随之放手——就像其清单中立于其世界的最后一个模型被销毁时那样,而其 GPU 纹理在世界被释放时放手。其模型没有的索引会按名称拒绝该 promise(`UNKNOWN_IMAGE`),与 `setImage` 的相同;未被替换的图像保持不动。",
       "record": "世界为此模型保存的一切内容:其地址、清单与图。",
       "collision": "它是否参与碰撞。`false` 使其成为装饰,仅被单独绘制:其烘焙的物理数据(`physics.json`)中的任何内容都不被读取或生成——没有地面,没有其节点所声明的刚体或布料——,此前已有的内容会被放开,直至重新设置。其布娃娃(`model.ragdoll()`)并非其烘焙内容:它仍按其自身的模式运行,如同 Unreal 的物理资产独立于组件的碰撞预设进行模拟。",
+      "nodeCollision": "其文件中序号为 `node` 的节点——`skeleton.bones` 某一项的 `index`——或按序号第一个名为 `node` 的节点,是否自行参与碰撞:在 `setNodeCollision` 将其搁置之前为 `true`。其模型的 `collision` 为 false 时,无论各节点如何,都放开它的全部烘焙。",
+      "setNodeCollision": "自其世界的下一帧起,设置其文件中序号为 `node` 的节点——`skeleton.bones` 某一项的 `index`,包括其分区的某个单元所放置的任何节点——或按序号第一个名为 `node` 的节点是否参与碰撞,如同 Unreal 的逐组件碰撞(`SetCollisionEnabled(ECollisionEnabled::NoCollision)`):`false` 使该节点成为装饰——放开其烘焙所生成的地面,以及其文件在它上面声明的物体或布料,动态物体的整个子树的地面也随之放开——,`true` 则重新生成它们。其他节点、其文件的其他放置以及它的布娃娃保持各自的状态;其 `collision` 为 false 时,无论各节点如何,都放开它的全部烘焙。`scene.toJSON()` 会保留它。",
       "getObjectByName": "下方第一个具有此名称的节点:模型本身,其源文件的一个节点,然后是任何其他子节点——源文件所携带的光源,或页面放置的节点。",
       "metadata": "模型的编译清单——其图元,`sourceTriangles`——以及 `clusters`,即其页面所持有的簇,计入其 DAG 的每一层级。",
       "localBounds": "此节点自身内容的包围盒,处于局部坐标系;普通节点不含内容。"
@@ -3836,6 +3992,10 @@
   },
   "MATERIAL_GRAPH_SCHEMA": {
     "summary": "材质图的 schema（`MaterialGraphSchema`），由标记为 pure 的调用构建：从不读取它的打包产物会将其丢弃。"
+  },
+  "MATERIAL_READS": {
+    "summary": "每种材质读取什么,如同 Unreal 的材质编辑器把其域、混合和着色模型所不用的输入置灰(`IsPropertyActive`、`UMaterial::CanEditChange`):每种类型(`material.kind`)及其一行——按名称的字段(`fields()`)以及在该类型的某种状态下会改变引擎对穿着它的对象所绘制或模拟之内容的贴图(`MaterialKindReads`)——,每种着色模型、每种混合、两者合起来以及所穿图,各自对该行不读取的内容,图的每个输出所对应的字段以及只有图才读取的设置(`graph`),以及 API 接受但没有任何类型绘制的内容及其原因(`notDrawn`)。",
+    "description": "类型不读取的字段照样会被接受,通过其成员和 `fields().set`,保留但不绘制,如同 Unreal 保留被置灰的输入的值——但其族从不读取的贴图(色调渐变、matcap 的颜色贴图、无光照族的法线贴图)除外,材质会在写入时拒绝它(`unreadMapRefusal`)。`blends` 的每个键所指的混合,就是 `materialBlend` 给出的材质混合。"
   },
   "MATRIX_VALUES": {
     "summary": "在一个扁平的批处理缓冲区中,一个元素占用的数字个数。",
@@ -4030,6 +4190,23 @@
       "dispose": "遗忘佩戴者:被释放的材质不会重绘任何人。"
     }
   },
+  "MaterialBlend": {
+    "summary": "表面所用的混合方式,如同每种类型所读取的内容所命名的那样(`MaterialKindReads.blends`、`materialBlend`):`'normal'` 模式下的混合表面为 `'blend'`,其他模式下则是其 `blending`。"
+  },
+  "MaterialBlendState": {
+    "summary": "材质的混合由什么构成(`materialBlend`):按这些名称的字段,如材质所持有的那样,以及它所穿的图所连接的输出。",
+    "members": {
+      "sky": "它是否是天空穹顶的。",
+      "transparent": "它是否是透明的。",
+      "blending": "它如何与其后的内容合成。",
+      "alphaTest": "它按哪个 alpha 值裁切,0 表示不裁切。",
+      "transmission": "它让光透过的份额。",
+      "graph": "它所穿的图,按其所连接的输出;无则为无。"
+    }
+  },
+  "MaterialDomain": {
+    "summary": "材质的域。"
+  },
   "MaterialFunction": {
     "summary": "材质函数(Unreal 的 Material Function):一个具名子图,其输入(`functionInput`)和输出(`output`)都有名称,可被任意图调用(`graph.call(fn, inputs)`);同一函数可被调用它的所有图共享——对它的写入即是对这些图程序的写入。",
     "description": "其节点即图的节点,其中包括对其他函数的调用;它没有自己的域:其节点在调用它的图的域中编译,如同写在调用位置一样(`flatten.ts`)。单独预览时,其输入读取它们的预览。",
@@ -4061,12 +4238,26 @@
       "fromJSON": "由 `data` 重新构建的图:每个节点与连线在创建时都会被检查;若它所读取的集合已被创建,则该集合的实时值优先于保存的值(`followCollection`)。"
     }
   },
+  "MaterialGraphReads": {
+    "summary": "图对材质所读取内容的改变(`material.graph`)。",
+    "members": {
+      "outputs": "对表面图的每个输出,代表它的字段和贴图,如同参考实现中的输入为其引脚供值。所穿的图会替换其类型所列的那些(`MaterialKindReads.graph`),无论它是否连接了该输出:未连接的输出取其默认值(`GRAPH_OUTPUTS`)。",
+      "settings": "只有图才读取的设置,每个按其连线所作用的输出:在材质没有穿图、或其图未连接该输出的地方不读取。"
+    }
+  },
   "MaterialGraphSchema": {
     "summary": "编辑器或智能体所读取的材质图：其节点、输出，以及各域所读取的输出，取自引擎用来构建和编译图的数据表。",
     "members": {
       "nodes": "每种节点，按类型列出：`addNode` 所接受的内容，以及添加它的调用的说明。",
       "outputs": "每个输出，按名称列出。",
       "domains": "各域所读取的输出：连向其他输出的连线会被拒绝。"
+    }
+  },
+  "MaterialInputs": {
+    "summary": "材质按名称的字段和贴图:改变穿着它的对象的图像或物质的内容(`MaterialKindReads`)。",
+    "members": {
+      "parameters": "它按名称的字段(`fields()`、`ObjectDefaultsSchema.fields.Material`),按字段声明的顺序。",
+      "maps": "它的纹理字段。"
     }
   },
   "MaterialInstance": {
@@ -4129,6 +4320,16 @@
       "parent": "它所实例化的材质:一个材质,或另一个实例。",
       "isMaterialInstance": "始终为 `true`:用于将实例与其自有材质区分开。",
       "name": "其自身的名称,如同 Unreal 的 Material Instance 所拥有的:创建处为其父级的名称加上 `_Inst`——父级没有名称时用父级的种类——,此后不再跟随父级的名称。它所写入的唯一字段:所绘制的内容不变,没有任何穿戴者会听到。"
+    }
+  },
+  "MaterialKindReads": {
+    "summary": "某一类型的材质读取什么,即它的一行,如同 Unreal 的材质编辑器把其域、混合和着色模型所不用的输入置灰(`IsPropertyActive`、`UMaterial::CanEditChange`):每个字段(`parameters`)和贴图(`maps`),只要其值在该类型的某种状态下会改变引擎对穿着它的对象所绘制或模拟的内容——其通道从其材质记录或其瓣所读取的字,或从表面本身、所绘制的三角形、其物体的物质所读取的,或对另一个域的类型而言,该域的解析所读取的——:全新的状态,或持有某个开关(开关或字的非默认值、辉光、光泽、声明的高光、透射、会渐隐的高度贴图)、某个着色模型、某个混合或两者,或穿着图并带有这样一个开关。",
+    "description": "每个字段在每种状态下都会被写入,在该状态的某个通道读取它所改变的内容之处被读取。该类型的材质所读取的是它的一行减去其着色模型和混合共同不读取的内容(`joint`),或者在它们没有一起列出之处,减去各自不读取的内容(`shadingModels`、`blends`);在它穿图时再减去所穿的图不读取的内容(`graph`),在它不穿图时则减去只有图才读取的设置(`MaterialReads.graph`)。它不读取的字段照样会被接受,通过其成员和 `fields().set`,保留,并且绘制时如同未曾写入,就像未激活引脚的值被保留但被忽略——但其族从不读取的贴图(色调渐变、matcap 的颜色贴图、无光照族的法线贴图)除外,材质会在写入时拒绝它。",
+    "members": {
+      "shadingModels": "其一行中每种着色模型(`shadingModel`)不读取的字段和贴图,按模型的名称:缺席的模型不排除任何内容。每个模型读取相同内容之处则缺省。像素自身不携带这些的模型——除 `'subsurface'`、`'preintegratedSkin'`、`'subsurfaceProfile'`、`'hair'`、`'eye'`、`'toon'` 和 `'unlit'` 之外的任何模型——只把 `subsurfaceColor`、`subsurfaceMap` 和 `subsurfaceOpacity` 读作双面薄片的薄透射:在 `side` 为 `'double'` 的表面上,其中把它们列为读取。",
+      "blends": "其一行中每种混合不读取的字段和贴图,按表面所用的混合(`materialBlend`):`'opaque'`;`'mask'`,在其 `alphaTest` 大于 0 或其图连接了 `opacityMask` 之处裁切;在它是 `transparent` 或其 `blending` 与其后内容合成(`'additive'`、`'subtractive'`、`'multiply'`、`'alphaHoldout'`)之处,`'normal'` 模式下为 `'blend'`,其他模式下为其 `blending`;`'transmissive'` 在它透射(`transmission` 大于 0)且不混合之处,其 alpha 测试也包括在内。天空无论是否透明都按不透明绘制。缺席的混合不排除任何内容。对另一个域的类型则缺省。",
+      "joint": "其一行中某个着色模型与某个混合共同不读取的字段和贴图,按模型的名称再按混合的名称,在这不等于各自单独不读取之处:取而代之的——薄透射的颜色,眼睛、轮廓、卡通或头发表面的不透明通道会舍弃它,而每个受光表面的透明通道会读取它。在模型与混合从不一同多读或少读之处则缺省。",
+      "graph": "其一行中所穿的图不读取的字段和贴图,无论是否连接:它的记录在其位置上持有不改变任何结果的值,图未连接的输出取其默认值(`GRAPH_OUTPUTS`)。对不绘制图的类型则缺省。"
     }
   },
   "MaterialNodeSchema": {
@@ -4245,11 +4446,19 @@
       "restitution": "物体的弹性,范围 0 到 1。"
     }
   },
+  "MaterialReads": {
+    "summary": "每种材质读取什么(`MATERIAL_READS`)、图改变了其中的什么,以及 API 接受但没有任何类型绘制的内容。",
+    "members": {
+      "kinds": "每种类型,如 `material.kind` 所命名,及其所读取的内容。",
+      "graph": "图对材质所读取内容的改变。",
+      "notDrawn": "材质接受但没有任何类型绘制的参数和贴图,每个附带原因:在引擎绘制它之前无人读取。"
+    }
+  },
   "MaterialSettings": {
-    "summary": "一个材质的设置:`responsive`,其时间响应性;`sky`,是否为天空材质(布尔值,默认为 `false`)。"
+    "summary": "一个材质的设置:`responsive`,其时间响应性;`sky`,它是否是天空材质(布尔值,默认 `false`);`graph`,绘制它所用的图,其 HLOD 会将其烘焙。"
   },
   "MaterialSettingsWire": {
-    "summary": "编译器所读取的一个材质的设置:响应级别取其名称,天空属性取布尔值。"
+    "summary": "编译器所读取的一个材质的设置:响应级别以其名称,天空属性以布尔值,图以其转译形式。"
   },
   "MaterialShadingModel": {
     "summary": "材质的着色模型(`MaterialParameters.shadingModel`),按图中 `shadingModel` 输出所编号的模型名称(`GRAPH_SHADING_MODELS`)列出,`toon`——仅由材质参数决定的模型,无需图来选择——以及 `fromMaterialExpression`:此时由图的输出决定每个像素所用的模型。",
@@ -4530,12 +4739,12 @@
     "members": {
       "root": "它所驱动其子节点动画的那个节点。",
       "rootBone": "动作的根运动(`Action.rootMotion`)所取其运动的节点名称——Unreal 的根骨骼:承载角色位移的那个,最好在其脚部;`null` 为无。改变它的写入会请求一帧。",
-      "rootMotion": "其最近一次更新所取的根运动(`Action.rootMotion`),无则保持不变:页面交给其角色的内容。",
+      "rootMotion": "它最近一次更新所取的根运动(`Action.rootMotion`),没有时保持不变:页面交给其角色的内容。层、遮罩和根运动的更新到来后的第一次更新,会加上它所错过的各次更新的移动;seek 不取任何内容,并保持其现状,如同 Unreal 的 `SetPosition`。",
       "applyRootMotion": "每次更新是否按其所取的根运动移动并旋转 `root`。",
       "clipAction": "播放 `clip` 的动作;每个被请求的 `instance` 对应另一个——同时播放同一剪辑的两个片段——,在首次请求时创建,之后保持不变。",
       "play": "立即播放 `clip`。",
       "playMontage": "如同 Unreal 播放蒙太奇那样,从头播放 `clip` 一次:位于基础姿态之上的一层(`layer`,其插槽),只作用于部分骨骼(`bones`),淡入(`blendIn`),并在结束前 `blendOut` 秒再次淡出;然后停止(`onFinished`)。`action.fadeOut` 可使其提前停止。如同 Unreal 的 `Montage_PlayInternal`,它是一个新实例:其所在层的蒙太奇在其混入期间混出,每个组一次一个(`StopAllMontagesByGroupName`),而其动作所播放的内容则在其自有的动作中继续混出(`#carryOn`)。",
-      "stopAll": "停止所有动作;驱动器所持有的混合器仍留在世界的循环中。",
+      "stopAll": "停止每个动作;持有驱动器的混合器,或其 seek 或更新日志在等待层与遮罩更新(`Action.seek`、`_log`)的混合器,仍保留在世界的循环中。",
       "update": "使每个正在播放的动作前进 `seconds`,然后向每个属性写入其各动作采样在其静止值之上的加权混合——除非其场景的视图把最后写入的姿态保持在该混合的半个像素之内(`mixerHold.ts`):此时只有时间前进。无论时钟、淡化或驱动器是否仍在移动:其动作全部静止的混合器不请求帧。",
       "evaluate": "在混合器自身的时间线上的 `time` 处为每个正在播放的动作摆出姿态——其剪辑在 `(time − startTime) · timeScale` 处按其循环读取——并立即写入该姿态,不涉及时钟:没有淡化移动,没有事件被通知,没有任何内容前进。`timeScale` 为 0 的动作保持其当前时间:被保持的姿态、图的姿态(其时钟由图移动),或序列的片段(其轨道自行写入其时间(`animationTrack.ts`),从不调用此方法)。页面或编辑器对混合器自身时间线的拖动查看。"
     }
@@ -4551,6 +4760,10 @@
   },
   "ModelCell": {
     "summary": "被分区的模型中,其一个单元对其副本而言意味着什么:其索引页,仍待读取;其节点,从 `url` 读取;它为何按单元流式加载;或为何未能读取。"
+  },
+  "ModelCollides": {
+    "summary": "已编译模型的哪些部分参与碰撞,如同物理所读取的那样(`LoadedModel._collides`):参与碰撞的源节点集合发生了多少次变化,以及源节点 `node` 是否参与——绘制该模型的单元持有它(没有单元绘制它,或某个已放置的单元绘制它),且页面没有将其搁置(`setNodeCollision`)。",
+    "description": "物体或碰撞体在其节点被持有期间存在。"
   },
   "ModelImage": {
     "summary": "模型的图像实时显示的一幅图像(`LoadedModel.setImage`):纹理的图像所接受的内容。"
@@ -4672,8 +4885,8 @@
     "members": {
       "layer": "它在基础姿态之上所播放的层(`Action.layer`),其插槽:1。",
       "bones": "它所移动的骨骼(`Action.bones`):全部。",
-      "blendIn": "它淡入所用的秒数:0.25,Unreal 的值。",
-      "blendOut": "在结束前它淡出所用的秒数:0.25,Unreal 的值。",
+      "blendIn": "淡入所用的秒数:0.25,Unreal 的值;小于 0 或为 `NaN` 时为无。",
+      "blendOut": "在其结束前多少秒开始淡出:0.25,Unreal 的值;小于 0 或为 `NaN` 时为无:它保持完整直到结束。",
       "timeScale": "其速度(`Action.timeScale`):1。",
       "instance": "剪辑的哪个动作播放它(`Mixer.clipAction`)。"
     }
@@ -4723,6 +4936,9 @@
   "NodeProp": {
     "summary": "节点在其连线之外保存的值:一个数、一个标志、一个词或一小串数。"
   },
+  "NoiseFunction": {
+    "summary": "`noise` 节点的某个噪声函数的名称。"
+  },
   "NoiseOptions": {
     "summary": "噪声的选项:节点的属性是什么(`NODE_SPECS.noise`)。",
     "members": {
@@ -4746,8 +4962,8 @@
     }
   },
   "OBJECT_DEFAULTS_SCHEMA": {
-    "summary": "表单为引擎对象所绘制的每个字段的默认值与 schema：材质、灯光、相机、网格、样条网格、物理刚体的选项、物理世界的选项、按名称访问的运行中物理的字段（`PhysicsFields`、`Fields.physics`：只读取一次的选项不在其中）、声音及其设置、音频体积、监听器、声音类的混音、角色的身体、头部与弹簧臂（`character` 类型的 `world.controls`）、每个效果通道（`world.effects`），按类型列出：每种类型的新对象所持有的内容，如同 Unreal 的类默认对象，取自引擎自身工厂所创建的对象（`material[kind]()`、`light[kind]()`、各基本体的网格、`effect[pass]()`）。",
-    "description": "没有 kind 的行属于 plain 类型（`types`），适用于所有类型，除非该类型有自己的行另作说明；某类型自己的参数（物理材质的 `ior`）只在该类型的行中。颜色为其线性的 `[r, g, b]`（`format`）；`null` 表示新对象不设置的字段，引擎按其说明推导其值，`resolved` 是新对象本身即可确定该值时的值，取自引擎用来解析它的函数。`fields` 给出每个字段的类型、名称、范围与含义，如同 Unreal 的反射读取属性那样从其声明中读取：按名称访问的字段所读写的内容，加载一次（`await fields()`），之后在调用时读写（`set(target, name, value)`、`get(target, name)`），以最后一次写入为准。"
+    "summary": "表单为引擎对象所绘制的每个字段的默认值和模式——材质、灯光、相机、网格、样条网格、物理物体的选项、物理世界的选项、运行中物理按名称的字段(`PhysicsFields`、`Fields.physics`:只读取一次的选项则不在其中)、声音及其设置、音频体积、监听器、声音类的混音、世界的时钟(`world.clock`)、角色的身体、头部和弹簧臂(`world.controls` 的 `character` 类型)、每个效果通道(`world.effects`)——按类型:每种类型的全新对象所持有的内容,如同 Unreal 的类默认对象所持有的那样,取自引擎自己的工厂所制作的对象(`material[kind]()`、`light[kind]()`、每种基本体的网格、`effect[pass]()`)。",
+    "description": "没有类型的行属于普通类型(`types`),适用于每种类型,除非该类型的某一行另有说明;某类型自己的参数(物理材质的 `ior`)只是该类型的行。颜色是其线性 `[r, g, b]`(`format`);`null` 是全新对象不设置的字段,其值由引擎按其描述推导,而 `resolved` 是在仅由全新对象即可决定的情况下的该值,取自引擎用以解析它的函数。`fields` 给出每个字段的类型、名称、界限和含义,取自其声明,如同 Unreal 的反射读取属性:按名称的字段读取和写入什么,加载一次(`await fields()`),然后在调用时(`set(target, name, value)`、`get(target, name)`),以最后一次写入为准。`reads` 给出每种材质类型对这些字段及其贴图读取什么(`MATERIAL_READS`)。"
   },
   "Object3D": {
     "summary": "场景中的一个节点,按页面所写的形式:`position`、`rotation`、`quaternion` 和 `scale` 为实时值,其写入会落入引擎的变换树中,并作用于其所在的世界。",
@@ -4801,8 +5017,8 @@
       "clone": "一个具有相同数值的此类节点,并复制其子节点,除非另行指定。",
       "copy": "取 `source` 的数值,并复制其子节点,除非另行指定。",
       "clear": "将此节点的所有子节点移除:逐个 `remove`,因此无论有多少子节点的节点都会被清空。",
-      "traverse": "在此节点及其下方的所有节点上调用 `fn`。",
-      "traverseVisible": "在从此处往下的每个可见节点上调用 `fn`。",
+      "traverse": "对此节点及其下所有节点调用 `fn`,每个子节点列表按索引读取:每帧运行的遍历不会产生迭代器。",
+      "traverseVisible": "对从此处往下的每个可见节点调用 `fn`,按索引,与 `traverse` 相同。",
       "getObjectByName": "下方第一个具有此名称的节点。",
       "updateMatrix": "根据姿态组合局部矩阵。",
       "applyMatrix4": "将 `m` 施加在节点姿态之上,然后从乘积中读回姿态。",
@@ -4833,7 +5049,8 @@
     "members": {
       "types": "每个类型的种类，即该类型的新对象自己所命名的（`material.kind`、`light.kind`、网格的 `primitive`），以及由没有 kind 的行给出其值的 plain 类型；只有一种类型的则没有。",
       "defaults": "plain 类型每个字段的默认值，然后是与之不同的各类型的默认值，以及各类型自己的字段。",
-      "fields": "每个类型的字段，按名称列出，顺序与其声明所列相同：`defaults` 的行所提到的每个字段，以及材质的每个参数（`MaterialParameters`），即按名称访问的字段所读写的内容（`fields()`）。"
+      "fields": "每个类型的字段，按名称列出，顺序与其声明所列相同：`defaults` 的行所提到的每个字段，以及材质的每个参数（`MaterialParameters`），即按名称访问的字段所读写的内容（`fields()`）。",
+      "reads": "某类型的每种类别对其字段和贴图读取什么:材质的(`MATERIAL_READS`)。"
     }
   },
   "ObjectDefaultsType": {
@@ -4845,6 +5062,9 @@
       "nullable": "对象可以不持有值，其默认值中为 `null`：引擎随后按说明推导其值（`ObjectDefault.resolved`）。",
       "readOnly": "只读，不可写：由对象自己推导的值（材质的 `domain`）。"
     }
+  },
+  "ObjectMobility": {
+    "summary": "实例化蒙皮对象的移动性。"
   },
   "ObjectPhysics": {
     "summary": "一个对象的物理,即设置后 `obj.physics` 所持有的内容:对刚体所是什么、做什么的实时记录。",
@@ -4931,6 +5151,9 @@
   "Operand": {
     "summary": "运算符读取的标量:一个常量,或单分量值的连线。"
   },
+  "Optic": {
+    "summary": "相机所声明的某个光学量的名称(`OPTICS`):其视野、平面、宽高比、缩放、正交盒或过扫描,写入它会重绘该帧。"
+  },
   "OrbitCameraControls": {
     "summary": "ORBIT,转盘:摄像机绕 `target` 旋转,距离由宿主限定,保持世界向上方向,因此水平拖动为方位角,竖直拖动为仰角。",
     "description": "主键拖动旋转,次键拖动或双指平移,滚轮与捏合在 `minDistance` 与 `maxDistance` 之间缩放;`gestures` 将旋转、平移、拖动推拉(dolly)以及按住时的飞行绑定到其他按键上,`pivot` 则使其绕一个不同于目标的点旋转(`orbitFlight.ts`)。无阻尼:指针停止,摄像机也随之停止,场景保持静止。构建于枢轴核心(`pivot.ts`)之上:其姿态、枢轴、平移、手势和变化门,其朝向则由两个角度重建,而核心保留的是摄像机自身的朝向。转盘将其角度和距离作为状态保存,仅当姿态与其上次写入的不同时,才从 `object.position` 和 `target` 回读:宿主自行移动摄像机(例如缩放按钮)的操作,会在下一次 `update()` 时被识别;静止场景中,其角度不会从距边界仅差一个 ULP 的姿态重新推导,也不会发出任何事件。这一往返即是 `math.test.ts` 所固定的内容。角度与距离一样受到约束,在每次拖动和每次 `update()` 中生效:极角位于 `minPolarAngle` 与 `maxPolarAngle` 之间,方位角位于从 `minAzimuthAngle` 到 `maxAzimuthAngle` 的弧段上。这些名称及其含义与网页三维库普遍使用的一致,因此已设置它们的页面无需更改数值。",
@@ -4940,9 +5163,9 @@
       "minAzimuthAngle": "允许的方位角弧段起点,以弧度计,从 +Z 朝 +X 方向起算;为 `-Infinity` 时无限制。只有一对小于整圈的有限边界才能约束摄像机。",
       "maxAzimuthAngle": "该弧段的终点;为 `Infinity` 时无限制。它可以小于 `minAzimuthAngle`。",
       "autoRotate": "摄像机绕 `target` 自行旋转的角速度,单位为弧度每秒,方位角从 +Z 朝 +X 方向;默认为 0,即保持静止。旋转由 `update(delta)` 积分,并在表面上首次按键或滚轮刻度时永久停止:此时观看者已接管摄像机。",
-      "update": "与枢轴的 `update()` 相同,其时间参数为 `autoRotate` 旋转的秒数与按住飞行移动的秒数;默认为 0。",
       "pivot": "旋转所绕的点,不同于 `target`(参考编辑器绕选中对象旋转,或绕指针下方的点旋转):眼睛与 `target` 作为刚体一同绕该点旋转,因此 `target` 始终位于视线上,平移与推拉仍能读取它。默认为 `null`,即绕 `target` 本身旋转。旋转的每一步都会读取它,因此页面可在按键开始时设置它。",
-      "movementSpeed": "按住飞行(`gestures.fly`)的移动速度,单位为世界单位每秒;默认为 1。"
+      "movementSpeed": "按住飞行(`gestures.fly`)的移动速度,单位为世界单位每秒;默认为 1。",
+      "update": "与枢轴的 `update()` 相同,其时间参数为 `autoRotate` 旋转的秒数与按住飞行移动的秒数;默认为 0。"
     }
   },
   "OrthographicBox": {
@@ -5019,7 +5242,11 @@
     "summary": "一张请求记录单中,每条记录所占的整数个数。"
   },
   "PARTICLE_EMITTER_SCHEMA": {
-    "summary": "`ParticleEmitterSpec` 的每个字段：池的、生成的，以及各模块的。"
+    "summary": "`ParticleEmitterSpec` 的每个字段(`EMITTER`),每个数字以标注了它的单位计(`PARTICLE_UNITS`)。"
+  },
+  "PHYSICS_BUDGET_RULES": {
+    "summary": "每个包络的界限,如同 Unreal 对设置的钳制(`ClampMin`):整数——至少为 1,对世界可以不含的种类(装饰物体、布娃娃、软顶点)则至少为 0——,物体数在引擎 id 所命名的槽位之下(`BODY_INDEX`),内存的字节数取自模块自己的(`PHYSICS_MODULE_BYTES`),在它所能寻址的 4 GiB 之内。",
+    "description": "每次写入都会读取(`physicsBudgetValue`),并随字段一同发布(`OBJECT_DEFAULTS_SCHEMA.fields.PhysicsFields.budget`)。"
   },
   "PHYSICS_MATERIALS": {
     "summary": "用于 `material.physics` 的命名材质，取自手册的取整数值。",
@@ -5575,6 +5802,31 @@
       "ageUpdate": "`'tick'`(默认):世界的时间推动其年龄;`'desiredAge'`:播放头设置它——距起点的秒数——,效果在世界时间上暂停,步进到该处,在播放头回退时重新开始并再次步进。"
     }
   },
+  "PartitionFeed": {
+    "summary": "世界交给其会话的内容(`MeasuredWorldOptions.partition`):页面的流送源以及监听单元的对象,由世界的分区填写(`world.partition()`)——缺席的成员不占用帧的任何开销——,以及负责绘制的会话回传的字。",
+    "members": {
+      "sources": "页面的流送源,按添加的顺序;第一个之前为无。",
+      "revision": "在每次改变流送源所期望之物的写入时变化——添加或移除流送源、写入其某项设置——,以及每次写入网格的加载范围时:每个分区在其下一帧再次期望它的单元。",
+      "tell": "在有监听器监听时,被告知每个单元的状态变化;没有监听器时缺省。",
+      "complete": "负责绘制的会话是否已流送了 `sources` 所期望的内容——帧所读取的每个流送源,在没有给出任何流送源时包括相机——,由其帧设置(`partitionFrame.ts`);该会话消失后为 `undefined`。",
+      "replay": "负责绘制的会话所报告的单元信息,只对 `tell` 重新说一遍,由其帧设置;该会话消失后为空。"
+    }
+  },
+  "PartitionGrid": {
+    "summary": "分区的一个网格(`hlod/grids.rs`、`Grids`):其单元边长和加载范围,单位为米,其单元加载所依据的优先级,越低越早——主网格的、第一个、任务所设置的(`PARTITION_GRID_FIELD`,默认为 0),HLOD 网格的为 0(`hashSet`)或 100 加其层级(`spatialHash`)——,它所流送的角色的 HLOD 层级,主网格为 0,加载是否阻塞于其缓慢的流送——主网格的按任务所指明的(`blockOnSlowStreaming`),HLOD 网格从不阻塞(`../../../../sdk-browser/src/geometry/partition/slowStreaming.ts`)——,以及单元文件是否在其上流送——主网格,以及每个 HLOD 0 单元所在的网格,实例化层的则无论其 HLOD 层级如何(`../../../../sdk-browser/src/geometry/partition/plan.ts`、`placedReach`)。",
+    "members": {
+      "main": "它是否是对象在其上流送的主网格之一,即根的前几个网格。",
+      "flat": "它是否是平铺的:对它的单元从上方测试,舍弃其上轴(`source.ts`)。",
+      "name": "它的名称,流送源以此指定它(`hlod/grids.rs`、`Grids::names`);版本 15 之前的根中没有。"
+    }
+  },
+  "PartitionGridByName": {
+    "summary": "按名称的网格实时字段(`Fields.partitionGrid`),如同表单或保存的文件所命名:每个通过其自己的成员读写,即 `grid.loadingRange = 400` 所用的那个——规则相同,拒绝相同,所请求的帧也相同。",
+    "members": {
+      "get": "`grid` 的字段 `field`。",
+      "set": "立即通过其成员写入 `grid` 的字段 `field`;`null` 使其恢复编译所得的值。"
+    }
+  },
   "PartitionGridEntry": {
     "summary": "`partitionGrids` 的一个网格:其名称——省略时,第一个网格的名称为默认名称——以及 `partitionGrid` 所接受的设置。",
     "members": {
@@ -5587,11 +5839,17 @@
       "flat": "`hashSet`:网格是否平放于地面,及其 HLOD 网格;为 `false` 时,它们也会将高度切分为单元,单元则在视点进入其三维范围时加载。",
       "hlodGrids": "`hashSet`:按层级(从 0 起)列出每个 HLOD 层级的网格;省略尺寸则取该图层自身的值(`cellSize`、`loadingRange`),否则为主网格的 `2 << level` 倍。省略则无。",
       "hlodLayers": "`hashSet`:在此主网格上拥有网格的 HLOD 图层(`hlod.layers`)的名称。另一图层的 actor 仍会照常构建,并始终加载,与未进行空间加载的图层相同。省略时取该任务 HLOD 的每个图层。",
+      "hlodLayerGrids": "`hashSet`:HLOD 图层自有的网格,即参考实现的 HLOD 设置:每个图层条目所指定的图层,在该条目层级的网格上流式加载,其设置取条目的值,否则取其层级的值(`hlodGrids`),再否则取图层自身的值;其余图层位于其层级的网格上。由 `hlodLayers` 省略的图层,或未进行空间加载的图层,将被拒绝。省略则无。",
       "nestedLevels": "`spatialHash`:每个层级的单元是否嵌套于下一层级的单元之中。",
       "pullCoarser": "`spatialHash`:在各层级不嵌套时,所需的单元是否会拉入与之重叠的每个更粗单元,而这些单元又依次拉入其更粗的单元。",
-      "smallByCentre": "`spatialHash`:地面包围盒不大于最精细单元的对象,是否归入其中心所在的最精细单元。",
-      "hlodLayerGrids": "`hashSet`:HLOD 图层自有的网格,即参考实现的 HLOD 设置:每个图层条目所指定的图层,在该条目层级的网格上流式加载,其设置取条目的值,否则取其层级的值(`hlodGrids`),再否则取图层自身的值;其余图层位于其层级的网格上。由 `hlodLayers` 省略的图层,或未进行空间加载的图层,将被拒绝。省略则无。"
+      "smallByCentre": "`spatialHash`:地面包围盒不大于最精细单元的对象,是否归入其中心所在的最精细单元。"
     }
+  },
+  "PartitionGridFieldInput": {
+    "summary": "字段 `N` 所接受的内容;名称在运行时读取之处,值也在运行时读取并在那里检查。"
+  },
+  "PartitionGridFieldValue": {
+    "summary": "字段 `N` 所持有的内容;名称在运行时读取之处,为任何字段的值。"
   },
   "PartitionGridOption": {
     "summary": "主网格:`true` 全部取默认,`false` 关闭流式加载,或它所指明的设置。"
@@ -5608,10 +5866,10 @@
       "flat": "`hashSet`:网格是否平放于地面,及其 HLOD 网格;为 `false` 时,它们也会将高度切分为单元,单元则在视点进入其三维范围时加载。",
       "hlodGrids": "`hashSet`:按层级(从 0 起)列出每个 HLOD 层级的网格;省略尺寸则取该图层自身的值(`cellSize`、`loadingRange`),否则为主网格的 `2 << level` 倍。省略则无。",
       "hlodLayers": "`hashSet`:在此主网格上拥有网格的 HLOD 图层(`hlod.layers`)的名称。另一图层的 actor 仍会照常构建,并始终加载,与未进行空间加载的图层相同。省略时取该任务 HLOD 的每个图层。",
+      "hlodLayerGrids": "`hashSet`:HLOD 图层自有的网格,即参考实现的 HLOD 设置:每个图层条目所指定的图层,在该条目层级的网格上流式加载,其设置取条目的值,否则取其层级的值(`hlodGrids`),再否则取图层自身的值;其余图层位于其层级的网格上。由 `hlodLayers` 省略的图层,或未进行空间加载的图层,将被拒绝。省略则无。",
       "nestedLevels": "`spatialHash`:每个层级的单元是否嵌套于下一层级的单元之中。",
       "pullCoarser": "`spatialHash`:在各层级不嵌套时,所需的单元是否会拉入与之重叠的每个更粗单元,而这些单元又依次拉入其更粗的单元。",
-      "smallByCentre": "`spatialHash`:地面包围盒不大于最精细单元的对象,是否归入其中心所在的最精细单元。",
-      "hlodLayerGrids": "`hashSet`:HLOD 图层自有的网格,即参考实现的 HLOD 设置:每个图层条目所指定的图层,在该条目层级的网格上流式加载,其设置取条目的值,否则取其层级的值(`hlodGrids`),再否则取图层自身的值;其余图层位于其层级的网格上。由 `hlodLayers` 省略的图层,或未进行空间加载的图层,将被拒绝。省略则无。"
+      "smallByCentre": "`spatialHash`:地面包围盒不大于最精细单元的对象,是否归入其中心所在的最精细单元。"
     }
   },
   "PartitionGridSettingsWire": {
@@ -5643,6 +5901,47 @@
   },
   "PartitionSchemeOption": {
     "summary": "宿主所指明的方案:`PARTITION_SCHEMES` 之一,或 `true` 取默认的那个。"
+  },
+  "PartitionSource": {
+    "summary": "页面自己的流送源(`WorldPartition.addSource`),即参考实现中节点上的流送源组件:每个分区模型的单元都在它周围流送,与相机并列。",
+    "description": "每个成员在下一帧读取,按 `addSource` 检查它的规则检查——同样的 `TypeError` 会指明它——;`null` 使其恢复默认值。其代码属于分区族(`partitionCode.ts`)。",
+    "members": {
+      "isPartitionSource": "始终为 `true`:用来把流送源与其他任何对象区分开(`Fields.partitionSource`)。",
+      "object": "它所在的节点(`StreamingSourceOptions.object`)。",
+      "name": "它的名称,用于页面自己的列表:除非另行给出,否则为节点的名称;`null` 使其恢复。",
+      "enabled": "它是否在流送。",
+      "priority": "它的优先级,0(最高)到 255(最低)。",
+      "targetState": "它对所及单元的要求。",
+      "targetBehavior": "`targetGrids` 如何解读(`StreamingSourceOptions.targetBehavior`)。",
+      "targetGrids": "它所流送的网格,按名称(`StreamingSourceOptions.targetGrids`)。",
+      "shapes": "它的形状,每个都已解析;无则为每个网格范围的一个球体。"
+    }
+  },
+  "PartitionSourceByName": {
+    "summary": "按名称的页面流送源设置(`Fields.partitionSource`),如同表单或保存的文件所命名:每个通过其自己的成员读写,即 `source.priority = 64` 所用的那个——规则相同,拒绝相同,所请求的帧也相同。",
+    "members": {
+      "get": "`source` 的字段 `field`。",
+      "set": "立即通过其成员写入 `source` 的字段 `field`;`null` 使其恢复默认值。"
+    }
+  },
+  "PartitionSourceFieldInput": {
+    "summary": "字段 `N` 所接受的内容;名称在运行时读取之处,值也在运行时读取并在那里检查。"
+  },
+  "PartitionSourceFieldValue": {
+    "summary": "字段 `N` 所持有的内容;名称在运行时读取之处,为任何字段的值。"
+  },
+  "PartitionSourceFields": {
+    "summary": "按名称的页面流送源设置(`Fields.partitionSource`):它自己的成员,按其声明所规定的类型和说法,塑造其流送的每条规则各占一项(`STREAMING_SOURCE_RULES`)——即 LLM 套件所发布的(`OBJECT_DEFAULTS_SCHEMA.fields.PartitionSourceFields`)。",
+    "description": "它的名称、其节点名称默认采用的页面标签、它的节点、它的网格和它的形状,只属于它自己的成员。",
+    "members": {
+      "enabled": "它是否在流送。",
+      "targetState": "它对所及单元的要求。",
+      "priority": "它的优先级,0(最高)到 255(最低)。",
+      "targetBehavior": "`targetGrids` 如何解读(`StreamingSourceOptions.targetBehavior`)。"
+    }
+  },
+  "PartitionStreamBounds": {
+    "summary": "`PARTITION_STREAM_BOUNDS` 之一。"
   },
   "Path": {
     "summary": "穿过每个点的直线段,按弧长参数化。",
@@ -5728,25 +6027,27 @@
     "members": {
       "bodies": "所有类型的物体同时存在的上限。",
       "decorative": "装饰性物体同时存在的上限。",
+      "ragdolls": "同时模拟的布娃娃(`'active'` 或 `'limp'`,`model.ragdoll`):超过上限后,离眼睛最远的布娃娃被放开——由动画移动,或停留在原地休眠——超出 `world.physics.simulationRange` 的也同样被放开,直到它们重新成为最近的一批。",
       "memoryBytes": "物理模块内存的字节数:硬性上限,模块不能超过它。其一半用于同时容纳静态碰撞:编译模型的瓦片在眼睛与运动物体周围流式加载于其中,最远者最先离开;超出此限的静态三角网格会被拒绝。",
       "bodyPairs": "一步之内包围盒发生重叠的物体对。密集堆叠中每个物体约有四对;若某一步找到的数量更多,则会漏掉接触并触发 `PHYSICS_BUDGET`。",
       "contactConstraints": "一步之内求解的相接物体对。稳定堆叠中每个物体约有两对;若某一步找到的数量更多,则会漏掉接触并触发 `PHYSICS_BUDGET`。",
       "contactEvents": "一步内报告的接触事件(`enter`、`leave`)。超过上限的 `enter` 会被丢弃并计数(`world.physics.stats.droppedEvents`),其对应的 `leave` 也永远不会发送;`leave` 只是被延迟。",
       "threads": "推进模拟的线程数,包括物理 worker 在内。大于 1 时需要跨源隔离的页面(共享内存);在其他情况下模拟只在一个线程上推进。上限为机器的逻辑核心数减去页面自身所用的数量;若测得某一步在更少的线程上竞争更少,则它分到更少的线程上,结果相同。",
-      "softVertices": "所有软体(布料、绳索、体积)同时存在的顶点数。每个顶点每一步都会被求解并回读到页面,每步 12 字节:worker 的每步耗时随之线性增长(默认值下原生为 6.5–8.2 毫秒,4096 时为 2.4–2.8 毫秒)。超过此数的软体会被拒绝,并指明其名称。",
-      "ragdolls": "同时模拟的布娃娃(`'active'` 或 `'limp'`,`model.ragdoll`):超过上限后,离眼睛最远的布娃娃被放开——由动画移动,或停留在原地休眠——超出 `world.physics.simulationRange` 的也同样被放开,直到它们重新成为最近的一批。"
+      "softVertices": "所有软体(布料、绳索、体积)同时存在的顶点数。每个顶点每一步都会被求解并回读到页面,每步 12 字节:worker 的每步耗时随之线性增长(默认值下原生为 6.5–8.2 毫秒,4096 时为 2.4–2.8 毫秒)。超过此数的软体会被拒绝,并指明其名称。"
     }
   },
   "PhysicsByName": {
-    "summary": "世界正在运行的物理的字段,按名称(`Fields.physics`),如同表单或已保存的文件所称呼的那样:每个都通过其自身的成员读取和写入,即 `world.physics.timeScale = 0.5` 所触及的那个——同样的界限被拒绝,同样的帧被请求。",
-    "description": "仅在物理启动时读取一次的字段(`step`、`restitutionThreshold`、`budget`)属于 `createWorld`,绝不在这些之列。",
+    "summary": "按名称的世界运行中物理的字段(`Fields.physics`),如同表单或保存的文件所命名:每个通过其自己的成员读写,即 `world.physics.timeScale = 0.5` 所用的那个——界限的拒绝相同,所请求的帧也相同;会话启动时所取的选项按其成员取用的方式取用:`fixedStep` 和 `restitutionThreshold` 在下一步,`budget` 通过在其上重新打开的会话。",
     "members": {
       "get": "`world` 正在运行的物理的字段 `field`。",
-      "set": "立即通过其成员写入 `world` 正在运行的物理的字段 `field`。"
+      "set": "立即通过其成员写入 `world` 运行中物理的字段 `field`:`budget` 整体写入,所给的键覆盖当前的键。"
     }
   },
+  "PhysicsField": {
+    "summary": "表单所命名的运行中物理的一个字段。"
+  },
   "PhysicsFieldInput": {
-    "summary": "字段 `N` 所接受的内容;运行时读取的值,在运行时检查,其名称在此处。"
+    "summary": "字段 `N` 所接受的内容——`budget` 整体写入,所给的键覆盖默认值,如同其成员所接受的那样——;名称在运行时读取之处,值也在运行时读取并在那里检查。"
   },
   "PhysicsFieldValue": {
     "summary": "字段 `N` 所持有的内容;当名称在运行时读取时,为任意字段的值。"
@@ -5830,8 +6131,8 @@
       "enablePan": "拖动是否平移视图。",
       "rotateSpeed": "拖动旋转的速度。",
       "zoomSpeed": "滚轮缩放的速度。",
-      "update": "根据宿主可能已编辑的姿态——`object.position` 与 `target`——重写摄像机,并受 `minDistance`/`maxDistance` 限制。返回是否有移动,且仅在确有移动时发出 `change` 事件:静止场景不安排任何工作。",
-      "gestures": "各按键执行什么操作(`gestures.ts`):`{ rotate, pan, dolly, fly }`,每项为按键与修饰键组合的列表;`null` 表示控制器自身的设定——轨道与轨迹球以主键旋转,并以 Shift 或其他键平移,平移缩放则以任意键平移。"
+      "gestures": "各按键执行什么操作(`gestures.ts`):`{ rotate, pan, dolly, fly }`,每项为按键与修饰键组合的列表;`null` 表示控制器自身的设定——轨道与轨迹球以主键旋转,并以 Shift 或其他键平移,平移缩放则以任意键平移。",
+      "update": "根据宿主可能已编辑的姿态——`object.position` 与 `target`——重写摄像机,并受 `minDistance`/`maxDistance` 限制。返回是否有移动,且仅在确有移动时发出 `change` 事件:静止场景不安排任何工作。"
     }
   },
   "PivotGestures": {
@@ -5863,6 +6164,7 @@
   "PlacementGrowth": {
     "summary": "拥有者交给会话的内容,用于就地增长其实例缓冲区(`growth/growth.ts`)。",
     "members": {
+      "stopped": "会话是否已不再接受任何东西——已释放、正在关闭或其设备已丢失——:此时连接所回答或抛出的并非拒绝(`refusalOf`);永不停止的会话则为无。",
       "growPlacements": "会话所持有的实例缓冲区被更大的缓冲区取代:`from` 的行在前,其余的暂存:会话从此读取 `to` 并持有其新行,无需重建任何表(`growth/growth.ts`)。",
       "growsInPlace": "`growPlacements` 是否将 `from` 中的每一个增长到 `capacity` 行,在拥有者取代任何缓冲区之前询问:为 false 则保持原样,其后的行等待,由拥有者以名称说明。",
       "addPlacements": "会话未打开时的源——其行、其表面——绘制会话所持有的一个图元:其记录和根节点加入切割,表面的纹理并入图集,无需重建任何表。加入后为 `undefined`;否则为拒绝原因(以名称给出):目录超出其键数、设备拒绝池或通道,则不加入任何东西:由拥有者说明。",
@@ -6062,8 +6364,17 @@
   "QUATERNION_VALUES": {
     "summary": "批处理中每次旋转占用的数字个数:四个。"
   },
+  "QualityGroup": {
+    "summary": "为其选择质量级别的一组。"
+  },
   "QualityHardware": {
     "summary": "基准测试在此机器上测得的结果(`world.quality.hardware`):各项指数、每项测试自身的指数、工作量以及其给出的结果——每组的层级,没有图形指数时为 `null`。"
+  },
+  "QualityLevel": {
+    "summary": "一组的级别:各级别与预设同名。"
+  },
+  "QualityPreset": {
+    "summary": "一个预设:每一组都取与其同名的级别。"
   },
   "QualityResolution": {
     "summary": "世界绘制时的分辨率:一种模式,或由显示器每个轴的 `scale` 取代该模式的比例,固定或为 `dynamic`——此时帧预算在其之间选取比例,范围为显示器的一半到其全部,至少为三分之一(`MIN_RENDER_SCALE`):动态的原生模式达到显示器自身的尺寸。",
@@ -6103,11 +6414,119 @@
       "toArray": "把这四个数字作为一个列表返回。"
     }
   },
-  "RAGDOLL_SCHEMA": {
-    "summary": "布娃娃的 schema：其资源的部件与关节、其控制、部件的控制、恢复、反射动作及其起身所用的片段、其发出的事件、运行时用来拟合的设置、其辅助线的颜色，以及同时模拟的布娃娃的物理预算。",
+  "RAGDOLL_BEHAVIOURS": {
+    "summary": "布娃娃拥有的每一种行为。"
+  },
+  "RAGDOLL_CALLS": {
+    "summary": "一行由其启动的调用(`Ragdoll` 自己的方法)。"
+  },
+  "RAGDOLL_CONTROLS": {
+    "summary": "布娃娃的控制项,每个带有默认值和界限:`Ragdoll` 启动时所取的内容。",
     "members": {
-      "part": "布娃娃资源的一个部件（`RagdollPart`）。"
+      "strength": "所有部件的肌肉同时调整,是各部件自身肌肉的倍数(Unreal 物理动画的 `StrengthMultiplyer`)。",
+      "hold": "在 `'active'` 中,各部件被保持在动画在世界中所处位置的牢固程度,从 0(仅靠关节的肌肉:保持形状但会倒下)到 1(完全按动画站立)。",
+      "partStrength": "部件的肌肉:其关节朝向动画姿势的马达,1 表示能把肢体平举着抵抗三倍于其自身的重量。",
+      "blend": "绘制多少部件的模拟,0 仅为动画,1 仅为模拟(Unreal 的物理混合权重)。",
+      "recover": "`recover()` 把所绘制的姿势混回动画所用的秒数。"
     }
+  },
+  "RAGDOLL_DAMPING": {
+    "summary": "布娃娃的阻尼(`Ragdoll.damping`),即 Unreal 物体实例的阻尼和整个身体的翻滚阻尼:每个部件的物体每秒损失其速度的 `linear` 和其自旋的 `angular`;整个身体绕其质心的自旋——翻跟头、侧手翻——超过 `tumbleAbove` rad/s 的部分,每秒损失 `tumble`。",
+    "members": {
+      "linear": "每个部件的物体每秒损失其速度的份额(Unreal 的线性阻尼)。",
+      "angular": "每个部件的物体每秒损失其自旋的份额(Unreal 的角阻尼)。",
+      "tumble": "整个身体绕其质心的自旋超过 `tumbleAbove` 的部分每秒损失的份额;0 让它自由翻滚。",
+      "tumbleAbove": "翻滚阻尼作用于其上的自旋,单位 rad/s。"
+    }
+  },
+  "RAGDOLL_EVENTS": {
+    "summary": "布娃娃所报告的内容(`Ragdoll.on`):为保持平衡而迈的一步、失去平衡、手撑在地面上、其根降到站立高度的一半以下、每个部件都已静止,以及起身之后重新站起;在落差边缘被拦住、翻越矮墙、手握住 `grab` 所伸向之物以及最后一只手松开,以及中枪后跪倒。"
+  },
+  "RAGDOLL_FAMILIES": {
+    "summary": "一种行为所关乎的内容:身体如何被摆姿并驱动、它在脚上的平衡、它的跌倒、一次命中及其回应、子弹的反应、其头部和手臂、握在其上的东西,以及塑造其余一切的内容。"
+  },
+  "RAGDOLL_GRIP": {
+    "summary": "抓握的控制项(`Ragdoll.grab`):拉力,单位牛顿,超过它手就会松开(0:永不松开),以及抓握的手臂弯曲多少以抬起身体,从 0(悬垂)到 1。",
+    "members": {
+      "strength": "拉力,单位牛顿,超过它抓握的手就会松开——最大 5000,约为强壮之手抓握力的十倍;紧握所携之物的手也把其扭转计入,作为它在指尖所产生的拉力——;0 永不松开。",
+      "pull": "抓握的手臂弯曲多少以抬起身体:0 为手臂伸直地悬垂,1 为引体向上。"
+    }
+  },
+  "RAGDOLL_PROPORTIONS": {
+    "summary": "人的腿和手臂占身高的份额(Drillis 和 Contini 的肢段长度:大腿 0.245、小腿 0.246、脚踝 0.039;上臂 0.186、前臂 0.146、手 0.108)。"
+  },
+  "RAGDOLL_REFERENCE_BODY": {
+    "summary": "模块自己的表所依据缩放的成年人,用于尚无页面调校过的布娃娃。"
+  },
+  "RAGDOLL_REFLEXES": {
+    "summary": "布娃娃的反射(`Ragdoll.reflexes`),每个是从 0(关)到 1 的强度并带有默认值:`'active'` 的布娃娃在脚上保持平衡,迈步以接住推力,在受击时踉跄,跌倒时撑地并护住头部,挣扎、静止并起身;`'limp'` 的则在跌倒时撑地、护住头部并挣扎,然后躺着不动。",
+    "description": "模块在每一步运行它们(`packages/physics-jolt-wasm/src/ragdollReflexes.h`,每条控制律写在那里);起身由页面负责。",
+    "members": {
+      "balance": "使质心保持在脚上方——踝、髋,然后迈一步到捕获点——;其强度决定髋的幅度和最长的步幅。",
+      "brace": "跌倒时,把手伸向预测的撞击处,肘部松软;只要有一只手撑在表面上就保持撑住,直到躺下。",
+      "protectHead": "当头部将先着地或被击中时,用手臂护住头部并收下巴。",
+      "writhe": "躺着时,在跌倒处附近微弱地活动一阵(`RAGDOLL_TUNING.writhe`),然后放松。",
+      "getUp": "自行跌倒后静止时,起身:越强越早(`RAGDOLL_TUNING.getUp`)。",
+      "stagger": "一次命中——`hit`,或移动的物体撞击某个部件——使受击的部件及悬挂于它的部件让步(`RAGDOLL_TUNING.stagger`),平衡迈步以接住推力。",
+      "teeter": "在落差的边缘保持平衡时,没有一步会落在边缘之外:被拦住,它向后倾,双臂展开,直到稳住或翻落。",
+      "overWall": "在一堵矮墙前——位于其膝盖与胸部之间——失去平衡时,它翻过墙去,躯干在前,双腿随后。",
+      "windmill": "跌落很远,或在边缘被拦住时,手臂随身体转动的方向画圈——在边缘处,是它翻落的方向——,带走其自旋。"
+    }
+  },
+  "RAGDOLL_ROLES": {
+    "summary": "部件可以拥有的每个角色,`'other'` 在最后,按模块编号的顺序。"
+  },
+  "RAGDOLL_SCHEMA": {
+    "summary": "布娃娃的模式:其资产的部件和关节、其控制项、部件的控制项、恢复、反射、阻尼、一次射击的反应、抓取和武器的选项、按行为的调校以及其长度所计的度量、它起身所用的片段、它所报告的事件、它在运行时所适配的设置、其引导线的颜色,以及同时模拟的布娃娃的物理预算。",
+    "members": {
+      "part": "布娃娃资产的一个部件(`PART_FIELDS`),每个数字以标注了它的单位计,如同 Unreal 的 `meta=(Units=…)`:其胶囊体和关节的位置与大小,单位米,其质量,单位千克,其关节的限位,单位弧度。",
+      "tuning": "`RAGDOLL_TUNING` 的每种行为及其值,每个带有其单位和界限。"
+    }
+  },
+  "RAGDOLL_SETTINGS": {
+    "summary": "一行对布娃娃所设置的内容:其模式、其肌肉的强度、其保持、某个角色的部件及其以下部件的混合、其阻尼、某个角色的关节限位的幅度、每个关节的软限位。"
+  },
+  "RAGDOLL_SHOT": {
+    "summary": "子弹使身体做出的反应(`Ragdoll.shot`),一次射击的行为,每个是从 0(关)到 1 的强度并带有默认值:`snap`,子弹命中时关节的畏缩;`spin`,偏离其轴线的命中所带来的转动;`guts`,腹部中弹时弯下腰;`knees`,当射击使其失去平衡时,在倒下之前先跪下;`look`,头转向伤口,然后转向射击来的方向。",
+    "members": {
+      "snap": "子弹命中时的畏缩:受击部件的关节抽动,向上直到骨盆的各关节则较小,仅靠其肌肉(`RAGDOLL_TUNING.shot.snapAngle`、`snapTime`)。",
+      "spin": "偏离其轴线的命中使它绕其身高方向转动——其平衡同样被打乱——,由地面通过踩在其上的一只脚提供;在空中则只有子弹自身的推力使它转动。",
+      "guts": "腹部中弹时弯下腰:脊柱和颈部前屈,膝盖弯曲。",
+      "knees": "在射击之后片刻,或在失去平衡时,先跪下,然后瘫软并继续倒下:对站在脚上的 `'active'` 身体,无论其平衡反射如何。",
+      "look": "头转向伤口,然后转向射击来的方向:小于 1 时,是从页面的注视(`lookAt`)所保持的位置出发走到那里的相应份额,否则从动画的位置出发。"
+    }
+  },
+  "RAGDOLL_STARTS": {
+    "summary": "一行的展示所从出发的状态:`'active'` 并稳稳站在脚上;自行跌倒后静止躺着;抓握着 `grab` 所取之物;或无论处于何种状态。"
+  },
+  "RAGDOLL_STATES": {
+    "summary": "布娃娃所处的状态(`Ragdoll.is`):站在脚上、保持平衡(`'standing'`);迈步以接住自己;在落差边缘被拦住;失去平衡;手撑在地上,直到躺下;跪倒;翻越一堵墙;已倒下;趴着;每个部件都已静止;一只手在抓握。",
+    "description": "可以同时有多个成立。"
+  },
+  "RAGDOLL_TUNING": {
+    "summary": "每个调校值,按行为再按名称:`default, minimum, maximum`,以其单位计。",
+    "description": "顺序取自模块(`RAGDOLL_TUNING_NAMES`):新值添加在其组的末尾,新组添加在表的末尾。",
+    "members": {
+      "body": "身体自己的回应,无论是什么行为。",
+      "balance": "`reflexes.balance`:站在脚上。",
+      "teeter": "`reflexes.teeter`:在落差边缘被拦住。",
+      "overWall": "`reflexes.overWall`:失去平衡时翻越一堵矮墙。",
+      "windmill": "`reflexes.windmill`:跌落很远或摇晃时手臂画圈。",
+      "look": "`lookAt`:头转向一个点。",
+      "aim": "`aim`:一条手臂连同它所持之物指向一个点。",
+      "grab": "`grab`:一只手伸向一个点并抓住它。",
+      "shot": "`shot`:子弹的反应。",
+      "getUp": "`reflexes.getUp`:自行跌倒后重新站起。",
+      "writhe": "`reflexes.writhe`:跌倒后躺着。",
+      "stagger": "`reflexes.stagger`:在被击中之处让步。",
+      "fall": "一次跌倒,无论由哪些反射回应它:在它着地之后。"
+    }
+  },
+  "RAGDOLL_TUNING_NAMES": {
+    "summary": "每个值的 `group.name`,按模块持有它们的顺序。"
+  },
+  "RAGDOLL_WAYS": {
+    "summary": "在身体自身坐标系中穿过地面的一种方式。"
   },
   "RESPONSE": {
     "summary": "物体对通道的回答,由弱到强:不认识它,穿过它并报告,被它挡住。"
@@ -6117,53 +6536,99 @@
     "description": "其骨骼通过各自的节点摆出姿态,与剪辑摆出姿态的方式相同:剪辑在其下继续播放,绘制的内容为剪辑姿态与模拟按部件混合的结果;它们所弯曲的每个蒙皮网格都在 GPU 上跟随。",
     "members": {
       "model": "它所创建于其上的节点:已编译的模型,或蒙皮网格的根(`ragdoll.make`)。其接触和场景查询以它命名。",
-      "asset": "构成它的部件(`setAsset` 替换它们),绑定到其骨架:每个部件的 `bone` 是其所指名骨骼(`boneName`)在该处的序号,或其所给出的序号。",
-      "mode": "`'animated'`:运动学模式,其部件跟随动画并推动所遇到的物体;`'active'`:由其肌肉与 `hold` 驱动趋向动画,对撞击作出反应,同时仍保持动画外观;`'limp'`:普通布娃娃。从另一种模式设为 `'animated'` 时,它立即回到动画上——其刚体被放到动画姿态上,静止,其骨骼为动画的骨骼,既未跌倒也未静止,包括暂停世界中的——,如同物理资产编辑器的模拟停止(`recover` 则使其缓和地回归)。",
+      "asset": "它由哪些部件构成(`setAsset` 会替换它们),绑定到其骨架:每个部件的 `bone` 是它所命名的骨骼在那里的序号(`boneName`),或它所给出的那个。是给它的资产的副本,整体冻结:对那个资产的修改不会改变它的任何内容。",
+      "mode": "`'animated'`:运动学的,其部件跟随动画并推开遇到的东西;`'active'`:由其肌肉和 `hold` 驱动朝向动画,它对命中作出反应而看起来仍像动画;`'limp'`:普通的布娃娃。从另一种模式设为 `'animated'` 时,它立即回到动画上——其物体被放到动画姿势上,静止,其骨骼取动画的,既没有倒下也没有稳定,暂停的世界也包括在内——,如同物理资产编辑器的模拟停止时那样(`recover` 则让它缓缓回去)。在 `recover` 或起身期间设置任何模式,都会立即结束它。",
       "strength": "所有部件的肌肉力量同时乘以各自 `strength` 的倍数(Unreal 的物理动画强度乘数),取值 0 到 4。",
       "hold": "在 `'active'` 中,其部件在世界中保持于动画位置的坚持程度:1 为完全按动画摆放(Unreal 的世界空间物理动画);0 则不干预肌肉,肌肉保持其形状但不保持平衡。其 `balance` 反射开启时,它们改为绕其自身的质心保持,由双脚承载。取值 0 到 1。",
       "reflexes": "其反射,实时:`ragdoll.reflexes.balance = 0.5`;整体设置时,所给出的字段替换其对应字段(`ragdoll.reflexes = { getUp: 0 }`)。每项取值 0 到 1,超出则抛出 `RangeError`。",
+      "damping": "它的阻尼,实时的:`ragdoll.damping.tumble = 2`;整体设置时,所给的字段替换其原有的。超出界限则 `RangeError`。",
+      "tuning": "使其行为适配其身体的内容(`RAGDOLL_TUNING`,它的逐角色参数),每个值以其单位计——长度以它自己的腿、手臂或身高计(`measures`)——:默认值,其资产的 `tuning` 覆盖其上,再是页面所设置的,只读。设置时,所给的值替换其原有的,在资产被替换后仍保留(`ragdoll.tuning = { teeter: { drop: 0.6 } }`);对表中没有的行为或值,或超出界限的值,会 `RangeError`,且一个也不设置。",
+      "measures": "它身体自己在静止时的度量,单位米:其调校的长度所计的单位,每次制作时测量,取其根当时的缩放。",
       "getUpClips": "其起身所播放的剪辑,按其躺卧的一侧;`null`,或没有剪辑的一侧,则原地起身,其所绘制的姿态混入其动画。",
-      "parts": "其部件,按序号排列:由 `setAsset` 重新创建。",
+      "parts": "它的部件,按序号:由 `setAsset` 重新制作。先前持有的部件,只要其序号仍存在,仍是其骨骼的部件——就是那一个,每帧都被设置框架,其角色和侧别取自新资产——;否则对它的任何使用都会抛出 `RangeError`,其上的关节不持有任何物体。",
       "part": "序号为 `index` 的部件,或角色为 `role` 且位于 `side` 一侧(省略则任意一侧)的第一个部件;若无则抛出 `RangeError`。",
       "below": "`part` 及挂靠于它之下的所有部件(Unreal 的 `SetAllBodiesBelow…`),并将其排在最前。",
-      "hit": "对最接近 `point`(世界坐标)的部件,在该点以 `impulse`(N·s,世界坐标)施加冲量;返回该部件。被动画移动的部件不受影响:`'animated'` 的布娃娃须先设为 `'active'` 或 `'limp'`。",
-      "fall": "放开:设为 `'limp'`,其肌肉松弛,每个部件按其混合要求绘制——除了其跌倒的反射(`brace`、`protectHead`、`writhe`),把它们设为 0 则得到普通布娃娃。它会保持倒下:只有 `'active'` 的才会起身。",
+      "hit": "在 `point`(世界)处以 `impulse`(N·s,世界)推动最靠近该点的部件;返回该部件。由动画移动的部件不接受:`'animated'` 的布娃娃要先设为 `'active'` 或 `'limp'`——同一帧里也可以:推力在其物体被模拟之后落下,如同对尚未制作的布娃娃那样,后者保留它所收到的最后 16 次——;被细节层级放开(`demoted`)的部件不接受。对非有限的点或冲量抛出 `RangeError`。",
+      "shot": "一颗子弹:在 `point`(世界)处以 `impulse`(N·s,世界)推动最靠近该点的部件,如同 `hit`,身体像被射中那样作出反应——`reactions`,所给的字段替换默认值(`RagdollShotReactions`)——;返回该部件。在布娃娃制作之前,或在其模式改变的那一帧——就是放开它的 `fall()` 的那一帧——被请求时,它在其物体被模拟之后落下,保留制作之前所请求的最后 16 次;`'animated'` 的,或被细节层级放开(`demoted`)的,不接受。对非有限的点或冲量、超出 0 到 1 的反应、没有任何射击反应、或不武装其任何模式的情况抛出 `RangeError`。",
+      "lookAt": "像颈部转动那样把头转向 `point`(世界)——向一侧最多 `tuning.look.most`,上下为其中的 `tuning.look.pitch`,位于正后方 `tuning.look.behind` 以内的点会保持它所转向的一侧——,到其颈部的限位所允许的程度,直到 `null`:它的头部注视。属于 `'active'` 的布娃娃;随着点移动而再次调用,必要时每帧一次:一次调用不产生任何东西,请求它已有的点的调用不改变任何内容。对非有限的点抛出 `RangeError`。",
+      "weapon": "`side` 一侧的手所瞄准的东西(`RagdollWeapon`),`null` 表示无:其登记的武器和武器模式——单手,双手持一把(`support`),各持一把,每条手臂瞄准自己的(`aim`)。在其对象的物体被模拟之前,手会等待它;给出手已持有的东西时,什么也不改变。对不是 -1 或 1 的侧别、非有限的数,或长度为零的方向抛出 `RangeError`。",
+      "aim": "把 `side` 一侧的手臂——0 为双臂,即默认——指向 `point`(世界),直到 `null`,每条手臂指向自己的点(`aim(p, -1)` 然后 `aim(q, 1)`):其武器的射线穿过该点,另一只手在其支撑处;空手臂则指出手,以 `tuning.aim.speed` 扫过去,到达它并在 `tuning.aim.rise` 内减速。比手更近的点会把手拉回,手臂的转动不会超出肩膀所能指的范围:绝不指向背后。属于 `'active'` 的布娃娃;随着点移动而再次调用,必要时每帧一次:一次调用不产生任何东西,请求手臂已有的点的调用不改变任何内容;没有手臂的一侧不接受。对不是 -1、0 或 1 的侧别,或非有限的点抛出 `RangeError`。",
+      "grab": "用手伸向 `point`(世界),一旦有一只手碰到就抓住它:由关节固定在那里,直到 `release`,或直到被拉过 `strength`(`'grabbed'`、`'released'`)——然后再次请求,手重新伸向它。每只手有自己的抓握:一次调用中一只手会伸向两个点,而请求手已抓握之物的调用不改变任何内容——对物体而言,指在物体坐标系中与其抓握点相差不到一微米的点,因此页面可以每帧指明物体把它带到哪里——;抓握中的手若在 `tuning.grab.near` 之内于其抓握点再次被要求抓握它所握之物,则保持它,并采用所要求的强度和拉力。比其手的长度加 `tuning.grab.near` 更深入物体内部的点永远不会被抓握。属于 `'active'` 或 `'limp'` 的布娃娃:跌落中的会抓住壁架并悬挂,其空闲的手臂既不撑也不画圈。对物体,该点由物体带着走,伸手要等其物体被模拟——物体被重新制作则再等一次——:不比布娃娃重、且没有页面的关节固定的自由物体会被牢牢抓住,它在手中的转动得以保留,被携带并计入平衡;世界、静态、动画或更重的物体,或被页面的关节固定的物体,则通过手绕其转动的一个点来抓握。没有手臂的一侧不接受,被立即移到另一处的布娃娃会松手并重新伸手。对非有限的点或超出界限的选项抛出 `RangeError`。",
+      "release": "放开 `side` 一侧的手所抓握或伸向的东西——0 为双手,即默认。对不是 -1、0 或 1 的侧别抛出 `RangeError`。",
+      "gripping": "是否有一只手在抓握(`'grabbed'`),直到最后一只手松开(`'released'`)。",
+      "fall": "放开:`'limp'`,其肌肉松弛,每个部件按其混合所要求的绘制——但其跌倒反射(`brace`、`protectHead`、`writhe`、`windmill`、`overWall`)除外,将它们设为 0 就剩下普通的布娃娃。它保持倒下:只有 `'active'` 的会起身。",
       "recover": "在 `seconds` 内恢复动画(`'animated'`):当前绘制的姿态缓动地混合入动画姿态,并在结束时精确等于动画姿态。模型所站立之处:若在身体倒卧处起身,页面会先将其模型移至该处(`parts[0].position`)。",
-      "fallen": "是否已跌倒(`'fallen'`),直至其根部重新站立于其身高的四分之一之内或处于 `'animated'` 状态为止。",
+      "fallen": "它是否已倒下(`'fallen'`):其根降到身高的一半以下,或跌倒之后躺下——横在墙或栏杆上与躺在地上一样——,直到它重新站到离身高四分之一以内、不再躺着,或变为 `'animated'`。",
       "settled": "是否所有部件都已静止(`'settled'`),直至有部件再次移动,或它起身为止。",
+      "is": "它是否处于 `state`(`RAGDOLL_STATES`),以模拟最后一次所报告的为准:`'standing'`——站在脚上:既非 `'limp'`、倒下、失去平衡,也没有跪着——,或其反射所报告的某一种,如 `'stumbling'`、`'teetering'`、`'braced'`、`'kneeling'`、`'overWall'`、`'faceDown'`、`'gripping'`。目录中某个行为所终结于的状态(`ends`)。对不是 `RAGDOLL_STATES` 之一的状态抛出 `RangeError`。",
+      "perform": "按其触发方式启动目录(`RAGDOLL_BEHAVIOURS`)中的行为 `id`——反射的权重、带一个反应的射击、一次调用、一项设置——,其每个参数取该行的默认值,除非另行给出:推力以身体的腿每秒计,点以身体为参照,在没有给出世界中的点时,因此一行在任何身体上都做同样的事;它的命中或射击打在其角色的部件上,从其胶囊体推力来的一侧,其关节的限位按页面最近一次给出的资产(`setAsset`)缩放,无论多少次,并在其关节就位的软限位下设置——其物体及其运动、其抓握和所请求的命中得以保留,对一个存活的角色而言;静止的物体保持静止,限位在其醒来后生效,如同 Unreal 的;按原样再次请求时,什么也不发送。对目录中没有的 id、该行没有的参数、超出界限的参数,或该行制作了世界的关节(`'attach'`:`joint.fixed(ragdoll.part('hand', 1), object)`)的情形抛出 `RangeError`,布娃娃保持原样。",
+      "show": "完整展示行为 `id`——画廊或编辑器的预览所播放的:其行所设置的反射,按 `perform` 的方式启动其触发,然后是其行对身体所做的(`stimulus`:对其躯干的一推——一次倾倒,其大小足以使其重量越过其脚底一段设定的距离——,对某个部件的一次命中)。抛出的情形与 `perform` 相同,布娃娃保持原样。",
       "demoted": "物理的细节层级是否将其放开(`world.budget.physics.ragdolls`,超出 `world.physics.simulationRange`):此时 `'active'` 的布娃娃由动画移动,`'limp'` 的布娃娃则静止、休眠地躺着,直到它重新进入最近的一批为止。",
       "on": "接收 `event`;返回用于停止接收的对象。",
       "setAsset": "替换其整个资产,并在其所在之处重新创建——物理资产编辑器的实时编辑,一次调用即一次可撤销的编辑:其刚体和关节被重新创建,位于曾被某部件占据的骨骼上的每个部件保留该部件的坐标系、强度和混合,位于另一根骨骼上的部件则按动画所保持的方式悬挂于其上方的部件,其模式、强度和 hold 保持不变。与 `ragdoll.make` 一样抛出 `RangeError`,布娃娃保持原样。",
-      "dispose": "离开物理,其骨骼交还给动画;之后不再重新创建。"
+      "dispose": "离开物理,其骨骼还给动画;它不会再被制作。其根被销毁时,它随之被销毁。"
     }
   },
   "RagdollAsset": {
-    "summary": "模型的布娃娃:其部件,父级在前,根部排在最前。"
+    "summary": "模型的布娃娃:它的部件,父级在先,根在最先,以及在与默认值不同之处使其行为适配这个身体的内容(`RAGDOLL_TUNING`)。"
+  },
+  "RagdollBehaviour": {
+    "summary": "目录中的一行。",
+    "members": {
+      "id": "它的名称,保持不变:`Ragdoll.perform` 所接受的,页面所链接的。",
+      "summary": "它做什么,一句话。",
+      "params": "`Ragdoll.perform` 为它所接受的内容,按名称,每个带有其默认值。",
+      "tuning": "使它适配身体的 `RAGDOLL_TUNING` 各组。",
+      "from": "它的展示所从出发的状态。",
+      "needs": "场景为它的展示所持有的内容。",
+      "reflexes": "它的展示首先设置的反射,覆盖在布娃娃自己的之上:使它能够独自展示的内容。",
+      "stimulus": "启动之后对身体所做的事。",
+      "events": "它随后所报告的内容,按此顺序;其间可能夹杂其他事件。",
+      "ends": "在其后 `within` 秒时它所处的状态。"
+    }
+  },
+  "RagdollBehaviourId": {
+    "summary": "行为的 id(`RAGDOLL_BEHAVIOURS`)。"
+  },
+  "RagdollBodyPoint": {
+    "summary": "以身体为参照的一个点:在其所站之处的 `right` 和 `front`,从其脚底起算的 `up`,每个以其身高计。"
   },
   "RagdollCalls": {
     "summary": "页面的 `ragdoll` 族:在任何骨架上创建的布娃娃,以及物理资产编辑器对布娃娃资产的请求;其代码属于布娃娃族,由第一次调用获取。",
     "description": "骨架属于某个根——已编译的模型,其骨骼是其文件中处于静止状态的节点(`model.skeleton`),或任何其子树持有蒙皮网格的节点,其骨骼是它们骨架的关节(`Skeleton.ranks`),取其绑定姿态——,资产的部件绑定到其所指名的骨骼(`boneName`,Unreal 的 `BoneName`),否则绑定到其序号对应的骨骼。",
     "members": {
       "make": "`asset` 在 `root` 的骨架上的布娃娃,如同 Unreal 的物理资产在任何骨骼网格组件上模拟:当 `root` 位于运行物理的世界中时进行模拟,其骨骼通过其节点摆出姿态,使它们所弯曲的每个蒙皮网格都在 GPU 上跟随,其部件与世界碰撞(`Ragdoll`)。`model.ragdoll(asset)` 即在已编译模型上的此调用。",
-      "check": "`asset` 的每一个问题(`checkRagdollAsset`),按部件和字段列出,检查在每个问题之后继续,如同物理资产编辑器验证刚体那样:没有部件;部件不符合树的顺序;`root` 的骨架中没有绑定任何骨骼的骨骼名称;`root` 的骨架所缺少的骨骼(从 0 起的任一序号而无根),或两个部件位于同一根骨骼上;不属于契约的角色或一侧;半径、半高、质量、锥体或扭转限制超出其界限(`RAGDOLL_SCHEMA`);旋转或轴不是单位长度,平面轴不垂直于扭转轴。对于 `make(root, asset)` 能生成布娃娃的资产,结果为空。",
+      "check": "`asset` 的每个问题(`checkRagdollAsset`),按部件和字段,检查在每个问题之后继续,如同物理资产编辑器校验物体:没有部件;部件不符合树的顺序;`root` 的骨架无法按其绑定的骨骼名称;`root` 的骨架没有的骨骼(从 0 起的任何序号而没有根),或两个部件在同一根骨骼上;不属于契约的角色或侧别;半径、半高、质量、锥角或扭转限位、锥的中心或软限位的数字超出其界限(`RAGDOLL_SCHEMA`),锥的中心所转超过静止姿势的半圈的锥;非单位长度的转动或轴,不垂直于扭转轴的平面轴;调校的行为或值表中没有,或值超出其界限(`RAGDOLL_TUNING`)。对 `make(root, asset)` 能据以制作布娃娃的资产则为空。",
       "refit": "编译以 `options.ragdoll` 适配到 `root` 的整个资产——由其刚体设置重新生成的 Unreal 物理资产——,由编译器本身在页面中对其源文件运行(`listNodesInBrowser` 的运行):与编译的 `skeleton.ragdoll` 完全相同的规则、数值和顺序。`null` 表示无:没有蒙皮,没有值得生成的刚体,或 `ragdoll: false`。",
       "fitPart": "一旦被设为部件(无论其尺寸或名称如何),编译为 `bone` 适配的部件——Unreal 编辑器为骨骼添加刚体(`MakeNewBody`)——:其胶囊体和旋转,其关节及其占刚体质量的份额,其角色和一侧,取自它所持有的顶点以及其下不持有部件的骨骼的顶点,由编译器本身完成(`refit` 的运行)。其 `parent` 是 `options.asset` 中位于其上方最近骨骼上的部件的序号,无则为 -1。"
     }
   },
+  "RagdollDamping": {
+    "summary": "布娃娃的阻尼(`Ragdoll.damping`):Unreal 对每个物体的线性和角阻尼,以及整体自旋的物体的阻尼。",
+    "members": {
+      "linear": "每个部件的物体每秒损失其速度的份额。从 0 到 100。",
+      "angular": "每个部件的物体每秒损失其自旋的份额。从 0 到 100。",
+      "tumble": "整个身体绕其质心的自旋——翻跟头、侧手翻——超过 `tumbleAbove` 的部分每秒损失的份额;0 让它自由翻滚。从 0 到 100。",
+      "tumbleAbove": "翻滚阻尼作用于其上的自旋,单位 rad/s。从 0 到 100。"
+    }
+  },
+  "RagdollDampingName": {
+    "summary": "阻尼的名称(`RAGDOLL_DAMPING`)。"
+  },
   "RagdollEvent": {
-    "summary": "布娃娃所报告的内容(`Ragdoll.on`):为保持平衡而迈出的一步(`'stumbled'`,一次踉跄),失去平衡(`'lostBalance'`),跌倒时一只手撑在地面上(`'braced'`),其根部在动画所保持位置之下、低于其站立高度的一半时(`'fallen'`),模拟期间所有部件都已静止时(`'settled'`),以及起身动作之后重新站起(`'gotUp'`)。"
+    "summary": "布娃娃所报告的内容(`Ragdoll.on`):为保持平衡而迈的一步(`'stumbled'`,每次踉跄一次)、失去平衡(`'lostBalance'`)、跌倒时手撑在表面上(`'braced'`,在手离开片刻后再次触发)、其根降到动画所保持位置下方其站立高度的一半以下(`'fallen'`)、被模拟时每个部件都已静止(`'settled'`),以及起身之后重新站起(`'gotUp'`);在落差边缘被拦住(`'teetering'`)、翻越一堵矮墙(`'overWall'`)、一只手抓住 `grab` 所伸向之物(`'grabbed'`,在所有手都松开之前只触发一次)以及最后一只手松开——放开,或被拉过抓握的强度——(`'released'`),以及中枪后跪倒(`'kneeled'`)。"
   },
   "RagdollFitOptions": {
     "summary": "布娃娃在运行时如何适配(`ragdoll.refit`):其根的源文件和编译的选项——`ragdoll` 为该任务的设置(Unreal 的刚体生成设置),其余为编译器如何在页面中运行及读取其源文件(`listNodesInBrowser` 的)。",
     "members": {
       "hlod": "世界的 HLOD:简单形式(`levels`、`default`)或专家形式(`layers`、`assign`、`default`),针对节点的 `extras.hlod` 所标记或规则所指名的对象,或默认层。省略时,该任务不构建 HLOD。",
+      "responsive": "其材质在时间抗锯齿中为响应式的对象——其像素的历史在每幅图像都重新开始(`'full'`):节点的名称、其上的模式,或一个匹配(`resolveResponsive`)。省略时为无。",
       "materials": "按材质名称的设置——`{ name: { responsive } }`,时间抗锯齿在其像素上对历史的信任程度:`'off'`、`'medium'`、`'full'`,`true` 表示 `'full'`,`false` 表示 `'off'`——,优先于 `responsive` 和材质自身的 `extras`(`resolveMaterials`)。省略时为无。",
       "simplification": "网格如何被简化。",
       "temporalAntialiasing": "场景的时间抗锯齿级别,写入其清单——`'off'`、`'low'`、`'medium'`、`'high'`、`'max'`,`true` 为默认级别,`false` 为关闭——:运行时的 `'scene'` 设置,低于画质、页面和编辑器;第一个指明它的已加载场景决定它(`resolveTemporalAntialiasing`)。省略时取运行时自身的值,`'max'`。",
       "scope": "完整或流送。",
       "threads": "编译器可使用的线程数,每个为一个 worker,最多 `MAX_THREADS`;省略时取页面的核心数,最多 `MAX_THREADS`。",
       "ramBudgetMb": "编译器可使用的内存,单位 MB,最多 `MAX_WASM_RAM_BUDGET_MB`;省略时为 `BROWSER_RAM_BUDGET_MB`。",
-      "responsive": "其材质在时间抗锯齿中为响应式的对象——其像素的历史在每幅图像都重新开始(`'full'`):节点的名称、其上的模式,或一个匹配(`resolveResponsive`)。省略时为无。",
       "voxelize": "在远处被体素化的网格所属的对象——其较粗的层级为体素砖,叶片的镂空得以保留——:节点的名称、其上的模式,或一个匹配(`resolveVoxelize`);HLOD `foliage` 组的对象不适用。省略时为无。",
       "partitionScheme": "空间加载的对象如何被切分为单元并流送:`'hashSet'`,参考实现的默认值——没有顶层的松散层级网格,每个单元在视图进入其网格范围内围绕其内容的包围盒时加载,较高层级的单元优先,每个 HLOD 层级 `i` 位于单元和范围均为主网格 `(2 << i)` 倍的网格上——,或 `'spatialHash'`——较旧的覆盖世界的方形网格,每个单元按其方格加载,没有任何顶层以下的单元所持有的对象始终加载,每个 HLOD 层位于其 `cellSize` 和 `loadingRange` 所指名的网格上;`true` 为默认值(`resolvePartitionScheme`)。省略时为 `'hashSet'`,缓存键不变。",
       "partitionGrid": "分区的主网格,每个空间加载的对象都在其上流送:`{ cellSize, loadingRange, priority, origin, blockOnSlowStreaming }`——其单元边长与加载范围(米),其在各网格之间的加载优先级(越小越早),其原点(glTF 的 `x`、`z`,或在 `hashSet` 下为 `x`、`y`、`z`),在会话的 `worldStreamingBlockOnSlowStreaming` 开启时加载是否等待视图附近的单元——,以及各方案自己的设置——在 `hashSet` 下为 `{ streamBounds, flat, hlodGrids, hlodLayers, hlodLayerGrids }`,在 `spatialHash` 下为 `{ nestedLevels, pullCoarser, smallByCentre }`,另一方案的设置会被拒绝——,省略时各取参考实现的值(128 m、256 m、0、原点、`false`、`'content'`、`true`、主网格的 `2 << level`、HLOD 的每一层、无、`false`、`false`、`true`);`true` 为全部默认值,`false` 为关闭流送:每个对象随场景加载,不构建 HLOD(`resolvePartitionGrid`)。省略时为参考实现的主网格,缓存键不变。",
@@ -6184,6 +6649,15 @@
   },
   "RagdollGetUpClips": {
     "summary": "布娃娃起身所用的剪辑(`Ragdoll.getUpClips`),每个从其第一帧起播放一次,其第一帧与身体的躺姿一致:一个用于仰卧,一个用于俯卧。"
+  },
+  "RagdollGrabOptions": {
+    "summary": "布娃娃如何抓取(`Ragdoll.grab`)。",
+    "members": {
+      "object": "该点所在的、携带它的物体:一个被模拟的物体。省略时,该点保持其在世界中的位置:手在那里合拢于它所碰到的静态景物——一根杆、一个壁架——,或在空旷处合拢于该点本身。手把它的末端贴在所伸向之物上——贴在从肩膀到该点的途中遇到的表面上,并减速贴上去——,并在其末端碰到之处抓握:对 `object` 是任何位置;对静态景物,是在距该点其手的长度、其末端的半径和 `tuning.grab.near` 之内。抓握时,其末端进入所抓之物,在其周围合拢。",
+      "hands": "伸出的手:-1 为左手,1 为右手,0 为双手。",
+      "strength": "拉力,单位牛顿,超过它抓握的手就会松开——紧握所携之物的手也把其扭转计入,作为它在指尖所产生的拉力——;0 永不松开。从 0 到 5000。",
+      "pull": "抓握的手臂弯曲多少以抬起身体:为 0 时每条手臂保持其抓握时的形状并在身体重量下让步——手臂伸直地悬垂——;为 1 时它把肩膀拉到离手大部分的距离之内,即引体向上。"
+    }
   },
   "RagdollGuides": {
     "summary": "布娃娃的参考线(`helper.ragdoll`):页面添加到其场景中的组,在每次 `update()` 时放置在各部件所处之处,其拾取和照明方式与物理资产编辑器的一致。",
@@ -6238,8 +6712,8 @@
       "clone": "一个具有相同数值的此类节点,并复制其子节点,除非另行指定。",
       "copy": "取 `source` 的数值,并复制其子节点,除非另行指定。",
       "clear": "将此节点的所有子节点移除:逐个 `remove`,因此无论有多少子节点的节点都会被清空。",
-      "traverse": "在此节点及其下方的所有节点上调用 `fn`。",
-      "traverseVisible": "在从此处往下的每个可见节点上调用 `fn`。",
+      "traverse": "对此节点及其下所有节点调用 `fn`,每个子节点列表按索引读取:每帧运行的遍历不会产生迭代器。",
+      "traverseVisible": "对从此处往下的每个可见节点调用 `fn`,按索引,与 `traverse` 相同。",
       "getObjectByName": "下方第一个具有此名称的节点。",
       "updateMatrix": "根据姿态组合局部矩阵。",
       "applyMatrix4": "将 `m` 施加在节点姿态之上,然后从乘积中读回姿态。",
@@ -6295,11 +6769,30 @@
     "members": {
       "position": "关节所在的位置,位于部件静止时的骨骼坐标系中:通常为骨骼自身的原点。",
       "twistAxis": "部件扭转所绕的轴,单位长度,位于部件静止时的骨骼坐标系中。",
-      "planeAxis": "与 `twistAxis` 垂直的单位轴法线,位于部件静止时的骨骼坐标系中。"
+      "planeAxis": "与 `twistAxis` 垂直的单位轴法线,位于部件静止时的骨骼坐标系中。",
+      "normalHalfCone": "部件绕 `n = twistAxis × planeAxis` 从其摆动锥的中心向任一侧摆动多远,单位弧度——其扭转轴朝向 `planeAxis`——:该转动中锥的半角,其中心由 `normalCentre` 移动。从 0 到 π。",
+      "planeHalfCone": "部件绕 `planeAxis` 从其摆动锥的中心向任一侧摆动多远,单位弧度——其扭转轴朝向 `planeAxis × twistAxis`——:该转动中锥的半角,其中心由 `planeCentre` 移动。从 0 到 π。",
+      "twistMin": "部件绕 `twistAxis` 的最小转动,单位弧度,从其摆动锥的中心起算。从 -π 到 π。",
+      "twistMax": "部件绕 `twistAxis` 的最大转动,单位弧度,从其摆动锥的中心起算;不小于 `twistMin`。从 -π 到 π。",
+      "planeCentre": "摆动锥的中心距静止姿势所在之处,单位弧度,即其绕 `planeAxis` 的转动——`planeHalfCone` 所绕着摆动的那个转动,其扭转轴朝向 `planeAxis × twistAxis`——:位于锥中心的部件,是静止的部件转过 `R(planeAxis, planeCentre) · R(n, normalCentre)`,`n = twistAxis × planeAxis`,先右侧的转动,在其静止时的骨骼坐标系中;其扭转范围从那里起算。一个向一侧弯曲 140° 而向另一侧不弯的膝盖,是一个 70° 的锥,其中心在其弯曲方向上 70° 处,如同 Unreal 的约束对其框架的偏移(`AngularRotationOffset`)。从 -π 到 π,锥在静止姿势的半圈之内。",
+      "normalCentre": "摆动锥的中心绕 `n = twistAxis × planeAxis` 的转动,单位弧度——`normalHalfCone` 所绕着摆动的那个转动,其扭转轴朝向 `planeAxis`——,先于 `planeCentre` 的转动施加(`R(planeAxis, planeCentre) · R(n, normalCentre)`)。从 -π 到 π,锥在静止姿势的半圈之内。",
+      "soft": "它的软限位,即 Unreal 的软约束:省略时,只有限位阻止它,是硬的。"
+    }
+  },
+  "RagdollMeasures": {
+    "summary": "身体自己在静止时的度量,单位米,其长度以此计:`leg` 从髋关节到脚底,`arm` 从肩关节到手尖,`height` 从脚底到头顶。",
+    "description": "没有脚的腿止于小腿的底端,没有手的手臂止于前臂的末端;完全没有腿或没有手臂的身体,取一个人占其身高的相应份额(`RAGDOLL_PROPORTIONS`)。",
+    "members": {
+      "height": "从其最低的胶囊体到静止时的头顶,单位米,沿其模型的上方向。",
+      "leg": "从髋关节沿膝关节和踝关节向下到脚底,单位米——没有脚时到小腿的底端——:两条腿的平均值。",
+      "arm": "从肩关节沿肘关节和腕关节向下到手尖,单位米——没有手时到前臂的末端——:两条手臂的平均值。"
     }
   },
   "RagdollMode": {
     "summary": "布娃娃的运动方式(`Ragdoll.mode`):其部件跟随动画,以运动学方式推动所遇到的物体;或者它们趋向动画、作为模拟物体、对撞击作出反应;或者它们就是普通布娃娃。"
+  },
+  "RagdollNeed": {
+    "summary": "场景为一行所持有的内容,长度以身体的度量计:它所站的地面;它所站的一个平台,其边缘在其脚底前端——脚趾,无脚时为其小腿末端——前方 `ahead` 条腿处,地面在下方 `height` 个身高处;一堵 `height` 个身高高的墙,在它前方 `ahead` 条腿处;一个可以抓住的固定点(该行的参数 `at`);一个在够得着范围内的被模拟的物体;一件武器——与其右手相连的被模拟的物体。"
   },
   "RagdollOption": {
     "summary": "任务的 `ragdoll`:`true` 为默认值,`false` 为无,或设置。"
@@ -6309,6 +6802,12 @@
     "members": {
       "collision": "其部件与其他物体及场景查询的关系;默认为 `Ragdoll` 配置:物理的物体通道,忽略 pawn 与可见性通道,与 Unreal 的 Ragdoll 配置相同。"
     }
+  },
+  "RagdollParam": {
+    "summary": "`Ragdoll.perform` 为一行所接受的值:带有默认值、界限和单位的数字;列表中的一项;或世界中的一个点,其默认值由身体给出(`RagdollBodyPoint`)。"
+  },
+  "RagdollParamUnit": {
+    "summary": "参数所计的单位:普通数字、秒、弧度、赫兹、牛顿,或身体的腿每秒(推力:`speed × leg × mass` N·s)。"
   },
   "RagdollPart": {
     "summary": "布娃娃的一个物体:一个与模型骨架中某根骨骼一同移动的胶囊体。",
@@ -6341,13 +6840,13 @@
     "summary": "单个部件如何适配(`ragdoll.fitPart`):一次适配的选项,以及该部件所加入的资产。",
     "members": {
       "hlod": "世界的 HLOD:简单形式(`levels`、`default`)或专家形式(`layers`、`assign`、`default`),针对节点的 `extras.hlod` 所标记或规则所指名的对象,或默认层。省略时,该任务不构建 HLOD。",
+      "responsive": "其材质在时间抗锯齿中为响应式的对象——其像素的历史在每幅图像都重新开始(`'full'`):节点的名称、其上的模式,或一个匹配(`resolveResponsive`)。省略时为无。",
       "materials": "按材质名称的设置——`{ name: { responsive } }`,时间抗锯齿在其像素上对历史的信任程度:`'off'`、`'medium'`、`'full'`,`true` 表示 `'full'`,`false` 表示 `'off'`——,优先于 `responsive` 和材质自身的 `extras`(`resolveMaterials`)。省略时为无。",
       "simplification": "网格如何被简化。",
       "temporalAntialiasing": "场景的时间抗锯齿级别,写入其清单——`'off'`、`'low'`、`'medium'`、`'high'`、`'max'`,`true` 为默认级别,`false` 为关闭——:运行时的 `'scene'` 设置,低于画质、页面和编辑器;第一个指明它的已加载场景决定它(`resolveTemporalAntialiasing`)。省略时取运行时自身的值,`'max'`。",
       "scope": "完整或流送。",
       "threads": "编译器可使用的线程数,每个为一个 worker,最多 `MAX_THREADS`;省略时取页面的核心数,最多 `MAX_THREADS`。",
       "ramBudgetMb": "编译器可使用的内存,单位 MB,最多 `MAX_WASM_RAM_BUDGET_MB`;省略时为 `BROWSER_RAM_BUDGET_MB`。",
-      "responsive": "其材质在时间抗锯齿中为响应式的对象——其像素的历史在每幅图像都重新开始(`'full'`):节点的名称、其上的模式,或一个匹配(`resolveResponsive`)。省略时为无。",
       "voxelize": "在远处被体素化的网格所属的对象——其较粗的层级为体素砖,叶片的镂空得以保留——:节点的名称、其上的模式,或一个匹配(`resolveVoxelize`);HLOD `foliage` 组的对象不适用。省略时为无。",
       "partitionScheme": "空间加载的对象如何被切分为单元并流送:`'hashSet'`,参考实现的默认值——没有顶层的松散层级网格,每个单元在视图进入其网格范围内围绕其内容的包围盒时加载,较高层级的单元优先,每个 HLOD 层级 `i` 位于单元和范围均为主网格 `(2 << i)` 倍的网格上——,或 `'spatialHash'`——较旧的覆盖世界的方形网格,每个单元按其方格加载,没有任何顶层以下的单元所持有的对象始终加载,每个 HLOD 层位于其 `cellSize` 和 `loadingRange` 所指名的网格上;`true` 为默认值(`resolvePartitionScheme`)。省略时为 `'hashSet'`,缓存键不变。",
       "partitionGrid": "分区的主网格,每个空间加载的对象都在其上流送:`{ cellSize, loadingRange, priority, origin, blockOnSlowStreaming }`——其单元边长与加载范围(米),其在各网格之间的加载优先级(越小越早),其原点(glTF 的 `x`、`z`,或在 `hashSet` 下为 `x`、`y`、`z`),在会话的 `worldStreamingBlockOnSlowStreaming` 开启时加载是否等待视图附近的单元——,以及各方案自己的设置——在 `hashSet` 下为 `{ streamBounds, flat, hlodGrids, hlodLayers, hlodLayerGrids }`,在 `spatialHash` 下为 `{ nestedLevels, pullCoarser, smallByCentre }`,另一方案的设置会被拒绝——,省略时各取参考实现的值(128 m、256 m、0、原点、`false`、`'content'`、`true`、主网格的 `2 << level`、HLOD 的每一层、无、`false`、`false`、`true`);`true` 为全部默认值,`false` 为关闭流送:每个对象随场景加载,不构建 HLOD(`resolvePartitionGrid`)。省略时为参考实现的主网格,缓存键不变。",
@@ -6366,6 +6865,9 @@
       "source": "根所由之编译或构建的文件,以及被编译的那个:适配在那里读取其蒙皮,如同其编译所做的那样。",
       "asset": "该部件所加入的资产:其 `parent` 是该处位于其骨骼上方的部件的序号。省略时为已编译模型自身的布娃娃(`skeleton.ragdoll`);在其他根上则为无。"
     }
+  },
+  "RagdollPerformParams": {
+    "summary": "`Ragdoll.perform` 和 `Ragdoll.show` 为目录(`RAGDOLL_BEHAVIOURS`)中的一个行为所接受的内容:它按名称的参数——数字、选项、世界中的点——,以及它的场景为其持有的 `object`(武器,锚点所在之物)。"
   },
   "RagdollPick": {
     "summary": "射线所遇到的布娃娃参考线的一部分(`RagdollGuides.pick`),或显示为选中或悬停的那个。",
@@ -6386,24 +6888,98 @@
       "message": "引擎的措辞:字段所持有的内容,以及它应当是什么。"
     }
   },
+  "RagdollReflexName": {
+    "summary": "反射的名称(`RAGDOLL_REFLEXES`)。"
+  },
   "RagdollReflexes": {
-    "summary": "布娃娃的反射,如同 NaturalMotion 的 Euphoria 赋予刚体的那样:每项强度从 0(关闭)到 1,可同时启用多项,由物理在每一步运行(`RAGDOLL_SCHEMA.reflexes` 说明各控制律)。",
+    "summary": "布娃娃的反射,一个自行作出反应的身体:每个是从 0(关)到 1 的强度,可同时有多个,由物理在每一步运行(`RAGDOLL_SCHEMA.reflexes` 说明每条控制律)。",
     "description": "全部为 0 时,布娃娃与它们出现之前一样朴素地被驱动,开销相同。",
     "members": {
-      "balance": "`'active'`:使其质心保持在双脚之上——踝、髋,然后迈出一步到其动量所带向之处——;超出一步所能接住的范围,它就会失去平衡并跌倒。其双腿参与模拟(混合大于 0)。",
-      "brace": "跌倒时:伸手去够其将要撞击之处,肘部放松。",
-      "protectHead": "头部先着地跌倒,或头部被击中——被 `hit`,或被运动的刚体撞击——时:双臂护在头旁,下巴收起。",
-      "writhe": "跌倒后躺着:在跌倒处周围做最多三秒的微弱动作,然后放松。",
-      "getUp": "`'active'`,自身跌倒后静止时:起身——越强越快——通过 `getUpClips`,否则原地起身,并重新成为 `'active'`。",
-      "stagger": "一次击打使被击中的部件及悬挂于其上的部件让步,平衡则迈步接住这一推力;只有一次重击才能将其击倒。运动的刚体或载具撞击某个部件也算一次击打,只要其撞击会使被撞之物以 0.5 m/s 移动。"
+      "balance": "`'active'`:使其质心保持在脚上方——踝、髋,然后迈一步到其动量所带去之处,踩到那里的地面上(下路缘,或上路缘)——,在其脚不再支撑它之后经过一个反应时间(`tuning.body.reaction`)——;超出一步所能接住的范围,它失去平衡并倒下。其腿被模拟(混合大于 0)。",
+      "brace": "跌倒时:把手伸向它将撞击之处,肘部松软;只要有一只手撑在表面上就保持撑住(`'braced'`),直到躺下。靠抓握悬挂的身体不用手臂撑。",
+      "protectHead": "头部先着地地跌倒时,或在头部被击中——由 `hit`,或由移动的物体撞击——之后经过一个反应时间(`tuning.body.reaction`):手臂在头的两侧,下巴收起;站立时手臂抬到那里然后放下,绝不甩出。",
+      "writhe": "跌倒后躺着:在其跌倒处附近微弱地活动——每个关节摆动最多 `tuning.writhe.angle`,最慢的每 `tuning.writhe.period` 一次,以其肌肉的 `tuning.writhe.tone` 的强度——,在 `writhe` 乘 `tuning.writhe.time`(3 秒)内逐渐减弱,然后放松。",
+      "getUp": "`'active'`,自行跌倒后静止:起身——在 `tuning.getUp.wait`(2 秒)的 `1 - getUp` 之后,其姿势在 `tuning.getUp.blend` 内混入动画——通过 `getUpClips`,否则原地起身,并重新成为 `'active'`。",
+      "stagger": "一次命中使受击的部件及悬挂于它的部件让步——在会使它以 `tuning.stagger.speed`(成年人为 2 m/s)移动的一击之下完全让步,在 `tuning.stagger.time` 内重新聚拢——,平衡迈步以接住推力;只有一记重击才会使它倒下。移动的物体或车辆撞击某个部件也算一次命中,只要其一击会使被撞之物以 `tuning.stagger.speed` 的 `tuning.stagger.struck`(四分之一:成年人为 0.5 m/s)移动。",
+      "teeter": "在深于半条腿的落差边缘保持平衡:没有一步会落在边缘之外;被拦住时,它向后倾离边缘,双臂展开(配合 `windmill` 则画圈),直到稳住或其动量带它翻落。需要 `balance`。",
+      "overWall": "在一堵矮墙前——栏杆、矮护墙、汽车引擎盖,位于其膝盖与胸部之间——失去平衡:它翻过去,躯干弯着趴在上面,双腿随后抬起。",
+      "windmill": "跌落时,在其胸部着地之前的时间超过站立跌落时间的 1.15 倍——√(2h/g),h 为其胸部的高度:成年人约 0.6 秒——,或在边缘被拦住时:其手臂随身体转动的方向画圈——在边缘处,是它翻落的方向——,带走其自旋,直到撑地接手(`tuning.windmill`)。"
     }
   },
   "RagdollRole": {
     "summary": "部件在物体中的角色:反射机制据此找到骨盆、头部、手和脚。",
     "description": "对于没有任何角色名称的部件(如尾巴、披风),使用 `'other'`:进行模拟,但不被任何反射机制读取。"
   },
+  "RagdollShotArms": {
+    "summary": "中弹身体的手臂做什么(`RagdollShotReactions.arms`):自己什么也不做、一只手按在伤口上、双臂如跌倒时那样伸出、画圈,或保持在其瞄准上。"
+  },
+  "RagdollShotName": {
+    "summary": "射击反应的名称(`RAGDOLL_SHOT`)。"
+  },
+  "RagdollShotReactions": {
+    "summary": "子弹使身体做出的反应(`Ragdoll.shot`),每个从 0(关)到 1:一次射击的行为。",
+    "description": "它的肌肉——除 `snap` 和 `spin` 外的所有——属于 `'active'` 的布娃娃。",
+    "members": {
+      "snap": "子弹命中时的畏缩:受击部件的关节向远离射击的方向抽动——峰值约十度,在二十分之一秒时——(`tuning.shot.snapAngle`、`snapTime`),向上直到骨盆的每个关节较小,方向相反;仅靠其肌肉,不增加动量。",
+      "spin": "偏离身体轴线的命中使它绕其身高方向转动,偏得越远转得越多——其平衡同样被打乱——:其腿通过踩在地面上的一只脚给它的转动,其站姿之后以最多 `tuning.shot.turnBack` 转回动画的朝向。在空中则只有子弹自身的推力使它转动。",
+      "guts": "腹部中弹——骨盆或脊柱,从正面——使它弯下腰:脊柱和颈部前屈,膝盖弯曲。",
+      "knees": "射击之后片刻(`tuning.shot.kneesAfter`),或在失去平衡时,站在脚上的 `'active'` 身体跪下并停留片刻,靠髋和膝盖抵住地面撑着——用力一推就会使它倒下——,然后瘫软并继续倒下(`'kneeled'`)。设为 `'limp'` 或 `'animated'` 后,它不再下跪。",
+      "look": "头转向伤口,然后转向射击来的方向:小于 1 时,是从页面的注视(`lookAt`)所保持的位置出发走到那里的相应份额,否则从动画的位置出发。",
+      "arms": "它的手臂:`'wound'`,较近的空闲手按在伤口上——躯干背部的伤口则无;`'brace'`,双臂伸直朝向它倒下的方向——在尚未移动时是子弹的推力方向——然后放下;`'windmill'`,画圈;`'aim'`,保持在其瞄准上(`aim`);`'none'`,取动画的。它们在子弹之后一个反应时间(`tuning.body.reaction`)到来,在片刻之内进出;握着武器、抓握、伸向抓取之物或被页面所制作的关节固定的手保持在其上,而在跌倒时,随着撞击临近,它们让位于撑地。"
+    }
+  },
+  "RagdollSoftLimit": {
+    "summary": "关节的软限位:在其摆动锥的边缘或某个扭转限位的 `margin` 弧度之内,一个频率 `frequency` Hz、阻尼比 `damping` 的弹簧——作用于悬挂在关节上的部分——把它推回那条边缘之外,使肢体慢慢进入其限位而不是撞上它。",
+    "description": "限位本身仍是硬的;被锁定的锥或扭转(小于半度)则没有可软化的。",
+    "members": {
+      "margin": "弹簧在其摆动锥或扭转限位之前多远开始作用,单位弧度:大于 0,至多 π;比关节最窄的自由范围的一半更宽的,按那一半作用。",
+      "frequency": "弹簧的频率,单位 Hz:大于 0,至多 30。",
+      "damping": "弹簧的阻尼比,1 为临界:从 0 到 4。"
+    }
+  },
+  "RagdollStimulus": {
+    "summary": "该行启动之后对身体所做的事,以便展示:不再做别的;对其躯干——由其骨盆、脊柱和胸部分担——沿 `toward` 的一推;一次倾倒,大小足以使其捕获点——其重量在其脚底之上枢转时将停下之处:其质心加上其速度除以 √(g / h),h 为该质心的高度——越过其脚底前端 `past` 条腿的一推,对任何身体都是同样越过其脚的前倾,无论其脚和体型如何;或对其 `role` 角色的部件的一次命中(在有两个之处用 `side`)。",
+    "description": "`speed` 是推力,以身体的腿每秒计。"
+  },
+  "RagdollTrigger": {
+    "summary": "页面如何启动一种行为。",
+    "description": "`'reflex'`:`Ragdoll.reflexes` 的一个权重,之后它自行回应其处境(参数 `weight`)。`'shot'`:`Ragdoll.shot` 的一个反应——权重,或其手臂的模式——,仅由带有该反应的射击来展示。`'call'`:布娃娃的某个方法,其参数就是该行的参数。`'setting'`:对布娃娃设置的一个值。`'joint'`:页面在世界中于某个部件与其所持之物之间添加的关节(`joint.fixed(ragdoll.part(…), object)`),布娃娃自己无法添加:`perform` 会拒绝该行。"
+  },
+  "RagdollTuning": {
+    "summary": "布娃娃的调校的读取形式(`Ragdoll.tuning`):`RAGDOLL_TUNING` 的每个值,按行为再按名称,以其单位计,只读。"
+  },
+  "RagdollTuningGroup": {
+    "summary": "持有调校值的一种行为(`RAGDOLL_TUNING`)。"
+  },
+  "RagdollTuningPatch": {
+    "summary": "布娃娃调校的一部分:资产或页面所设置的内容,其余保持原样。"
+  },
+  "RagdollTuningSpec": {
+    "summary": "调校值的默认值、界限和单位。",
+    "members": {
+      "default": "当其资产和页面都没有设置时,布娃娃所采用的值,以 `unit` 计。",
+      "minimum": "它可以取的最小值,以 `unit` 计。",
+      "maximum": "它可以取的最大值,以 `unit` 计。",
+      "unit": "它所计的单位:身体自己的长度会按每个身体缩放。"
+    }
+  },
+  "RagdollTuningUnit": {
+    "summary": "调校值所计的单位:普通数字;秒;弧度;弧度每秒;身体自己的长度——腿、手臂、身高(`RagdollMeasures`)——;或速度,以其腿每秒计。"
+  },
+  "RagdollTuningValues": {
+    "summary": "布娃娃的调校:`RAGDOLL_TUNING` 的每个值,以其单位计。"
+  },
   "RagdollVector": {
     "summary": "三个数:一个点或一个方向。"
+  },
+  "RagdollWeapon": {
+    "summary": "手所瞄准的东西(`Ragdoll.weapon`),即其登记的武器:页面与手相连的一个被模拟的物体(`joint.fixed(ragdoll.part('hand', 1), object)`),以及它在该物体自身坐标系中的射线。",
+    "members": {
+      "object": "所持的物体:模拟中的一个物体,与手的部件相连。它与布娃娃自己部件的接触会被略过。",
+      "muzzle": "其射线从它的哪里射出,在其坐标系中,单位米。",
+      "direction": "其射线所朝的方向,在其坐标系中。",
+      "support": "另一只手在其坐标系中握持它的位置——步枪的护木——;省略时,仅由一只手握持。"
+    }
   },
   "RagdollWire": {
     "summary": "布娃娃的设置,如编译器所读取的,每个未指名的都省略。"
@@ -6436,10 +7012,10 @@
     "summary": "`world.raycast` 可被告知的内容;每个字段均为可选。",
     "members": {
       "objects": "被测试的对象,连同其子树——已加载模型为每个放置单独计算,其文件中的节点(`getObjectByName`,`bone`)则为该放置中其自身及其子树所放置的行——;未设置时为整个场景。",
-      "helpers": "同样会遇到 `helper` 标记——光源或相机的辅助对象——;否则将其跳过。",
-      "lineThreshold": "射线须经过多近才能命中一条线,以世界单位计:默认为 1,为 0 时线永不命中。",
       "skip": "被穿过的对象,连同其子树,按 `objects` 的命名;默认无。",
       "reach": "射线上命中可达的最远距离,以世界单位计,0 或更大(否则为 `INVALID_RAYCAST_REACH`);未设置时,为世界所绘制的最远处。",
+      "helpers": "同样会遇到 `helper` 标记——光源或相机的辅助对象——;否则将其跳过。",
+      "lineThreshold": "射线须经过多近才能命中一条线,以世界单位计:默认为 1,为 0 时线永不命中。",
       "linePixels": "射线必须离一条线多近才会命中它,单位为其投射所经视图的 CSS 像素——即世界的摄像机在其画布或矩形上的视图(`world.viewport`)——,在任意距离下屏幕上都相同,与 Unreal 围绕指针读取其命中代理的方式相同:线条、灯体轮廓,取偏离几个像素的位置。加到 `lineThreshold` 上,为 0 或更大(否则为 `INVALID_RAYCAST_REACH`)。"
     }
   },
@@ -6480,6 +7056,9 @@
       "captureOffset": "场景从何处被捕获,相对于捕获的中心,沿世界的轴,单位为米;默认为中心本身。立方体也按从此点所见来读取。"
     }
   },
+  "ReflectionCaptureShape": {
+    "summary": "一个反射捕获所及的形状,如同 Unreal 的球形和盒形捕获:`'sphere'` 为围绕它的影响半径,`'box'` 为它的盒体,在 `boxTransitionDistance` 内渐隐。"
+  },
   "ReflectionFrameMetrics": {
     "summary": "反射的射线在一幅图像中所做的事,由追踪在 GPU 上计数并在若干幅图像之后回读(`ShadowFrameMetrics.reflections`):计数是图像 `censusFrame` 的,两个表面(不透明表面和透明表面的正面)合计,在首次读取之前为 `null`,在项目不计数的地方始终如此(`reflectionStatistics`,默认关闭)。",
     "description": "一条射线是一块像素(默认层级为一个,`high` 时为 2 × 2)的一个网格纹素,其选中的像素进行追踪。",
@@ -6517,6 +7096,9 @@
       "bytes": "它被安装时的大小:其页面在磁盘上的字节数,或它作为原始页面的字节数。",
       "generation": "缓存在其落位时的放置计数(`commit.ts`):再次放置的页面读到另一个值。"
     }
+  },
+  "ResolutionMode": {
+    "summary": "一种分辨率模式。"
   },
   "ResolvedAtmosphere": {
     "summary": "设置了每个字段的大气。",
@@ -6577,6 +7159,9 @@
   "ResolvedMotionBlur": {
     "summary": "引擎所读取的运动模糊:每个字段都已设置。"
   },
+  "ResponsiveLevel": {
+    "summary": "材质的时间响应级别。"
+  },
   "ResponsiveOption": {
     "summary": "其材质保留响应式历史的对象:节点的名称(字符串,精确)、对其的正则表达式,或对 glTF 所携带内容的匹配(`NameMatch`)。"
   },
@@ -6601,12 +7186,19 @@
       "quaternion": "根骨骼如何旋转:根的四元数所乘的内容。"
     }
   },
+  "RootParent": {
+    "summary": "替换作为组件装配体的实例的放置的根的组——实例的根之上的各层(`../dag/shader/rootParentWgsl.ts`)——:它的误差,以及它经由其投影的球,先球心后半径,在该放置的基本体的空间中。",
+    "description": "只有当该误差在球的距离处可见时,切割才会打开该放置:在远处,该组自己的簇取而代之被绘制。"
+  },
   "RootSlots": {
     "summary": "池的根区域,位于其流式槽之后:`slots` 个 `bytes` 大小的粒 —— 最宽根页的,至多为一个已编译根页的字节数(`ROOT_PAGE_BYTES`,`packages/asset-compiler-rust/src/compiler/pages/bundles.rs`)——,每个持有一个根页:根覆盖层的,或 HLOD 单元的角色加载期间该单元的。",
     "description": "随着单元持有更多而增长(`../../../frame/io/memory.ts`,`growWebgpuRootRegion`)。"
   },
   "RotatorOptions": {
     "summary": "旋转器的选项。"
+  },
+  "RowCell": {
+    "summary": "一行的节点所在之处(`PlacementRows.cells`):其单元、其在该单元的节点中的序号、其实例及其 HLOD 0 单元。"
   },
   "RulesByField": {
     "summary": "`T` 的规则,按其字段。"
@@ -6650,7 +7242,7 @@
     "description": "取 1 时,简化后的表面与被照亮的表面之间的距离超出了接收者偏置所能覆盖的范围,于是它会遮蔽该表面或紧挨在其前方的任何东西:在一块窗格上形成一条横带。取 0 时,一块薄天花板在 `light-that-bounces` 的静止视角(12.5 米)下失去了阴影,阳光从中透过;取 0.5 时,只在 14 米处才有它的一条窄带如此,原因尚未查明:默认值居于两者之间 ——,阴影图投射者的遮挡剔除:`shadowOcclusionCulling`,开 —— 光栅是否在两次 pass 中对照图的深度金字塔(上一帧的,然后是本帧的)剔除隐藏在图内其页已持有内容之后的投射者 ——,`shadowDynamicHzb`,关 —— 金字塔是否为页的动态投射者持有第二层,即静态层的深度与动态切片合并而成,而第一层只持有静态层的(用于动态过度绘制较多的缓存场景;它使金字塔的内存翻倍)——,以及 `shadowOcclusionFullUpdate`,关 —— 该金字塔是否每帧在每一页上重建,而不是只在被绘制的页上 ——,然后是远景层级和距离场级联的(`SUN_SHADOW_RULES`)、接触阴影的(`CONTACT_SHADOW_RULES`)、胶囊阴影的(`CAPSULE_SHADOW_RULES`)、光线追踪阴影的(`RAY_TRACED_SHADOW_RULES`)、光线追踪天空光的(`RAY_TRACED_SKY_LIGHT_RULES`)以及阴影图自己的(`SHADOW_MAP_RULES`)。"
   },
   "SKY_SCHEMA": {
-    "summary": "天空模块的字段，逐部分、按名称列出：类型、默认值、范围或名称及含义；供人选取的颜色标为 `format: 'color'`，每通道的系数或缩放标为 `format: 'linear-rgb'`。",
+    "summary": "天空模块的字段,逐部分,每个按其名称:类型、默认值、界限或名称,以及含义;人所挑选的颜色标为 `format: 'color'`,系数或每通道的缩放标为 `format: 'linear-rgb'`,以单位计的数字标注其单位(`unit`、`SKY_UNITS`)。",
     "description": "由标记为 pure 的调用构建：从不读取它的打包产物会将它及其含义丢弃。"
   },
   "SLICE_OFFSET_WORDS": {
@@ -6718,6 +7310,9 @@
       "revision": "变化过的次数。"
     }
   },
+  "SavedAside": {
+    "summary": "被搁置的节点,如同保存的场景所保留的:它在其文件中的序号,以及它在那里的名称(无名的节点为 `''`)。"
+  },
   "SavedCamera": {
     "summary": "保存场景时所用的相机:它的姿态、投影和光学参数。",
     "members": {
@@ -6759,7 +7354,7 @@
       "mesh": "`geometries` 和 `materials` 中的序号、三角形的读取方式,以及精灵的中心。",
       "waterExclusion": "水体排除体积的模式,以及它所指定的水体节点(`SavedWaterBody`),按其列出的顺序。",
       "light": "光源的种类、颜色、数值、朝向及探针系数。",
-      "model": "编译模型,按加载时的清单地址;绝不内联;为装饰时 `collision` 为 false(`LoadedModel.collision`)。",
+      "model": "已编译的模型,以其加载来源的清单地址表示:绝不内联;当它是装饰时 `collision` 为 false(`LoadedModel.collision`),`noCollision` 是其文件中被设为不与任何东西碰撞的节点(`LoadedModel.setNodeCollision`),按序号和名称,若有的话:重新编译的文件在序号指向另一个节点时按名称找到每一个(`readAside`)。",
       "physics": "网格的物体,即 `mesh.physics` 所声明的内容。",
       "terrain": "地形,以重新创建它的内容表示。"
     }
@@ -6951,6 +7546,7 @@
       "hairDeepShadowLayerDistribution": "光源头发深度阴影的四层如何分布，从 0（均匀）到 1（聚集在前方附近）；省略时为 0.5。",
       "shadowBias": "作用于光源经典阴影（`shadowVirtualEnable` 关闭时）恒定深度偏移的系数，取值 0 到 4；省略时为 0.5。",
       "shadowSlopeBias": "作用于光源经典阴影斜率深度偏移的系数，取值 0 到 4；省略时为 0.5。",
+      "shadowSharpen": "光源经典阴影(`shadowVirtualEnable` 关闭时)的滤波锐化程度,取值 0 到 1:其可见性 `v` 按 `saturate((v − 0.5) · (1 + 7 · sharpen) + 0.5)` 计算,为 1 时半影收窄八倍;缺省时为 0。",
       "shadowResolutionScale": "仅限点光源、聚光灯和矩形：作用于其阴影所获分辨率的系数，至少为 0；省略时为 1。它影响光源是否投射阴影以及阴影如何淡出（`shadowFadeResolution`、`shadowResolutionScaleZeroDisables`），为 0 时则取消阴影。",
       "useTemperature": "其颜色是否乘以 `temperatureKelvin` 处黑体的颜色（`modules/sky/sunColour.ts`）：此时光源的颜色随其色温而变；省略时关闭。",
       "temperatureKelvin": "以开尔文计的色温，`useTemperature` 所采用的黑体颜色即取自此温度；读取时不低于 1000、不高于 15000；省略时为 6500（工作空间的白色）。",
@@ -6970,8 +7566,7 @@
       "shaftBloomScale": "与泛光同用：所加颜色的系数；省略时为 0.2。",
       "shaftBloomThreshold": "与泛光同用：图像在曝光后必须超过的亮度，才会产生泛光；省略时为 0。",
       "shaftBloomMaxBrightness": "与泛光同用：曝光后高于此值的亮度会被压低至此值；省略时为 100。",
-      "shaftBloomTint": "与泛光同用：泛光颜色的系数，线性，三个不小于 0 的数值；省略时为白色。",
-      "shadowSharpen": "光源经典阴影(`shadowVirtualEnable` 关闭时)的滤波锐化程度,取值 0 到 1:其可见性 `v` 按 `saturate((v − 0.5) · (1 + 7 · sharpen) + 0.5)` 计算,为 1 时半影收窄八倍;缺省时为 0。"
+      "shaftBloomTint": "与泛光同用：泛光颜色的系数，线性，三个不小于 0 的数值；省略时为白色。"
     }
   },
   "SceneLightStore": {
@@ -7009,6 +7604,7 @@
       "setShadowView": "把视图的阴影设置交给光源:当动态阴影发生翻转时,类型字会被重新写入(`setTableShadowView`)。",
       "setRangeView": "依据视图的设置折叠光源的绘制范围:当其与上一次折叠不同时,每个光源的绘制通道会被重新写入(`setTableRangeView`)。",
       "assignDrawn": "在类型字中记录视图是否绘制 `slot` 处的光源(`lightDrawn`),不改变光源本身:返回其是否发生了变化(`assignDrawn`)。",
+      "assignFade": "在强度通道中记录视图为一盏光源保留的强度比例(`lightFade`),不改变光源本身:返回该通道是否发生了变化(`assignFade`)。",
       "suns": "平行光:太阳的 pass 所遍历的内容。",
       "locals": "点光源、聚光灯和矩形光源:局部光源的 pass 所遍历的内容。",
       "contacts": "在视图下投射自身接触阴影的光源:它们投射阴影,且其长度(包括视图的覆盖值在内)大于 0(`castsContactShadow`)。",
@@ -7016,8 +7612,7 @@
       "profiled": "指定了光源配置文件(`SceneLight.iesProfile`)的光源:程序仅在其值大于 0 时才绑定配置文件图集。",
       "sourceTextured": "指定了源纹理(`SceneLight.sourceTexture`)的矩形光源:程序仅在其值大于 0 时才绑定矩形图集。",
       "atmospherePacked": "GPU 所读取的数据块。",
-      "atmosphereVersion": "当大气改变时递增:其查找表由它构成。",
-      "assignFade": "在强度通道中记录视图为一盏光源保留的强度比例(`lightFade`),不改变光源本身:返回该通道是否发生了变化(`assignFade`)。"
+      "atmosphereVersion": "当大气改变时递增:其查找表由它构成。"
     }
   },
   "SceneLightingView": {
@@ -7062,11 +7657,11 @@
   "SceneMaterialPatch": {
     "summary": "`setMaterial` 无需重建渲染通道即可实时修改的材质值。",
     "members": {
-      "metalness": "表面的金属度,0 到 1。",
-      "roughness": "表面的粗糙度,0(镜面)到 1(哑光)。",
       "baseColor": "基础颜色;用 `set` 原地修改它。",
+      "roughness": "表面的粗糙度,0(镜面)到 1(哑光)。",
       "emissive": "表面自身发出的颜色。",
       "opacity": "表面的不透明度,0 到 1。",
+      "metalness": "表面的金属度,0 到 1。",
       "alphaMode": "表面的 alpha 通道如何被读取:opaque 忽略它,`mask` 按 `alphaCutoff` 裁切,`blend` 进行合成。",
       "alphaCutoff": "不透明度低于此值的像素会被丢弃。",
       "tiling": "图像在横向和纵向各能重复放下多少次。"
@@ -7150,6 +7745,9 @@
       "root": "场景根节点。"
     }
   },
+  "SceneTextureId": {
+    "summary": "场景纹理的名称。"
+  },
   "SceneToneMapping": {
     "summary": "引擎所知道的一种显示曲线的名称。"
   },
@@ -7181,6 +7779,9 @@
       "radianceCache": "越过屏幕和近处场景的射线是否读取辐射亮度缓存(世界探针按方向的光图)、其图每边的纹素数,以及它持有的字节数:不读取之处全部没有。",
       "unavailable": "本幅图像中屏幕探针没有运行的原因,在没有运行时。"
     }
+  },
+  "ScreenProbeLevel": {
+    "summary": "屏幕探针的一个级别。"
   },
   "Sequence": {
     "summary": "序列及其播放器(Unreal 的 `ULevelSequencePlayer`):位于序列时钟上的一个播放头;播放期间,由挂载 `root` 的场景所属世界按其自身帧的秒数推动它——随世界一同暂停,在其固定步长上、先于其片段推进——并在播放头处写入每条轨道。",
@@ -7315,6 +7916,9 @@
   "SettingRange": {
     "summary": "数值设置所取的范围,包含两端。"
   },
+  "SettingUnit": {
+    "summary": "`SETTING_UNITS` 之一:表单把它显示在数字旁并为其读者换算——以弧度计的角度显示为度——,值以此单位保存。"
+  },
   "SettingValues": {
     "summary": "`T` 的各项设置的值,按 `T` 给出的名称,每一项都被命名。"
   },
@@ -7407,6 +8011,9 @@
       "lightId": "光源在图像之间的标识,两个不小于 0 的整数(由宿主自定:发射器的编号以及光源在其中的编号),在一个列表中互不相同。采样光照据此在每个视图中跟踪光源,跨越列表顺序和数量的变化,读取同一光源的历史;没有标识的光源没有历史。"
     }
   },
+  "Simplification": {
+    "summary": "网格如何被简化,`SIMPLIFICATIONS` 之一。"
+  },
   "SixDofAxis": {
     "summary": "六自由度关节的轴：沿 `x`、`y`、`z` 滑动，并绕它们转动。",
     "description": "`x` 沿关节的 `axis`，`y` 在与其垂直的前提下尽量接近世界的上方。"
@@ -7452,6 +8059,7 @@
   "SlimClusterManifest": {
     "summary": "一份清单,它的长列表存放在旁边的一个二进制文件中。",
     "members": {
+      "textures": "预烘焙层级的路径模板,相对于清单文件:{sha} 是链的指纹——其源图像摘要,以及决定其字节的通道和切分——,{kind} 是图集名称(PREVIEW_ATLAS_NAMES),{level} 是层级序号。在支持预烘焙层级之前编译的缓存中缺省,本读取器会通过旁挂文件的版本号拒绝这类缓存。`version` 是层级的版本(`TEXTURE_PREVIEW_VERSION`):读取器不会读取其他版本的层级。",
       "formatVersion": "缓存格式。",
       "compilerVersion": "编译器版本。",
       "errorModel": "误差的度量方式。",
@@ -7469,7 +8077,6 @@
       "worstStalls": "编译器的停滞表:至多十个图元,其停滞组保留了第 0 层的根,最差的在前。在其之前编译的缓存中缺省。",
       "texturePreviews": "每个已解码的(纹理, 图集)组合对应一条记录,先按纹理、再按图集排序;没有可解码图像时为空。",
       "texturePreviewPixels": "保存预览 RGBA8 尾部数据的文件,当它们不在头部的伴随文件中时使用:此时其 `levels` 来自对它的 `fetchVerified`,且仅对读取它们的会话有效。对于将其内联保存的缓存,此项不存在。",
-      "textures": "预烘焙层级的路径模板,相对于清单文件:{sha} 是链的指纹——其源图像摘要,以及决定其字节的通道和切分——,{kind} 是图集名称(PREVIEW_ATLAS_NAMES),{level} 是层级序号。在支持预烘焙层级之前编译的缓存中缺省,本读取器会通过旁挂文件的版本号拒绝这类缓存。`version` 是层级的版本(`TEXTURE_PREVIEW_VERSION`):读取器不会读取其他版本的层级。",
       "animationBanks": "读取场景动画库的位置:其实例化蒙皮对象在 GPU 上播放的片段(`../scene/core/animationBanks.ts`)。没有动画库的场景中缺省。",
       "binary": "该二进制文件。",
       "geometryFiles": "其页面按序号指名的几何体容器;头部页面上为无。",
@@ -7488,12 +8095,12 @@
     "members": {
       "mesh": "它所属网格的编号。",
       "primitive": "它在该网格中的编号。",
+      "rayTracing": "光线在其三角形上行走所用的树,在切割处生成(`rayTracingTreeOf`):仅用于不变形的面的运行时图元。",
       "doubleSided": "运行时图元的材质是否为双面:其距离场将其三角形视为双面,与编译后的网格相同(`Cut.doubleSided`)。",
       "clusterStrategy": "簇是如何生成的。",
       "pass": "它是如何被绘制的。",
       "dag": "DAG 的报告。",
       "runtime": "运行时被世界切割的图元:没有编译器为其构建卡片或距离场。",
-      "rayTracing": "光线在其三角形上行走所用的树,在切割处生成(`rayTracingTreeOf`):仅用于不变形的面的运行时图元。",
       "dynamic": "世界的动态几何体:只有索引页,其顶点以浮点数从引擎就地重写的宿主几何体中读取。",
       "deformation": "其变形可以把顶点从静止姿态移动多远:对其蒙皮的每个关节,该关节所移动的顶点的球,`[x, y, z, radius]` 扁平排列,以及每个变形目标的最大位移;不变形的图元为 `null` 或缺省。",
       "binary": "在哪里能找到它的各个列表。"
@@ -7559,7 +8166,7 @@
     "summary": "体的选项：由内部气体撑起的封闭网格。",
     "members": {
       "type": "体。",
-      "pressure": "静止时气体高于空气的压力，Pa；被挤压时随体积减小而升高（玻意耳定律）。三角形必须朝外。省略时为把体的重量压在其平均截面的 `SOFT_FOOTPRINT` 上的压力；若外皮能承受的最大值更小，则取该值。超过外皮在静止体积十分之一以内所能承受的最大值时被拒绝。"
+      "pressure": "气体高于静止空气的压力,单位 Pa;被挤压时,随体积减小而升高(玻意耳定律)。三角形必须朝外。省略时,取使该体积的重量压在其平均截面的 `SOFT_FOOTPRINT` 上而静止的压力,或其表皮在世界的固定步长下所能承受的最大值(若更小)。超过其表皮在该步长下能在其静止体积的十分之一以内承受的最大值则被拒绝;此后实时写入的固定步长至多使它保持在那里。"
     }
   },
   "Sound": {
@@ -7741,6 +8348,15 @@
       "time": "当前在缓冲区中的秒数,循环时已取模。"
     }
   },
+  "SourceRecord": {
+    "summary": "帧所读取的流送源,即页面的 `StreamingSource` 句柄:它所在的节点,以及其当前的设置,每项都按其写入时检查过。",
+    "members": {
+      "shapes": "它的形状,每个都已解析;无则为每个网格加载范围的一个球体。"
+    }
+  },
+  "SourceView": {
+    "summary": "相机此刻在世界中所处的位置、所看的方向(单位向量),以及它的上方向(单位向量)——垂直向下看的视图所朝的方向——:对流送完成度的查询据此检验相机自该帧以来的移动。"
+  },
   "SparseVolumeSampleOptions": {
     "summary": "稀疏体积纹理采样的选项。",
     "members": {
@@ -7880,6 +8496,9 @@
     "summary": "一帧按阶段划分的性能剖析:时间分别花在 CPU 和 GPU 的哪里。",
     "description": "这两列数据**绝不能**相加——它们描述的是同时工作的两台不同的机器。`null` 表示“未测量”,而不是零:未运行的阶段、没有时间戳功能的设备,以及被截断的样本,得到的结果都是 `null`,绝不是 `0`。"
   },
+  "StencilCompare": {
+    "summary": "模板比较。"
+  },
   "StepKey": {
     "summary": "阶跃通道的一个关键帧:从其时间起保持该值,直到下一个关键帧。",
     "members": {
@@ -7896,6 +8515,9 @@
       "postInfinity": "最后一个关键帧之后的外推方式;默认为 `'constant'`。",
       "defaultValue": "没有关键帧的通道的数值;省略时此类通道不写入任何内容。"
     }
+  },
+  "StoredLayout": {
+    "summary": "一个族对链所持有的内容。"
   },
   "StreamBundle": {
     "summary": "流送页面:在一次请求中一起读取、一起安装、一起保留、一起丢弃的簇——即运行时常驻的单位(`sdk-browser/src/geometry/residency/queue.ts`)。",
@@ -7933,6 +8555,68 @@
       "kept": "对于无论谁请求都保留其解码内容的页面为假:为加入其读取的请求者而读取,从不保留在页面缓存中,其字节只持有一次。"
     }
   },
+  "StreamingCellEvent": {
+    "summary": "分区模型的某个单元已加载、显示、隐藏或被放开(`WorldPartition.onCell`)。",
+    "description": "`cell` 是主网格的一个单元文件——其对象放置在各行上;`hlod` 单元是代表链中某个单元的 HLOD 角色,在其父单元加载期间保留。",
+    "members": {
+      "model": "该单元所属的模型:`scene.load` 所给出的那个,或它的某个放置。",
+      "cell": "它的序号:单元文件在分区中的(`HlodCellInfo.objects` 的单元),HLOD 单元在链中的(`world.diagnostic.hlodCell`)。",
+      "grid": "它的网格在模型的网格中的序号(`WorldPartition.grids`):单元文件的主网格,角色所代表的单元的网格。",
+      "level": "其单元在其网格上的层级,0 为最细。",
+      "coordinates": "其单元在其网格上的坐标,`[level, x, z]`(在不平铺的网格上为 `[level, x, y, z]`,如编译所写);HLOD 单元为 `null`,链只按其序号命名它。",
+      "bounds": "其单元据以流送的包围盒,`[minX, minY, minZ, maxX, maxY, maxZ]`,以模型坐标系的米计,在其文件所声明的姿势下。"
+    }
+  },
+  "StreamingCellState": {
+    "summary": "单元事件对单元所说的内容(`StreamingCellEvent.state`)。"
+  },
+  "StreamingGrid": {
+    "summary": "分区模型的一个网格(`WorldPartition.grids`),如同其编译所制作的,其加载范围可在运行时读写:该模型每个放置的单元自下一帧起按它所持有的范围流送。",
+    "description": "其代码属于分区族(`partitionCode.ts`)。",
+    "members": {
+      "isStreamingGrid": "始终为 `true`:用来把网格与其他任何对象区分开(`Fields.partitionGrid`)。",
+      "name": "它的名称,流送源以此指定它(`targetGrids`),区分时不分大小写:主网格的取自任务(`partitionGrids`;第一个未命名的,在 `hashSet` 下为 `MainPartition`,在 `spatialHash` 下为 `MainGrid`);HLOD 网格的,在 `hashSet` 下为其主网格和其第一层(`main:layer`),在 `spatialHash` 下为 `HLOD<level>_<cell side>m_<loading range>m`,不足一米的分数照写——参考实现的运行时网格名称。对在网格有名称之前编译的模型为 `null`:没有任何流送源的列表会指名它。",
+      "rank": "它在模型的网格中的序号:先是主网格,按任务列出它们的顺序(`partitionGrids`),然后是 HLOD 网格。",
+      "main": "对象是否在其上流送:即主网格。",
+      "level": "它所流送的角色的 HLOD 层级,主网格为 0。",
+      "cellSize": "其最细单元的边长,单位米。",
+      "priority": "其单元加载所依据的优先级,越低越早。",
+      "loadingRange": "距流送源多少米之内其单元加载,大于 0,按编译的 `loadingRange` 的方式检查(`partitionGrid`,同样的 `TypeError`);`null` 使其恢复为编译所得的值,在写入之前即是它的值。模型的每个放置在下一帧读取。"
+    }
+  },
+  "StreamingSourceOptions": {
+    "summary": "页面的流送源(`world.partition()`、`addSource`):每个分区模型的单元都围绕它流送的一个节点,如同它们围绕相机流送——例如玩家的 pawn,或传送即将到达的一个点。",
+    "description": "每项设置也是其句柄的成员,可在运行时写入。",
+    "members": {
+      "object": "它所在的节点,在每一帧读取:其世界位置是流送源的位置,其前方(`-z`)是其扇区所沿着打开、其单元据以排序的轴。",
+      "name": "它的名称,用于页面自己的列表:除非另行给出,否则为节点的名称。",
+      "enabled": "它是否在流送。",
+      "priority": "它的优先级,0(最高)到 255(最低):多个流送源所期望的单元按它们中最高的优先级排序,先于其层级和距离。",
+      "targetState": "它对所及单元的要求(`StreamingSourceTarget`)。",
+      "targetGrids": "它所流送的网格,按其名称(`StreamingGrid.name`、`WorldPartition.grids`),区分时不分大小写,按 `targetBehavior` 的方式解读。",
+      "targetBehavior": "`include`:它流送 `targetGrids` 所指名的网格,在没有指名之处则流送每个网格;`exclude`:除这些之外的每个网格。",
+      "shapes": "它的形状;无则为每个网格加载范围的一个球体。"
+    }
+  },
+  "StreamingSourceShape": {
+    "summary": "流送源的一个形状(`FStreamingSourceShape`):围绕流送源的一个点的球体——在平铺的网格上为圆——,或其一个扇区。",
+    "description": "没有形状的流送源在其节点处流送每个网格自己加载范围的一个球体。",
+    "members": {
+      "useGridRange": "其半径是否为每个网格的加载范围乘以 `rangeScale`;`false` 则对每个网格取 `radius`。",
+      "rangeScale": "其半径所取的每个网格加载范围的缩放,从 0 起。",
+      "radius": "在不取网格范围期间,它对每个网格的半径,单位米,从 0 起。",
+      "sector": "是否只流送它围绕其轴的一个扇区。",
+      "sectorAngle": "扇区的角度,单位为度,0 到 360。",
+      "location": "它的中心,在流送源节点的坐标系中,单位米。",
+      "axis": "其扇区在流送源节点的坐标系中朝哪个方向打开:默认为其前方,`-z`。"
+    }
+  },
+  "StreamingSourceShapeValues": {
+    "summary": "一个形状,每项设置都已解析。"
+  },
+  "StreamingSourceTarget": {
+    "summary": "流送源对其所及单元的要求:`activated`,加载并绘制;`loaded`,加载并保留在内存中(`EStreamingSourceTargetState`)。"
+  },
   "SubsurfaceImplementation": {
     "summary": "次表面的散射方式:自适应滤波重要性采样(精确的),或两遍可分离的(快速的,适用于冰雪等大面积覆盖)。"
   },
@@ -7951,6 +8635,22 @@
       "extinctionScale": "1 即物理上的消光。",
       "distanceScale": "1 即透射的物理比例。",
       "roughness0": "双重镜面反射的两个瓣及其混合。"
+    }
+  },
+  "SubsurfaceProfileInput": {
+    "summary": "页面可以为轮廓传递的内容:其任何字段,其余取默认皮肤的。",
+    "members": {
+      "surfaceAlbedo": "该轮廓所属材质的基础颜色,尽可能接近。",
+      "meanFreePathColor": "光在每个通道中走多远,按 `meanFreePathDistance` 缩放。",
+      "meanFreePathDistance": "平均自由程,单位 cm。",
+      "worldUnitScale": "世界单位(cm)的缩放。",
+      "burley": "为真:上面归一化的项就是该轮廓。为假:取下面可分离的项。",
+      "meanFreePath": "为真:取平均自由程的项;为假:它们持有的是漫反射平均自由程。",
+      "tint": "漫射光有多少进入材质,按通道:原图与散射后图像之间的混合。",
+      "scatterRadius": "可分离的项(在 `burley` 为假时使用):半径,单位 cm,强度,衰减。",
+      "extinctionScale": "1 为物理消光。",
+      "distanceScale": "1 为透射的物理尺度。",
+      "roughness0": "双高光的两个瓣及其混合。"
     }
   },
   "SurfaceBuffer": {
@@ -8003,14 +8703,14 @@
   "SurfaceColour": {
     "summary": "表面所声明的颜色:三个线性分量,逐个读取,从不转换。",
     "members": {
+      "b": "蓝色,0 到 1。",
       "r": "红色,0 到 1。",
-      "g": "绿色,0 到 1。",
-      "b": "蓝色,0 到 1。"
+      "g": "绿色,0 到 1。"
     }
   },
   "SurfaceDeclaration": {
     "summary": "拥有者对其表面的声明。",
-    "description": "除族以外的每个字段都是可选的:未声明时取其默认静默值——白色、不透明、正面、常规混合、深度测试并写入深度。",
+    "description": "除族之外的每个字段都是可选的:不写时取其静默值——白色、不透明、正面、normal 混合、深度测试并写入。贴图是材质在那里所指名的纹理记录;`null` 或不写则为无。",
     "members": {
       "matcap": "matcap 表面的图像;卡通表面的色调渐变,但没有任何模型会读取它(被拒绝)。",
       "normalScale": "两个缩放系数,即一个二维向量的两个数值。",
@@ -8045,7 +8745,7 @@
       "translucencyPass": "混合表面绘制于图像的哪一个 pass 中(`VisMaterial.translucencyPass`)。",
       "responsive": "在表面绘制处,时间抗锯齿对历史数据的信任程度(`RESPONSIVE_SHIFT`):`'medium'` 将其像素视为像素动画读取,`'full'` 则每幅图像都重新开始其历史;默认的 `'off'` 则照常累积。",
       "sky": "为真时标记天穹网格的材质(`VisMaterial.sky`):无论其族为何,它都仅以其基础颜色显示,如同无光照表面一样——不会有光照到达它,其基础颜色以外的贴图也不被读取——;它由天空 pass 绘制,位于光照图像中不透明表面之后、大气、雾与云之前(不透明,与深度比较且不写入任何深度,不属于半透明的任何层),不参与任何不透明 pass(深度、阴影投射、遮挡、表面缓存);天空光的实时捕获中,佩戴此材质的网格会代替大气显示。",
-      "graph": "代替参数与贴图计算输出的节点图;由绘制材质颜色的各族读取(`GRAPH_FAMILIES`,`surfaceRecord.ts`)。"
+      "graph": "代替参数和贴图计算各输出的图;由绘制材质颜色的族读取(`GRAPH_FAMILIES`、`surfaceFamily.ts`)。"
     }
   },
   "SurfaceDisplacement": {
@@ -8064,9 +8764,9 @@
       "transparent": "是否以半透明方式绘制。",
       "blending": "它如何与其后方内容合成。",
       "twoSidedPasses": "双面混合表面，分两遍绘制，先背面后正面，而非既不剔除任何面的单遍绘制（`Material.twoSidedPasses`）。",
+      "flatShading": "是否按平面着色。",
       "forVertexTangents": "其法线因子是否为顶点切线而写入;未声明则未知。",
-      "shininess": "Phong 表面的指数与高光颜色,按声明。",
-      "flatShading": "是否按平面着色。"
+      "shininess": "Phong 表面的指数与高光颜色,按声明。"
     }
   },
   "SurfaceFamily": {
@@ -8135,8 +8835,8 @@
       "doubleSided": "是否绘制两个面。",
       "backSide": "是否只绘制背面。",
       "hasIor": "是否声明 `KHR_materials_ior`:只有声明了它才会折射。",
-      "metalness": "金属度,0 到 1。",
       "roughness": "粗糙度,0 到 1。",
+      "metalness": "金属度,0 到 1。",
       "alphaTest": "低于此 alpha 的像素被丢弃。",
       "normalScale": "法线贴图的强度。",
       "normalScaleY": "法线贴图第二个轴的强度。",
@@ -8267,7 +8967,7 @@
       "quad": "两个相邻采样之间的米数。",
       "heights": "高度,单位为米,沿 x 有 `components[0] · grain + 1` 个采样,沿 z 有 `components[1] · grain + 1` 个,沿 x 逐行排列,被复制。省略时在 0 处保持平坦。",
       "material": "每个组件所穿戴的材质。省略时为灰色的 `meshStandard`。",
-      "loadingRange": "距流送源——每个视图的眼睛,`streamingSources`——的米数,超过它的组件被放开,从上方查看;`Infinity` 保持所有组件。省略时为 `Infinity`。",
+      "loadingRange": "距流送源多少米——相机作为流送源时每个视图的眼睛(`worldStreamingCameraSource`),页面添加的每个流送源中要求单元被激活的每个形状(`world.partition()`、`addSource`),乘以其 `rangeScale` 或其自身的 `radius`——超过它,从上方看时,组件会被放开;`Infinity` 则全部保留。省略时为 `Infinity`。",
       "layers": "其绘制的图层,最多 16 个:每个图层每个采样一个权重,起初未绘制。",
       "physicalMaterial": "没有图层占主导之处其四边形的构成(`TerrainLayer.physicalMaterial`)。省略时为世界的默认材质。",
       "collision": "其组件是否为实心:每个被持有的组件是其采样的一个静态高度场刚体,其孔洞被穿过(`PhysicsHeightField`)。"
@@ -8309,9 +9009,13 @@
       "occluded": "被遮挡测试隐藏、而保存它们供后遍使用的缓冲区没有空间容纳的图块:不由后遍绘制。"
     }
   },
+  "TexelFormat": {
+    "summary": "页面给出的原始纹素格式的名称(`texture.data`):`'r'`、`'rgb'` 和 `'rgba'` 为字节,`'rgb16f'` 和 `'rgba16f'` 为半精度浮点,`'rgb32f'` 和 `'rgba32f'` 为浮点。",
+    "description": "引擎的池把它们作为自己的类型持有,每个纹素四个通道(`TexelKind`:`'rgba8'`、`'rgba16'`、`'rgba32'`)。"
+  },
   "TexelKind": {
-    "summary": "浮点池的纹素,以彼此的种类读取和写入:浮点链的层级文件保存 4 × 4 的精确纹素方块(`rgba32f`、`r32f`、`r16f`;编译器的 `blocks/texels.rs`),而保存它们的池由场景选择——设备可过滤时每通道 32 位,否则 16 位——因此无论其文件为何种格式,层级都以池的种类读取。",
-    "description": "种类即纹素所具有的通道以及每个通道的存储方式:`r8` 与 `rgba8` 为归一化字节,其他为浮点。在页面工作线程中或尾部运行,与块解码器并列。"
+    "summary": "池所持有的、层级文件读入其中的纹素类型,按其通道和存储:`r8` 和 `rgba8` 为归一化字节,`r16` 和 `rgba16` 为半精度浮点,`r32` 和 `rgba32` 为浮点。",
+    "description": "并非页面给出原始纹素所用的格式(`TexelFormat`、`texture.data`):页面的 `'rgba16f'` 保存在类型为 `'rgba16'` 的池中,其 `'rgb16f'` 和 `'rgb32f'` 被扩展为四通道,其 `'rgba32f'` 在池持有半精度浮点之处被改成 `'rgba16'`。"
   },
   "Texture-common": {
     "summary": "一个按身份保存的已导入纹理:图集层、预览编号或环绕模式的位组,都由这条记录本身来标注,因此一个源纹理在一次会话中对应一条记录。",
@@ -8333,7 +9037,7 @@
       "premultiplyAlpha": "颜色是否已预先乘以 alpha。",
       "colorSpace": "它的数值该如何被读取。",
       "layout": "图像在像素之外还持有什么:`'data'` 表示原始纹素 `{ data, width, height }`。",
-      "format": "每个原始纹素如何存储:`'rgba'`、`'rgb'`、`'r'`。",
+      "format": "每个原始纹素如何存储(`TexelFormat`、`./texelFormats.ts`):`'rgba'`、`'rgb'`、`'r'` 为字节,`'rgba16f'`、`'rgb16f'` 为半精度浮点,`'rgba32f'`、`'rgb32f'` 为浮点。",
       "transform": "采样器的 UV 变换,即 `KHR_texture_transform` 组合成一个按列存储的 3 × 3 矩阵:条目 0 到 2 为第一列,6 和 7 为平移。"
     }
   },
@@ -8503,11 +9207,11 @@
     "summary": "窗口的一帧，及其主图像的说明：毫秒，`null` 表示未测量。",
     "members": {
       "frame": "主图像在其会话中的编号（`frame`，见 `gpuPassMs`）。",
+      "image": "同一图像在世界中的编号，任何会话重启都不会重置（`FrameMetrics.image`）。",
+      "atMs": "其距世界开始的时间，取整毫秒（`FrameMetrics.imageAtMs`）。",
       "verdict": "其结果如何（`FrameMetrics.frameVerdict`）：被保留的判定未绘制任何内容。",
       "intervalMs": "其在屏幕上停留的时间：直到下一帧的 rAF 时间戳，读取操作会等待它。",
-      "gpuMs": "其 GPU 时间，以及在其帧内、图像之外提交的通道；未计时或仅有复制时为 `null`。",
-      "image": "同一图像在世界中的编号，任何会话重启都不会重置（`FrameMetrics.image`）。",
-      "atMs": "其距世界开始的时间，取整毫秒（`FrameMetrics.imageAtMs`）。"
+      "gpuMs": "其 GPU 时间，以及在其帧内、图像之外提交的通道；未计时或仅有复制时为 `null`。"
     }
   },
   "TimeOptions": {
@@ -8567,6 +9271,29 @@
       "diffuseRampIncludesShadow": "阴影是否并入漫反射斜坡的输入(余弦乘以透射率),而不是与其结果相乘。"
     }
   },
+  "ToonProfileInput": {
+    "summary": "页面可以为卡通轮廓传递的内容:其任何字段,其余取默认轮廓的。",
+    "members": {
+      "diffuseRamp": "漫反射渐变,作用于法线与光线夹角的余弦,从 [-1, 1] 重映射到 [0, 1];在其关键点之间为线性,在第一个之前和最后一个之后取该关键点的值。",
+      "diffuseRampOffsetTexture": "一幅图像,其灰度级重映射到 [-1, 1] 后,沿表面偏移漫反射渐变的输入(建议用距离场);无则不偏移。",
+      "diffuseRampOffsetStrength": "偏移图像使漫反射渐变的输入移动的强度,0 及以上。",
+      "diffuseRampOffsetSize": "偏移图像在表面的图案坐标上重复多少次,1 及以上。",
+      "specularRamp": "高光渐变,作用于瓣的值,在 [0, 1] 内,乘以高光颜色。",
+      "specularRampOffsetTexture": "一幅图像,其灰度级重映射到 [-1, 1] 后,偏移高光渐变的输入;无则不偏移。",
+      "specularRampOffsetStrength": "偏移图像使高光渐变的输入移动的强度,0 及以上。",
+      "specularRampOffsetSize": "偏移图像在表面的图案坐标上重复多少次,1 及以上。",
+      "shadowHatchingPatternDistributionRamp": "排线图像的四个通道如何沿阴影分布,输入为阴影,输出为权重,二者都在 [0, 1] 内:1 为白色,0.75 为红通道,0.5 为绿通道,0.25 为蓝通道,0 为 alpha。",
+      "shadowHatchingPatternTexture": "绘制阴影所用的排线图像:紧邻受光表面的是其红通道,随阴影变暗依次为绿、蓝和 alpha;无则为普通阴影。",
+      "shadowHatchingPatternSize": "排线图像在表面的图案坐标上重复多少次,1 及以上。",
+      "shadowHatchingPatternStrength": "排线的强度,0(普通阴影)及以上。",
+      "shadowExtinctionCoefficient": "光进入表面的深度,用于阴影贴图的遮挡物距离:该表面所代表的介质每米的消光,0 到 100——值为 1 时,经过一米后剩下 36% 的光。",
+      "diffuseIndirectScale": "漫反射间接光的缩放,0 及以上。",
+      "specularIndirectScale": "高光间接光(反射)的缩放,0 及以上。",
+      "specularIndirectRamp": "对高光间接光按其重复后的亮度分数进行量化的渐变,二者都在 [0, 1] 内;在设置 `toonReflectionQuantization` 开启且重复次数大于 0 之处使用。",
+      "specularIndirectRampRepetition": "高光间接渐变在亮度范围上重复多少次;0:不应用该渐变。",
+      "diffuseRampIncludesShadow": "阴影是否加入漫反射渐变的输入(余弦乘以透过率),而不是乘在其结果上。"
+    }
+  },
   "TracePoint": {
     "summary": "一个点,形如 `{ x, y, z }`。"
   },
@@ -8606,8 +9333,8 @@
     "summary": "变换控件把手的颜色:每个轴的颜色、中心的颜色、外圈的颜色,以及指针悬停或正在拖动时把手的颜色。",
     "members": {
       "center": "中心:沿每个轴缩放的立方体、沿视图平面移动的八面体(`centerMove`),以及自由旋转的圆环(`screenRings`)。",
-      "active": "位于指针之下或正被拖动的手柄。",
-      "screen": "绕视图轴旋转的外圈(`screenRings`);默认为 Unreal 的屏幕轴颜色。"
+      "screen": "绕视图轴旋转的外圈(`screenRings`);默认为 Unreal 的屏幕轴颜色。",
+      "active": "位于指针之下或正被拖动的手柄。"
     }
   },
   "TransformControls": {
@@ -8619,15 +9346,15 @@
       "dragging": "手柄正被拖动时为 true。",
       "mode": "拖动所做之事：`'translate'`、`'rotate'` 或 `'scale'`。",
       "space": "`'world'` 或 `'local'` 轴。",
+      "size": "手柄的长度，占画布高度的份额（`TransformControlsOptions.size`）。",
       "attach": "将手柄置于 `target` 之上，自此时起绘制；进行中的拖动先结束（`dragEnd`）。",
       "detach": "将手柄从其所附对象上取下，不再绘制；进行中的拖动先结束。",
       "setMode": "自此时起进行移动、旋转或缩放。",
       "setSpace": "手柄沿世界的轴，还是对象自身的轴。",
+      "setSize": "自此时起，手柄长度为画布高度的 `next`，并立即重新适配——进行中的拖动按手柄当前显示的尺寸缩放；份额为零则报 `INVALID_TRANSFORM_HANDLES`。",
       "addEventListener": "调用 `listener`，适用于每个 `type` 类事件。",
       "removeEventListener": "停止调用 `listener`，适用于 `type` 类事件。",
-      "dispose": "将手柄取下，不再绘制，并将画布上的所有监听器移除。",
-      "size": "手柄的长度，占画布高度的份额（`TransformControlsOptions.size`）。",
-      "setSize": "自此时起，手柄长度为画布高度的 `next`，并立即重新适配——进行中的拖动按手柄当前显示的尺寸缩放；份额为零则报 `INVALID_TRANSFORM_HANDLES`。"
+      "dispose": "将手柄取下，不再绘制，并将画布上的所有监听器移除。"
     }
   },
   "TransformControlsOptions": {
@@ -8650,8 +9377,8 @@
     "members": {
       "canvas": "指针按下的画布。",
       "camera": "通过画布所观察的摄像机:把手仅针对它进行尺寸调整与绘制,用于透过它观察的视图(`GuideLayer.camera`);若设置其他摄像机,把手则跟随该摄像机。",
-      "onFrame": "在每个绘制完成的帧之后运行 `hook`；返回用于停止它的方法。",
       "guides": "手柄所绘制成的引导线，位于前景中（`Guides.add`）。",
+      "onFrame": "在每个绘制完成的帧之后运行 `hook`；返回用于停止它的方法。",
       "viewport": "摄像机所观察的 `canvas` 矩形,以距其左上角的 CSS 像素计——即覆盖画布一部分的视图(`world.viewport`、`WorldView.viewport`),与 three.js 的 `TransformControls` 在其视口中读取指针的方式相同——:指针在其中被读取,位于其外的指针则被忽略,因此同一画布上四个视图的控件各自只响应自己的指针。未设置时为整个画布。"
     }
   },
@@ -8784,6 +9511,10 @@
       "tracked": "M1 艾布拉姆斯：燃气轮机，每千克 0.083 N·m，四挡。"
     }
   },
+  "VEHICLE_UNREAD_OPTIONS": {
+    "summary": "每种载具从不读取的选项(`vehicleSettings.cpp`)及其原因:表单从该类型的字段中省去的内容,如同 Unreal 的细节面板隐藏其 `EditCondition` 关闭的属性。",
+    "description": "给定了其自身所没有的选项的类型会按名称拒绝它(来自 `vehicle.*` 的 `RangeError`),绝不会在悄悄丢弃该选项的情况下制作。"
+  },
   "VIRTUAL_SHADOW_MAP_VIEWS": {
     "summary": "根据每个像素最后一条光线绘制的虚拟阴影贴图视图,每个按投影写入它时所用的模式 id(一个位)区分。"
   },
@@ -8864,6 +9595,19 @@
       "copy": "取用另一个四维向量的数值。",
       "clone": "一个拥有相同数值的新四维向量。",
       "toArray": "把这四个数字作为一个列表返回。"
+    }
+  },
+  "VectorNoiseFunction": {
+    "summary": "`vectorNoise` 节点的某个函数的名称。"
+  },
+  "VectorNoiseOptions": {
+    "summary": "向量噪声的选项:节点的属性是什么(`NODE_SPECS.vectorNoise`)。",
+    "members": {
+      "position": "取噪声的位置:省略时为世界位置。",
+      "noiseFunction": "函数。",
+      "quality": "`voronoi` 搜索多少个单元,1 到 4:8、16、27 和 32。",
+      "tiling": "晶格是否每 `tileSize` 个单元重复一次。",
+      "tileSize": "晶格每隔多少个单元重复。"
     }
   },
   "Vehicle": {
@@ -8977,6 +9721,9 @@
       "tracked": "M1 艾布拉姆斯：燃气轮机，每千克 0.083 N·m，四个挡位。"
     }
   },
+  "VehicleUnreadOptions": {
+    "summary": "某种载具从不读取的选项,每个附带原因。"
+  },
   "VertexAttribute": {
     "summary": "两种属性中的任一种:拥有自己的存储,或查看一个交错存储。"
   },
@@ -9010,8 +9757,8 @@
     "members": {
       "isCamera": "始终为 `true`：用以区分相机与其他对象。",
       "fov": "从上到下的视野角,以度计;写入另一个值时重新绘制。",
-      "near": "所绘制的最近距离。",
-      "far": "正交相机所绘制的最远距离；透视相机则绘制至无穷远（参见 `CameraParameters.far`）。",
+      "near": "绘制的最近距离,单位为米。",
+      "far": "正交相机绘制的最远距离,单位为米;透视相机则绘制到无穷远(见 `CameraParameters.far`)。",
       "aspect": "画面的宽高比:保持自身形状的相机绘制时所用的形状(`constrainAspectRatio`)。",
       "zoom": "视图的放大倍数。",
       "left": "正交盒的左边缘。",
@@ -9084,8 +9831,8 @@
       "removeFromParent": "将节点从其父节点上移除。",
       "clone": "一个具有相同数值的此类节点,并复制其子节点,除非另行指定。",
       "clear": "将此节点的所有子节点移除:逐个 `remove`,因此无论有多少子节点的节点都会被清空。",
-      "traverse": "在此节点及其下方的所有节点上调用 `fn`。",
-      "traverseVisible": "在从此处往下的每个可见节点上调用 `fn`。",
+      "traverse": "对此节点及其下所有节点调用 `fn`,每个子节点列表按索引读取:每帧运行的遍历不会产生迭代器。",
+      "traverseVisible": "对从此处往下的每个可见节点调用 `fn`,按索引,与 `traverse` 相同。",
       "getObjectByName": "下方第一个具有此名称的节点。",
       "updateMatrix": "根据姿态组合局部矩阵。",
       "applyMatrix4": "将 `m` 施加在节点姿态之上,然后从乘积中读回姿态。",
@@ -9335,14 +10082,14 @@
     "summary": "视图的一幅图像，已绘制或被保留，以及原因（`WhyWindow.images`）。",
     "members": {
       "frame": "其会话中的图像编号（因应答而保留的图像不占用编号：它与下一幅图像共用编号；世界重新打开的会话将从 0 重新为图像编号）。",
+      "image": "同一图像在世界中的编号（任何会话重启都不会重置），以及其距世界开始的时间，取整毫秒（`FrameMetrics.image`、`imageAtMs`）。",
       "view": "视图在同角色视图中的位置：0 为主视图；页面视图为其在世界视图中的索引（`ViewFrameMetrics.index`）；引擎视图为其自身的索引（镜像在已绘制者中的索引，天空面的面索引）；-1 为旁侧绘制的视图。",
       "because": "保留操作绘制此图像所依据的唯一原因，同 `FrameMetrics.drawnBecause`；`null` 表示被保留。",
       "reasons": "保留判定时仍未落定的工作：`texturesPending`、`shadowsPending`、`cutPending`、`noisePhase`（建立阶段的图像所处的噪声相位）……；对于因应答或目标而保留的图像，此列表为空，因其无需等待。",
       "term": "使一个安静的视图每幅图像都绘制、并且已绘制此图像的条件（`clouds`、`taaConverging`、`frameDifference`……），随后为其 `because`；若无条件生效，或视图不够安静而无需询问，则为 `null`。",
       "causes": "何种变化推动了修订或请求了图像，按来源分类：页面写入（`sceneWritten`、`sceneReshaped`、`materialChanged`……）、资源（`pageLanded`、`tilesServed`、`cutAdopted`、`taaRigged`……）或世界（`animation`、`physics`、`invalidate`），各视图在其产生之后的第一幅图像上各记录一次；视图自身的（`viewMoved`、`cameraCut`、`viewQuality`……）则在其每幅图像上记录，直到其保留一项为止。仅在读取器打开时才记录：读取器打开之后的第一幅图像会列出此后产生的变化。",
       "answer": "图像所依据的应答（`targets in flight`、`lit program`、`pipelines`……），`null` 为无：已绘制的图像不依据任何应答，包括捕获的图像。",
-      "retryInMs": "依据 `targets refused` 保留，即在再次请求被拒绝的尺寸之前的整毫秒数，向上取整（到期后为 0）；其他任何图像为 `null`。",
-      "image": "同一图像在世界中的编号（任何会话重启都不会重置），以及其距世界开始的时间，取整毫秒（`FrameMetrics.image`、`imageAtMs`）。"
+      "retryInMs": "依据 `targets refused` 保留，即在再次请求被拒绝的尺寸之前的整毫秒数，向上取整（到期后为 0）；其他任何图像为 `null`。"
     }
   },
   "WhyProgress": {
@@ -9420,6 +10167,7 @@
       "gestures": "枢轴控制器:何种按键执行何种操作——`{ rotate, pan, dolly, fly }`,每项都是一组按钮(`PointerEvent.button`)与所按住修饰键(`alt`、`shift`、`ctrl`、`meta`:`true` 为按住,`false` 为未按,缺省则不论)构成的组合列表;一次按下采用其所匹配的约束最多的组合的手势,在约束程度相同的组合之间,顺序为 `dolly`、`fly`、`rotate`、`pan`。`null`(默认)即控制器自身的设置:主按钮旋转,Shift 加主按钮或其他任何情况都平移(平移缩放则任何情况下都平移)。`fly` 仅属于轨道环绕。",
       "pivot": "仅限轨道环绕:旋转所围绕的点,不同于随视线转动并停留在视线上的 `target`;`null`(默认)则围绕 `target` 旋转。",
       "pivotAtPointer": "仅限轨道环绕:每次按下时,是将 `pivot` 设为指针下的点,还是在空处设为 `null`(即目标)。该点在按下的那一刻即已知:指针在画布上移动且没有按钮被按下时,世界会在其下投射一条射线(同一时间只有一条进行中的 `world.raycast`),按下时取最后一次的答案——GPU 射线从不会即时返回。默认关闭:不投射任何射线。",
+      "realTime": "控制器是按真实秒数还是按世界的秒数步进:为真时,它在世界时钟暂停(`world.clock.paused`)时仍会移动,并且无论时间膨胀如何都按真实节奏运行,如同 Unreal 的调试相机即使暂停也会更新并忽略时间膨胀(`bTickEvenWhenPaused`、`bIgnoreTimeDilation`)。`null`,即默认值,取决于其类型:相机的控制器为 true(`'orbit'`、`'fly'`、`'firstPerson'`、`'trackball'`、`'panZoom'`),pawn 的控制器为 false(`'character'`、`'vehicle'`、被附身的 `'pawn'`),它随其世界一同静止、一同变慢。",
       "onLand": "仅角色:落地时以向下的速度(米每秒)调用;默认 `null`。",
       "onJump": "仅角色:身体因跳跃离开地面时调用;默认 `null`。",
       "input": "仅角色:游戏代替按键交给身体的输入(`CharacterControlInput`:沿头部偏航的 `right`、`forward`,沿世界坐标轴的 `wishX`、`wishZ`,`up`、`jump`、`crouch`),每次更新时读取,设置期间忽略按键;默认 `null`。设置它会唤醒静止的世界;原地写入时,下一帧读取。",
@@ -9824,10 +10572,10 @@
     "parameters": {
       "options": "`world.raycast` 可被告知的内容;每个字段均为可选。",
       "options.objects": "被测试的对象,连同其子树——已加载模型为每个放置单独计算,其文件中的节点(`getObjectByName`,`bone`)则为该放置中其自身及其子树所放置的行——;未设置时为整个场景。",
-      "options.helpers": "同样会遇到 `helper` 标记——光源或相机的辅助对象——;否则将其跳过。",
-      "options.lineThreshold": "射线须经过多近才能命中一条线,以世界单位计:默认为 1,为 0 时线永不命中。",
       "options.skip": "被穿过的对象,连同其子树,按 `objects` 的命名;默认无。",
       "options.reach": "射线上命中可达的最远距离,以世界单位计,0 或更大(否则为 `INVALID_RAYCAST_REACH`);未设置时,为世界所绘制的最远处。",
+      "options.helpers": "同样会遇到 `helper` 标记——光源或相机的辅助对象——;否则将其跳过。",
+      "options.lineThreshold": "射线须经过多近才能命中一条线,以世界单位计:默认为 1,为 0 时线永不命中。",
       "options.linePixels": "射线必须离一条线多近才会命中它,单位为其投射所经视图的 CSS 像素——即世界的摄像机在其画布或矩形上的视图(`world.viewport`)——,在任意距离下屏幕上都相同,与 Unreal 围绕指针读取其命中代理的方式相同:线条、灯体轮廓,取偏离几个像素的位置。加到 `lineThreshold` 上,为 0 或更大(否则为 `INVALID_RAYCAST_REACH`)。"
     }
   },
@@ -9873,6 +10621,9 @@
       "paused": "时间是否静止;写入仍会作用于物体。",
       "step": "使模拟前进 `steps` 个固定步长,然后使其静止:正在运行的先被暂停——Unreal 编辑器使暂停的世界前进一帧(`bDebugFrameStepExecution`),物理资产编辑器的模拟手动步进。接下来的帧会消耗这些步长,每帧最多追赶那么多;静止的世界不消耗任何步长,因为其中没有任何内容在移动。",
       "timeScale": "每真实秒推进的模拟秒数:0.25 为慢动作,0 则如同 `paused` 一样静止。",
+      "fixedStep": "一个固定步长的秒数(`WorldPhysicsOptions.step`,`step()` 按它推进):模拟的时钟,与显示器的刷新率无关。实时写入时,下一步就地采用它:没有任何东西被重新制作,每个物体、车轮和发动机都照常继续运动。",
+      "restitutionThreshold": "低于它的加速度时接触不会弹起,单位 m/s²(`WorldPhysicsOptions.restitutionThreshold`):比它乘以步长更慢的着陆完全不会反弹。实时写入时,下一步读取它,没有物体被重新制作。",
+      "budget": "固定的包络,实时的(`world.budget.physics`,同一个对象),每个都有界限(`PHYSICS_BUDGET_RULES`,超出则 `RangeError`——`memoryBytes` 取自模块自己的 32 MiB):写入不同的键会立即重新打开会话,按它们确定大小,世界从旧模拟的一步中延续过来——每个动态物体的位置、朝向、速度和休眠状态,软体的顶点及其速度,布娃娃的部件,载具的发动机、挡位、离合器和车轮以及角色的驱动,在新会话的第一步之前接手;每个接触对先被放开再重新找到,所请求的步数和水的时间被交接过去,期间所请求的场景查询得到回答。在新会话迈出一步之前再次写入,同一个世界继续运行。不延续的:接触和关节最近的冲量、布娃娃的反射和平衡、被冻结在模拟范围之外的物体、此后以另一种缩放制作的物体、尚未制作的物体。整体写入时,所给的键覆盖当前的键,为它们所有的键打开同一个会话。",
       "simulationRange": "相机周围的米数,在此范围内的物体会被模拟(超出则如其原样冻结,且不获取碰撞瓦片);`null` 则跟随 `camera.far`。",
       "water": "物体浮于其中的水:其水位、波浪、密度与阻力。比水轻的物体会浮起,由其所排开的水的重量推动。默认无。",
       "waterSurface": "水面在模拟时刻的状态:浮力所读取的波浪,即相同的数值(`height`、`point`、`normal`)。若页面将某网格的 `mesh.waves` 设为此水面,该网格即为水的绘制表面:由它承载,并在 GPU 上进行。无水时为无。",
@@ -9884,7 +10635,7 @@
   "world.budget": {
     "summary": "世界的内存池,以字节为单位读写,以及物理的上限。",
     "members": {
-      "physics": "物理的上限（物体、装饰物体、内存），启动时读取一次；超出任一项会抛出 `PHYSICS_BUDGET`。",
+      "physics": "物理的包络(物体、装饰物体、内存),实时的:写入不同的键会重新打开物理会话,按它确定大小,世界延续过来(`world.physics.budget` 说明延续了其中的什么);超出任何一个都会引发 `PHYSICS_BUDGET`。",
       "gpu": "世界可占用的 GPU 内存字节数（所有池合计）；设置后按分配规则（`split`）重新划分每个池。低于三个固定份额（阴影池、反弹探针和效果目标）的总量会被拒绝（`GPU_BUDGET_UNDER_SHADOW_POOL`）。从不从机器读取。未设置时取默认总量（`defaultGpuBudget`）：固定份额、会话持有它们时所绘画布上全分辨率的帧目标，然后是两个取默认值的池——静止的帧绝不会因内存不足而绘制得低于显示器。已设置时页面的总量生效：超过它,帧会低八分之一绘制。",
       "canvas": "世界声明的最大画布，以绘制缓冲区的像素计：效果链的目标按其尺寸预留（`split.effectTargets`）；默认 3840 × 2160，默认 `gpu` 会增加这部分预留。设置它会按分配规则重新划分每个池。绘制得更大的画布仍以完整分辨率渲染——默认 `gpu` 会为超出预留的链字节数提供资金——：诊断会报告 `effect targets over budget` 以及这些字节数。",
       "cpu": "世界可占用的 CPU 内存字节数：已解码页面、其清单表、传输队列和引擎的切分表的总和。修改立即生效：页面按最后使用顺序离开，直到装得下。从不从机器读取。",
@@ -9925,6 +10676,12 @@
   "world.listener": {
     "summary": "世界的耳朵、其声音的时钟与混音(`WorldListener`)。"
   },
+  "world.partition": {
+    "summary": "世界的分区(`WorldPartition`):相机之外的流送源、每个网格的加载范围、每个单元的事件、流送的完成度;每次调用都是同一个,其代码由第一次调用获取。"
+  },
+  "world.clock": {
+    "summary": "世界的时钟:它的时间、它的暂停和它的膨胀,世界中每个受时钟驱动的部分都按它步进(`WorldClock`)。"
+  },
   "world.addView": {
     "summary": "添加世界场景的一个视图:它有自己的相机,绘制到自己的画布中,或绘制在世界画布的一个矩形之上,在主图像之后每帧绘制,并占用世界的同一预算。",
     "description": "相机不改变的一切都属于世界并被共享:页面、阴影、材质、物理与片段。",
@@ -9962,10 +10719,20 @@
       "firstImageShown": "第一幅图像已显示：初始加载已完成，此后切换会等待预热。",
       "hlodEnabled": "HLOD 角色是否加载并绘制（`hlodEnabled`）：关闭时，没有单元绘制其角色，也不以其 HLOD 0 角色绘制其放置的对象，且没有切换会等待预热。",
       "activated": "分区所放置的单元是被激活（`activated`），还是仅被加载：每个单元和文件仍照常被放置、计数和切换，但都不显示、不绘制——没有文件，没有 HLOD 0 角色，也没有单元所持有的角色（`worldFiles.ts`、`worldFollow.ts`）——，而始终加载、不属于任何单元的角色，无论是否被请求，都会绘制在所有单元之上。",
+      "solo": "显示每个实例的单元 `cell`（`world.diagnostic.hlodCell`），无论其距离如何都以 `draw`（`CELL_DRAW`）绘制——当 `over` 时与距离规则所绘制的内容一同显示，否则单独显示：其他所有单元和单元文件都不绘制；-1 表示没有（`../../hlod/hlodSolo.ts`）。返回其是否发生了变化。",
       "blockingLoad": "实例 `instance` 中，加载因缓慢的流式传输而阻塞时所等待的单元文件，按每次剔除时的状态读取，待其不再阻塞时为空（`../../partition/slowStreaming.ts`）：在此期间，没有 HLOD 单元变为可见，没有其他文件显示，也没有切换会等待预热。",
       "revision": "每当单元或文件的可见性发生变化时递增。",
-      "drawRevision": "每当单元的角色是否绘制（`CELL_DRAW.hlod`）发生变化时递增：只要其保持不变，`draws` 的回答就相同。",
-      "solo": "显示每个实例的单元 `cell`（`world.diagnostic.hlodCell`），无论其距离如何都以 `draw`（`CELL_DRAW`）绘制——当 `over` 时与距离规则所绘制的内容一同显示，否则单独显示：其他所有单元和单元文件都不绘制；-1 表示没有（`../../hlod/hlodSolo.ts`）。返回其是否发生了变化。"
+      "drawRevision": "每当单元的角色是否绘制（`CELL_DRAW.hlod`）发生变化时递增：只要其保持不变，`draws` 的回答就相同。"
+    }
+  },
+  "WorldClock": {
+    "summary": "世界的时钟(`world.clock`),即 Unreal 的世界时间(`UWorld::TimeSeconds`):世界所度过的秒数,其帧据此步进世界中每个受时钟驱动的部分——材质图的 `time` 和曝光的适应、片段、序列、已诞生和在飞行中的粒子、物理、pawn 的控制器、帧钩子的 `delta` 和 `time`,以及世界的声音。",
+    "description": "暂停时,它停住,其中的每个部分也随之停住,如同 Unreal 的 `SetGamePaused`:世界仍被绘制,其相机由页面或手势移动,图像自己的时钟继续运行。膨胀时,一个真实秒度过世界的 `timeDilation` 秒(`AWorldSettings::TimeDilation`、`SetGlobalTimeDilation`)。每帧的真实秒数——显示器的间隔,在循环暂停之后有界,或固定的时间步——从其最近一次变化的时间和真实秒数映射到这里:绝不是会漂移的膨胀步长之和。时间只会向前走,如同 Unreal 的:没有 seek,世界中没有任何受时钟驱动的部分能够跟随它——序列自己跳转它的播放头(`sequence.seek`),声音跳转它自己的(`sound.seek`)。一次变化——暂停、恢复、膨胀——会通知 `onChange` 的监听器,其中包括世界自己的各部分,它们会请求下一帧;从不改变它的世界每帧只多付一次乘法。",
+    "members": {
+      "time": "世界的时间,单位为秒,截至其最近一帧:其帧自开始以来所度过的时间,每一真实秒计 `timeDilation` 次,`paused` 期间不计。只读;第一帧之前为 0。",
+      "paused": "世界的时间是否静止(Unreal 的 `SetGamePaused`):世界中没有任何材质图的 `time`、片段、序列、粒子、物理步、pawn 控制器的步进或声音会动——标为 `ui` 的声音继续播放——;世界仍被绘制,其相机会移动。",
+      "timeDilation": "世界的时间相对于真实时间运行多快,无单位的因子,如同 Unreal 的(`AWorldSettings::TimeDilation`):0.25 是慢动作,世界中每个受时钟驱动的部分随之变慢——声音的音高也是——,2 是两倍速;从 0.0001 到 20 的有限数,即 Unreal 的全局界限。",
+      "onChange": "监听时钟的每次变化——暂停、恢复、膨胀——,页面自己播放的声音就绑定于此:它的暂停和它的节奏。"
     }
   },
   "WorldControls": {
@@ -10024,16 +10791,16 @@
   },
   "WorldListener": {
     "summary": "世界的耳朵(`world.listener`):从何处听见世界、音量多大、以何种速度、同时有多少个声音;以及其声音所用的时钟与分类。",
-    "description": "由世界的相机携带,除非其指定了一个节点。它也是其场景的声音与音频体积所请求的播放器(`SoundPlayer`):记录哪些体积存在于世界中,并在某个声音必须发声时获取音频系列(`audio/audioCode.ts`),创建页面唯一的 `AudioContext`,再把一切交给世界的声音(`WorldAudio`),期间所有的请求都按其顺序重放。在世界播放声音之前,声音不会运行。",
+    "description": "由世界的相机携带,除非它指名了一个节点。它同时是其场景的声音和音频体积所询问的播放者(`SoundPlayer`):它记录哪些体积处于世界中,并且一旦有声音要响起,就获取音频族(`audio/audioCode.ts`)、制作页面唯一的 `AudioContext`,并把一切交给世界的声音(`WorldAudio`),期间提出的每个请求按其顺序重放。在世界播放声音之前,声音的任何部分都不运行。向某个字段写入其规则不接受的值(`LISTENER_RULES`),无论带类型还是按名称,都会以指明它的 `TypeError` 被拒绝。",
     "members": {
       "node": "听取声音的位置与朝向所在的节点——例如相机从背后跟随角色时的角色头部——;`null`(默认)则为世界的相机。其 `-z` 为前方,其 `+y` 为上方。",
       "volume": "世界所播放的全部声音的音量,0 或更大。",
-      "paused": "是否将世界的每个声音都保持在其缓冲区中的当前位置,待重新设置后从该处继续,标记为 `ui` 的声音除外:即游戏的暂停。",
-      "timeScale": "世界中除 `ui` 声音之外的每个声音的速度,其音调随之变化:0.5 为低八度的慢动作,0 则如同 `paused` 一样静止。",
+      "paused": "世界的每个声音是否保持在其缓冲区中所处的位置,待恢复后从那里继续,标为 `ui` 的声音除外:仅限声音。游戏的暂停属于世界的时钟(`world.clock.paused`),它同样会保持它们。",
+      "timeScale": "世界中除 `ui` 之外每个声音的节奏,其音高随之变化,再乘以世界时钟的膨胀(`world.clock.timeDilation`):0.5 是低八度的慢动作,0 则像 `paused` 那样静止。",
       "maxVoices": "世界同时播放的声音数量:超过此数量时,优先级最低者中最安静的声音被静音保持,其时间照常推进,待它们重新排到前列时回到其应处的位置。",
       "occlusionTraces": "世界每帧最多发出的遮挡射线检测数量,按到期的声音轮流进行。",
       "hrtf": "声音是否依其头部响应(HRTF)放置在头部周围——更精细但更昂贵——而非以等功率方式放置。",
-      "time": "世界的声音时钟,以秒计:自世界的第一个声音起音频硬件的时间,乘以 `timeScale`,在 `paused` 时静止。序列的播放头可以依其运行。只读;在任何声音之前为 0。",
+      "time": "世界的声音时钟,单位为秒:音频硬件自世界的第一个声音以来的时间,乘以 `timeScale` 和世界时钟的膨胀,在 `paused` 或世界的时钟暂停时静止。序列的播放头可以依它运行。只读;在任何声音之前为 0。",
       "mixClass": "为一类声音进行混音(`sound.soundClass`):该类的每个声音都以 `volume` 为音量、在 `fadeTime` 秒内渐变,并以 `pitch` 为音调;省略的字段保留该类的设置。",
       "trace": "在可见性通道上,从 `from` 到 `to` 的线段首先被何物阻挡,若畅通则为 `null`:运行物理时以物理刚体为准——重叠或忽略可见性的刚体,以及被设为如此的玻璃板会让线段穿过——,否则以世界所绘制的内容为准,其中混合、透射或镂空的表面让线段穿过。一个 tick 内提出的所有射线检测归为一批,并在一帧左右之后作答;声音的遮挡检测也以同样方式进行其自己的请求。它不获取声音的任何内容。世界在作答之前已被销毁,或在其之后才请求的射线会被拒绝(`listener.trace: the world was disposed…`)。"
     }
@@ -10069,8 +10836,20 @@
       "baseUrl": "所有页面据以读取的地址。"
     }
   },
+  "WorldPartition": {
+    "summary": "世界的分区(`world.partition()`):参考实现的世界分区子系统为游戏在世界所绘制的分区模型之上所提供的——相机之外的流送源、每个网格在运行时的加载范围、每个单元的状态变化,以及流送是否完成。",
+    "description": "只要 `worldStreamingCameraSource` 开启,相机就仍是一个流送源,如同参考实现的玩家控制器默认那样;关闭后,单元只围绕页面的流送源流送。",
+    "members": {
+      "addSource": "添加一个流送源(参考实现的流送源组件,已注册):每个分区模型的单元自下一帧起围绕其节点流送——只要有任何流送源期望某个单元,它就被期望——,其节点在世界绘制的每一帧读取。写入一个不改变任何内容的成员不会请求任何东西。",
+      "removeSource": "移除 `source`,自下一帧起它不再流送其单元;返回它是否是此世界的流送源之一。",
+      "sources": "已添加的流送源,按顺序。",
+      "grids": "`model` 的分区的网格,主网格在先,每个带有在运行时读写的加载范围(`StreamingGrid.loadingRange`);编译时不带分区的模型则为无。",
+      "isStreamingComplete": "负责绘制的会话是否已流送了 `sources` 所期望的内容——每个流送源,没有给出任何时包括相机的——,以其最后一帧所留下的状态为准:它们所及的每个单元都处于它们所要求的状态(显示,或在它们只要求加载之处被放置),它们所及范围内没有单元索引的页在等待(参考实现的 `IsStreamingCompleted`)。此后添加、写入或移开的流送源会等待一帧;被停用或不属于此世界的则什么也不等待。在 `worldStreamingLocationQuantization` 为 0 时,在调用之前每个 tick 都移动的相机,在它站定之前永远不会完成。没有会话在绘制时,分区模型在等待一个会话期间为 false。",
+      "onCell": "监听分区模型的每个单元的加载、显示、隐藏或放开(`StreamingCellEvent`):首先,立即,另一个监听器听到已加载且未放开的每个单元——以及在其显示之处的显示——,然后是自下一帧起的每次变化;返回其移除函数。没有监听器监听时不做任何比较。"
+    }
+  },
   "WorldPhysics": {
-    "summary": "世界的物理(`world.physics`):在启用之前关闭;其重力、时钟(`paused`、`timeScale`)、模拟范围、水、关节与载具、统计与最后一个错误。",
+    "summary": "世界的物理(`world.physics`):启用之前为关闭;其重力、时钟(`paused`、`timeScale`)、其会话启动所取的选项(`fixedStep`、`restitutionThreshold`、`budget`)、模拟范围、水、关节和载具、统计和最近的错误。",
     "members": {
       "add": "添加一个关节(`joint.hinge(door, frame, …)` 及其同类),在其两个物体都被模拟后生效,并一直保持直至被移除或断开;或添加一辆载具(`vehicle.car(body, { wheels })` 及其同类),在其物体被模拟后生效。",
       "remove": "将关节移除,其所连接的物体自由地分开;或将载具移除,其物体失去车轮。",
@@ -10079,6 +10858,9 @@
       "paused": "时间是否静止;写入仍会作用于物体。",
       "step": "使模拟前进 `steps` 个固定步长,然后使其静止:正在运行的先被暂停——Unreal 编辑器使暂停的世界前进一帧(`bDebugFrameStepExecution`),物理资产编辑器的模拟手动步进。接下来的帧会消耗这些步长,每帧最多追赶那么多;静止的世界不消耗任何步长,因为其中没有任何内容在移动。",
       "timeScale": "每真实秒推进的模拟秒数:0.25 为慢动作,0 则如同 `paused` 一样静止。",
+      "fixedStep": "一个固定步长的秒数(`WorldPhysicsOptions.step`,`step()` 按它推进):模拟的时钟,与显示器的刷新率无关。实时写入时,下一步就地采用它:没有任何东西被重新制作,每个物体、车轮和发动机都照常继续运动。",
+      "restitutionThreshold": "低于它的加速度时接触不会弹起,单位 m/s²(`WorldPhysicsOptions.restitutionThreshold`):比它乘以步长更慢的着陆完全不会反弹。实时写入时,下一步读取它,没有物体被重新制作。",
+      "budget": "固定的包络,实时的(`world.budget.physics`,同一个对象),每个都有界限(`PHYSICS_BUDGET_RULES`,超出则 `RangeError`——`memoryBytes` 取自模块自己的 32 MiB):写入不同的键会立即重新打开会话,按它们确定大小,世界从旧模拟的一步中延续过来——每个动态物体的位置、朝向、速度和休眠状态,软体的顶点及其速度,布娃娃的部件,载具的发动机、挡位、离合器和车轮以及角色的驱动,在新会话的第一步之前接手;每个接触对先被放开再重新找到,所请求的步数和水的时间被交接过去,期间所请求的场景查询得到回答。在新会话迈出一步之前再次写入,同一个世界继续运行。不延续的:接触和关节最近的冲量、布娃娃的反射和平衡、被冻结在模拟范围之外的物体、此后以另一种缩放制作的物体、尚未制作的物体。整体写入时,所给的键覆盖当前的键,为它们所有的键打开同一个会话。",
       "simulationRange": "相机周围的米数,在此范围内的物体会被模拟(超出则如其原样冻结,且不获取碰撞瓦片);`null` 则跟随 `camera.far`。",
       "water": "物体浮于其中的水:其水位、波浪、密度与阻力。比水轻的物体会浮起,由其所排开的水的重量推动。默认无。",
       "waterSurface": "水面在模拟时刻的状态:浮力所读取的波浪,即相同的数值(`height`、`point`、`normal`)。若页面将某网格的 `mesh.waves` 设为此水面,该网格即为水的绘制表面:由它承载,并在 GPU 上进行。无水时为无。",
@@ -10091,10 +10873,10 @@
     "summary": "`createWorld(canvas, { physics })` 除 `true` 之外所接受的内容。",
     "members": {
       "gravity": "世界的重力:一个预设或一个向量。",
-      "budget": "固定的包络,在物理启动时只读取一次;每项省略则取 `DEFAULT_PHYSICS_BUDGET` 的值。",
+      "budget": "固定的包络,省略的取 `DEFAULT_PHYSICS_BUDGET` 的值,每个都在其界限之内(`PHYSICS_BUDGET_RULES`);实时对应 `world.physics.budget`(`world.budget.physics`),写入不同的值会在它们之上重新打开会话,世界延续过来。",
       "simulationRange": "相机周围的米数,在此范围内的物体会被模拟(`world.physics.simulationRange`);`null` 则跟随 `camera.far`。",
-      "step": "一个固定步长的秒数:模拟的时钟,与显示器的刷新率无关。在物理启动时读取一次。默认为 1/60(`PHYSICS_STEP`)。",
-      "restitutionThreshold": "接触不发生弹跳的加速度,m/s²:若着陆速度低于此值乘以步长,则完全不反弹。在物理启动时读取一次。默认为 10(`DEFAULT_RESTITUTION_THRESHOLD`)。"
+      "step": "一个固定步长的秒数:模拟的时钟,与显示器的刷新率无关。实时对应 `world.physics.fixedStep`(`step()` 按它推进),由下一步就地采用,没有任何东西被重新制作。默认为 1/60(`PHYSICS_STEP`)。",
+      "restitutionThreshold": "低于它的加速度时接触不会弹起,单位 m/s²:比它乘以步长更慢的着陆完全不会反弹。实时对应 `world.physics.restitutionThreshold`,由下一步读取。默认为 10(`DEFAULT_RESTITUTION_THRESHOLD`)。"
     }
   },
   "WorldQualityOptions": {
@@ -10141,7 +10923,7 @@
   "WorldSettingSchema": {
     "summary": "注册表的一项设置：它所在的位置及其 schema。",
     "members": {
-      "property": "它的类型、默认值、范围或名称及含义。"
+      "property": "它的类型、默认值、界限或名称,以及含义,如同探索器的选项所发布的,以及在以某个单位计数之处它所计的单位(`unit`、`SETTING_FIELD_UNITS`)。"
     }
   },
   "WorldSettingsByName": {
@@ -10151,6 +10933,9 @@
       "get": "`world` 的族 `family` 的设置 `field`,在页面和画质预设之上解析。",
       "set": "立即写入 `world` 的族 `family` 的页面设置 `field`,自下一帧起在画质预设之上生效;`null` 将其交还给预设。有任何内容被拒绝时不写入任何内容。"
     }
+  },
+  "WorldStreaming": {
+    "summary": "视图如何流送分区场景的单元,每项设置都已命名。"
   },
   "WorldTarget": {
     "summary": "一个画布、一个用来在其内部绘制的元素,或者两者之一的原始文档 ID(不带选择器前缀)。"
@@ -10668,7 +11453,7 @@
     "summary": "`a` 和 `b` 相遇时所用的响应:各自回答对方的通道,以较弱者为准。"
   },
   "checkRagdollAsset": {
-    "summary": "`asset` 的每个问题，按部件列出，顺序与其部件及其字段的顺序相同：没有部件；部件顺序错误，或其父级不是排在它之前的部件；其骨架缺少的骨骼（`hasBone`，按序号；省略时为从 0 起的任意序号），或两个部件在同一根骨骼上；不属于规范的角色或侧；超出范围的数字（`RAGDOLL_PART_BOUNDS`）；非单位长度的胶囊旋转或关节轴，或与扭转轴不垂直的平面轴。",
+    "summary": "`asset` 的每个问题,按部件,按其部件及其字段的顺序:没有部件;部件乱序,或其父级不是它之前的部件;其骨架没有的骨骼(`hasBone`,按序号;省略时为从 0 起的任何序号),或两个部件在同一根骨骼上;不属于契约的角色或侧别;超出其界限的数字(`RAGDOLL_PART_BOUNDS`,软限位的 `RAGDOLL_SOFT_BOUNDS`,锥的中心的 `RAGDOLL_CENTRE_BOUNDS`),其中心所转超过半圈的锥;非单位长度的胶囊体转动或关节轴,不垂直于扭转轴的平面轴;然后是其调校的问题(`checkRagdollTuning`)。",
     "description": "对可用来构建布娃娃的资源返回空；无论资源内容如何，都不会抛出异常。",
     "returns": "问题列表，每项为 `{ part, field, message }`。",
     "parameters": {
@@ -10718,6 +11503,9 @@
   "composeMatrix4Batch": {
     "summary": "合成 `n` 个矩阵。",
     "description": "只有两种形式：要么全部以扁平数组给出，要么全部以 `n` 个子视图给出——`../batch/batch.ts` 解释了为什么一个矩阵要以子视图的形式传递。这个形式是在循环**之前**就确定好的，而不是在循环内部：根据批量矩阵基准测试的测量，在二十万次合成中，每个元素判断一次三元表达式会带来 6% 的开销。对 `n` 个矩阵重复调用 `composeMatrix4`。"
+  },
+  "composesWithBackground": {
+    "summary": "`mode` 是否对其后的内容相加、相减、过滤或挖空:它意味着没有任何东西按不透明绘制,因此声明了它的表面由透明通道绘制,无论其 `transparent` 为何。"
   },
   "controls": {
     "summary": "`controls` 家族:页面附加到世界上的控制器,位于 `world.controls` 已驱动的相机控制器之旁。"
@@ -10932,6 +11720,10 @@
   },
   "defaultProfile": {
     "summary": "物体未指定配置时所用的配置(`CollisionOptions.profile`)。"
+  },
+  "defaultTuning": {
+    "summary": "布娃娃的调校的默认值。",
+    "returns": "`RAGDOLL_TUNING` 的每个值取其默认值,一个调用者可以修改的新对象。"
   },
   "defineModule": {
     "summary": "在检查其部分名称唯一且不需要自身之后冻结 `descriptor`。"
@@ -12005,13 +12797,13 @@
       "cache": "转换写入所在的缓存文件夹,与 `prepare` 的相同;未指定时使用一个临时文件夹,\n用后删除。",
       "options": "编译器如何运行,以及转换所读取的选项。",
       "options.hlod": "世界的 HLOD:简单形式(`levels`、`default`)或专家形式(`layers`、`assign`、`default`),作用于节点的 `extras.hlod` 标记或规则所指定的对象,或默认层。省略则任务不构建 HLOD。",
+      "options.responsive": "在时间抗锯齿中材质具有响应性的对象——其像素的历史每帧重新开始(`'full'`):节点名称、节点上的模式,或匹配项(`resolveResponsive`)。省略则无。",
       "options.materials": "按材质名称的设置——`{ name: { responsive } }`,即时间抗锯齿对其像素历史的信任程度:`'off'`、`'medium'`、`'full'`,`true` 等同于 `'full'`,`false` 等同于 `'off'`——优先于 `responsive` 与材质自身的 `extras`(`resolveMaterials`)。省略则无。",
       "options.simplification": "网格如何被简化。",
       "options.temporalAntialiasing": "场景的时间抗锯齿级别,写在其清单中——`'off'`、`'low'`、`'medium'`、`'high'`、`'max'`,`true` 为默认级别,`false` 为关闭:它是运行时的 `'scene'` 设置,位于质量、页面与编辑器之下;第一个载入且指定了它的场景决定其值(`resolveTemporalAntialiasing`)。省略则取运行时自身的 `'max'`。",
       "options.executable": "要运行的编译器程序。",
       "options.threads": "编译器可使用的线程数;省略时使用机器的每个核心。",
       "options.ramBudgetMb": "编译器可使用的内存,单位 MB。",
-      "options.responsive": "在时间抗锯齿中材质具有响应性的对象——其像素的历史每帧重新开始(`'full'`):节点名称、节点上的模式,或匹配项(`resolveResponsive`)。省略则无。",
       "options.voxelize": "远处网格被体素化的对象——其粗略层级为体素砖块,保留叶子的镂空——:节点名称、节点上的模式,或匹配项(`resolveVoxelize`);HLOD 的 `foliage` 组中的对象不适用此项。省略则无。",
       "options.partitionScheme": "空间加载的对象如何切分为单元并流式加载:`'hashSet'`(参考实现的默认值)——一个没有顶层的松散层级网格,每个单元在视图进入其网格范围内、包围其内容的包围盒时加载,较高层级的单元先加载,每个 HLOD 层级 `i` 位于 `(2 << i)` 倍于主网格单元与范围的网格上——或 `'spatialHash'`——较早的覆盖整个世界的方形网格,每个单元按其方形范围加载,不属于任何顶层单元的对象始终加载,每个 HLOD 层位于其 `cellSize` 与 `loadingRange` 所指定的网格上;`true` 即默认值(`resolvePartitionScheme`)。省略则为 `'hashSet'`,缓存键不变。",
       "options.partitionGrid": "分区的主网格,所有空间加载的对象都在其上流式加载:`{ cellSize, loadingRange, priority, origin, blockOnSlowStreaming }`——以米计的单元边长与加载范围、在各网格中的加载优先级(越低越早)、原点(glTF 的 `x`、`z`,或在 `hashSet` 下为 `x`、`y`、`z`)、会话中 `worldStreamingBlockOnSlowStreaming` 开启时加载是否等待视点附近的单元——以及各方案自身的设置:在 `hashSet` 下为 `{ streamBounds, flat, hlodGrids, hlodLayers, hlodLayerGrids }`,在 `spatialHash` 下为 `{ nestedLevels, pullCoarser, smallByCentre }`,另一方案的设置会被拒绝——省略的每一项都取参考实现的值(128 米、256 米、0、原点、`false`、`'content'`、`true`、主网格的 `2 << level`、HLOD 的每一层、无、`false`、`false`、`true`);`true` 表示全部取默认值,`false` 表示关闭流式加载:所有对象随场景一同加载,不构建 HLOD(`resolvePartitionGrid`)。省略则取参考实现的主网格,缓存键不变。",
@@ -12033,13 +12825,13 @@
       "source": "模型的文件以及要列出的那一个。",
       "options": "编译器如何运行,以及转换所读取的选项。",
       "options.hlod": "世界的 HLOD:简单形式(`levels`、`default`)或专家形式(`layers`、`assign`、`default`),作用于节点的 `extras.hlod` 标记或规则所指定的对象,或默认层。省略则任务不构建 HLOD。",
+      "options.responsive": "在时间抗锯齿中材质具有响应性的对象——其像素的历史每帧重新开始(`'full'`):节点名称、节点上的模式,或匹配项(`resolveResponsive`)。省略则无。",
       "options.materials": "按材质名称的设置——`{ name: { responsive } }`,即时间抗锯齿对其像素历史的信任程度:`'off'`、`'medium'`、`'full'`,`true` 等同于 `'full'`,`false` 等同于 `'off'`——优先于 `responsive` 与材质自身的 `extras`(`resolveMaterials`)。省略则无。",
       "options.simplification": "网格如何被简化。",
       "options.temporalAntialiasing": "场景的时间抗锯齿级别,写在其清单中——`'off'`、`'low'`、`'medium'`、`'high'`、`'max'`,`true` 为默认级别,`false` 为关闭:它是运行时的 `'scene'` 设置,位于质量、页面与编辑器之下;第一个载入且指定了它的场景决定其值(`resolveTemporalAntialiasing`)。省略则取运行时自身的 `'max'`。",
       "options.scope": "完整加载还是流式加载。",
       "options.threads": "编译器可使用的线程数,每个线程是一个 worker,最多 `MAX_THREADS`;省略则取页面所在的核心数,至多 `MAX_THREADS`。",
       "options.ramBudgetMb": "编译器可使用的内存,单位 MB,最多 `MAX_WASM_RAM_BUDGET_MB`;省略则为 `BROWSER_RAM_BUDGET_MB`。",
-      "options.responsive": "在时间抗锯齿中材质具有响应性的对象——其像素的历史每帧重新开始(`'full'`):节点名称、节点上的模式,或匹配项(`resolveResponsive`)。省略则无。",
       "options.voxelize": "远处网格被体素化的对象——其粗略层级为体素砖块,保留叶子的镂空——:节点名称、节点上的模式,或匹配项(`resolveVoxelize`);HLOD 的 `foliage` 组中的对象不适用此项。省略则无。",
       "options.partitionScheme": "空间加载的对象如何切分为单元并流式加载:`'hashSet'`(参考实现的默认值)——一个没有顶层的松散层级网格,每个单元在视图进入其网格范围内、包围其内容的包围盒时加载,较高层级的单元先加载,每个 HLOD 层级 `i` 位于 `(2 << i)` 倍于主网格单元与范围的网格上——或 `'spatialHash'`——较早的覆盖整个世界的方形网格,每个单元按其方形范围加载,不属于任何顶层单元的对象始终加载,每个 HLOD 层位于其 `cellSize` 与 `loadingRange` 所指定的网格上;`true` 即默认值(`resolvePartitionScheme`)。省略则为 `'hashSet'`,缓存键不变。",
       "options.partitionGrid": "分区的主网格,所有空间加载的对象都在其上流式加载:`{ cellSize, loadingRange, priority, origin, blockOnSlowStreaming }`——以米计的单元边长与加载范围、在各网格中的加载优先级(越低越早)、原点(glTF 的 `x`、`z`,或在 `hashSet` 下为 `x`、`y`、`z`)、会话中 `worldStreamingBlockOnSlowStreaming` 开启时加载是否等待视点附近的单元——以及各方案自身的设置:在 `hashSet` 下为 `{ streamBounds, flat, hlodGrids, hlodLayers, hlodLayerGrids }`,在 `spatialHash` 下为 `{ nestedLevels, pullCoarser, smallByCentre }`,另一方案的设置会被拒绝——省略的每一项都取参考实现的值(128 米、256 米、0、原点、`false`、`'content'`、`true`、主网格的 `2 << level`、HLOD 的每一层、无、`false`、`false`、`true`);`true` 表示全部取默认值,`false` 表示关闭流式加载:所有对象随场景一同加载,不构建 HLOD(`resolvePartitionGrid`)。省略则取参考实现的主网格,缓存键不变。",
@@ -13953,6 +14745,10 @@
       "name": "参数的名称。"
     }
   },
+  "materialBlend": {
+    "summary": "持有 `state` 的 `kind` 类型表面材质所用的混合:按优先级,它所不读取的内容的键(`MaterialKindReads.blends`)。",
+    "description": "天空由天空通道按不透明绘制,无论是否透明——在其裁切之处则为蒙版。阴影捕获器、透明表面,以及其 `blending` 与背景合成(`composesWithBackground`:叠加、相减、相乘、挖空)的表面都会混合:`'normal'` 模式下为 `'blend'`,其他模式下为其 `blending`。任何其他会透射的——物理类型的 `transmission` 大于 0,或其图连接了薄半透明输出的受光类型——为 `'transmissive'`,由透明通道绘制,其 alpha 测试也包括在内。任何其他的,在它按其 `alphaTest` 裁切或其图连接了 `opacityMask` 之处为 `'mask'`,否则为 `'opaque'`。不属于任何表面材质的类型会抛出 `TypeError`。对每种类型所读取内容的探测使它与引擎的解析保持一致。"
+  },
   "math": {
     "summary": "`math` 系列:场景中各种数值类型,每一种都由以其命名的成员构建而成。"
   },
@@ -14344,6 +15140,14 @@
   "pageCarriesClusterError": {
     "summary": "一个携带自身屏幕误差带的簇不需要层级结构:选择过程就是一次按页面进行的扁平测试。"
   },
+  "patchTuning": {
+    "summary": "在 `tuning` 中设置 `patch` 所指名的每个值,保持在其界限之内;不是有限数的值、表中没有的组或名称会被略去(`checkRagdollTuning` 会指名它们)。",
+    "returns": "是否有任何值发生了变化。",
+    "parameters": {
+      "tuning": "要改变的值,即 `RAGDOLL_TUNING` 的每一个(`defaultTuning`)。",
+      "patch": "要设置的值,按行为再按名称。"
+    }
+  },
   "perspectiveProjection": {
     "summary": "垂直 `fov`(角度)(`perspectiveField`)、比例 `aspect`、近平面 `near`(`perspectiveNear`)、缩放 `zoom` 决定的摄像机透视投影。"
   },
@@ -14422,11 +15226,11 @@
       "options.signal": "停止编译,如同取消行停止原生编译一样。",
       "options.compilerModule": "编译器模块所在的位置;省略则为与本模块相邻的模块。",
       "options.hlod": "世界的 HLOD:简单形式(`levels`、`default`)或专家形式(`layers`、`assign`、`default`),作用于节点的 `extras.hlod` 标记或规则所指定的对象,或默认层。省略则任务不构建 HLOD。",
+      "options.responsive": "在时间抗锯齿中材质具有响应性的对象——其像素的历史每帧重新开始(`'full'`):节点名称、节点上的模式,或匹配项(`resolveResponsive`)。省略则无。",
       "options.materials": "按材质名称的设置——`{ name: { responsive } }`,即时间抗锯齿对其像素历史的信任程度:`'off'`、`'medium'`、`'full'`,`true` 等同于 `'full'`,`false` 等同于 `'off'`——优先于 `responsive` 与材质自身的 `extras`(`resolveMaterials`)。省略则无。",
       "options.simplification": "网格如何被简化。",
       "options.temporalAntialiasing": "场景的时间抗锯齿级别,写在其清单中——`'off'`、`'low'`、`'medium'`、`'high'`、`'max'`,`true` 为默认级别,`false` 为关闭:它是运行时的 `'scene'` 设置,位于质量、页面与编辑器之下;第一个载入且指定了它的场景决定其值(`resolveTemporalAntialiasing`)。省略则取运行时自身的 `'max'`。",
       "options.resourceBaseUrl": "模型文件加载所用的地址。",
-      "options.responsive": "在时间抗锯齿中材质具有响应性的对象——其像素的历史每帧重新开始(`'full'`):节点名称、节点上的模式,或匹配项(`resolveResponsive`)。省略则无。",
       "options.voxelize": "远处网格被体素化的对象——其粗略层级为体素砖块,保留叶子的镂空——:节点名称、节点上的模式,或匹配项(`resolveVoxelize`);HLOD 的 `foliage` 组中的对象不适用此项。省略则无。",
       "options.partitionScheme": "空间加载的对象如何切分为单元并流式加载:`'hashSet'`(参考实现的默认值)——一个没有顶层的松散层级网格,每个单元在视图进入其网格范围内、包围其内容的包围盒时加载,较高层级的单元先加载,每个 HLOD 层级 `i` 位于 `(2 << i)` 倍于主网格单元与范围的网格上——或 `'spatialHash'`——较早的覆盖整个世界的方形网格,每个单元按其方形范围加载,不属于任何顶层单元的对象始终加载,每个 HLOD 层位于其 `cellSize` 与 `loadingRange` 所指定的网格上;`true` 即默认值(`resolvePartitionScheme`)。省略则为 `'hashSet'`,缓存键不变。",
       "options.partitionGrid": "分区的主网格,所有空间加载的对象都在其上流式加载:`{ cellSize, loadingRange, priority, origin, blockOnSlowStreaming }`——以米计的单元边长与加载范围、在各网格中的加载优先级(越低越早)、原点(glTF 的 `x`、`z`,或在 `hashSet` 下为 `x`、`y`、`z`)、会话中 `worldStreamingBlockOnSlowStreaming` 开启时加载是否等待视点附近的单元——以及各方案自身的设置:在 `hashSet` 下为 `{ streamBounds, flat, hlodGrids, hlodLayers, hlodLayerGrids }`,在 `spatialHash` 下为 `{ nestedLevels, pullCoarser, smallByCentre }`,另一方案的设置会被拒绝——省略的每一项都取参考实现的值(128 米、256 米、0、原点、`false`、`'content'`、`true`、主网格的 `2 << level`、HLOD 的每一层、无、`false`、`false`、`true`);`true` 表示全部取默认值,`false` 表示关闭流式加载:所有对象随场景一同加载,不构建 HLOD(`resolvePartitionGrid`)。省略则取参考实现的主网格,缓存键不变。",
@@ -14499,6 +15303,9 @@
   "ragdoll": {
     "summary": "页面的 `ragdoll` 族(`RagdollCalls`)。"
   },
+  "ragdollBehaviour": {
+    "summary": "`id` 的那一行;没有则抛出 `RangeError`。"
+  },
   "readCameraWorld": {
     "summary": "将视图相机复制到引擎相机中,解析其祖先。",
     "parameters": {
@@ -14536,7 +15343,7 @@
     }
   },
   "resolveMaterials": {
-    "summary": "编译器为 `option` 读取的材质设置:省略时为无;每一项只保存 `MATERIAL_SETTINGS`,`responsive` 为其级别的名称,`sky` 为布尔值。",
+    "summary": "编译器为 `option` 所读取的材质设置:省略时为无;每个条目只持有 `MATERIAL_SETTINGS`,`responsive` 为其级别的名称,`sky` 为布尔值,`graph` 为其宿主的转译(`GraphBakeWire`),编译器会检查它(`compiler/args/graphs.rs`,拒绝其宿主未转译的图)。",
     "returns": "编译器的形式,无则为 `undefined`。",
     "parameters": {
       "option": "按材质名称的设置,或无。"
@@ -14568,10 +15375,11 @@
     }
   },
   "resolvePartitionGrids": {
-    "summary": "编译器为 `option` 读取的流式网格:省略时为无。",
+    "summary": "编译器在 `scheme` 之下为 `option` 所读取的流送网格:省略时为无。",
     "returns": "编译器的形式(`PartitionGridsWire`),无则为 `undefined`。",
     "parameters": {
-      "option": "一个或多个网格,每个是 `name` 之下 `partitionGrid` 的设置,第一个是默认网格,其名称可以省略(参考实现的,`MainPartition`)。"
+      "option": "一个或多个网格,每个是某个 `name` 之下的 `partitionGrid` 的设置,第一个是默认网格,其名称可以省略(参考实现中该方案的默认网格名称:`hashSet` 下为 `MainPartition`,`spatialHash` 下为 `MainGrid`)。",
+      "scheme": "分区的方案。"
     }
   },
   "resolvePartitionScheme": {
@@ -14614,6 +15422,15 @@
   },
   "scaleVector3": {
     "summary": "`out` 的三个分量乘以 `s`,原地进行。"
+  },
+  "scaledTuning": {
+    "summary": "模块所读取的调校(`ragdollLayout.ts` RAGDOLL_TUNE):对某个身体,每个长度以米计,按 `RAGDOLL_TUNING_NAMES` 的顺序。",
+    "returns": "`into`。",
+    "parameters": {
+      "tuning": "每个值,以其单位计。",
+      "measures": "身体的度量,单位米(`Ragdoll.measures`)。",
+      "into": "浮点数写入的位置:共 `RAGDOLL_TUNING_COUNT` 个,默认为一个新数组。"
+    }
   },
   "screenErrorBound": {
     "summary": "一个簇经过认证的屏幕误差(C4):在透视投影下(包括离轴情形),一个球上任意一点被最多移动 ε 之后,其在屏幕上位移量的一个像素单位上界。",
@@ -14677,7 +15494,6 @@
   },
   "terrain": {
     "summary": "`terrain` 族:参考实现的 landscape。",
-    "description": "其代码是独立的一个代码块,由第一次 `create` 获取(`../session/host/families.ts`):不创建地形的页面不会下载其任何内容。",
     "members": {
       "create": "`options` 所描述的地形,被添加到 `world` 的场景中:一个被切分为组件的高度场,每个组件按其屏幕尺寸所要求的细节层级绘制并与其邻居缝合,按距离加载和放开;按区域就地写入(`Terrain`)。在其代码到达后解析。不是 16、32、64、128 或 256 的 grain 会被拒绝(`TERRAIN_GRAIN`),其他任何错误的形状同样会被拒绝(`INVALID_TERRAIN`)。"
     }
@@ -14687,18 +15503,20 @@
     "description": "彩色图像采用 sRGB,数据图像采用线性值;写入像素后设置 `needsUpdate`,采样器会重新读取它们,并就地复制到已在 GPU 上的纹理中——只有尺寸变化才会重建纹理。视频是实时的:它的帧会自动到来。"
   },
   "texture.image": {
-    "summary": "由页面中已有的图片生成的颜色纹理:图像、位图或视频帧。",
+    "summary": "来自页面中某张图片的颜色纹理:图像、位图或视频帧。",
+    "description": "仍在加载的图像会在加载完成后显示:其 `load` 会发送它,如同 `needsUpdate`;失败的则在绘制它之处按名称报告。",
     "parameters": {
-      "source": "页面中已有的一张图像、一个位图,或一帧视频画面。"
+      "source": "页面中的图像、位图或视频帧。"
     }
   },
   "texture.data": {
-    "summary": "由内存中的原始像素生成的纹理,读取为普通数值而不是颜色。",
+    "summary": "来自内存中原始像素的纹理。",
+    "description": "字节按 0 到 1 读取:在数据贴图中是普通数字,凡是颜色之处(颜色贴图、天空模块的背景)则是图片的颜色,从 sRGB 解码,无论 `colorSpace` 如何说。半精度浮点和浮点是保留超出白色部分的线性光,即以半精度浮点保存的 HDR 图片,如同 Unreal 保存它的方式(`PF_FloatRGBA`):颜色贴图(`map`、`emissiveMap`、天空材质的)会按原样对它们过滤采样;浮点在 CPU 上被转为半精度浮点,只写入各行,因此 `'rgba16f'` 按原样发送。存储与格式不符的会在纹理被填充之处按名称被拒绝。",
     "parameters": {
-      "pixels": "像素值,逐行排列。",
+      "pixels": "像素值,逐行排列:`'r'`、`'rgb'` 和 `'rgba'` 为字节(`Uint8Array`),`'rgb16f'` 和 `'rgba16f'` 为半精度浮点的位(`Uint16Array`),`'rgb32f'` 和 `'rgba32f'` 为浮点(`Float32Array`)。",
       "width": "一行中的像素数。",
       "height": "行数。",
-      "format": "每个像素包含哪些通道:`'r'` 为灰度,读取为 (g, g, g, 1),`'rgb'` 为颜色,读取为不透明,如同 Unreal 读取 G8 和 RGB8 纹理;`'rgba'` 为颜色及其 alpha。"
+      "format": "每个像素有哪些通道以及每个如何存储:`'r'` 为灰度,读作 (g, g, g, 1),`'rgb'` 为颜色,读作不透明,如同 Unreal 读取 G8 和 RGB8 纹理;`'rgba'` 为颜色及其 alpha;`'rgb16f'`、`'rgba16f'` 同样但为半精度浮点,`'rgb32f'`、`'rgba32f'` 为浮点,二者都以半精度浮点保存,如同 Unreal 保存 HDR 纹理。"
     }
   },
   "texture.canvas": {
@@ -14810,6 +15628,21 @@
       "beforeDepthOfField": "在景深之前绘制到场景中,景深会将其与其所在的场景一同模糊。",
       "afterDepthOfField": "景深读取之后另行绘制,并叠加在图像上,因此任何模糊都不会作用于它。默认。",
       "afterMotionBlur": "时间抗锯齿与运动模糊读取之后,另行绘制并叠加在图像上,因此二者都不会使它模糊:保持绘制时的清晰。"
+    }
+  },
+  "tuningScale": {
+    "summary": "对某个身体,调校值的一个单位是多少:身体自己的长度为米,以其腿每秒计的速度为米每秒,其他为 1。",
+    "returns": "把该值换算为模块所用值的因子。",
+    "parameters": {
+      "unit": "该值的单位。",
+      "measures": "身体的度量,单位米(`Ragdoll.measures`)。"
+    }
+  },
+  "tuningSpec": {
+    "summary": "调校值的规格:其默认值、界限和单位。",
+    "returns": "它在 `RAGDOLL_TUNING` 中的条目。",
+    "parameters": {
+      "name": "该值的 `group.name`,`RAGDOLL_TUNING_NAMES` 之一。"
     }
   },
   "uniformScaleMatrix4": {
