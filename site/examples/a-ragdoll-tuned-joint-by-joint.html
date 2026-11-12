@@ -98,9 +98,12 @@
       // physical animation stiffness and damping); one role's muscle and those hanging from it
       // (`part.strength` over `ragdoll.below(part, true)`, Unreal's
       // `ApplyPhysicalAnimationSettingsBelow`); how its balance steps — how far, how fast, how
-      // high, how many in a row (`ragdoll.tuning.step`); and `ragdoll.resetTuning()`, which forgets
-      // every value the page set of its tuning: the defaults and its asset's tuning over them
-      // again.
+      // high, how many in a row (`ragdoll.tuning.step`); how an arm aims — how far out its hand
+      // is held, alone or shouldering what it holds, how fast it sweeps there and how soon it is up
+      // to that speed (`ragdoll.tuning.aim`), shown on three arms already aimed at a point ahead
+      // (`from: 'aiming'`), each taking its new reach at once; and `ragdoll.resetTuning()`, which
+      // forgets every value the page set of its tuning: the defaults and its asset's tuning over
+      // them again.
       //
       // The blue lane holds the value the reader last moved at the least the engine accepts, the
       // orange one at the most, the white one at the reader's own — at first the number the row is
@@ -213,9 +216,44 @@
           body.playing = next;
         }
       };
-      // The body's whole mass and its leg (`ragdoll.measures`): what a push is counted in.
+      // The body's whole mass and its leg (`ragdoll.measures`): what a push is counted in; its
+      // height, what a point by the body is counted in, and its arm, what a hand's reach is.
       const mass = bodies[0].original.parts.reduce((sum, part) => sum + part.mass, 0);
-      const { leg } = bodies[0].ragdoll.measures;
+      const { leg, height, arm } = bodies[0].ragdoll.measures;
+
+      // Where each lane's arm aims, for a row that starts aiming: a lit bead on a thin stand
+      // from its mat, at the aim row's own point — its default, a point by the body
+      // (`RagdollBodyPoint`: heights to its right, up and ahead) —, measured from each body as the
+      // engine measures a row's point: under its pelvis (`ragdoll.parts[0]`) a leg down. Hidden
+      // for every other row.
+      const beadLook = material.meshStandard({ color: '#000000', emissive: '#ffd36a', emissiveIntensity: 5 });
+      const standLook = material.meshStandard({ color: '#22262c', metalness: 0.8, roughness: 0.35 });
+      for (const body of bodies) {
+        body.bead = object.mesh(geometry.sphere(0.04, 20, 12), beadLook);
+        body.stand = object.mesh(geometry.cylinder(0.006, 0.006, 1, 8), standLook);
+        body.bead.castShadow = false;
+        body.bead.visible = body.stand.visible = false;
+        world.scene.add(body.bead, body.stand);
+      }
+      const aimPoint = (body, { right, up, front }) => {
+        const pelvis = body.ragdoll.parts[0].position;
+        const point = math.vector3(pelvis.x - right * height, pelvis.y - leg + up * height, pelvis.z + front * height);
+        body.bead.position.copy(point);
+        body.stand.scale.set(1, Math.max(point.y - MAT, 0.01), 1);
+        body.stand.position.set(point.x, (point.y + MAT) / 2, point.z);
+        body.bead.visible = body.stand.visible = true;
+        return point;
+      };
+
+      // A part's capsule tip as it stands now (`ragdoll.asset.parts[k]`, in its part's frame): its
+      // far end from its joint — a hand's fingertips. Hero is unscaled.
+      const capsuleTip = (ragdoll, part) => {
+        const spec = ragdoll.asset.parts[part.index];
+        const centre = math.vector3(...spec.center).applyQuaternion(part.quaternion).add(part.position);
+        const axis = math.vector3(0, 1, 0).applyQuaternion(math.quaternion(...spec.rotation)).applyQuaternion(part.quaternion);
+        if (axis.dot(math.vector3().subVectors(centre, part.position)) < 0) axis.negate();
+        return centre.addScaledVector(axis, spec.halfHeight + spec.radius);
+      };
 
       // THE CLOCK. Every wait is counted in the world's own frames (`world.beforeFrame`'s
       // `delta`), so the page and the simulation agree on a second; a wait keeps frames coming.
@@ -346,9 +384,9 @@
       // WHAT A ROW PLAYS ON. Before each row every lane is put back as its ragdoll was made: its
       // settings, its reflexes, every part's muscle and blend, its joints (a row of limits sets
       // them in place: `setAsset` with the asset as made makes them again), no act held
-      // (`act(name, null)` lets go of each one `acting` names: a friction scaled, given back) and its
-      // tuning as its asset holds it (`resetTuning`); its clip restarted so that the push lands on
-      // the same pose on all three.
+      // (`act(name, null)` lets go of each one `acting` names: a friction scaled, given back), no
+      // arm aimed (`aim(null)`: both arms back to the clip) and its tuning as its asset holds it
+      // (`resetTuning`); its clip restarted so that the push lands on the same pose on all three.
       const REFLEXES = Object.fromEntries(Object.entries(RAGDOLL_REFLEXES).map(([name, spec]) => [name, spec.default]));
       const DAMPING = Object.fromEntries(Object.entries(RAGDOLL_DAMPING).map(([name, spec]) => [name, spec.default]));
       const JOINT_SETTINGS = new Set(['limits', 'softLimits']);
@@ -365,6 +403,8 @@
         if (body.limited) ragdoll.setAsset(body.original);
         body.limited = false;
         for (const name of RAGDOLL_ACT_NAMES) if (ragdoll.acting(name)) ragdoll.act(name, null);
+        ragdoll.aim(null);
+        body.bead.visible = body.stand.visible = false;
         ragdoll.resetTuning();
         body.playing.time = 0;
       };
@@ -393,7 +433,9 @@
       let turn = 0;
       // Every lane up on its mark, eased onto its clip (`recover`: `'animated'` while it eases),
       // then brought to `start` together; nothing more once a newer turn began. A row that starts
-      // aiming has its arm pointed first by the catalogue's own aim (`show('aim')`).
+      // aiming has its arm pointed first by the catalogue's own aim (`show('aim', { at })`), at
+      // the aim row's point measured from each body and drawn as its bead, and is given the aim's
+      // `within` to come up and settle on it.
       const AIM = RAGDOLL_BEHAVIOURS.find((row) => row.id === 'aim');
       async function getReady(start, mine) {
         for (const body of bodies) {
@@ -408,7 +450,7 @@
         await after(0.6);
         if (mine !== turn || start === 'gripping') return;
         if (start === 'aiming' && AIM) {
-          for (const { ragdoll } of bodies) ragdoll.show('aim');
+          for (const body of bodies) body.ragdoll.show('aim', { at: aimPoint(body, AIM.params.at.default) });
           await after(AIM.within);
         }
         if (mine !== turn || start === 'standing' || start === 'aiming') return;
@@ -430,6 +472,10 @@
       // The role a row is read on, and its side (0: both): the one it names, else the part its
       // push strikes.
       const bentOf = (row, params) => ('role' in row.params ? { role: params.role, side: params.side ?? 0 } : row.stimulus.kind === 'hit' ? { role: row.stimulus.role, side: row.stimulus.side ?? 0 } : null);
+      // For a row that starts aiming, how far out its aiming hand is held now: from its shoulder's
+      // joint (where its upper arm's part stands) to its fingertips, in its arm's lengths — what
+      // the aim's `reach` asks, near straight at 0.98.
+      const AIMING_SIDE = AIM?.params.side.default || 1;
       const trackFrom = (body, row) => {
         const { parts } = body.ragdoll,
           joints = body.ragdoll.asset.parts;
@@ -443,6 +489,7 @@
           gave: 0,
           spin: 0,
           bend: bent ? 0 : null,
+          reach: row.from === 'aiming' ? 0 : null,
           joints: bent ? parts.filter((part) => part.role === bent.role && onSide(part) && joints[part.index].parent >= 0).map((part) => ({ part: part.index, parent: joints[part.index].parent, rest: turnIn(parts, joints[part.index].parent, part.index).clone() })) : [],
         };
       };
@@ -455,6 +502,10 @@
         if (seconds > 0) track.spin = Math.max(track.spin, track.pelvis.angleTo(pelvis) / seconds);
         track.pelvis.copy(pelvis);
         for (const joint of track.joints) track.bend = Math.max(track.bend, turnIn(parts, joint.parent, joint.part).angleTo(joint.rest));
+        if (track.reach !== null) {
+          const shoulder = body.ragdoll.part('upperArm', AIMING_SIDE).position;
+          track.reach = capsuleTip(body.ragdoll, body.ragdoll.part('hand', AIMING_SIDE)).distanceTo(shoulder) / arm;
+        }
       };
 
       // Every event each lane tells, kept with its time from the row's start; the white lane's
@@ -482,8 +533,9 @@
 
       // The lanes' table, under the frame: each lane's value, how it ended, and what it measured —
       // the columns a row's showing makes count: when it went down (unless it starts lying), the
-      // steps it took (a row that tells them), the bend of the role it names or strikes, and the
-      // tuning it holds off its asset (a row that sets the tuning or gives it back).
+      // steps it took (a row that tells them), the bend of the role it names or strikes, how far
+      // out its aiming hand is held (a row that starts aiming), and the tuning it holds off its
+      // asset (a row that sets the tuning or gives it back).
       const table = document.getElementById('lanes');
       const cell = (tag, text = '') => {
         const element = document.createElement(tag);
@@ -505,17 +557,19 @@
         down: row.from !== 'lying',
         steps: row.events.includes('stumbled'),
         bent: bentOf(row, chosen.get(row.id)),
+        reach: row.from === 'aiming',
         tuned: readsTuning(row),
       });
       let cells = [];
       function drawTable(row) {
         const name = compared.get(row.id);
-        const { down, steps, bent, tuned } = columnsOf(row);
+        const { down, steps, bent, reach, tuned } = columnsOf(row);
         const titles = [say('col-lane'), name ? paramLabel(row, name) : say('col-value'), say('col-ends')];
         if (down) titles.push(say('col-down'));
         titles.push(say('col-gave'), say('col-spin'));
         if (steps) titles.push(say('col-steps'));
         if (bent) titles.push(say('col-bend', { role: say(`role-${bent.role}`) }));
+        if (reach) titles.push(say('col-reach'));
         if (tuned) titles.push(say('col-tuned'));
         const header = document.createElement('tr');
         header.append(...titles.map((title) => cell('th', title)));
@@ -526,14 +580,14 @@
           swatch.className = 'swatch';
           swatch.style.background = body.colour;
           lane.append(swatch, say(`lane-${body.lane}`));
-          const found = { body, line, ends: cell('td', '…'), down: down ? cell('td', '—') : null, gave: cell('td', '—'), spin: cell('td', '—'), steps: steps ? cell('td', '—') : null, bend: bent ? cell('td', '—') : null, tuned: tuned ? cell('td', '—') : null };
-          line.append(lane, cell('td', name ? number(body.params[name]) : '—'), ...[found.ends, found.down, found.gave, found.spin, found.steps, found.bend, found.tuned].filter(Boolean));
+          const found = { body, line, ends: cell('td', '…'), down: down ? cell('td', '—') : null, gave: cell('td', '—'), spin: cell('td', '—'), steps: steps ? cell('td', '—') : null, bend: bent ? cell('td', '—') : null, reach: reach ? cell('td', '—') : null, tuned: tuned ? cell('td', '—') : null };
+          line.append(lane, cell('td', name ? number(body.params[name]) : '—'), ...[found.ends, found.down, found.gave, found.spin, found.steps, found.bend, found.reach, found.tuned].filter(Boolean));
           return found;
         });
         table.replaceChildren(header, ...cells.map(({ line }) => line));
       }
       function refreshTable(row) {
-        for (const { body, ends, down, gave, spin, steps, bend, tuned } of cells) {
+        for (const { body, ends, down, gave, spin, steps, bend, reach, tuned } of cells) {
           const { track, result } = body;
           const within = body.heard.filter(({ at }) => at <= row.within + 1e-6);
           const fell = within.find(({ event }) => event === 'fallen');
@@ -543,6 +597,7 @@
             write(spin, say('spin', { n: number(track.spin) }));
             write(steps, String(within.filter(({ event }) => event === 'stumbled').length));
             if (track.bend !== null) write(bend, say('degrees', { n: Math.round((track.bend * 180) / Math.PI) }));
+            if (track.reach !== null) write(reach, say('arms', { n: track.reach.toLocaleString(language(), { minimumFractionDigits: 2, maximumFractionDigits: 2 }) }));
             write(tuned, say('tunedOff', { before: body.tunedBefore, now: tunedOff(body.ragdoll) }));
           }
           write(ends, result ? `${result.passed ? '✓' : '✗'} ${result.state ? say(`state-${result.state}`) : '—'}` : '…');
