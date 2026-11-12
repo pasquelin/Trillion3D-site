@@ -58,17 +58,27 @@
       <a href="https://polyformproject.org/licenses/noncommercial/1.0.0/">PolyForm Noncommercial 1.0.0</a>.
     </p>
     <script type="module">
-      import { RAGDOLL_BEHAVIOURS, RAGDOLL_EVENTS, RAGDOLL_TUNING, animation, createWorld, geometry, helper, light, material, math, object, texture, wrap } from '../runtime/engine.js';
+      import { RAGDOLL_ACT_NAMES, RAGDOLL_BEHAVIOURS, RAGDOLL_EVENTS, RAGDOLL_FAMILIES, RAGDOLL_REFLEXES, RAGDOLL_STATES, RAGDOLL_TUNING, animation, createWorld, geometry, helper, joint, light, material, math, object, texture, wrap } from '../runtime/engine.js';
       import { controls, readout, stage, words } from '../runtime/kit.js';
       const say = words();
 
       // Every behaviour the engine's ragdoll has, one row of its catalogue each
-      // (`RAGDOLL_BEHAVIOURS`): what starts it — a reflex's
-      // weight, a shot's reaction, a call, a setting, a joint —, the scene it needs, the state it
-      // ends in and the events it tells. `ragdoll.show(id, params)` plays a row whole: its reflexes,
-      // its trigger, then what is done to the body. The page builds the scene each row needs,
-      // plays it on Hero and checks the row's own promise: the events told in their order and
-      // `ragdoll.is(row.ends)` within `row.within` seconds. "Play them all" runs the 33 rows.
+      // (`RAGDOLL_BEHAVIOURS`): what starts it — a reflex's weight, a shot's reaction, a call, a
+      // setting, a joint, an act (`ragdoll.act`), a group of its tuning —, the scene it needs, the
+      // state it starts from, the state it ends in and the events it tells. `ragdoll.show(id,
+      // params)` plays a row whole: its reflexes, its trigger, then what is done to the body; it
+      // builds no scenery and sets no start state: the page builds the scene each row needs, puts
+      // Hero in the state the row starts from, shows it and checks the row's own promise — the
+      // events told in their order and `ragdoll.is(row.ends)` within `row.within` seconds. The
+      // rows are read from the table, family by family (`RAGDOLL_FAMILIES`): a row the engine adds
+      // is on the page, and "Play them all" runs every one of them.
+      const ROWS = RAGDOLL_FAMILIES.flatMap((family) => RAGDOLL_BEHAVIOURS.filter((row) => row.family === family));
+      const BY_ID = new Map(RAGDOLL_BEHAVIOURS.map((row) => [row.id, row]));
+      // The rows two starts are made by, as the engine defines them (`RAGDOLL_STARTS`): gripping
+      // is what `grab` took; aiming, the arm `aim` pointed.
+      const GRAB = BY_ID.get('grab'),
+        AIM = BY_ID.get('aim');
+
       const world = createWorld('view', { controls: 'orbit', physics: true });
       world.exposure = 1;
       stage(world, { geometry, light, material, math, object, texture, wrap }, { width: 14, depth: 14 });
@@ -90,8 +100,11 @@
       guides.visible = false;
       world.scene.add(guides);
 
-      // What the rows change and the next row must find as it was: its settings, each part's
-      // strength and blend, and its joints (a row of limits sets them in place).
+      // ---------------------------------------------------------------- one row after another
+      // What a row changes and the next must find as it was — the engine's own test shows each
+      // row on a body just made —: its settings, each part's strength and blend, its reflexes at
+      // their defaults (`RAGDOLL_REFLEXES`: a row's `reflexes` replace only those it names), its
+      // joints (a row of limits sets them in place, `ragdoll.asset` then another), and its tuning.
       const rest = {
         strength: ragdoll.strength,
         hold: ragdoll.hold,
@@ -99,93 +112,241 @@
         parts: ragdoll.parts.map((part) => [part.strength, part.blend]),
         asset: ragdoll.asset,
       };
-      const restore = (row) => {
+      const REFLEXES = Object.fromEntries(Object.entries(RAGDOLL_REFLEXES).map(([name, spec]) => [name, spec.default]));
+      let asset = ragdoll.asset;
+      function restore() {
+        // `setAsset` makes its bodies again where they stand, the asset frozen anew: kept to
+        // compare.
+        if (ragdoll.asset !== asset) {
+          ragdoll.setAsset(rest.asset);
+          asset = ragdoll.asset;
+        }
         ragdoll.strength = rest.strength;
         ragdoll.hold = rest.hold;
         ragdoll.damping = rest.damping;
         ragdoll.parts.forEach((part, k) => ([part.strength, part.blend] = rest.parts[k]));
-        if (row === 'limits' || row === 'softLimits') ragdoll.setAsset(rest.asset);
-      };
+        ragdoll.reflexes = REFLEXES;
+        applyTuning();
+      }
 
-      // The scene a row needs, built where Hero stands, facing +Z (its right is −X): a platform
-      // whose edge is `ahead` legs past its soles' front with the ground `height` heights below, a
-      // wall, a bar to take hold of, a lantern to hang on it, a pistol in its right hand.
-      const concrete = material.meshStandard({ color: '#9aa1ab', roughness: 0.85 });
-      const steel = material.meshStandard({ color: '#3a3f47', metalness: 0.85, roughness: 0.3 });
-      const brass = material.meshStandard({ color: '#b08a3e', metalness: 1, roughness: 0.35 });
+      // What a row asked of its head and hands, the acts it holds and what the page joined to it,
+      // let go of: its look and aim (`null`), what each hand holds (`weapon(side, null)`), its
+      // grips (`release()`), every act still held (`ragdoll.acting(name)`, `act(name, null)`: a
+      // flinch, a blast, a recoil are over by themselves), the page's joints
+      // (`world.physics.remove`) and the scenery.
       const props = [];
+      const joints = [];
+      function letGo() {
+        ragdoll.lookAt(null);
+        ragdoll.aim(null);
+        for (const side of [-1, 1]) ragdoll.weapon(side, null);
+        ragdoll.release();
+        for (const name of RAGDOLL_ACT_NAMES) if (ragdoll.acting(name)) ragdoll.act(name, null);
+        for (const link of joints.splice(0)) world.physics.remove(link);
+        for (const prop of props.splice(0)) world.scene.remove(prop);
+      }
       const place = (mesh, physics) => {
+        // Set again each time it is put back, its body is made anew where it now stands, still.
         if (physics) mesh.physics = physics;
         world.scene.add(mesh);
         props.push(mesh);
         return mesh;
       };
-      // Where the front of its soles is, from the toes' joints: the ledge and the wall are
-      // measured from there, as the catalogue measures them.
+      const join = (link) => {
+        world.physics.add(link);
+        joints.push(link);
+        return link;
+      };
+
+      // ---------------------------------------------------------------- the scenery
+      // Built once each, and put back for the rows that need it.
+      const concrete = material.meshStandard({ color: '#9aa1ab', roughness: 0.85 });
+      const stripe = material.meshStandard({ color: '#e8b923', roughness: 0.6 });
+      const steel = material.meshStandard({ color: '#3a3f47', metalness: 0.85, roughness: 0.3 });
+      const polymer = material.meshStandard({ color: '#1a1b1e', roughness: 0.7 });
+      const brass = material.meshStandard({ color: '#b08a3e', metalness: 1, roughness: 0.35 });
+      const flame = material.meshStandard({ color: '#ffe2b0', emissive: '#ffb45c', emissiveIntensity: 2.5, roughness: 0.2 });
+      const glow = material.meshStandard({ color: '#000000', emissive: '#ff8a3d', emissiveIntensity: 4 });
+      const UP = math.vector3(0, 1, 0);
+      const piece = (shape, look, [x, y, z], parent) => {
+        const mesh = object.mesh(shape, look);
+        mesh.position.set(x, y, z);
+        parent?.add(mesh);
+        return mesh;
+      };
+      const kept = new Map();
+      const keep = (key, make) => kept.get(key) ?? kept.set(key, make()).get(key);
+
+      // Where the front of its soles is, from the toes' joints: a ledge is measured from there,
+      // a wall from where the body stands (its model's place), as the catalogue measures them.
       const TOE_TIP = 0.06;
       const at = math.vector3();
-      const solesFront = () => Math.max(model.bone('LeftToes').getWorldPosition(at).z, model.bone('RightToes').getWorldPosition(at).z) + TOE_TIP - model.position.z;
-      const front = solesFront();
-      // A point of the body (`RagdollBodyPoint`, heights to its right, up and front) where it
-      // stands, from the ground under its pelvis.
+      const front = Math.max(model.bone('LeftToes').getWorldPosition(at).z, model.bone('RightToes').getWorldPosition(at).z) + TOE_TIP - model.position.z;
+      // A point by the body (`RagdollBodyPoint`, heights to its right, up and front) where it
+      // stands on its spot, facing +z (its right is −x), from the ground under it.
       const bodyPoint = ({ right, up, front: ahead }, base) => math.vector3(-right * height, base + up * height, ahead * height);
 
+      // A storm lantern: a lit glass, a brass cap and base, a bail — and its flame's light. Its
+      // glass is its body's shape (a mesh's geometry is its collision); hung by a chain, the
+      // chain is drawn up to the hook it turns about.
+      const LANTERN_TOP = 0.21;
+      function lantern(chain = 0) {
+        const body = object.mesh(geometry.cylinder(0.068, 0.068, 0.2, 20), flame);
+        body.castShadow = false;
+        piece(geometry.cylinder(0.02, 0.09, 0.06, 20), brass, [0, 0.13, 0], body);
+        piece(geometry.cylinder(0.085, 0.085, 0.025, 20), brass, [0, -0.11, 0], body);
+        for (let k = 0; k < 4; k++) piece(geometry.cylinder(0.005, 0.005, 0.2, 6), brass, [0.072 * Math.cos((k * Math.PI) / 2 + 0.78), 0, 0.072 * Math.sin((k * Math.PI) / 2 + 0.78)], body);
+        piece(geometry.torus(0.05, 0.005, 6, 24, Math.PI), brass, [0, 0.16, 0], body);
+        if (chain) piece(geometry.cylinder(0.006, 0.006, chain - LANTERN_TOP, 6), steel, [0, (chain + LANTERN_TOP) / 2, 0], body);
+        body.add(light.point({ color: '#ffb45c', intensity: 3, intensityUnits: 'candelas', distance: 6, radius: 0.04, castShadow: false }));
+        return body;
+      }
+      const carried = lantern();
+      // A gantry ahead of the body, a lantern swinging across its front from a hook: the object
+      // an act follows as it moves (`act(name, { object })`), a simulated body hung by a ball
+      // joint to the world (`joint.point(lantern, null, { anchor })`), let go off the plumb.
+      const HOOK = math.vector3(0, 2.55, 1.0),
+        CHAIN = 1.35,
+        SWING = 0.45;
+      const swinging = lantern(CHAIN);
+      const gantry = [-1.3, 1.3].map((x) => piece(geometry.box(0.08, 2.7, 0.08), steel, [x, 1.35, HOOK.z]));
+      gantry.push(piece(geometry.box(2.7, 0.1, 0.1), steel, [0, 2.7, HOOK.z]));
+      piece(geometry.cylinder(0.01, 0.01, 0.1, 8), steel, [0, -0.08, 0], gantry[2]);
+      piece(geometry.torus(0.03, 0.007, 8, 24), steel, [0, -0.15, 0], gantry[2]);
+      // A pistol, its bore along +z from its origin — the line of fire `weapon` takes by default —,
+      // its grip under it. A group has no geometry of its own to take a shape from: its collision
+      // is declared, a box round the slide and the grip.
+      const pistol = object.group();
+      piece(geometry.box(0.03, 0.034, 0.19), steel, [0, 0, 0.045], pistol);
+      piece(geometry.box(0.028, 0.022, 0.11), polymer, [0, -0.026, 0.07], pistol);
+      piece(geometry.box(0.03, 0.105, 0.046), polymer, [0, -0.068, 0], pistol).rotation.x = 0.28;
+      piece(geometry.torus(0.017, 0.003, 6, 20), polymer, [0, -0.042, 0.045], pistol).rotation.y = Math.PI / 2;
+      const GRIP = math.vector3(0, -0.068, 0);
+      // A row's point (`at`), where the page gives it: a lit bead on a stem from the ground.
+      const marker = piece(geometry.sphere(0.045, 24, 12), glow, [0, 0, 0]);
+      const stem = piece(geometry.cylinder(0.006, 0.006, 1, 8), steel, [0, 0, 0]);
+      const mark = (point, base) => {
+        marker.position.copy(point);
+        stem.scale.set(1, Math.max(point.y - base, 0.01), 1);
+        stem.position.set(point.x, (point.y + base) / 2, point.z);
+        place(marker);
+        place(stem);
+      };
+
+      // Its capsule as it stands now (`ragdoll.asset.parts[k]`, in its part's frame): its centre,
+      // its axis away from its joint, and its far end — a hand's fingertips. Hero is unscaled.
+      function capsuleOf(part) {
+        const spec = ragdoll.asset.parts[part.index];
+        const centre = math.vector3(...spec.center).applyQuaternion(part.quaternion).add(part.position);
+        const axis = math.vector3(0, 1, 0).applyQuaternion(math.quaternion(...spec.rotation)).applyQuaternion(part.quaternion);
+        if (axis.dot(math.vector3().subVectors(centre, part.position)) < 0) axis.negate();
+        return { centre, axis, tip: centre.clone().addScaledVector(axis, spec.halfHeight + spec.radius) };
+      }
+
+      // The scene a row needs (`row.needs`), where Hero stands, facing +z: a roof whose edge is
+      // `ahead` legs past its soles' front, the ground `height` heights below; a garden wall
+      // `height` heights tall, its near face `ahead` legs from where the body stands; a bar to take
+      // hold of; a simulated object within reach; a weapon in its right hand; a drop — nothing
+      // under its soles for `height` heights, where a row that starts `'falling'` is let go.
+      // Returns the ground it stands on (`base`), how high over it the body is let go (`lift`),
+      // what `show` is given (`params`: its point, its object) and the starts' points.
       function build(row) {
-        let base = 0;
-        const given = {};
+        const ledge = row.needs.find((need) => need.kind === 'ledge');
+        const base = ledge ? ledge.height * height : 0;
+        const scene = { base, lift: 0, params: {}, grip: null, aim: null, weapon: false };
         for (const need of row.needs) {
           if (need.kind === 'ledge') {
-            base = need.height * height;
-            const block = object.mesh(geometry.box(3, base, 3), concrete);
-            block.position.set(0, base / 2, front + need.ahead * leg - 1.5);
+            const block = keep(`ledge ${need.height} ${need.ahead}`, () => {
+              const roof = piece(geometry.box(3, base, 3), concrete, [0, base / 2, front + need.ahead * leg - 1.5]);
+              // The edge painted, flush with the roof, as a roof's edge is.
+              piece(geometry.box(3.02, 0.06, 0.04), stripe, [0, base / 2 - 0.03, 1.5 + 0.02], roof);
+              return roof;
+            });
             place(block, { type: 'static' });
           } else if (need.kind === 'wall') {
             const tall = need.height * height;
-            const wall = object.mesh(geometry.box(2.4, tall, 0.16), concrete);
-            // A wall's `ahead` counts from where the body stands (a ledge's, from its soles' front),
-            // as the engine's own rows test measures it.
-            wall.position.set(0, base + tall / 2, need.ahead * leg + 0.08);
+            const wall = keep(`wall ${need.height} ${need.ahead} ${base}`, () => {
+              const bricks = piece(geometry.box(2.4, tall, 0.16), concrete, [0, base + tall / 2, need.ahead * leg + 0.08]);
+              piece(geometry.box(2.48, 0.05, 0.2), stripe, [0, tall / 2 - 0.025, 0], bricks);
+              return bricks;
+            });
             place(wall, { type: 'static' });
+          } else if (need.kind === 'drop') {
+            scene.lift = need.height * height;
           } else if (need.kind === 'anchor') {
-            // A bar on two posts, its middle at the row's own point to take hold of.
-            given.at = bodyPoint(row.params.at.default, base);
-            const bar = object.mesh(geometry.cylinder(0.025, 0.025, 1.2, 16), steel);
-            bar.rotation.z = Math.PI / 2;
-            bar.position.copy(given.at);
+            // A bar on two posts, its middle at the point the row — or the grab that makes its
+            // start — takes hold of.
+            scene.grip = bodyPoint((row.params.at ?? GRAB.params.at).default, base);
+            const bar = keep('bar', () => {
+              const rod = piece(geometry.cylinder(0.025, 0.025, 1.2, 16), steel, [0, 0, 0]);
+              rod.rotation.z = Math.PI / 2;
+              return rod;
+            });
+            bar.position.copy(scene.grip);
             place(bar, { type: 'static' });
             for (const side of [-0.6, 0.6]) {
-              const post = object.mesh(geometry.box(0.06, given.at.y - base, 0.06), steel);
-              post.position.set(given.at.x + side, base + (given.at.y - base) / 2, given.at.z);
+              const post = keep(`post ${side} ${scene.grip.toArray()} ${base}`, () => piece(geometry.box(0.06, scene.grip.y - base, 0.06), steel, [scene.grip.x + side, base + (scene.grip.y - base) / 2, scene.grip.z]));
               place(post, { type: 'static' });
             }
-          } else if (need.kind === 'object') {
-            // A lantern within reach of its right hand, simulated: the row joints it to the body.
-            const lantern = object.mesh(geometry.box(0.16, 0.24, 0.16), brass);
-            model.bone('RightHand').getWorldPosition(lantern.position);
-            lantern.position.z += 0.15;
-            given.object = place(lantern, { type: 'dynamic', mass: 1.5 });
+          } else if (need.kind === 'object' && row.trigger.kind !== 'joint') {
+            // The lantern let go a little off the plumb: it swings across the body's front.
+            for (const part of gantry) place(part, { type: 'static' });
+            swinging.quaternion.set(0, 0, Math.sin(SWING / 2), Math.cos(SWING / 2));
+            swinging.position.set(HOOK.x + CHAIN * Math.sin(SWING), HOOK.y - CHAIN * Math.cos(SWING), HOOK.z);
+            place(swinging, { type: 'dynamic', mass: 1.5 });
+            join(joint.point(swinging, null, { anchor: HOOK }));
+            scene.params.object = swinging;
           } else if (need.kind === 'weapon') {
-            // A pistol, simulated, in its right hand: the row registers it as the hand's weapon.
-            const pistol = object.mesh(geometry.box(0.04, 0.12, 0.2), steel);
-            model.bone('RightHand').getWorldPosition(pistol.position);
-            given.object = place(pistol, { type: 'dynamic', mass: 0.9 });
+            scene.weapon = true;
           }
         }
-        return { base, given };
+        // The row's point, given where the scene shows it — the bar's, or a bead's —, and the one
+        // its aim points at when it starts aiming.
+        if (row.params.at) scene.params.at = scene.grip ?? bodyPoint(row.params.at.default, base);
+        if (row.from === 'aiming') scene.aim = bodyPoint(AIM.params.at.default, base);
+        const bead = scene.params.at && !scene.grip ? scene.params.at : scene.aim;
+        if (bead) mark(bead, base);
+        return scene;
       }
 
-      // Waiting on the simulation, never for ever: an event told, or `seconds` gone by.
-      const pause = (seconds) => new Promise((done) => setTimeout(done, seconds * 1000));
-      const told = (event, seconds) =>
-        new Promise((done) => {
-          const stop = ragdoll.on(event, () => finish(true));
-          const timer = setTimeout(() => finish(false), seconds * 1000);
-          const finish = (heard) => {
-            clearTimeout(timer);
-            stop?.();
-            done(heard);
-          };
-        });
+      // A gun put in its right hand — its grip in the palm, its bore along the hand, its top on
+      // the thumb's side (ahead, for a hand hanging at the side) —, welded there by a fixed
+      // joint of the world (`joint.fixed(ragdoll.part('hand', 1), gun, { collide: false })`,
+      // Unreal's attached object: it passes through every part of the body that holds it).
+      const basis = math.matrix4();
+      function arm(scene) {
+        const hand = capsuleOf(ragdoll.part('hand', 1));
+        const thumb = math.vector3(0, 0, 1).addScaledVector(hand.axis, -hand.axis.z).normalize();
+        const across = math.vector3().crossVectors(thumb, hand.axis);
+        const { x: a, y: b, z: c } = hand.axis;
+        pistol.quaternion.setFromRotationMatrix(basis.set(across.x, thumb.x, a, 0, across.y, thumb.y, b, 0, across.z, thumb.z, c, 0, 0, 0, 0, 1));
+        pistol.position.copy(hand.centre).sub(GRIP.clone().applyQuaternion(pistol.quaternion));
+        place(pistol, { type: 'dynamic', mass: 0.9, shape: { type: 'box', halfExtents: [0.018, 0.08, 0.1] } });
+        join(joint.fixed(ragdoll.part('hand', 1), pistol, { collide: false }));
+        scene.params.object = pistol;
+      }
+      // A row a joint of the world makes (`trigger.kind === 'joint'`, which `perform` refuses: no
+      // ragdoll adds one itself): the lantern hung by its bail from the right hand's fingertips,
+      // welded there.
+      function hold() {
+        const { tip } = capsuleOf(ragdoll.part('hand', 1));
+        carried.quaternion.set(0, 0, 0, 1);
+        carried.position.copy(tip).addScaledVector(UP, -LANTERN_TOP);
+        place(carried, { type: 'dynamic', mass: 1.2 });
+        join(joint.fixed(ragdoll.part('hand', 1), carried, { collide: false }));
+      }
+
+      // ---------------------------------------------------------------- showing a row
+      // Waiting on the world's own time (`world.clock.time`: the seconds its frames — its physics
+      // with them — lived), never for ever: `seconds` of it gone by, or `done()`. Answers whether
+      // the row being played is still the one asked for.
+      let running = 0;
+      async function wait(seconds, done = () => false) {
+        const turn = running,
+          end = world.clock.time + seconds;
+        while (turn === running && world.clock.time < end && !done()) await new Promise((next) => setTimeout(next, 50));
+        return turn === running;
+      }
 
       // Every event the ragdoll tells, kept for the row being shown.
       let heard = [];
@@ -195,40 +356,58 @@
           shownEvents(heard.map((name) => say(name)).join(' → '));
         });
 
-      // One row: the scene and the body made ready, then shown, then judged on its own terms.
-      const BY_ID = new Map(RAGDOLL_BEHAVIOURS.map((row) => [row.id, row]));
-      let running = 0;
+      // One row: the scene and the body made ready, put in the state it starts from, shown, then
+      // judged on its own terms. Answers whether it kept its promise; `null` when another was
+      // asked for meanwhile.
       async function play(id) {
         const turn = ++running;
         const row = BY_ID.get(id);
-        for (const prop of props.splice(0)) world.scene.remove(prop);
-        restore(id);
-        const { base, given } = build(row);
-        // Up on its spot, eased onto its clip (`recover`, animated while it eases), then active.
-        model.position.set(0, base, 0);
+        describe(row);
+        letGo();
+        restore();
+        const scene = build(row);
+        // Up on its spot — high over a drop for a row let go in the air —, eased onto its clip
+        // (`recover`: animated while it eases), then active.
+        model.position.set(0, scene.base + scene.lift, 0);
         ragdoll.recover(0.4);
-        frame(base);
-        await pause(0.7);
-        if (turn !== running) return null;
+        frame(scene.base + scene.lift);
+        if (!(await wait(0.7))) return null;
         ragdoll.mode = 'active';
-        await pause(0.4);
-        // The state a row starts from: lying, after a fall that comes to rest; gripping, after
-        // the grab of the same bar.
-        if (row.from === 'lying') {
-          ragdoll.fall();
-          await told('settled', 8);
-        } else if (row.from === 'gripping') {
-          ragdoll.show('grab', { at: given.at });
-          await told('grabbed', 4);
-          await pause(0.6);
+        if (row.from !== 'falling' && !(await wait(0.4))) return null;
+        if (scene.weapon) {
+          arm(scene);
+          if (!(await wait(0.3))) return null;
         }
-        if (turn !== running) return null;
+        // The state a row starts from (`row.from`): lying at rest after a fall of its own, its
+        // get-up off; gripping what `grab` took; its arm pointed as `aim` points it, given the
+        // aim's time; or let go in the air — `'active'` now, shown at once as it starts to fall.
+        if (row.from === 'lying') {
+          ragdoll.reflexes = { getUp: 0 };
+          ragdoll.fall();
+          if (!(await wait(10, () => ragdoll.is('settled')))) return null;
+        } else if (row.from === 'gripping') {
+          ragdoll.show('grab', scene.grip ? { at: scene.grip } : {});
+          if (!(await wait(3, () => ragdoll.is('gripping')))) return null;
+          if (!(await wait(0.5))) return null;
+        } else if (row.from === 'aiming') {
+          ragdoll.show('aim', { at: scene.aim });
+          if (!(await wait(AIM.within))) return null;
+        }
         heard = [];
         shownEvents('');
         verdict(say('watching'));
-        ragdoll.show(id, given);
-        await pause(row.within + 0.25);
-        if (turn !== running) return null;
+        try {
+          if (row.trigger.kind === 'joint') {
+            ragdoll.reflexes = row.reflexes;
+            hold();
+          } else ragdoll.show(id, scene.params);
+        } catch (refusal) {
+          // The engine refuses a row it cannot show (a `RangeError`, the ragdoll left as it was):
+          // told as the row's result.
+          verdict(say('refused', { reason: refusal.message }));
+          return false;
+        }
+        if (!(await wait(row.within + 0.25))) return null;
         // Its promise: every event it names, in its order (others may come between), and the
         // state it ends in.
         let next = 0;
@@ -238,59 +417,111 @@
         return passed;
       }
 
-      // All of them, one after another, each line of the list a row and how it went.
+      // All of them, family by family, each line of the list a row and how it went.
       const list = document.getElementById('tour');
       async function tour() {
         list.replaceChildren();
-        for (const row of RAGDOLL_BEHAVIOURS) {
-          describe(row);
-          const passed = await play(row.id);
-          if (passed === null) return;
+        let passed = 0,
+          played = 0;
+        tally(say('tally', { passed, played, total: ROWS.length }));
+        for (const row of ROWS) {
+          const result = await play(row.id);
+          if (result === null) return;
+          played++;
+          if (result) passed++;
+          tally(say('tally', { passed, played, total: ROWS.length }));
           const line = document.createElement('li');
-          line.className = passed ? 'passed' : 'failed';
-          line.textContent = `${passed ? '✓' : '✗'} ragdoll.show('${row.id}')`;
+          line.className = result ? 'passed' : 'failed';
+          line.textContent = `${result ? '✓' : '✗'} ${row.trigger.kind === 'joint' ? 'joint.fixed(…)' : `ragdoll.show('${row.id}')`}`;
           list.append(line);
           line.scrollIntoView({ block: 'nearest' });
         }
       }
 
-      // The camera kept on the body, the ledges' height included.
-      const frame = (base) => {
-        world.controls.target.set(0, base + 0.95, 0.3);
-        world.camera.position.set(3.2, base + 1.8, 4.4);
+      // The camera on the body where it stands — and, when it stands high (a roof, a drop), on
+      // the ground below too, from farther back.
+      const frame = (high) => {
+        const back = 1 + 0.32 * high;
+        const y = high > 0.5 ? 0.5 * high + 0.9 : high + 0.95;
+        world.controls.target.set(0, y, 0.3 + 0.2 * high);
+        world.camera.position.set(3.2 * back, y + 0.85 * back, 4.4 * back);
       };
 
-      // The row's own words: what it does, the family it is of and what starts
-      // it.
+      // What starts a row (`row.trigger`), as the page would write it: a reflex's weight, a
+      // shot's reaction, a call, a setting, the page's joint, an act and the options its row
+      // gives it (`act(name, options)`: those `perform` reads of its params), a tuning group.
+      const SETTINGS = { blend: 'part.blend', partStrength: 'part.strength', limits: 'ragdoll.asset.parts[k].joint', softLimits: 'ragdoll.asset.parts[k].joint.soft' };
+      function startedBy({ trigger, params }) {
+        if (trigger.kind === 'reflex') return `ragdoll.reflexes.${trigger.key}`;
+        if (trigger.kind === 'shot') return `ragdoll.shot(…, { ${trigger.key} })`;
+        if (trigger.kind === 'call') return `ragdoll.${trigger.method}()`;
+        if (trigger.kind === 'setting') return SETTINGS[trigger.path] ?? `ragdoll.${trigger.path}`;
+        if (trigger.kind === 'joint') return `joint.fixed(ragdoll.part('hand', 1), object)`;
+        if (trigger.kind === 'tuning') return `ragdoll.tuning = { ${trigger.group}: { ${Object.keys(params).join(', ')} } }`;
+        if (trigger.kind === 'act') {
+          const options = ['weight'];
+          if (trigger.value) options.push(`value: ${trigger.value}`);
+          if (trigger.random) options.push('random: true');
+          if (trigger.object) options.push('object');
+          if (params.toward) options.push('toward');
+          if (params.at) options.push('at');
+          if (params.role) options.push('part');
+          else if (params.side) options.push('side');
+          return `ragdoll.act('${trigger.act}', { ${options.join(', ')} })`;
+        }
+        return trigger.kind;
+      }
+      // A row's params at their defaults, each in its unit: what it is shown with.
+      const number = (value) => String(+value.toFixed(3));
+      const paramsOf = (params) =>
+        Object.entries(params)
+          .map(([name, param]) => {
+            if ('options' in param) return `${name} = ${param.default}`;
+            if ('minimum' in param) return `${name} = ${number(param.default)} ${say(`unit-${param.unit}`)}`.trim();
+            const { right, up, front: ahead } = param.default;
+            return `${name} = (${right}, ${up}, ${ahead}) ${say('unit-heights')}`;
+          })
+          .join(' · ') || '—';
+
+      // The row's own words: what it does, its family, the state it starts from, what starts it,
+      // and what it is given.
       const describe = (row) => {
         summary(say(`summary-${row.id}`));
         family(say(`family-${row.family}`));
-        const { kind, key, method, path } = row.trigger;
-        trigger(kind === 'reflex' ? `ragdoll.reflexes.${key}` : kind === 'shot' ? `ragdoll.shot(…, { ${key} })` : kind === 'call' ? `ragdoll.${method}()` : kind === 'setting' ? `ragdoll.${path}` : say('joint'));
+        const drop = row.needs.find((need) => need.kind === 'drop');
+        start(say(`from-${row.from}`, { metres: drop ? (drop.height * height).toFixed(2) : '0' }));
+        trigger(startedBy(row));
+        given(paramsOf(row.params));
       };
 
       // The tuning that fits each behaviour to a body (`ragdoll.tuning`, `RAGDOLL_TUNING`): every
-      // value by group then name, with its default and bounds in its unit. One value at a time is set here, the others at their defaults; picking one plays
-      // the first row its group tunes.
+      // value by group then name, with its default and bounds in its unit. One value at a time is
+      // set here, over the others' defaults: each row forgets what the last set
+      // (`ragdoll.resetTuning()`) and takes this one again. Picking one plays the first row its
+      // group tunes.
       const TUNING_WORDS = Object.entries(RAGDOLL_TUNING).flatMap(([group, values]) => Object.keys(values).map((name) => `${group}.${name}`));
       let tuned = null;
-      const tune = (key, share) => {
-        if (tuned && tuned !== key) {
-          const [group, name] = tuned.split('.');
-          ragdoll.tuning = { [group]: { [name]: RAGDOLL_TUNING[group][name].default } };
-        }
+      function applyTuning() {
+        ragdoll.resetTuning();
+        if (tuned) ragdoll.tuning = { [tuned.group]: { [tuned.name]: tuned.value } };
+      }
+      const showTuning = (group, name, value) => {
+        const spec = RAGDOLL_TUNING[group][name];
+        tuningShown(`${group}.${name} = ${number(value)} ${say(`unit-${spec.unit}`)} (${spec.minimum} – ${spec.maximum}, ${say('byDefault')} ${number(spec.default)})`);
+      };
+      function tune(key, share) {
         const [group, name] = key.split('.');
         const spec = RAGDOLL_TUNING[group][name];
         const value = share === null ? spec.default : spec.minimum + share * (spec.maximum - spec.minimum);
-        ragdoll.tuning = { [group]: { [name]: value } };
-        tuned = key;
-        tuningShown(`${key} = ${value.toFixed(3)} ${say(`unit-${spec.unit}`)} (${spec.minimum} – ${spec.maximum}, ${say('byDefault')} ${spec.default})`);
-      };
-      const rowTuning = (group) => RAGDOLL_BEHAVIOURS.find((row) => row.tuning.includes(group));
+        tuned = { group, name, value };
+        applyTuning();
+        showTuning(group, name, value);
+      }
+      const rowTuning = (group) => ROWS.find((row) => row.tuning.includes(group));
 
       const ui = controls(
         {
-          behaviour: RAGDOLL_BEHAVIOURS.map(({ id }) => id),
+          behaviour: ROWS.map(({ id }) => id),
           show: () => play(ui.behaviour),
           playAll: () => tour(),
           tuningWord: TUNING_WORDS,
@@ -300,13 +531,14 @@
         (values, key) => {
           if (key === 'behaviour') {
             list.replaceChildren();
-            describe(BY_ID.get(values.behaviour));
+            tally('');
             play(values.behaviour);
           } else if (key === 'tuningWord' || key === 'tuningValue') {
             tune(values.tuningWord, key === 'tuningWord' ? null : values.tuningValue);
             const row = rowTuning(values.tuningWord.split('.')[0]);
             if (row) {
-              describe(row);
+              list.replaceChildren();
+              tally('');
               play(row.id);
             }
           }
@@ -316,11 +548,17 @@
       // The readouts, under the panel's controls (the kit lays them there, so the panel comes first).
       const summary = readout('summary'),
         family = readout('family'),
+        start = readout('start'),
         trigger = readout('trigger'),
+        given = readout('params'),
         shownEvents = readout('events'),
-        verdict = readout('verdict');
-      const tuningShown = readout('tuning');
-      tune(TUNING_WORDS[0], null);
+        stateShown = readout('state'),
+        actsShown = readout('acts'),
+        verdict = readout('verdict'),
+        tally = readout('tally'),
+        tuningShown = readout('tuning');
+      const [firstGroup, firstName] = TUNING_WORDS[0].split('.');
+      showTuning(firstGroup, firstName, RAGDOLL_TUNING[firstGroup][firstName].default);
       // Space plays the row again.
       addEventListener('keydown', (event) => {
         if (event.repeat) return;
@@ -330,15 +568,21 @@
         }
       });
 
+      // Where it is now — every state of `RAGDOLL_STATES` it is in (`ragdoll.is`), several at
+      // once — and the acts it holds (`ragdoll.acting`).
       world.onFrame(() => {
         if (guides.visible) guides.update();
+        stateShown(
+          RAGDOLL_STATES.filter((state) => ragdoll.is(state))
+            .map((state) => say(state))
+            .join(' · '),
+        );
+        actsShown(RAGDOLL_ACT_NAMES.filter((name) => ragdoll.acting(name)).join(', ') || '—');
       });
       world.controls.minDistance = 1.5;
       world.controls.maxDistance = 14;
       world.controls.maxPolarAngle = Math.PI / 2 - 0.05;
-      describe(RAGDOLL_BEHAVIOURS[0]);
-      frame(0);
-      play(RAGDOLL_BEHAVIOURS[0].id);
+      play(ROWS[0].id);
       addEventListener('pagehide', () => world.dispose(), { once: true });
     </script>
   </body>

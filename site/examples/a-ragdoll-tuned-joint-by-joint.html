@@ -77,7 +77,7 @@
       <a href="https://polyformproject.org/licenses/noncommercial/1.0.0/">PolyForm Noncommercial 1.0.0</a>.
     </p>
     <script type="module">
-      import { RAGDOLL_BEHAVIOURS, RAGDOLL_CONTROLS, RAGDOLL_DAMPING, RAGDOLL_EVENTS, RAGDOLL_REFLEXES, RAGDOLL_ROLES, RAGDOLL_TUNING, animation, createWorld, effect, geometry, helper, light, material, math, object } from '../runtime/engine.js';
+      import { RAGDOLL_ACT_NAMES, RAGDOLL_BEHAVIOURS, RAGDOLL_CONTROLS, RAGDOLL_DAMPING, RAGDOLL_EVENTS, RAGDOLL_REFLEXES, RAGDOLL_ROLES, RAGDOLL_TUNING, animation, createWorld, defaultTuning, effect, geometry, helper, light, material, math, object, patchTuning } from '../runtime/engine.js';
       import { controls, language, readout, words } from '../runtime/kit.js';
       const say = words();
 
@@ -92,12 +92,24 @@
       // own two are set in place on the live joints by `ragdoll.perform(id, params)`: no property
       // holds them.
       //
+      // And what fits the body beyond them: its parts' friction, scaled by an act held
+      // (`ragdoll.act('friction', { value })`: a greased body slides on, one caked in mud stops
+      // short); its muscles' own spring, their rate and damping (`ragdoll.tuning.muscle`, Unreal's
+      // physical animation stiffness and damping); one role's muscle and those hanging from it
+      // (`part.strength` over `ragdoll.below(part, true)`, Unreal's
+      // `ApplyPhysicalAnimationSettingsBelow`); how its balance steps — how far, how fast, how
+      // high, how many in a row (`ragdoll.tuning.step`); and `ragdoll.resetTuning()`, which forgets
+      // every value the page set of its tuning: the defaults and its asset's tuning over them
+      // again.
+      //
       // The blue lane holds the value the reader last moved at the least the engine accepts, the
-      // orange one at the most, the white one at the reader's own; every other param is the
-      // reader's on all three. `ragdoll.show(id, params)` plays the row whole on each — the
-      // reflexes it sets, the setting, then the push the row gives — and each lane is judged by
-      // the row's promise: the events it names, told in their order, and `ragdoll.is(row.ends)`
-      // once `row.within` seconds have gone by. A row the engine adds to the family appears here.
+      // orange one at the most, the white one at the reader's own — at first the number the row is
+      // about: an act's own (`trigger.value`), else its first that is not an act's weight —; every
+      // other param is the reader's on all three. `ragdoll.show(id, params)` plays the row whole on
+      // each — the reflexes it sets, the setting, then the push the row gives — and each lane is
+      // judged by the row's promise: the events it names, told in their order, and
+      // `ragdoll.is(row.ends)` once `row.within` seconds have gone by. A row the engine adds to the
+      // family appears here.
       const FAMILY = 'config';
       const ROWS = RAGDOLL_BEHAVIOURS.filter((row) => row.family === FAMILY);
       const BY_ID = new Map(ROWS.map((row) => [row.id, row]));
@@ -110,14 +122,18 @@
       world.effects.add(effect.bloom({ intensity: 0.04 }));
 
       // A test hall: a polished concrete floor, a pale wall with a dark wainscot, and three lanes,
-      // each a gym mat long enough to take a fall forward, edged and marked in its colour — blue,
-      // white, orange —, its colour hung on the wall behind it and a lamp above it.
+      // each a gym mat long enough to take a fall either way and a slide along it, edged and marked
+      // in its colour — blue, white, orange —, its colour hung on the wall behind it and a lamp
+      // above it. The mats are stone to the physics (`physics: 'stone'`, friction 0.7): what a
+      // body's own friction is scaled against.
       const LANES = [
         { lane: 'least', x: -2.1, colour: '#3f8fe0' },
         { lane: 'yours', x: 0, colour: '#f2eee4' },
         { lane: 'most', x: 2.1, colour: '#ff8a2c' },
       ];
-      const MAT = 0.04;
+      const MAT = 0.04,
+        MAT_LENGTH = 7.6,
+        MAT_MIDDLE = 1.5;
       const floor = object.mesh(geometry.box(18, 0.2, 16), material.meshStandard({ color: '#5d636b', roughness: 0.4, physics: 'stone' }));
       floor.position.set(0, -0.1, 1.5);
       floor.physics = 'static';
@@ -133,13 +149,13 @@
       const lamp = material.meshStandard({ color: '#000000', emissive: '#fff6e8', emissiveIntensity: 3 });
       for (const { x, colour } of LANES) {
         const paint = material.meshStandard({ color: colour, roughness: 0.6, emissive: colour, emissiveIntensity: 0.25 });
-        const mat = object.mesh(geometry.box(1.6, MAT, 4.6), rubber);
-        mat.position.set(x, MAT / 2, 1);
+        const mat = object.mesh(geometry.box(1.6, MAT, MAT_LENGTH), rubber);
+        mat.position.set(x, MAT / 2, MAT_MIDDLE);
         mat.physics = 'static';
         world.scene.add(mat);
         for (const side of [-1, 1]) {
-          const edge = object.mesh(geometry.box(0.05, 0.004, 4.6), paint);
-          edge.position.set(x + side * 0.8, MAT + 0.002, 1);
+          const edge = object.mesh(geometry.box(0.05, 0.004, MAT_LENGTH), paint);
+          edge.position.set(x + side * 0.8, MAT + 0.002, MAT_MIDDLE);
           edge.castShadow = false;
           world.scene.add(edge);
         }
@@ -166,25 +182,37 @@
         light.hemisphere({ color: '#dfe7f2', groundColor: '#47433d', intensity: 0.9 }),
       );
 
-      // Hero on each lane's mark, breathing on its idle clip, its ragdoll the one the compiler
+      // Hero on each lane's mark, breathing on its idle clip — or waving, for a row whose arm's
+      // muscle must show against the pose it is driven to —, its ragdoll the one the compiler
       // fitted to its skin, the clips it gets up by, and its capsules and joint cones on demand.
       const HERO = '../assets/examples/hero/cache/native/full/manifest.json';
+      const CLIPS = ['idle', 'wave'];
       const bodies = await Promise.all(
         LANES.map(async (lane) => {
           const model = await world.scene.load(HERO);
           model.position.set(lane.x, MAT, 0);
           const clips = Object.fromEntries(model.animations.map((clip) => [clip.name, clip]));
-          for (const name of ['idle', 'getUpFaceUp', 'getUpFaceDown']) if (!clips[name]) throw new Error(`Hero must keep its ${name}`);
-          const idle = animation.createMixer(model).clipAction(clips.idle).play();
+          for (const name of [...CLIPS, 'getUpFaceUp', 'getUpFaceDown']) if (!clips[name]) throw new Error(`Hero must keep its ${name}`);
+          const mixer = animation.createMixer(model);
+          const actions = Object.fromEntries(CLIPS.map((name) => [name, mixer.clipAction(clips[name])]));
           const ragdoll = await model.ragdoll();
           ragdoll.getUpClips = { faceUp: clips.getUpFaceUp, faceDown: clips.getUpFaceDown };
           const guides = helper.ragdoll(ragdoll);
           guides.visible = false;
           world.scene.add(guides);
           // The asset as made, put back after a row that changed its joints in place.
-          return { ...lane, model, idle, ragdoll, guides, original: ragdoll.asset, limited: false, heard: [], params: {}, track: null, result: null };
+          return { ...lane, model, actions, playing: actions.idle.play(), ragdoll, guides, original: ragdoll.asset, limited: false, heard: [], params: {}, track: null, result: null, tunedBefore: 0 };
         }),
       );
+      // Every lane on the same clip, cross-faded: the parts follow whatever it poses.
+      const playClip = (name) => {
+        for (const body of bodies) {
+          const next = body.actions[name];
+          if (next === body.playing) continue;
+          body.playing.crossFadeTo(next, 0.35);
+          body.playing = next;
+        }
+      };
       // The body's whole mass and its leg (`ragdoll.measures`): what a push is counted in.
       const mass = bodies[0].original.parts.reduce((sum, part) => sum + part.mass, 0);
       const { leg } = bodies[0].ragdoll.measures;
@@ -242,7 +270,7 @@
         }
         return 0.001;
       };
-      const PAGE_KEYS = new Set(['behaviour', 'play', 'reset', 'defaults', 'capsules']);
+      const PAGE_KEYS = new Set(['behaviour', 'clip', 'play', 'reset', 'defaults', 'capsules']);
       const FIELDS = new Map();
       const keyOf = new Map();
       for (const row of ROWS)
@@ -264,29 +292,63 @@
       // A choice holds strings: an option of numbers is read back as its number.
       const readValue = ({ param }, value) => (isOption(param) ? (param.options.find((option) => String(option) === value) ?? value) : value);
       // What the reader set, row by row: each row starts at its catalogue defaults. The value the
-      // lanes spread is the row's number the reader moved last: its first at the start.
+      // lanes spread is the row's number the reader moved last; at the start, the number the row
+      // is about: its act's own (`trigger.value`, the friction's scale), else its first that is not
+      // an act's share among the others (`weight`), else its first.
       const defaultsOf = (row) => Object.fromEntries(Object.entries(row.params).filter(([, param]) => isNumber(param) || isOption(param)).map(([name, param]) => [name, startValue(param)]));
       const chosen = new Map(ROWS.map((row) => [row.id, defaultsOf(row)]));
-      const firstNumber = (row) => Object.keys(row.params).find((name) => isNumber(row.params[name])) ?? null;
+      const numbers = (row) => Object.keys(row.params).filter((name) => isNumber(row.params[name]));
+      const firstNumber = (row) => (row.trigger.kind === 'act' && row.trigger.value) || numbers(row).find((name) => name !== 'weight') || numbers(row)[0] || null;
       const compared = new Map(ROWS.map((row) => [row.id, firstNumber(row)]));
       const laneValue = (body, param, yours) => (body.lane === 'least' ? param.minimum : body.lane === 'most' ? param.maximum : yours);
 
       // The tuning that fits a row's behaviour to a body (`row.tuning`, groups of
       // `RAGDOLL_TUNING`): each value of those groups a slider, in its unit, set on every lane's
-      // ragdoll (`ragdoll.tuning`) as the row plays — the others at their defaults.
-      const GROUPS = [...new Set(ROWS.flatMap((row) => row.tuning))];
-      const TUNING = GROUPS.flatMap((group) => Object.entries(RAGDOLL_TUNING[group]).map(([name, spec]) => ({ key: `${group}.${name}`, group, name, spec })));
+      // ragdoll (`ragdoll.tuning`) as the row plays — every other value as its asset holds it. A
+      // group the row's own trigger sets (`trigger.kind === 'tuning'`) is its params already: the
+      // lanes spread it.
+      const tunedBy = (row) => row.tuning.filter((group) => !(row.trigger.kind === 'tuning' && row.trigger.group === group));
+      const GROUPS = [...new Set(ROWS.flatMap(tunedBy))];
+      const TUNING = GROUPS.flatMap((group) => Object.entries(RAGDOLL_TUNING[group]).map(([name, spec]) => ({ key: `${group}.${name}`, group, name, spec, start: bodies[0].ragdoll.tuning[group][name] })));
       const tune = (ragdoll, row) => {
-        if (!TUNING.length) return;
         const patch = {};
-        for (const { key, group, name, spec } of TUNING) (patch[group] ??= {})[name] = row.tuning.includes(group) ? ui[key] : spec.default;
-        ragdoll.tuning = patch;
+        for (const { key, group, name } of TUNING) if (tunedBy(row).includes(group)) (patch[group] ??= {})[name] = ui[key];
+        if (Object.keys(patch).length) ragdoll.tuning = patch;
+      };
+      // The tuning as the ragdoll was made — the defaults, its asset's tuning over them —, and how
+      // many of its values a lane holds otherwise now: what the page set and a reset forgets.
+      const AS_MADE = defaultTuning();
+      if (bodies[0].original.tuning) patchTuning(AS_MADE, bodies[0].original.tuning);
+      const tunedOff = (ragdoll) => {
+        const now = ragdoll.tuning;
+        let off = 0;
+        for (const [group, values] of Object.entries(AS_MADE)) for (const [name, value] of Object.entries(values)) if (Math.abs(now[group][name] - value) > 1e-9) off++;
+        return off;
+      };
+      // A row whose trigger sets the tuning, and one that gives it back (`resetTuning`): their
+      // lanes are read for the tuning they hold.
+      const resets = (row) => row.trigger.kind === 'call' && row.trigger.method === 'resetTuning';
+      const readsTuning = (row) => row.trigger.kind === 'tuning' || resets(row);
+      // A reset needs a tuning to forget: before it is shown, each lane takes the family's rows
+      // that set the tuning, each at that lane's spread of the number it compares — blue at its
+      // least, orange at its most, white at yours — and the reader's values for the rest.
+      const TUNING_ROWS = ROWS.filter((row) => row.trigger.kind === 'tuning');
+      const tuningBefore = (body) => {
+        const patch = {};
+        for (const row of TUNING_ROWS) {
+          const name = compared.get(row.id),
+            yours = chosen.get(row.id);
+          patch[row.trigger.group] = { ...(patch[row.trigger.group] ?? {}), ...yours, ...(name && { [name]: laneValue(body, row.params[name], yours[name]) }) };
+        }
+        return patch;
       };
 
       // WHAT A ROW PLAYS ON. Before each row every lane is put back as its ragdoll was made: its
-      // settings, its reflexes, every part's muscle and blend, and its joints (a row of limits sets
-      // them in place: `setAsset` with the asset as made makes them again); its breath restarted
-      // so that the push lands on the same pose on all three.
+      // settings, its reflexes, every part's muscle and blend, its joints (a row of limits sets
+      // them in place: `setAsset` with the asset as made makes them again), no act held
+      // (`act(name, null)` lets go of each one `acting` names: a friction scaled, given back) and its
+      // tuning as its asset holds it (`resetTuning`); its clip restarted so that the push lands on
+      // the same pose on all three.
       const REFLEXES = Object.fromEntries(Object.entries(RAGDOLL_REFLEXES).map(([name, spec]) => [name, spec.default]));
       const DAMPING = Object.fromEntries(Object.entries(RAGDOLL_DAMPING).map(([name, spec]) => [name, spec.default]));
       const JOINT_SETTINGS = new Set(['limits', 'softLimits']);
@@ -302,17 +364,37 @@
         }
         if (body.limited) ragdoll.setAsset(body.original);
         body.limited = false;
-        body.idle.time = 0;
+        for (const name of RAGDOLL_ACT_NAMES) if (ragdoll.acting(name)) ragdoll.act(name, null);
+        ragdoll.resetTuning();
+        body.playing.time = 0;
       };
 
       // The state a row starts from (`row.from`): on its feet and active; lying where a fall of
       // its own left it. One that may start from anything starts where its change shows: a row
       // that hands the body back to the animation, in a fall under way; any other, on its clip.
       const startOf = (row, params) => (row.from !== 'any' ? row.from : Object.values(params).includes('animated') ? 'falling' : 'animated');
+      // The clip a row shows best over: a role's muscle with nothing done to the body over the
+      // wave, the arm raised against what its muscle holds; the rest over the breath, the push
+      // landing on the same pose on every lane.
+      const clipOf = (row) => (ui.clip !== 'suited' ? ui.clip : row.stimulus.kind === 'none' && 'role' in row.params ? 'wave' : 'idle');
+
+      // Lying, each lane lies the same way: let go (`fall`) with a nudge back on its trunk
+      // (`ragdoll.hit` on each of its pelvis', spine's and chest's capsules, a share of LAY legs a
+      // second given the whole body), it comes to rest on its back along its mat, its feet toward
+      // the camera — where a push to its front (`toward: 'front'`, its own frame) sends it.
+      const LAY = 0.5;
+      const TRUNK = ['pelvis', 'spine', 'chest'];
+      const nudgeBack = ({ ragdoll, model }) => {
+        const trunk = ragdoll.parts.filter((part) => TRUNK.includes(part.role));
+        const back = math.vector3(0, 0, -1).applyQuaternion(model.quaternion).multiplyScalar((LAY * leg * mass) / trunk.length);
+        for (const part of trunk) ragdoll.hit(math.vector3().fromArray(ragdoll.asset.parts[part.index].center).applyQuaternion(part.quaternion).add(part.position), back);
+      };
 
       let turn = 0;
       // Every lane up on its mark, eased onto its clip (`recover`: `'animated'` while it eases),
-      // then brought to `start` together; nothing more once a newer turn began.
+      // then brought to `start` together; nothing more once a newer turn began. A row that starts
+      // aiming has its arm pointed first by the catalogue's own aim (`show('aim')`).
+      const AIM = RAGDOLL_BEHAVIOURS.find((row) => row.id === 'aim');
       async function getReady(start, mine) {
         for (const body of bodies) {
           restore(body);
@@ -324,31 +406,44 @@
         if (mine !== turn || start === 'animated') return;
         for (const { ragdoll } of bodies) ragdoll.mode = 'active';
         await after(0.6);
-        if (mine !== turn || start === 'standing' || start === 'gripping') return;
-        for (const { ragdoll } of bodies) ragdoll.fall();
+        if (mine !== turn || start === 'gripping') return;
+        if (start === 'aiming' && AIM) {
+          for (const { ragdoll } of bodies) ragdoll.show('aim');
+          await after(AIM.within);
+        }
+        if (mine !== turn || start === 'standing' || start === 'aiming') return;
+        for (const body of bodies) {
+          body.ragdoll.fall();
+          if (start === 'lying') nudgeBack(body);
+        }
         if (start === 'falling') await after(0.45);
         else await Promise.all(bodies.map(({ ragdoll }) => told(ragdoll, 'settled', 8)));
       }
 
       // WHAT EACH LANE DID, read from its parts as they stand each frame over the row's seconds:
-      // how far its chest gave across the ground, its pelvis' fastest turn, and — for a row that
-      // names a role — how far that role's joints bent from where they stood, each part's turn
-      // in its parent's frame (`ragdoll.parts`, the asset's `parent`).
+      // how far its chest went across the ground — a give, a fall, a slide —, its pelvis' fastest
+      // turn, the steps it took to catch itself (`'stumbled'`, told at each), and — for a row that
+      // names a role, or strikes one — how far that role's joints bent from where they stood, each
+      // part's turn in its parent's frame (`ragdoll.parts`, the asset's `parent`).
       const between = math.quaternion();
       const turnIn = (parts, parent, part) => between.copy(parts[parent].quaternion).invert().multiply(parts[part].quaternion);
+      // The role a row is read on, and its side (0: both): the one it names, else the part its
+      // push strikes.
+      const bentOf = (row, params) => ('role' in row.params ? { role: params.role, side: params.side ?? 0 } : row.stimulus.kind === 'hit' ? { role: row.stimulus.role, side: row.stimulus.side ?? 0 } : null);
       const trackFrom = (body, row) => {
         const { parts } = body.ragdoll,
           joints = body.ragdoll.asset.parts;
         const chest = Math.max(0, parts.findIndex((part) => part.role === 'chest'));
-        const role = 'role' in row.params ? body.params.role : null;
+        const bent = bentOf(row, body.params);
+        const onSide = (part) => !bent.side || part.side === 0 || part.side === bent.side;
         return {
           chest,
           from: parts[chest].position.clone(),
           pelvis: parts[0].quaternion.clone(),
           gave: 0,
           spin: 0,
-          bend: role ? 0 : null,
-          joints: role ? parts.filter((part) => part.role === role && joints[part.index].parent >= 0).map((part) => ({ part: part.index, parent: joints[part.index].parent, rest: turnIn(parts, joints[part.index].parent, part.index).clone() })) : [],
+          bend: bent ? 0 : null,
+          joints: bent ? parts.filter((part) => part.role === bent.role && onSide(part) && joints[part.index].parent >= 0).map((part) => ({ part: part.index, parent: joints[part.index].parent, rest: turnIn(parts, joints[part.index].parent, part.index).clone() })) : [],
         };
       };
       const measure = (body, seconds) => {
@@ -385,8 +480,10 @@
         return { passed: next === row.events.length && ended, next, state };
       };
 
-      // The lanes' table, under the frame: each lane's value, how it ended, when it fell, and what
-      // it measured.
+      // The lanes' table, under the frame: each lane's value, how it ended, and what it measured —
+      // the columns a row's showing makes count: when it went down (unless it starts lying), the
+      // steps it took (a row that tells them), the bend of the role it names or strikes, and the
+      // tuning it holds off its asset (a row that sets the tuning or gives it back).
       const table = document.getElementById('lanes');
       const cell = (tag, text = '') => {
         const element = document.createElement(tag);
@@ -396,17 +493,30 @@
       const write = (element, text) => {
         if (element && element.textContent !== text) element.textContent = text;
       };
-      const paramLabel = (name) => {
-        const key = `param-${name}`;
-        const text = say(key);
-        return text === key ? name : text;
+      // A param's name in the table: the row's own word for its control, else the param's.
+      const paramLabel = (row, name) => {
+        for (const key of [`param-${keyOf.get(`${row.id}/${name}`)}`, `param-${name}`]) {
+          const text = say(key);
+          if (text !== key) return text;
+        }
+        return name;
       };
+      const columnsOf = (row) => ({
+        down: row.from !== 'lying',
+        steps: row.events.includes('stumbled'),
+        bent: bentOf(row, chosen.get(row.id)),
+        tuned: readsTuning(row),
+      });
       let cells = [];
       function drawTable(row) {
         const name = compared.get(row.id);
-        const role = 'role' in row.params ? chosen.get(row.id).role : null;
-        const titles = [say('col-lane'), name ? paramLabel(name) : say('col-value'), say('col-ends'), say('col-down'), say('col-gave'), say('col-spin')];
-        if (role) titles.push(say('col-bend', { role: say(`role-${role}`) }));
+        const { down, steps, bent, tuned } = columnsOf(row);
+        const titles = [say('col-lane'), name ? paramLabel(row, name) : say('col-value'), say('col-ends')];
+        if (down) titles.push(say('col-down'));
+        titles.push(say('col-gave'), say('col-spin'));
+        if (steps) titles.push(say('col-steps'));
+        if (bent) titles.push(say('col-bend', { role: say(`role-${bent.role}`) }));
+        if (tuned) titles.push(say('col-tuned'));
         const header = document.createElement('tr');
         header.append(...titles.map((title) => cell('th', title)));
         cells = bodies.map((body) => {
@@ -416,28 +526,32 @@
           swatch.className = 'swatch';
           swatch.style.background = body.colour;
           lane.append(swatch, say(`lane-${body.lane}`));
-          const found = { body, line, ends: cell('td', '…'), down: cell('td', '—'), gave: cell('td', '—'), spin: cell('td', '—'), bend: role ? cell('td', '—') : null };
-          line.append(lane, cell('td', name ? number(body.params[name]) : '—'), found.ends, found.down, found.gave, found.spin);
-          if (found.bend) line.append(found.bend);
+          const found = { body, line, ends: cell('td', '…'), down: down ? cell('td', '—') : null, gave: cell('td', '—'), spin: cell('td', '—'), steps: steps ? cell('td', '—') : null, bend: bent ? cell('td', '—') : null, tuned: tuned ? cell('td', '—') : null };
+          line.append(lane, cell('td', name ? number(body.params[name]) : '—'), ...[found.ends, found.down, found.gave, found.spin, found.steps, found.bend, found.tuned].filter(Boolean));
           return found;
         });
         table.replaceChildren(header, ...cells.map(({ line }) => line));
       }
       function refreshTable(row) {
-        for (const { body, ends, down, gave, spin, bend } of cells) {
+        for (const { body, ends, down, gave, spin, steps, bend, tuned } of cells) {
           const { track, result } = body;
-          const fell = body.heard.find(({ event, at }) => event === 'fallen' && at <= row.within + 1e-6);
+          const within = body.heard.filter(({ at }) => at <= row.within + 1e-6);
+          const fell = within.find(({ event }) => event === 'fallen');
           write(down, fell ? say('seconds', { n: time(fell.at) }) : '—');
           if (track) {
             write(gave, say('metres', { n: number(track.gave) }));
             write(spin, say('spin', { n: number(track.spin) }));
+            write(steps, String(within.filter(({ event }) => event === 'stumbled').length));
             if (track.bend !== null) write(bend, say('degrees', { n: Math.round((track.bend * 180) / Math.PI) }));
+            write(tuned, say('tunedOff', { before: body.tunedBefore, now: tunedOff(body.ragdoll) }));
           }
           write(ends, result ? `${result.passed ? '✓' : '✗'} ${result.state ? say(`state-${result.state}`) : '—'}` : '…');
           ends.className = result ? (result.passed ? 'passed' : 'failed') : '';
         }
       }
 
+      // How long a reset's lanes stand in the tuning it is to forget before it is shown.
+      const TUNED_FIRST = 1.2;
       let watching = null;
       async function play() {
         const mine = ++turn;
@@ -454,20 +568,29 @@
         listening = false;
         watching = null;
         shownEvents('');
+        playClip(clipOf(row));
         drawTable(row);
         verdict(say('gettingReady', { start: say(`from-${start}`) }));
         await getReady(start, mine);
         if (mine !== turn) return;
-        for (const body of bodies) {
-          tune(body.ragdoll, row);
-          body.track = trackFrom(body, row);
-          if (row.trigger.kind === 'setting' && JOINT_SETTINGS.has(row.trigger.path)) body.limited = true;
-        }
-        elapsed = 0;
-        listening = true;
-        watching = row;
-        // The same row, the same push, the same frame: only the lanes' values differ.
         try {
+          // A reset's lanes first take the tuning it is to forget, and stand in it a moment.
+          if (resets(row)) {
+            for (const body of bodies) body.ragdoll.tuning = tuningBefore(body);
+            verdict(say('tunedFirst'));
+            await after(TUNED_FIRST);
+            if (mine !== turn) return;
+          }
+          for (const body of bodies) {
+            tune(body.ragdoll, row);
+            body.tunedBefore = tunedOff(body.ragdoll);
+            body.track = trackFrom(body, row);
+            if (row.trigger.kind === 'setting' && JOINT_SETTINGS.has(row.trigger.path)) body.limited = true;
+          }
+          elapsed = 0;
+          listening = true;
+          watching = row;
+          // The same row, the same push, the same frame: only the lanes' values differ.
           for (const body of bodies) body.ragdoll.show(row.id, body.params);
         } catch (error) {
           watching = null;
@@ -489,17 +612,27 @@
         listening = false;
         watching = null;
         verdict('');
+        playClip(clipOf(row));
         getReady(startOf(row, chosen.get(row.id)), mine);
       };
 
       // How a row is started, as a page would write it: a property the ragdoll has, a method of
-      // its, else the catalogue's own call — the joints' settings have no property.
+      // its, an act with its options — its weight, its own number (the param the row names
+      // `trigger.value`) —, a group of its tuning, else the catalogue's own call — the joints'
+      // settings and a role's muscle have no property.
       const literal = (value) => (typeof value === 'number' ? String(+value.toFixed(3)) : `'${value}'`);
       const PROPERTIES = new Set(['mode', 'strength', 'hold', 'damping']);
       const callOf = (row, params) => {
         const { trigger } = row,
           entries = Object.entries(params);
         const list = entries.map(([name, value]) => `${name}: ${literal(value)}`).join(', ');
+        if (trigger.kind === 'act') {
+          const options = entries.map(([name, value]) => `${name === trigger.value ? 'value' : name}: ${literal(value)}`);
+          if (trigger.random) options.push('random: true');
+          if (trigger.object) options.push('object');
+          return `ragdoll.act('${trigger.act}', { ${options.join(', ')} })`;
+        }
+        if (trigger.kind === 'tuning') return `ragdoll.tuning = { ${trigger.group}: { ${list} } }`;
         if (trigger.kind === 'call' && entries.length <= 1) return `ragdoll.${trigger.method}(${entries.map(([, value]) => literal(value)).join('')})`;
         if (trigger.kind === 'setting' && PROPERTIES.has(trigger.path)) return `ragdoll.${trigger.path} = ${entries.length === 1 ? literal(entries[0][1]) : `{ ${list} }`}`;
         if (trigger.kind === 'reflex') return `ragdoll.reflexes.${trigger.key} = ${literal(params.weight)}`;
@@ -510,7 +643,8 @@
       const SPECS = {
         behaviour: ROWS.map((row) => row.id),
         ...Object.fromEntries([...FIELDS].map(([key, field]) => [key, specOf(field)])),
-        ...Object.fromEntries(TUNING.map(({ key, spec }) => [key, [spec.minimum, spec.maximum, spec.default, stepOf(spec)]])),
+        ...Object.fromEntries(TUNING.map(({ key, spec, start }) => [key, [spec.minimum, spec.maximum, start, stepOf({ ...spec, default: start })]])),
+        clip: ['suited', ...CLIPS],
         play: () => play(),
         reset: () => reset(),
         defaults: () => defaults(),
@@ -520,6 +654,7 @@
         if (key === undefined) return;
         const row = BY_ID.get(values.behaviour);
         if (key === 'behaviour') return select(row, true);
+        if (key === 'clip') return playClip(clipOf(row));
         if (key === 'capsules') {
           for (const { guides } of bodies) guides.visible = values.capsules;
           return;
@@ -573,7 +708,12 @@
         summary(summaryOf(row));
         started(callOf(row, yours));
         const param = name && row.params[name];
-        spread(param ? say('comparing', { param: paramLabel(name), least: number(param.minimum), yours: number(yours[name]), most: number(param.maximum) }) : say('nothingCompared'));
+        const spreadOf = (of, named) => say('comparing', { param: paramLabel(of, named), least: number(of.params[named].minimum), yours: number(chosen.get(of.id)[named]), most: number(of.params[named].maximum) });
+        // A reset spreads nothing of its own: what its lanes hold before it, the tuning rows'.
+        if (resets(row)) {
+          const before = TUNING_ROWS.filter((each) => compared.get(each.id)).map((each) => spreadOf(each, compared.get(each.id)));
+          spread(before.length ? say('comparingReset', { before: before.join(' ; ') }) : say('nothingCompared'));
+        } else spread(param ? spreadOf(row, name) : say('nothingCompared'));
       };
       function select(row, replay) {
         for (const [key, field] of FIELDS) {
@@ -581,14 +721,17 @@
           showField(key, mine);
           if (mine) setField(key, isOption(field.param) ? String(chosen.get(row.id)[field.name]) : chosen.get(row.id)[field.name]);
         }
-        for (const { key, group } of TUNING) showField(key, row.tuning.includes(group));
+        for (const { key, group } of TUNING) showField(key, tunedBy(row).includes(group));
         describe(row);
         if (replay) play();
+        else playClip(clipOf(row));
       }
+      // The catalogue's values for the row's params, and its tuning as the ragdoll was made.
       function defaults() {
         const row = BY_ID.get(ui.behaviour);
         chosen.set(row.id, defaultsOf(row));
         compared.set(row.id, firstNumber(row));
+        for (const { key, group, start } of TUNING) if (tunedBy(row).includes(group)) setField(key, start);
         select(row, false);
       }
 
@@ -624,7 +767,8 @@
         } else if (event.code === 'KeyR') reset();
       });
 
-      // The three lanes from the front right and above: the falls come forward along the mats.
+      // The three lanes from the front right and above: the falls and slides come forward along
+      // the mats.
       world.camera.position.set(4.6, 3, 7);
       world.controls.target.set(0, 0.75, 0.9);
       world.controls.minDistance = 2;
