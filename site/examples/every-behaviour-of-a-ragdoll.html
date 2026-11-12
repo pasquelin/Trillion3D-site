@@ -112,7 +112,8 @@
       // What a row changes and the next must find as it was — the engine's own test shows each
       // row on a body just made —: its settings, each part's strength and blend, its reflexes at
       // their defaults (`RAGDOLL_REFLEXES`: a row's `reflexes` replace only those it names), its
-      // joints (a row of limits sets them in place, `ragdoll.asset` then another), and its tuning.
+      // joints (a row of limits sets them in place, `ragdoll.asset` then another), its tuning, and
+      // its bones: a joint the last row broke made whole again.
       const rest = {
         strength: ragdoll.strength,
         hold: ragdoll.hold,
@@ -134,7 +135,13 @@
         ragdoll.damping = rest.damping;
         ragdoll.parts.forEach((part, k) => ([part.strength, part.blend] = rest.parts[k]));
         ragdoll.reflexes = REFLEXES;
-        applyTuning();
+        // Every value the page set forgotten (`resetTuning`), and no bone that breaks
+        // (`tuning.fracture.strength = 0`): the module mends every joint a row broke, the break
+        // never carried over. The tuning is sent once a frame, its last values only: the panel's
+        // value goes back on once a frame has sent this (`applyTuning`, in `play`), or a value set
+        // in this same turn would keep the joint broken.
+        ragdoll.resetTuning();
+        ragdoll.tuning = { fracture: { strength: 0 } };
       }
 
       // What a row asked of its head and hands, the acts it holds and what the page joined to it,
@@ -685,6 +692,60 @@
         ball.physics.applyImpulse(speed.multiplyScalar(PITCH.mass));
       }
 
+      // ---------------------------------------------------------------- a broken limb
+      // A joint forced past its limits harder than its bone stands (`ragdoll.tuning = { fracture:
+      // { strength } }`, in megapascals: 0, none breaks) breaks: it turns loose `fracture.give`
+      // past its limits, and its part and every part below it hang limp. `part.broken` tells it,
+      // part by part (its joint to its parent), as the simulation last told; `is('broken')`, the
+      // body. Each frame, a red band round each broken joint and a red glass over the limb that
+      // hangs from it, read from the parts as they stand (`part.position`, `part.quaternion`) and
+      // the asset's capsules and joints (`ragdoll.asset.parts[k]`).
+      const sore = material.meshStandard({ color: '#ff4a3d', emissive: '#ff2a1a', emissiveIntensity: 0.8, roughness: 0.4, transparent: true, opacity: 0.35, depthWrite: false });
+      const crack = material.meshStandard({ color: '#000000', emissive: '#ff3020', emissiveIntensity: 5 });
+      const Z = math.vector3(0, 0, 1);
+      // One mark of each shape, made the first time it is needed, kept, shown while it marks.
+      const markOf = (shape, look, key) =>
+        keep(`mark ${key}`, () => {
+          const mesh = object.mesh(shape(), look);
+          mesh.castShadow = false;
+          world.scene.add(mesh);
+          return mesh;
+        });
+      let marked = [];
+      function markBreaks() {
+        for (const mesh of marked) mesh.visible = false;
+        marked = [];
+        const spec = ragdoll.asset.parts;
+        const limp = [];
+        const broken = [];
+        ragdoll.parts.forEach((part, k) => {
+          const { parent, radius, halfHeight, joint: link } = spec[k];
+          // Its parent comes before it: what hangs below a break is known in one walk.
+          limp[k] = part.broken || (parent >= 0 && limp[parent]);
+          if (!limp[k]) return;
+          // The glass a little wider than its capsule, along its axis.
+          const { centre, axis } = capsuleOf(part);
+          const glass = markOf(() => geometry.capsule(radius + 0.015, 2 * halfHeight, 6, 16), sore, `glass ${k} ${radius} ${halfHeight}`);
+          glass.position.copy(centre);
+          glass.quaternion.setFromUnitVectors(UP, axis);
+          glass.visible = true;
+          marked.push(glass);
+          if (!part.broken) return;
+          // The band round the joint that broke, as wide as the thicker of the two parts it joins.
+          broken.push(part.side ? `part('${part.role}', ${part.side})` : `part('${part.role}')`);
+          const wider = Math.max(radius, parent >= 0 ? spec[parent].radius : 0) + 0.03;
+          const band = markOf(() => geometry.torus(wider, 0.012, 8, 32), crack, `band ${k} ${wider}`);
+          band.position
+            .set(...link.position)
+            .applyQuaternion(part.quaternion)
+            .add(part.position);
+          band.quaternion.setFromUnitVectors(Z, axis);
+          band.visible = true;
+          marked.push(band);
+        });
+        brokenShown(broken.join(', ') || '—');
+      }
+
       // ---------------------------------------------------------------- showing a row
       // Waiting on the world's own time (`world.clock.time`: the seconds its frames — its physics
       // with them — lived), never for ever: `seconds` of it gone by, or `done()`. Answers whether
@@ -724,6 +785,8 @@
         ragdoll.recover(0.4);
         frame(scene);
         if (!(await wait(0.7))) return null;
+        // Whole again by now: the panel's tuning value back on.
+        applyTuning();
         ragdoll.mode = 'active';
         if (row.from !== 'falling' && !(await wait(0.4))) return null;
         // A bar over it, placed from the body now that it stands; a bag or a door to strike, put
@@ -931,7 +994,7 @@
       // value by group then name, with its default and bounds in its unit. One value at a time is
       // set here, over the others' defaults: each row forgets what the last set
       // (`ragdoll.resetTuning()`) and takes this one again. Picking one plays the first row its
-      // group tunes.
+      // group tunes, the value where that row starts it.
       const TUNING_WORDS = Object.entries(RAGDOLL_TUNING).flatMap(([group, values]) => Object.keys(values).map((name) => `${group}.${name}`));
       let tuned = null;
       function applyTuning() {
@@ -942,13 +1005,30 @@
         const spec = RAGDOLL_TUNING[group][name];
         tuningShown(`${group}.${name} = ${number(value)} ${say(`unit-${spec.unit}`)} (${spec.minimum} – ${spec.maximum}, ${say('byDefault')} ${number(spec.default)})`);
       };
+      // A value whose range reaches far past where it is used — a bone's strength, 0 to 1000 MPa,
+      // broken from a quarter of one; a stream's density, from air's 1.2 kg/m³ to 2000 — is set
+      // along the cube of the slider, its small values within reach; any other, along it.
+      const wide = (spec) => spec.maximum - spec.minimum > 100 * Math.max(Math.abs(spec.default), 1);
+      const valueAt = (spec, share) => spec.minimum + (wide(spec) ? share ** 3 : share) * (spec.maximum - spec.minimum);
+      const shareOf = (spec, value) => {
+        const share = (value - spec.minimum) / (spec.maximum - spec.minimum);
+        return wide(spec) ? Math.cbrt(share) : share;
+      };
+      // Where a value picked starts: as the row its group starts gives it — `fracture`'s strength
+      // at the row's 0.25 MPa, where the table's 0 breaks nothing —, else at its default.
+      const startOf = (group, name) => {
+        const row = rowTuning(group);
+        const own = row?.trigger.kind === 'tuning' && row.trigger.group === group ? row.params[name] : undefined;
+        return own?.default ?? RAGDOLL_TUNING[group][name].default;
+      };
       function tune(key, share) {
         const [group, name] = key.split('.');
         const spec = RAGDOLL_TUNING[group][name];
-        const value = share === null ? spec.default : spec.minimum + share * (spec.maximum - spec.minimum);
+        const value = share === null ? startOf(group, name) : valueAt(spec, share);
         tuned = { group, name, value };
         applyTuning();
         showTuning(group, name, value);
+        return shareOf(spec, value);
       }
       const rowTuning = (group) => ROWS.find((row) => row.tuning.includes(group));
 
@@ -979,7 +1059,9 @@
           tally('');
           play(values.behaviour);
         } else if (key === 'tuningWord' || key === 'tuningValue') {
-          tune(values.tuningWord, key === 'tuningWord' ? null : values.tuningValue);
+          // A value picked starts where its row starts it, its slider put there.
+          const share = tune(values.tuningWord, key === 'tuningWord' ? null : values.tuningValue);
+          if (key === 'tuningWord') setField('tuningValue', share);
           const row = rowTuning(values.tuningWord.split('.')[0]);
           if (row) {
             list.replaceChildren();
@@ -1052,6 +1134,7 @@
         stimulusShown = readout('stimulus'),
         shownEvents = readout('events'),
         stateShown = readout('state'),
+        brokenShown = readout('broken'),
         actsShown = readout('acts'),
         verdict = readout('verdict'),
         tally = readout('tally'),
@@ -1068,11 +1151,12 @@
       });
 
       // Where it is now — every state of `RAGDOLL_STATES` it is in (`ragdoll.is`), several at
-      // once — and the acts it holds (`ragdoll.acting`); the ropes a pull holds, where its parts
-      // are now.
+      // once —, the joints it has broken (`part.broken`) and the acts it holds
+      // (`ragdoll.acting`); the ropes a pull holds and a broken limb, where its parts are now.
       world.onFrame(() => {
         if (guides.visible) guides.update();
         if (tied) drawRopes();
+        markBreaks();
         stateShown(
           RAGDOLL_STATES.filter((state) => ragdoll.is(state))
             .map((state) => say(state))
