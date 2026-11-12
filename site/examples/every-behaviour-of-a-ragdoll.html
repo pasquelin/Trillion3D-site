@@ -71,7 +71,12 @@
       // Hero in the state the row starts from, shows it and checks the row's own promise — the
       // events told in their order and `ragdoll.is(row.ends)` within `row.within` seconds. The
       // rows are read from the table, family by family (`RAGDOLL_FAMILIES`): a row the engine adds
-      // is on the page, and "Play them all" runs every one of them.
+      // is on the page, and "Play them all" runs every one of them. Each kind of scene a row may
+      // need (`RAGDOLL_NEEDS`) is built here — a roof's edge, a garden wall, a bar on posts, a
+      // swinging lantern, a weapon in its hand, a drop, a flight of stairs going down from a
+      // landing, a fixed bar over its head, the surface of the water it is in —, and what a row's
+      // act is about is drawn where its point is: a rope's pulley, ring or pin, each rope drawn as
+      // the module holds it; a heavy bag or a door to strike; a ball thrown at it to guard against.
       const ROWS = RAGDOLL_FAMILIES.flatMap((family) => RAGDOLL_BEHAVIOURS.filter((row) => row.family === family));
       const BY_ID = new Map(RAGDOLL_BEHAVIOURS.map((row) => [row.id, row]));
       // The rows two starts are made by, as the engine defines them (`RAGDOLL_STARTS`): gripping
@@ -132,8 +137,8 @@
       // What a row asked of its head and hands, the acts it holds and what the page joined to it,
       // let go of: its look and aim (`null`), what each hand holds (`weapon(side, null)`), its
       // grips (`release()`), every act still held (`ragdoll.acting(name)`, `act(name, null)`: a
-      // flinch, a blast, a recoil are over by themselves), the page's joints
-      // (`world.physics.remove`) and the scenery.
+      // flinch, a blast, a recoil are over by themselves — a pull's ropes go with its act), the
+      // page's joints (`world.physics.remove`) and the scenery.
       const props = [];
       const joints = [];
       function letGo() {
@@ -144,6 +149,7 @@
         for (const name of RAGDOLL_ACT_NAMES) if (ragdoll.acting(name)) ragdoll.act(name, null);
         for (const link of joints.splice(0)) world.physics.remove(link);
         for (const prop of props.splice(0)) world.scene.remove(prop);
+        tied = null;
       }
       const place = (mesh, physics) => {
         // Set again each time it is put back, its body is made anew where it now stands, still.
@@ -167,6 +173,14 @@
       const brass = material.meshStandard({ color: '#b08a3e', metalness: 1, roughness: 0.35 });
       const flame = material.meshStandard({ color: '#ffe2b0', emissive: '#ffb45c', emissiveIntensity: 2.5, roughness: 0.2 });
       const glow = material.meshStandard({ color: '#000000', emissive: '#ff8a3d', emissiveIntensity: 4 });
+      // Water seen from above and from below: a clear blue sheet, drawn over what is behind it.
+      const waterLook = material.meshStandard({ color: '#2f7fb0', roughness: 0.05, transparent: true, opacity: 0.42, depthWrite: false, side: 'double' });
+      const hemp = material.meshStandard({ color: '#b39a68', roughness: 0.95 });
+      const timber = material.meshStandard({ color: '#7a5636', roughness: 0.8 });
+      const leather = material.meshStandard({ color: '#7d2a22', roughness: 0.55 });
+      const doorPaint = material.meshStandard({ color: '#3e6a86', roughness: 0.5 });
+      const trim = material.meshStandard({ color: '#ece6da', roughness: 0.7 });
+      const rubber = material.meshStandard({ color: '#d63b2b', roughness: 0.45 });
       const UP = math.vector3(0, 1, 0);
       const piece = (shape, look, [x, y, z], parent) => {
         const mesh = object.mesh(shape, look);
@@ -185,6 +199,13 @@
       // A point by the body (`RagdollBodyPoint`, heights to its right, up and front) where it
       // stands on its spot, facing +z (its right is −x), from the ground under it.
       const bodyPoint = ({ right, up, front: ahead }, base) => math.vector3(-right * height, base + up * height, ahead * height);
+      // The same point measured from the made body, as the engine measures a row's default
+      // point: from under its pelvis (`ragdoll.parts[0]`) a leg down. A bar and a water surface
+      // are placed so, once the body stands where the row shows it.
+      const madePoint = ({ right, up, front: ahead }) => {
+        const pelvis = ragdoll.parts[0].position;
+        return math.vector3(pelvis.x - right * height, pelvis.y - leg + up * height, pelvis.z + ahead * height);
+      };
 
       // A storm lantern: a lit glass, a brass cap and base, a bail — and its flame's light. Its
       // glass is its body's shape (a mesh's geometry is its collision); hung by a chain, the
@@ -213,15 +234,14 @@
       gantry.push(piece(geometry.box(2.7, 0.1, 0.1), steel, [0, 2.7, HOOK.z]));
       piece(geometry.cylinder(0.01, 0.01, 0.1, 8), steel, [0, -0.08, 0], gantry[2]);
       piece(geometry.torus(0.03, 0.007, 8, 24), steel, [0, -0.15, 0], gantry[2]);
-      // A pistol, its bore along +z from its origin — the line of fire `weapon` takes by default —,
-      // its grip under it. A group has no geometry of its own to take a shape from: its collision
-      // is declared, a box round the slide and the grip.
-      const pistol = object.group();
-      piece(geometry.box(0.03, 0.034, 0.19), steel, [0, 0, 0.045], pistol);
-      piece(geometry.box(0.028, 0.022, 0.11), polymer, [0, -0.026, 0.07], pistol);
-      piece(geometry.box(0.03, 0.105, 0.046), polymer, [0, -0.068, 0], pistol).rotation.x = 0.28;
-      piece(geometry.torus(0.017, 0.003, 6, 20), polymer, [0, -0.042, 0.045], pistol).rotation.y = Math.PI / 2;
-      const GRIP = math.vector3(0, -0.068, 0);
+      // A pistol, its bore along +z through its origin — the line of fire `weapon` takes by default —,
+      // its grip under it. Its slide is the simulated body (a mesh, its box its collision: `mesh.physics`);
+      // the other pieces ride on it.
+      const pistol = object.mesh(geometry.box(0.03, 0.034, 0.19), steel);
+      piece(geometry.box(0.028, 0.022, 0.11), polymer, [0, -0.026, 0.025], pistol);
+      piece(geometry.box(0.03, 0.105, 0.046), polymer, [0, -0.068, -0.045], pistol).rotation.x = 0.28;
+      piece(geometry.torus(0.017, 0.003, 6, 20), polymer, [0, -0.042, 0], pistol).rotation.y = Math.PI / 2;
+      const GRIP = math.vector3(0, -0.068, -0.045);
       // A row's point (`at`), where the page gives it: a lit bead on a stem from the ground.
       const marker = piece(geometry.sphere(0.045, 24, 12), glow, [0, 0, 0]);
       const stem = piece(geometry.cylinder(0.006, 0.006, 1, 8), steel, [0, 0, 0]);
@@ -247,15 +267,48 @@
       // `ahead` legs past its soles' front, the ground `height` heights below; a garden wall
       // `height` heights tall, its near face `ahead` legs from where the body stands; a bar to take
       // hold of; a simulated object within reach; a weapon in its right hand; a drop — nothing
-      // under its soles for `height` heights, where a row that starts `'falling'` is let go.
+      // under its soles for `height` heights, where a row that starts `'falling'` is let go; a
+      // landing it stands on and `steps` stairs going down in front of it, each `rise` heights
+      // lower and `run` legs deep, the landing's edge `ahead` legs past its soles' front; a fixed
+      // bar over it, placed once it stands (`placeBar`); water, its surface `up` heights over the
+      // point under its pelvis a leg down — nothing of the scene bears the body up, the row's act
+      // (`'afloat'`) does, reading only that height —, drawn once it stands (`flood`).
+      // Then what the row's act is about, drawn at its point: what holds a pull's rope (`tie`),
+      // what a strike is thrown at (`aimAt`), a ball the machine throws for a guard (`pitch`).
       // Returns the ground it stands on (`base`), how high over it the body is let go (`lift`),
-      // what `show` is given (`params`: its point, its object) and the starts' points.
+      // what `show` is given (`params`: its point, its object), the starts' points, and what the
+      // camera frames: how far ahead the flight's middle is (`along`), the surface's height, the
+      // top of a gantry over it (`top`), how far ahead of it a side view reaches (`aside`).
+      const stairsOf = (row) => row.needs.find((need) => need.kind === 'stairs');
       function build(row) {
-        const ledge = row.needs.find((need) => need.kind === 'ledge');
-        const base = ledge ? ledge.height * height : 0;
-        const scene = { base, lift: 0, params: {}, grip: null, aim: null, weapon: false };
+        const ledge = row.needs.find((need) => need.kind === 'ledge'),
+          stairs = stairsOf(row);
+        const base = ledge ? ledge.height * height : stairs ? stairs.steps * stairs.rise * height : 0;
+        const scene = { base, lift: 0, along: 0, surface: null, top: null, aside: 0, params: {}, grip: null, aim: null, weapon: false, bar: null, water: null, target: null, muzzle: null, drawn: false };
         for (const need of row.needs) {
-          if (need.kind === 'ledge') {
+          if (need.kind === 'stairs') {
+            // The landing at the head of the flight: its top `base`, its edge where the first
+            // step goes down, as deep behind the body as it needs to stand. Then each step a block
+            // down to the floor, `rise` lower and `run` further than the one before — its nose
+            // painted, as a stair's nose is —, the last one `rise` over the floor. Each a static
+            // body of the world, its shape the box it is drawn as.
+            const [rise, run, edge] = [need.rise * height, need.run * leg, front + need.ahead * leg];
+            const flight = keep(`stairs ${need.steps} ${need.rise} ${need.run} ${need.ahead}`, () => {
+              const blocks = [piece(geometry.box(2.4, base, edge + 1.2), concrete, [0, base / 2, (edge - 1.2) / 2])];
+              piece(geometry.box(2.42, 0.03, 0.04), stripe, [0, base / 2 - 0.015, (edge + 1.2) / 2 + 0.02], blocks[0]);
+              for (let k = 1; k < need.steps; k++) {
+                const tall = base - k * rise;
+                const step = piece(geometry.box(2.4, tall, run), concrete, [0, tall / 2, edge + (k - 0.5) * run]);
+                piece(geometry.box(2.42, 0.03, 0.04), stripe, [0, tall / 2 - 0.015, run / 2 + 0.02], step);
+                blocks.push(step);
+              }
+              return blocks;
+            });
+            for (const block of flight) place(block, { type: 'static' });
+            scene.along = edge + ((need.steps - 1) * run) / 2;
+          } else if (need.kind === 'bar') {
+            scene.bar = need;
+          } else if (need.kind === 'ledge') {
             const block = keep(`ledge ${need.height} ${need.ahead}`, () => {
               const roof = piece(geometry.box(3, base, 3), concrete, [0, base / 2, front + need.ahead * leg - 1.5]);
               // The edge painted, flush with the roof, as a roof's edge is.
@@ -288,6 +341,9 @@
               const post = keep(`post ${side} ${scene.grip.toArray()} ${base}`, () => piece(geometry.box(0.06, scene.grip.y - base, 0.06), steel, [scene.grip.x + side, base + (scene.grip.y - base) / 2, scene.grip.z]));
               place(post, { type: 'static' });
             }
+          } else if (need.kind === 'object' && guards(row)) {
+            // What a guard is held up against comes at it: a ball the machine ahead throws.
+            pitch(scene);
           } else if (need.kind === 'object' && row.trigger.kind !== 'joint') {
             // The lantern let go a little off the plumb: it swings across the body's front.
             for (const part of gantry) place(part, { type: 'static' });
@@ -298,15 +354,54 @@
             scene.params.object = swinging;
           } else if (need.kind === 'weapon') {
             scene.weapon = true;
+          } else if (need.kind === 'water') {
+            scene.water = need;
           }
         }
-        // The row's point, given where the scene shows it — the bar's, or a bead's —, and the one
-        // its aim points at when it starts aiming.
-        if (row.params.at) scene.params.at = scene.grip ?? bodyPoint(row.params.at.default, base);
+        // The row's point, given where the scene shows it — the bar's, a rope's, a target's, or a
+        // bead's —, and the one its aim points at when it starts aiming. A bar over it and a water
+        // surface are given theirs once the body stands; the camera is framed on that surface from
+        // the start, its height read from the ground under the body.
+        if (scene.water) scene.surface = base + scene.lift + scene.water.up * height;
+        else if (row.params.at && !scene.bar) scene.params.at = scene.grip ?? bodyPoint(row.params.at.default, base);
+        if (pulls(row)) tie(row, scene);
+        else if (strikes(row)) aimAt(row, scene);
         if (row.from === 'aiming') scene.aim = bodyPoint(AIM.params.at.default, base);
-        const bead = scene.params.at && !scene.grip ? scene.params.at : scene.aim;
+        const bead = scene.params.at && !scene.grip && !scene.drawn ? scene.params.at : scene.aim;
         if (bead) mark(bead, base);
         return scene;
+      }
+
+      // The fixed bar a row takes hold of (`need.kind === 'bar'`): 1.2 m wide and 3 cm thick,
+      // across the body, `up` heights over the point under its pelvis a leg down and `front`
+      // heights ahead of it — the row's own point (`params.at`) —, measured from the body as it
+      // stands, as the engine places it; on two posts to the ground.
+      const overhead = piece(geometry.cylinder(0.015, 0.015, 1.2, 16), steel, [0, 0, 0]);
+      overhead.rotation.z = Math.PI / 2;
+      const uprights = [-0.64, 0.64].map(() => piece(geometry.box(0.05, 1, 0.05), steel, [0, 0, 0]));
+      function placeBar(scene) {
+        const point = madePoint({ right: 0, up: scene.bar.up, front: scene.bar.front });
+        overhead.position.copy(point);
+        place(overhead, { type: 'static' });
+        uprights.forEach((post, k) => {
+          post.scale.set(1, point.y + 0.03 - scene.base, 1);
+          post.position.set(point.x + (k ? 0.64 : -0.64), (point.y + 0.03 + scene.base) / 2, point.z);
+          place(post);
+        });
+        scene.params.at = point;
+      }
+      // The water a row is in (`need.kind === 'water'`): a surface `up` heights over the point
+      // under its pelvis a leg down, measured from the body as it stands, drawn over the whole
+      // floor — the point its act of water reads (`act('afloat', { at })`: the row's `at`, only
+      // its height counts). What the body does under it is the engine's: each part borne up by
+      // its share under the surface, slowed as water slows it.
+      const water = piece(geometry.plane(14, 14).rotateX(-Math.PI / 2), waterLook, [0, 0, 0]);
+      water.castShadow = false;
+      function flood(scene) {
+        const point = madePoint({ right: 0, up: scene.water.up, front: 0 });
+        water.position.set(0, point.y, 0);
+        place(water);
+        scene.params.at = point;
       }
 
       // A gun put in its right hand — its grip in the palm, its bore along the hand, its top on
@@ -321,7 +416,7 @@
         const { x: a, y: b, z: c } = hand.axis;
         pistol.quaternion.setFromRotationMatrix(basis.set(across.x, thumb.x, a, 0, across.y, thumb.y, b, 0, across.z, thumb.z, c, 0, 0, 0, 0, 1));
         pistol.position.copy(hand.centre).sub(GRIP.clone().applyQuaternion(pistol.quaternion));
-        place(pistol, { type: 'dynamic', mass: 0.9, shape: { type: 'box', halfExtents: [0.018, 0.08, 0.1] } });
+        place(pistol, { type: 'dynamic', mass: 0.9 });
         join(joint.fixed(ragdoll.part('hand', 1), pistol, { collide: false }));
         scene.params.object = pistol;
       }
@@ -334,6 +429,233 @@
         carried.position.copy(tip).addScaledVector(UP, -LANTERN_TOP);
         place(carried, { type: 'dynamic', mass: 1.2 });
         join(joint.fixed(ragdoll.part('hand', 1), carried, { collide: false }));
+      }
+
+      // ---------------------------------------------------------------- ropes
+      // A pull ties a rope (`act('drag' | 'lift', { at, part, twin })`, `RAGDOLL_ACTS`): from the
+      // row's point to its part — the module ties it at the part's centre of mass, its capsule's
+      // middle —, reeled in at the act's speed, or at no speed holding the part where it is; with
+      // `twin`, a rope of its own to the same part of the other side (both wrists, both ankles).
+      // Each is drawn every frame where the module holds it (`drawRopes`), and its point as what
+      // would hold such a rope: a pulley under a gantry for a point over its head, a pin out of a
+      // post behind it for a rope never reeled in, a ring on a post before it for one that is. (A
+      // yank's rope lasts `tuning.pull.time` and goes by itself, `'once'`: none of its rows has a
+      // point, and it is not drawn.)
+      const PULLS = new Set(['drag', 'lift']);
+      const pulls = (row) => row.trigger.kind === 'act' && PULLS.has(row.trigger.act) && 'at' in row.params;
+      // The gantry astride the body: its beam `RIG_OVER` over the point, a block hung under it on
+      // a strap, its sheave's groove bottoming at the point, where the rope leaves it.
+      const RIG_OVER = 0.45;
+      function rigOver(point, base) {
+        const top = point.y + RIG_OVER,
+          tall = top + 0.12 - base,
+          strap = top - point.y - 0.12;
+        const posts = [-1.1, 1.1].map((x) => piece(geometry.box(0.1, tall, 0.1), steel, [point.x + x, base + tall / 2, point.z]));
+        const beam = piece(geometry.box(2.3, 0.12, 0.12), steel, [point.x, top + 0.06, point.z]);
+        piece(geometry.box(0.035, strap, 0.06), steel, [0, -0.06 - strap / 2, 0], beam);
+        piece(geometry.torus(0.055, 0.014, 10, 28), brass, [0, point.y + 0.069 - (top + 0.06), 0], beam);
+        return [...posts, beam];
+      }
+      // A post behind the body, an iron pin out of its face to the point — through the part, as an
+      // arrow or a nail would be —, an eye at its end that the rope holds by.
+      const PIN = 0.3;
+      function pinPost(point, base) {
+        const tall = point.y + 0.4 - base,
+          y = point.y - (base + tall / 2);
+        const post = piece(geometry.cylinder(0.08, 0.08, tall, 20), timber, [point.x, base + tall / 2, point.z - PIN - 0.08]);
+        piece(geometry.cylinder(0.006, 0.011, PIN, 10), steel, [0, y, 0.08 + PIN / 2], post).rotation.x = Math.PI / 2;
+        piece(geometry.torus(0.02, 0.005, 8, 20), steel, [0, y, 0.08 + PIN], post).rotation.y = Math.PI / 2;
+        return post;
+      }
+      // A post before the body, a ring bolt out of its face, the ring at the point: the rope is
+      // tied there.
+      const BOLT = 0.07;
+      function ringPost(point, base) {
+        const tall = point.y + 0.25 - base,
+          y = point.y - (base + tall / 2);
+        const post = piece(geometry.cylinder(0.07, 0.07, tall, 20), timber, [point.x, base + tall / 2, point.z + BOLT + 0.07]);
+        piece(geometry.cylinder(0.008, 0.008, BOLT, 8), steel, [0, y, -0.07 - BOLT / 2], post).rotation.x = Math.PI / 2;
+        piece(geometry.torus(0.03, 0.006, 8, 24), steel, [0, y, -0.07 - BOLT], post).rotation.y = Math.PI / 2;
+        return post;
+      }
+      // The row's rig, put where its point is: the body stands clear of every piece of it, each a
+      // static body of the world but for the pulley's block and the pin's iron, which the rope's
+      // own part reaches.
+      function tie(row, scene) {
+        const point = scene.params.at,
+          { base } = scene;
+        const speed = row.params[row.trigger.value]?.default;
+        if (row.params.at.default.up >= 1) {
+          for (const part of keep(`rig ${point.toArray()} ${base}`, () => rigOver(point, base))) place(part, { type: 'static' });
+          scene.top = point.y + RIG_OVER + 0.12;
+        } else if (speed === 0) {
+          place(
+            keep(`pin ${point.toArray()} ${base}`, () => pinPost(point, base)),
+            { type: 'static' },
+          );
+          scene.aside = 0.7;
+        } else {
+          place(
+            keep(`ring ${point.toArray()} ${base}`, () => ringPost(point, base)),
+            { type: 'static' },
+          );
+          scene.aside = point.z + 0.45;
+        }
+        scene.drawn = true;
+      }
+      // The ropes a pull holds as its row is shown: its part's — the first of its role, on its
+      // side where the body has two (as `perform` finds it) — and, asked with `twin`, its twin's.
+      let tied = null;
+      const cord = geometry.cylinder(0.009, 0.009, 1, 8);
+      const strands = [0, 1].map(() => object.mesh(cord, hemp));
+      function rope(row, scene) {
+        const { role, side } = row.params;
+        const sided = ragdoll.parts.some((part) => part.role === role.default && part.side !== 0);
+        const on = sided ? ragdoll.part(role.default, side.default) : ragdoll.part(role.default);
+        const parts = [on];
+        const twin = scene.params.twin && ragdoll.parts.find((part) => on.side !== 0 && part.role === on.role && part.side === -on.side);
+        if (twin) parts.push(twin);
+        tied = { point: scene.params.at, ropes: parts.map((part, k) => ({ strand: place(strands[k]), part })) };
+        drawRopes();
+      }
+      // Each rope a cord from the point to its part's centre now: stretched, turned and set
+      // between the two.
+      const way = math.vector3();
+      function drawRopes() {
+        for (const { strand, part } of tied.ropes) {
+          const end = capsuleOf(part).centre;
+          way.subVectors(end, tied.point);
+          const length = way.length();
+          strand.position.lerpVectors(tied.point, end, 0.5);
+          if (length > 1e-4) strand.quaternion.setFromUnitVectors(UP, way.multiplyScalar(1 / length));
+          strand.scale.set(1, Math.max(length, 1e-3), 1);
+        }
+      }
+
+      // ---------------------------------------------------------------- what a strike is thrown at
+      // An act that throws its hands at a point (`act('strike', { at, side })`): a heavy bag for
+      // one fist — a punch —, a door for both hands — a shove —, its near face on the point. The
+      // act drives the wrist to the point (no farther than the arm reaches), so the hand beyond
+      // it lands in the target before the wrist gets there: the blow ends in it. Each a simulated
+      // body held by a joint of the world, put in once the body stands (`hangTarget`); its stand,
+      // or its frame, drawn from the start.
+      const strikes = (row) => row.trigger.kind === 'act' && row.trigger.act === 'strike' && 'at' in row.params;
+      // The bag: a leather cylinder — its collision, a mesh's own geometry (`mesh.physics`) — its
+      // bands and chain riding on it, hung by a ball joint at the hook (`joint.point(bag, null,
+      // { anchor })`): a punch swings it.
+      const BAG = { radius: 0.17, length: 0.85, chain: 0.3, mass: 20 };
+      const bag = object.mesh(geometry.cylinder(BAG.radius, BAG.radius, BAG.length, 28), leather);
+      for (const end of [-1, 1]) piece(geometry.cylinder(BAG.radius + 0.004, BAG.radius + 0.004, 0.05, 28), polymer, [0, end * (BAG.length / 2 - 0.025), 0], bag);
+      piece(geometry.cylinder(0.006, 0.006, BAG.chain, 6), steel, [0, (BAG.length + BAG.chain) / 2, 0], bag);
+      // Its stand beyond it: an upright on a foot, an arm over the bag, the hook's eye under it.
+      function bagStand(hook, base) {
+        const tall = hook.y + 0.08 - base;
+        const upright = piece(geometry.box(0.1, tall, 0.1), steel, [hook.x, base + tall / 2, hook.z + 0.6]);
+        piece(geometry.box(0.6, 0.04, 0.6), steel, [0, 0.02 - tall / 2, 0], upright);
+        const reach = piece(geometry.box(0.08, 0.08, 0.66), steel, [0, tall / 2 - 0.04, -0.33], upright);
+        piece(geometry.torus(0.02, 0.005, 8, 20), steel, [0, -0.06, -0.27], reach).rotation.y = Math.PI / 2;
+        return upright;
+      }
+      // The door: a painted slab — its collision —, its panels and handle on the face the body
+      // sees, away from its hinges; hung on a hinge of the world along its far edge, on the
+      // body's left (`joint.hinge(door, null, { anchor, axis, limits, motor })`), whose motor is
+      // its closer: back to shut (`'position'`, 0: as it was hung) with no more than `maxForce`
+      // N·m, so a shove swings it open and it comes to again.
+      const DOOR = { width: 0.9, tall: 2.05, thick: 0.045, gap: 0.012, mass: 15, closer: 30 };
+      const door = object.mesh(geometry.box(DOOR.width, DOOR.tall, DOOR.thick), doorPaint);
+      const handle = 1 - DOOR.gap - DOOR.tall / 2;
+      for (const [y, tall] of [
+        [0.42, 0.8],
+        [-0.5, 0.75],
+      ])
+        piece(geometry.box(0.66, tall, 0.012), doorPaint, [0, y, -DOOR.thick / 2 - 0.006], door);
+      piece(geometry.cylinder(0.028, 0.028, 0.02, 16), brass, [-0.35, handle, -DOOR.thick / 2 - 0.01], door).rotation.x = Math.PI / 2;
+      piece(geometry.box(0.12, 0.018, 0.02), brass, [-0.3, handle, -DOOR.thick / 2 - 0.03], door);
+      // Its frame, drawn: the lintel, the two jambs hanging from it, clear of the door's edges.
+      function doorway({ x, z }, base) {
+        const jamb = DOOR.gap + DOOR.tall + 0.005;
+        const lintel = piece(geometry.box(DOOR.width + 0.18, 0.08, 0.13), trim, [x, base + jamb + 0.04, z]);
+        for (const side of [-1, 1]) piece(geometry.box(0.08, jamb, 0.13), trim, [side * (DOOR.width / 2 + 0.045), -0.04 - jamb / 2, 0], lintel);
+        return lintel;
+      }
+      function aimAt(row, scene) {
+        const point = scene.params.at,
+          { base } = scene;
+        if (row.params.side?.default === 0) {
+          const centre = math.vector3(point.x, base + DOOR.gap + DOOR.tall / 2, point.z + DOOR.thick / 2);
+          place(keep(`doorway ${centre.toArray()}`, () => doorway(centre, base)));
+          scene.target = { door: true, centre };
+          scene.aside = centre.z + 0.5;
+        } else {
+          const centre = math.vector3(point.x, point.y, point.z + BAG.radius);
+          const hook = centre.clone().addScaledVector(UP, BAG.length / 2 + BAG.chain);
+          place(
+            keep(`bag stand ${hook.toArray()} ${base}`, () => bagStand(hook, base)),
+            { type: 'static' },
+          );
+          scene.target = { door: false, centre, hook };
+          scene.aside = centre.z + 0.4;
+        }
+        scene.drawn = true;
+      }
+      // Put in at rest where it hangs, once the body stands clear of it: a body still lying where
+      // the last row left it, eased back onto its feet, would have knocked it about.
+      function hangTarget({ target }) {
+        const body = target.door ? door : bag;
+        body.quaternion.set(0, 0, 0, 1);
+        body.position.copy(target.centre);
+        place(body, { type: 'dynamic', mass: target.door ? DOOR.mass : BAG.mass });
+        if (target.door) {
+          const hinge = [target.centre.x + DOOR.width / 2, target.centre.y, target.centre.z];
+          join(joint.hinge(door, null, { anchor: hinge, axis: [0, 1, 0], limits: { min: -1.7, max: 1.7 }, motor: { mode: 'position', target: 0, maxForce: DOOR.closer } }));
+        } else join(joint.point(bag, null, { anchor: target.hook }));
+      }
+
+      // ---------------------------------------------------------------- a ball thrown at it
+      // What a guard is held up against (`act('guard', { object })`) comes at it: a ball machine
+      // ahead of the body, its barrel raised toward its head, throws a rubber ball that comes down
+      // on it `flight` seconds later — launched as the row is shown, its speed times its mass
+      // pushed on it (`ball.physics.applyImpulse`, held until the world makes its body), the
+      // world's own gravity (`world.physics.gravity`) in its arc. The ball is the object the guard
+      // follows; the machine is drawn only, beyond the body's reach.
+      const guards = (row) => row.trigger.kind === 'act' && row.trigger.act === 'guard';
+      const PITCH = { ahead: 3.4, high: 1.4, flight: 0.7, mass: 0.45, radius: 0.11 };
+      const ball = object.mesh(geometry.sphere(PITCH.radius, 24, 16), rubber);
+      // Its head, its barrel along −z (toward the body), a lamp lit on top; the muzzle's place on it.
+      const machine = object.mesh(geometry.box(0.38, 0.34, 0.4), steel);
+      piece(geometry.cylinder(0.13, 0.13, 0.36, 24), polymer, [0, 0.02, -0.38], machine).rotation.x = Math.PI / 2;
+      piece(geometry.sphere(0.03, 12, 8), glow, [0.12, 0.19, 0.1], machine);
+      const MUZZLE = math.vector3(0, 0.02, -0.56),
+        BARREL = math.vector3(0, 0, -1);
+      // The speed that takes the ball from `from` to `to` in `flight` seconds, under gravity.
+      const throwOf = (from, to) => math.vector3().subVectors(to, from).multiplyScalar(1 / PITCH.flight).addScaledVector(world.physics.gravity, -PITCH.flight / 2);
+      function pitch(scene) {
+        const { base } = scene;
+        const muzzle = math.vector3(0, base + PITCH.high, PITCH.ahead);
+        machine.quaternion.setFromUnitVectors(BARREL, throwOf(muzzle, math.vector3(0, base + 0.93 * height, 0)).normalize());
+        machine.position.copy(muzzle).sub(MUZZLE.clone().applyQuaternion(machine.quaternion));
+        place(machine);
+        // On a post from its foot on the floor up into it.
+        const { x, y, z } = machine.position;
+        const post = keep(`pedestal ${base}`, () => {
+          const tall = y - base;
+          const pole = piece(geometry.cylinder(0.035, 0.035, tall, 12), steel, [x, base + tall / 2, z]);
+          piece(geometry.cylinder(0.22, 0.25, 0.04, 24), steel, [0, 0.02 - tall / 2, 0], pole);
+          return pole;
+        });
+        place(post);
+        ball.position.copy(muzzle);
+        scene.muzzle = muzzle;
+        scene.params.object = ball;
+        scene.aside = PITCH.ahead + 0.4;
+      }
+      // Thrown at its head as it stands now.
+      function launch(scene) {
+        const speed = throwOf(scene.muzzle, capsuleOf(ragdoll.part('head')).centre);
+        ball.position.copy(scene.muzzle);
+        ball.quaternion.set(0, 0, 0, 1);
+        place(ball, { type: 'dynamic', mass: PITCH.mass, restitution: 0.6, ccd: true });
+        ball.physics.applyImpulse(speed.multiplyScalar(PITCH.mass));
       }
 
       // ---------------------------------------------------------------- showing a row
@@ -370,10 +692,14 @@
         // (`recover`: animated while it eases), then active.
         model.position.set(0, scene.base + scene.lift, 0);
         ragdoll.recover(0.4);
-        frame(scene.base + scene.lift);
+        frame(scene);
         if (!(await wait(0.7))) return null;
         ragdoll.mode = 'active';
         if (row.from !== 'falling' && !(await wait(0.4))) return null;
+        // A bar over it, placed from the body now that it stands; a bag or a door to strike, put
+        // in now that it stands clear of it.
+        if (scene.bar) placeBar(scene);
+        if (scene.target) hangTarget(scene);
         if (scene.weapon) {
           arm(scene);
           if (!(await wait(0.3))) return null;
@@ -393,6 +719,13 @@
           ragdoll.show('aim', { at: scene.aim });
           if (!(await wait(AIM.within))) return null;
         }
+        // The water it is in, its surface measured from the body as the row starts — let go in
+        // the air, where it is let go. A row that sets a group of the tuning is given the value
+        // the panel holds for that group (`tuningWord`), over its defaults; a row whose params
+        // hold `twin` (its act on the same part of the other side too), the panel's choice.
+        if (scene.water) flood(scene);
+        if (row.trigger.kind === 'tuning' && tuned?.group === row.trigger.group) scene.params[tuned.name] = tuned.value;
+        if ('twin' in row.params) scene.params.twin = twinned();
         heard = [];
         shownEvents('');
         verdict(say('watching'));
@@ -400,7 +733,12 @@
           if (row.trigger.kind === 'joint') {
             ragdoll.reflexes = row.reflexes;
             hold();
-          } else ragdoll.show(id, scene.params);
+          } else {
+            ragdoll.show(id, scene.params);
+            // Shown: the ball thrown at it, the ropes its pull now holds drawn.
+            if (scene.muzzle) launch(scene);
+            if (pulls(row)) rope(row, scene);
+          }
         } catch (refusal) {
           // The engine refuses a row it cannot show (a `RangeError`, the ragdoll left as it was):
           // told as the row's result.
@@ -438,13 +776,40 @@
         }
       }
 
-      // The camera on the body where it stands — and, when it stands high (a roof, a drop), on
-      // the ground below too, from farther back.
-      const frame = (high) => {
+      // The camera on the body where it stands — and, when it stands high (a roof, a landing, a
+      // drop), on the ground below too, from farther back; down a flight of stairs, on the
+      // flight's middle. In water, on its surface too: a surface over its head from just above
+      // it, the body seen through the water; a deep one from below, the floor and the surface
+      // both in frame (the camera's 50° of height) — as a gantry over its head is. With something
+      // before it — a post, a bag, a door, a machine throwing at it —, from its right side, the
+      // body and what it faces both in frame, the sun behind the camera.
+      const HALF_VIEW = Math.tan((25 * Math.PI) / 180);
+      const frame = ({ base, lift, along, surface, top, aside }) => {
+        const high = base + lift;
+        if (surface !== null && surface - high < 1.5 * height) {
+          world.controls.target.set(0, surface - 0.9, 0.3);
+          world.camera.position.set(3.5, surface + 0.6, 4.8);
+          return;
+        }
+        const tall = surface ?? top;
+        if (tall !== null) {
+          const middle = tall / 2,
+            away = (middle + 0.6) / HALF_VIEW;
+          world.controls.target.set(0, middle, 0.3);
+          world.camera.position.set(0.59 * away, middle, 0.3 + 0.81 * away);
+          return;
+        }
+        if (aside) {
+          const middle = aside / 2,
+            away = 3.4 + 0.6 * aside;
+          world.controls.target.set(0, high + 1, middle);
+          world.camera.position.set(-away, high + 1.55, middle + 0.3 * away);
+          return;
+        }
         const back = 1 + 0.32 * high;
         const y = high > 0.5 ? 0.5 * high + 0.9 : high + 0.95;
-        world.controls.target.set(0, y, 0.3 + 0.2 * high);
-        world.camera.position.set(3.2 * back, y + 0.85 * back, 4.4 * back);
+        world.controls.target.set(0, y, 0.3 + 0.2 * high + along);
+        world.camera.position.set(3.2 * back, y + 0.85 * back, 4.4 * back + along);
       };
 
       // What starts a row (`row.trigger`), as the page would write it: a reflex's weight, a
@@ -467,15 +832,18 @@
           if (params.at) options.push('at');
           if (params.role) options.push('part');
           else if (params.side) options.push('side');
+          if (params.twin && twinned()) options.push('twin: true');
           return `ragdoll.act('${trigger.act}', { ${options.join(', ')} })`;
         }
         return trigger.kind;
       }
-      // A row's params at their defaults, each in its unit: what it is shown with.
+      // A row's params at their defaults — `twin` as the panel has it —, each in its unit: what
+      // it is shown with.
       const number = (value) => String(+value.toFixed(3));
       const paramsOf = (params) =>
         Object.entries(params)
           .map(([name, param]) => {
+            if (name === 'twin') return `${name} = ${twinned()}`;
             if ('options' in param) return `${name} = ${param.default}`;
             if ('minimum' in param) return `${name} = ${number(param.default)} ${say(`unit-${param.unit}`)}`.trim();
             const { right, up, front: ahead } = param.default;
@@ -526,10 +894,11 @@
           playAll: () => tour(),
           tuningWord: TUNING_WORDS,
           tuningValue: [0, 1, 0.5, 0.01],
+          twin: true,
           capsules: false,
         },
         (values, key) => {
-          if (key === 'behaviour') {
+          if (key === 'behaviour' || (key === 'twin' && 'twin' in BY_ID.get(values.behaviour).params)) {
             list.replaceChildren();
             tally('');
             play(values.behaviour);
@@ -545,6 +914,8 @@
           guides.visible = values.capsules;
         },
       );
+      // `twin` as a row's param takes it (`options: [0, 1]`): 1 the panel's toggle on.
+      const twinned = () => (ui.twin ? 1 : 0);
       // The readouts, under the panel's controls (the kit lays them there, so the panel comes first).
       const summary = readout('summary'),
         family = readout('family'),
@@ -569,9 +940,11 @@
       });
 
       // Where it is now — every state of `RAGDOLL_STATES` it is in (`ragdoll.is`), several at
-      // once — and the acts it holds (`ragdoll.acting`).
+      // once — and the acts it holds (`ragdoll.acting`); the ropes a pull holds, where its parts
+      // are now.
       world.onFrame(() => {
         if (guides.visible) guides.update();
+        if (tied) drawRopes();
         stateShown(
           RAGDOLL_STATES.filter((state) => ragdoll.is(state))
             .map((state) => say(state))

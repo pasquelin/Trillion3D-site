@@ -127,15 +127,22 @@
 
       // HOW THE ENGINE'S RAGDOLL ANSWERS WHAT HAPPENS TO IT, read from its catalogue: the rows of the
       // family 'reaction' of `RAGDOLL_BEHAVIOURS` — guarding its head (a reflex of
-      // `ragdoll.reflexes`), the plain hit (`ragdoll.hit(point, impulse)`, an impulse at a point,
-      // as Unreal's `AddImpulseAtLocation` on a body), and the acts of `ragdoll.act`: shivering,
-      // the seizure of a shock, beating at its own burning body, swaying dazed, flinching from what
-      // comes at it and throwing itself out of its way. A row the engine adds to the family is
-      // listed here with its own params and tuning. Play (Space) shows the row as the engine plays
-      // it (`ragdoll.show(id, params)`: its reflexes, its trigger, then what its row does to the
-      // body), in a stunt gym that stages it: a medicine ball the launcher throws past its head or
-      // at it, the snow machine's cold, a live cable's sparks, flames on its body, stars over its
-      // head. Those are drawn by the page as the cue alone: what the body does is the engine's.
+      // `ragdoll.reflexes`), the plain hit and a punch on the head (`ragdoll.hit(point, impulse)`,
+      // an impulse at a point, as Unreal's `AddImpulseAtLocation` on a body, the punch's give
+      // fitted by `tuning.stagger`), and the acts of `ragdoll.act`: shivering, the seizure of a
+      // shock, beating at its own burning body, swaying dazed, flinching from what comes at it,
+      // throwing itself out of its way, holding its forearms up against it (`'guard'`, a parry),
+      // the same guard about an object, which it follows as it comes (`act('guard', { object })`:
+      // braced for a ball), and clutching a part of its own body (`'clutch'`, its hands at its
+      // heart; lying wounded, at its wound). A row the engine adds to the family is listed here
+      // with its own params and tuning. Play (Space) shows the row as the engine plays it
+      // (`ragdoll.show(id, params)`: its reflexes, its trigger, then what its row does to the
+      // body), from the state its row starts in (`row.from`: on its feet, or lying on the mat), in
+      // a stunt gym that stages it: a medicine ball the launcher throws past its head, at its guard
+      // or at it — or holds loaded while it is wheeled round, the ball the row is about —, a gloved
+      // fist on its head, the snow machine's cold, a live cable's sparks, flames on its body, stars
+      // over its head, the spot that hurts. Those are drawn by the page as the cue alone: what the
+      // body does is the engine's.
       // Throw (T) sends a ball at the part the panel names: a moving body striking a part is a hit
       // for the ragdoll too, once its blow is hard enough. The page judges each row against its
       // promise: the events it tells, in their order, and the state it is in `within` seconds.
@@ -386,6 +393,11 @@
         mesh.visible = false;
         return mesh;
       });
+      // The spot that hurts, for a clutch — on its feet, or the wound of a body lying hurt —: a red
+      // glow pulsing at the front of the part its hands go to, where they cover it.
+      const pain = put(object.mesh(geometry.sphere(0.035, 16, 10), glowOf('#ff3b30')), 0, -1, 0);
+      pain.castShadow = false;
+      pain.visible = false;
 
       // HERO, the robot of Trillion3D, breathing in its idle clip; its ragdoll the one the
       // compiler fitted to its skin (`model.ragdoll()`), active: its muscles drive each part toward
@@ -427,6 +439,16 @@
         right.normalize();
         front.crossVectors(UP, right);
       };
+      // The body's front as the module finds it for a clutch (`ragdollActs.cpp`, `frontAs`): its
+      // pelvis's own front, turned as the pelvis stands now — up, once it lies on its back. Taken
+      // on its mark, where that front is the level one above.
+      const FRONT_IN_PELVIS = math.vector3(0, 0, 1);
+      const pelvisTurn = math.quaternion();
+      const keepFront = () => {
+        frameNow();
+        FRONT_IN_PELVIS.copy(front).applyQuaternion(pelvisTurn.copy(ragdoll.part('pelvis').quaternion).invert());
+      };
+      const frontAs = (into) => into.copy(FRONT_IN_PELVIS).applyQuaternion(ragdoll.part('pelvis').quaternion);
       const wayOf = (toward) => {
         frameNow();
         const way = math.vector3().copy(toward === 'front' || toward === 'back' ? front : right);
@@ -494,6 +516,7 @@
         // A tuning value, live (`ragdoll.tuning = { group: { name: value } }`): the module takes it
         // in the body's metres at once, on a behaviour going on too.
         if (tuned) ragdoll.tuning = { [tuned.group]: { [tuned.name]: values[key] } };
+        if (key === 'role') showSide(current);
         if (PARAMS.has(key)) describe(current);
       });
 
@@ -518,6 +541,10 @@
       const panel = fields?.closest('details');
       if (panel) Object.assign(panel.style, { maxHeight: 'calc(100% - 1.5rem)', overflowY: 'auto' });
       const titleOf = (row) => [...(field('behaviour')?.querySelector('select')?.options ?? [])].find((option) => option.value === row.id)?.textContent ?? row.id;
+      // A side is asked of a part the body has two of (a hand, a forearm), not of its head or chest:
+      // the engine reads `side` only there.
+      const sided = (role) => ragdoll.parts.some((part) => part.role === role && part.side !== 0);
+      const showSide = (row) => showField('side', Object.hasOwn(row.params, 'side') && (!Object.hasOwn(row.params, 'role') || sided(String(ui.role))));
 
       // The row's params as the panel holds them: a choice back to its option's own type, a number
       // within the row's own bounds (`ragdoll.show` refuses a param the row lacks, or one past them).
@@ -531,6 +558,9 @@
       // The act a row asks, if it is one's, and whether that act is held until let go of.
       const actOf = (row) => (row.trigger.kind === 'act' ? row.trigger.act : null);
       const held = (row) => actOf(row) !== null && RAGDOLL_ACTS[actOf(row)].lasts === 'held';
+      // A row whose act is about an object its scene holds (`trigger.object`, need `'object'`):
+      // `ragdoll.show` refuses it without one (`{ object }`), the ball the launcher holds here.
+      const aboutObject = (row) => row.trigger.kind === 'act' && Boolean(row.trigger.object);
       // Whether a row's trigger is itself a blow (`ragdoll.hit`, a shot), and the blow a row deals:
       // its own params' when its trigger is one, else its showing's (`row.stimulus`).
       const strikes = ({ trigger }) => trigger.kind === 'shot' || (trigger.kind === 'call' && (trigger.method === 'hit' || trigger.method === 'shot'));
@@ -555,18 +585,21 @@
               : t.kind === 'setting'
                 ? `ragdoll.${t.path}`
                 : t.kind === 'act'
-                  ? `ragdoll.act('${t.act}')`
+                  ? `ragdoll.act('${t.act}'${t.object ? ', { object }' : ''})`
                   : t.kind === 'tuning'
                     ? `ragdoll.tuning.${t.group}`
                     : say('joint');
       // A row's `toward`: the way a blow pushes it, the side what comes at it comes from, or the
-      // way it throws itself (the module's laws, `ragdollActs.h`: a flinch's way is toward what
-      // comes, a dodge's where it goes).
+      // way it throws itself (the module's laws, `ragdollActs.h`: a flinch's and a guard's way is
+      // toward what comes — the guard raised to it —, a dodge's where it goes). A row about an
+      // object has its guard toward that object wherever it is.
+      const FACING = new Set(['flinch', 'guard']);
       const meaningOf = (row) => {
+        if (aboutObject(row)) return say('meaning-object');
         if (!Object.hasOwn(row.params, 'toward')) return '—';
         const way = say(`way-${params(row).toward}`);
         const act = actOf(row);
-        return say(act === 'flinch' ? 'meaning-comes' : act === 'dodge' ? 'meaning-goes' : act ? 'meaning-way' : 'meaning-pushes', { way });
+        return say(FACING.has(act) ? 'meaning-comes' : act === 'dodge' ? 'meaning-goes' : act ? 'meaning-way' : 'meaning-pushes', { way });
       };
       const stimulusOf = ({ stimulus: s }) => (s.kind === 'none' ? say('stimulus-none') : say(`stimulus-${s.kind}`, { way: say(`way-${s.toward}`), speed: number(s.speed ?? 0), role: say(`role-${s.role ?? 'chest'}`) }));
       const statesNow = () => [say(`mode-${ragdoll.mode}`), ...RAGDOLL_STATES.filter((state) => ragdoll.is(state)).map((state) => say(`state-${state}`))].join(' · ');
@@ -602,6 +635,7 @@
       };
       const callOf = (row) => {
         const given = Object.entries(params(row)).map(([name, value]) => `${name}: ${typeof value === 'string' ? `'${value}'` : +value.toFixed(3)}`);
+        if (aboutObject(row)) given.push('object: ball');
         return `ragdoll.show('${row.id}'${given.length ? `, { ${given.join(', ')} }` : ''})`;
       };
       let shown = { row: null, steps: [], end: null, extra: null, verdict: null, matched: 0, others: [] };
@@ -650,15 +684,41 @@
       // ── WHAT THE BODY DID, measured from its parts from the moment the row was shown: how near its
       // hands came to its head (the guard), how far its hips were carried, how far its hands went
       // about its hips (a tremble, a seizure, the beating of a burning body), how high they rose (a
-      // flinch's guard), and how near the ball passed — or what it struck.
+      // flinch's guard, a parry's), how far its neck gave and its trunk after it (a blow on the
+      // head: the angle the head turned about the chest, and the chest about the hips, from where
+      // they stood), how near its hands are to the part they clutch, how far its guard is off the
+      // line to the ball it braces for, and how near the ball passed — or what it struck.
       const hipsFrom = math.vector3(),
-        handAbout = math.vector3();
+        handAbout = math.vector3(),
+        neck = math.vector3(),
+        trunk = math.vector3();
       let watch = null;
       const hands = () => ragdoll.parts.filter((part) => part.role === 'hand');
       const handsAbout = () => hands().map((hand) => centreOf(hand.index, math.vector3()).sub(ragdoll.part('pelvis').position));
-      const watchFrom = (row) => {
+      // The way from the chest up to the head, and from the hips up to the chest, where they stand.
+      const neckNow = (into) => centreOf(ragdoll.part('head').index, into).sub(centreOf(ragdoll.part('chest').index, centre));
+      const trunkNow = (into) => centreOf(ragdoll.part('chest').index, into).sub(ragdoll.part('pelvis').position);
+      const degrees = (a, b) => Math.round((Math.acos(Math.max(-1, Math.min(1, a.dot(b) / (a.length() * b.length() || 1)))) * 180) / Math.PI);
+      // A guard about an object, now: the angle at its head between the middle of its forearms —
+      // held up between its head and what comes — and the object, wherever the object is.
+      const FOREARMS = ragdoll.parts.filter((part) => part.role === 'lowerArm');
+      const skullAt = math.vector3(),
+        guardWay = math.vector3(),
+        thingWay = math.vector3();
+      const offThing = (thing) => {
+        centreOf(ragdoll.part('head').index, skullAt);
+        guardWay.set(0, 0, 0);
+        for (const arm of FOREARMS) guardWay.add(centreOf(arm.index, offset));
+        guardWay.multiplyScalar(1 / Math.max(1, FOREARMS.length)).sub(skullAt);
+        return degrees(guardWay, thingWay.subVectors(thing.position, skullAt));
+      };
+      // The blow a row deals on its head, which the neck's and the trunk's give answer; the part a
+      // clutch holds its hands at.
+      const onHead = (row, given) => Boolean(row) && row.trigger.kind !== 'reflex' && rowBlow(row, given)?.role === 'head';
+      const clutched = (row, given) => (row && actOf(row) === 'clutch' ? partOf(given.role, given.side) : null);
+      const watchFrom = (row, given = row ? params(row) : {}) => {
         hipsFrom.copy(ragdoll.part('pelvis').position);
-        watch = { row, guard: Infinity, moved: 0, travel: 0, rise: 0, from: handsAbout(), last: handsAbout(), ball: null, miss: Infinity, struck: null, until: clock + Math.max(4, row?.within ?? 4) + 1 };
+        watch = { row, guard: Infinity, moved: 0, travel: 0, rise: 0, from: handsAbout(), last: handsAbout(), ball: null, object: null, miss: Infinity, struck: null, neckFrom: neckNow(math.vector3()), trunkFrom: trunkNow(math.vector3()), neck: 0, trunk: 0, head: onHead(row, given), held: clutched(row, given), until: clock + Math.max(4, row?.within ?? 4) + 1 };
       };
       const measure = () => {
         if (!watch || clock > watch.until) return;
@@ -671,16 +731,29 @@
           watch.rise = Math.max(watch.rise, now.y - watch.from[k].y);
           watch.last[k].copy(now);
         });
+        watch.neck = Math.max(watch.neck, degrees(neckNow(neck), watch.neckFrom));
+        watch.trunk = Math.max(watch.trunk, degrees(trunkNow(trunk), watch.trunkFrom));
         const ball = watch.struck ? say('ballStruck', { part: watch.struck }) : Number.isFinite(watch.miss) ? say('ballMissed', { metres: number(Math.max(0, watch.miss)) }) : '';
         const act = watch.row ? actOf(watch.row) : null;
+        // Each hand, now, from the surface of the part it clutches, centimetres.
+        const holding = () =>
+          hands()
+            .map((hand) => say('handAt', { hand: say(hand.side > 0 ? 'right' : 'left'), cm: number(Math.max(0, surfaceTo(watch.held.index, centreOf(hand.index, handAbout)) - SPEC[hand.index].radius) * 100, 0) }))
+            .join(' · ');
         const line =
-          act === 'flinch'
-            ? say('measuredFlinch', { rise: number(watch.rise), guard: number(watch.guard) })
-            : act === 'dodge'
-              ? say('measuredDodge', { moved: number(watch.moved) })
-              : act
-                ? say('measuredAct', { travel: number(watch.travel, 1), moved: number(watch.moved) })
-                : say('measuredBlow', { guard: number(watch.guard), moved: number(watch.moved) });
+          act === 'clutch' && watch.held
+            ? say('measuredClutch', { hands: holding(), part: partName(watch.held) })
+            : act === 'guard' && watch.object
+              ? say('measuredBrace', { rise: number(watch.rise), angle: offThing(watch.object) })
+              : FACING.has(act)
+                ? say('measuredFlinch', { rise: number(watch.rise), guard: number(watch.guard) })
+                : act === 'dodge'
+                  ? say('measuredDodge', { moved: number(watch.moved) })
+                  : act
+                    ? say('measuredAct', { travel: number(watch.travel, 1), moved: number(watch.moved) })
+                    : watch.head
+                      ? say('measuredHead', { neck: watch.neck, trunk: watch.trunk, moved: number(watch.moved) })
+                      : say('measuredBlow', { guard: number(watch.guard), moved: number(watch.moved) });
         measuredShown(ball ? `${line} · ${ball}` : line);
       };
 
@@ -708,16 +781,25 @@
         const pelvis = ragdoll.part('pelvis').position;
         spot.set(pelvis.x, 0, pelvis.z).addScaledVector(way, distance);
       };
+      const muzzleAt = (into) => into.set(0, 0, MUZZLE).applyQuaternion(head.quaternion).add(pivot);
+      // A ball loaded at the launcher's mouth: drawn there as it is wheeled about, no body of the
+      // simulation yet — a row's act about it follows where the page puts it.
+      let loaded = null;
       const thrown = [];
-      function throwAt(goal, onTouch) {
+      // The ball thrown is the one loaded, when given: its body made where it stands (a mesh's
+      // `physics` set in the world is made before the next step), the same object its act is
+      // about — the module then carries the act's point with that body.
+      function throwAt(goal, onTouch, ball = null) {
         aimAt.copy(goal);
         launcher.position.copy(spot);
         turnHead();
-        const muzzle = math.vector3(0, 0, MUZZLE).applyQuaternion(head.quaternion).add(pivot);
-        const ball = object.mesh(ballShape, rubberBall);
+        const muzzle = muzzleAt(math.vector3());
+        const fresh = ball === null;
+        if (fresh) ball = object.mesh(ballShape, rubberBall);
+        else if (ball === loaded) loaded = null;
         ball.position.copy(muzzle);
         ball.physics = { type: 'dynamic', mass: ui.ballMass, ccd: true, friction: 0.8, restitution: 0.15 };
-        world.scene.add(ball);
+        if (fresh) world.scene.add(ball);
         ball.physics.velocity.copy(launch(muzzle, goal));
         let touched = false;
         ball.physics.on('contact', ({ other, impulse, point: at }) => {
@@ -730,30 +812,100 @@
         return ball;
       }
 
-      // What comes at a row whose act answers something coming (`takes` a way, over by itself: a
-      // flinch, a dodge): a ball from the launcher. For a flinch, from the side its `toward` names,
-      // aimed past its head — a near miss, the threat it flinches from; for a dodge, from across the
-      // way it throws itself (from its front for a dodge aside, from its right for one ahead or
-      // back), aimed at its chest where it stands: it misses only if the dodge takes Hero away.
+      // What comes at a row whose act answers something coming (it `takes` a way: a flinch, a
+      // dodge, a guard): a ball from the launcher. For a flinch, from the side its `toward` names,
+      // aimed past its head — a near miss, the threat it flinches from; for a guard, from that side
+      // too, aimed at its head: its forearms, held up between the two, are what the ball meets;
+      // for a dodge, from across the way it throws itself (from its front for a dodge aside, from
+      // its right for one ahead or back), aimed at its chest where it stands: it misses only if
+      // the dodge takes Hero away.
       const comesAt = (row) => {
         const act = actOf(row);
-        return act !== null && RAGDOLL_ACTS[act].lasts === 'once' && RAGDOLL_ACTS[act].takes.includes('way');
+        return act !== null && RAGDOLL_ACTS[act].takes.includes('way');
       };
       function threaten(row, given) {
         const toward = given.toward ?? row.params.toward?.default ?? 'front';
         const chest = centreOf(ragdoll.part('chest').index, math.vector3());
+        const struck = (part) => watch && (watch.struck = partName(part));
         if (actOf(row) === 'dodge') {
           const from = toward === 'left' || toward === 'right' ? 'front' : 'right';
           placeLauncher(wayOf(from), 4.4);
-          return throwAt(chest, (part) => (watch && (watch.struck = partName(part))));
+          return throwAt(chest, struck);
         }
-        // Past its head, half a metre aside of the line the ball comes along, a little high.
         const way = wayOf(toward);
         placeLauncher(way, 3.6);
+        const skull = centreOf(ragdoll.part('head').index, math.vector3());
+        if (actOf(row) === 'guard') return throwAt(skull, struck);
+        // Past its head, half a metre aside of the line the ball comes along, a little high.
         const aside = math.vector3().crossVectors(UP, way).normalize();
-        const past = centreOf(ragdoll.part('head').index, math.vector3()).addScaledVector(aside, 0.5).addScaledVector(UP, 0.08);
-        return throwAt(past, (part) => (watch && (watch.struck = partName(part))));
+        return throwAt(skull.addScaledVector(aside, 0.5).addScaledVector(UP, 0.08), struck);
       }
+
+      // What a row about an object braces for: a ball loaded in the launcher as Hero gets to its
+      // mark, the launcher rolled to its front right; once the row is shown and its guard is up
+      // toward the ball (`tuning.body.reaction`, then `tuning.body.ease`), the launcher is wheeled
+      // round it along an arc to its right side, the guard following the ball, and the ball thrown
+      // from there at its head — its forearms followed it in flight, and are what it meets. On
+      // its mark Hero faces +z, its right −x: a bearing counts from its front toward its right.
+      const BRACE = { from: (25 * Math.PI) / 180, to: (70 * Math.PI) / 180, distance: 4, time: 0.8 };
+      let sweep = null;
+      const arcSpot = (bearing) => spot.set(-Math.sin(bearing) * BRACE.distance, 0, Math.cos(bearing) * BRACE.distance);
+      function load() {
+        arcSpot(BRACE.from);
+        loaded = put(object.mesh(ballShape, rubberBall), 0, 0, 0);
+        muzzleAt(loaded.position);
+        return loaded;
+      }
+      function unload() {
+        if (loaded) world.scene.remove(loaded);
+        loaded = null;
+        sweep = null;
+      }
+      function brace(turn, row, ball) {
+        const up = ragdoll.tuning.body.reaction + ragdoll.tuning.body.ease;
+        centreOf(ragdoll.part('head').index, aimAt);
+        sweep = { start: clock + up };
+        after(up + BRACE.time + 0.1).then(() => {
+          if (turn !== running || loaded !== ball) return;
+          const skull = centreOf(ragdoll.part('head').index, math.vector3());
+          const struck = (part) => watch && (watch.struck = partName(part));
+          if (watch?.row === row) watch.ball = ball;
+          throwAt(skull, struck, ball);
+        });
+      }
+
+      // A gloved fist, for a blow on the head: it comes in along the push to where it lands and
+      // draws back — drawn, never simulated: the blow is the row's own `ragdoll.hit`. Its knuckles
+      // along its +y, as the arrow's tip, the cuff behind them.
+      const leatherRed = material.meshStandard({ color: '#b3231d', roughness: 0.42 });
+      const cuffWhite = material.meshStandard({ color: '#e6e2d8', roughness: 0.6 });
+      const glove = object.group();
+      put(object.mesh(geometry.sphere(1, 24, 16), leatherRed), 0, 0, 0, glove).scale.set(0.07, 0.085, 0.064);
+      put(object.mesh(geometry.sphere(1, 16, 12), leatherRed), 0.055, -0.01, 0.02, glove).scale.set(0.028, 0.045, 0.026);
+      put(object.mesh(geometry.cylinder(0.05, 0.048, 0.1, 20), cuffWhite), 0, -0.12, 0, glove);
+      put(object.mesh(geometry.cylinder(0.046, 0.044, 0.12, 20), leatherRed), 0, -0.23, 0, glove);
+      glove.visible = false;
+      world.scene.add(glove);
+      const fist = { at: math.vector3(), way: math.vector3(), time: Infinity };
+      // Out in 0.12 s from half a metre back, its knuckles on the head's surface as the blow
+      // lands, back out over 0.35 s.
+      const IN = 0.12,
+        OUT = 0.35,
+        REACH = 0.5;
+      const punchAt = (at, way) => {
+        fist.at.copy(at);
+        fist.way.copy(way);
+        fist.time = -IN;
+        glove.quaternion.setFromUnitVectors(UP, way);
+        glove.visible = true;
+      };
+      const drawFist = (dt) => {
+        if (!glove.visible) return;
+        fist.time += dt;
+        if (fist.time > OUT) return void (glove.visible = false);
+        const back = fist.time < 0 ? -fist.time / IN : fist.time / OUT;
+        glove.position.copy(fist.at).addScaledVector(fist.way, -0.085 - REACH * back * back);
+      };
 
       // The blow of a Play, drawn a moment where it lands: an arrow along the push.
       const flare = material.meshStandard({ color: '#000000', emissive: '#ff9b3d', emissiveIntensity: 12 });
@@ -772,9 +924,10 @@
 
       // ── BACK ON ITS MARK: the model put there, facing the room, the pose it lies in eased onto the
       // clip (`ragdoll.recover`, 'animated' while it eases), every act let go of, its own reflexes,
-      // then active again and given a moment to settle on its feet — the start every row of the
-      // family asks (`from: 'standing'`). A throw during the rise does not keep it 'animated': the
-      // last rise asked ends active.
+      // then active again and given a moment to settle on its feet — the start a row of the
+      // family asks (`from: 'standing'`), and where one that starts lying lies down from. Its
+      // pelvis's front is taken there (`keepFront`). A throw during the rise does not keep it
+      // 'animated': the last rise asked ends active.
       const RISE = 0.5,
         SETTLE = 0.7;
       const letGo = () => {
@@ -793,44 +946,95 @@
         if (rise === rising) ragdoll.mode = 'active';
         if (turn !== running) return false;
         await after(SETTLE);
+        if (turn !== running) return false;
+        keepFront();
+        return true;
+      }
+
+      // LYING FIRST, for a row that starts lying (`from: 'lying'`: at rest after a fall of its
+      // own): its get-up off (`reflexes.getUp` 0) and let go (`ragdoll.fall()`, limp), as the
+      // engine stages the start itself; nudged back on its trunk by the page as it goes —
+      // `ragdoll.hit` on each of its pelvis', belly's and chest's capsules, LAY legs a second
+      // shared — so that it comes to rest on its back along the mat, its front to the lamps; then
+      // given ten seconds at most to lie at rest (`'settled'`).
+      const LAY = 0.5;
+      const TRUNK = ['pelvis', 'spine', 'chest'];
+      async function lieDown(turn) {
+        shown.verdict.textContent = say('lyingFirst');
+        ragdoll.reflexes = { getUp: 0 };
+        ragdoll.fall();
+        const nudged = ragdoll.parts.filter((part) => TRUNK.includes(part.role));
+        const back = wayOf('back').multiplyScalar(pushOf(LAY) / nudged.length);
+        for (const part of nudged) ragdoll.hit(centreOf(part.index, math.vector3()), back);
+        for (const end = clock + 10; clock < end && !ragdoll.is('settled'); ) {
+          await after(0.1);
+          if (turn !== running) return false;
+        }
         return turn === running;
       }
 
       // ── PLAY: the row as the engine shows it (`ragdoll.show(id, params)`: the reflexes its row sets,
       // its trigger — the guard's weight; the hit on its part of `role`, on the capsule's side the
-      // push comes from, of `speed` legs a second; an act asked with its weight and way —, then its
-      // row's own blow: for the guard, a hit on the head). What comes at a flinch or a dodge is thrown
-      // as it is shown; a blow is drawn where it lands. An act held is let go of a moment after the
+      // push comes from, of `speed` legs a second; an act asked with its weight and way or its part
+      // —, then its row's own blow: for the head's guard, a hit on the head), from the state its
+      // row starts in: on its feet, or lying at rest on the mat. What comes at a flinch, a dodge or
+      // a parry is thrown as it is shown; a row about an object is given the ball loaded in the
+      // launcher (`ragdoll.show(id, { ...params, object })`), wheeled round and thrown as it
+      // braces; a blow on the head is drawn as a fist that lands it — the row shown as it arrives
+      // —, any other as an arrow where it lands. An act held is let go of a moment after the
       // verdict, the row over, and its cue goes with it.
       const LATE = 0.1,
         LINGER = 2;
+      let hurts = null;
       async function play() {
         const turn = ++running,
           row = current;
         judging = null;
         promise(row);
         describe(row);
+        // A row about an object: the ball loaded as Hero gets to its mark (the last one's taken
+        // out; the act about it is let go of as Hero stands).
+        unload();
+        const ball = aboutObject(row) ? load() : null;
         if (!(await stand(turn))) return;
+        if (row.from === 'lying' && !(await lieDown(turn))) return;
         const given = params(row);
         struckShown('—');
-        watchFrom(row);
-        if (comesAt(row)) watch.ball = threaten(row, given);
+        const blow = rowBlow(row, given);
+        const blowAt = blow && { part: partOf(blow.role, blow.side), way: wayOf(blow.toward) };
+        const landing = blowAt && centreOf(blowAt.part.index, math.vector3()).addScaledVector(blowAt.way, -SPEC[blowAt.part.index].radius);
+        if (blowAt && blow.role === 'head') {
+          punchAt(landing, blowAt.way);
+          await after(IN);
+          if (turn !== running) return;
+        }
+        watchFrom(row, given);
+        // A flinch's or a dodge's ball comes as the row is shown: what it answers. A guard held
+        // (a parry) has its ball thrown once the guard is up — its reaction, then the act eased in
+        // (`tuning.body.reaction`, `tuning.body.ease`) —: the block, not a race. A guard about the
+        // ball the launcher holds has it thrown once wheeled round (`brace`).
+        if (ball) watch.object = ball;
+        else if (comesAt(row) && !held(row)) watch.ball = threaten(row, given);
+        else if (comesAt(row))
+          after(ragdoll.tuning.body.reaction + ragdoll.tuning.body.ease + 0.2).then(() => {
+            if (turn === running && watch?.row === row) watch.ball = threaten(row, given);
+          });
+        hurts = watch.held;
         started = clock;
         judging = row;
         try {
-          ragdoll.show(row.id, given);
+          ragdoll.show(row.id, ball ? { ...given, object: ball } : given);
         } catch (error) {
           judging = null;
+          hurts = null;
           shown.verdict.className = 'verdict broken';
           shown.verdict.textContent = say('refused', { reason: error.message });
           return;
         }
-        const blow = rowBlow(row, given);
-        if (blow) {
-          const part = partOf(blow.role, blow.side),
-            way = wayOf(blow.toward);
-          showBlow(centreOf(part.index, math.vector3()).addScaledVector(way, -SPEC[part.index].radius), way);
-          struckShown(say('struckAt', { part: partName(part), push: number(pushOf(blow.speed), 1) }));
+        if (ball) brace(turn, row, ball);
+        if (blowAt) {
+          if (blow.role !== 'head') showBlow(landing, blowAt.way);
+          struckShown(say('struckAt', { part: partName(blowAt.part), push: number(pushOf(blow.speed), 1) }));
         }
         while (clock - started < row.within + LATE) {
           await after(0.1);
@@ -844,10 +1048,14 @@
       }
 
       // THROW (T): a medicine ball of the panel's mass and speed from the launcher at the part the
-      // row strikes — the panel's part, side and way for the hit, its blow's for the guard, the
-      // chest from in front for the others —, on the side its way comes from. A row that only sets a
-      // weight (the guard) is started first (`ragdoll.perform(id, params)`), and the ball is its
-      // blow. Judged from its first touch, when Hero was on its feet; an act is not asked by a throw.
+      // row strikes — the panel's part, side and way for a hit or a punch, its blow's for the head's
+      // guard, its head from the side it faces for a flinch or a parry (the side what comes comes
+      // from: a parry still held takes it on its forearms; from its front for a guard about an
+      // object, which has no side of its own), the chest from in front for the others
+      // —, on the side its way comes from. A row that only sets a weight (the head's guard) is
+      // started first (`ragdoll.perform(id, params)`), and the ball is its blow. Judged from its
+      // first touch, when Hero was on its feet; an act is not asked by a throw.
+      const AGAINST = { front: 'back', back: 'front', left: 'right', right: 'left' };
       function throwBall() {
         const row = current,
           given = params(row);
@@ -858,7 +1066,8 @@
             struckShown(say('refused', { reason: error.message }));
             return;
           }
-        const blow = (strikes(row) ? given : null) ?? (row.stimulus.kind === 'hit' ? row.stimulus : { role: 'chest', side: 1, toward: 'back' });
+        const faced = FACING.has(actOf(row)) ? { role: 'head', toward: AGAINST[given.toward ?? 'front'] } : null;
+        const blow = (strikes(row) ? given : null) ?? (row.stimulus.kind === 'hit' ? row.stimulus : faced ?? { role: 'chest', side: 1, toward: 'back' });
         const way = wayOf(blow.toward);
         placeLauncher(way, -3);
         const part = partOf(blow.role, blow.side);
@@ -892,14 +1101,17 @@
         }
         for (const { key, group, name } of TUNING) setField(key, START[group][name]);
         ragdoll.tuning = START;
+        showSide(current);
+        hurts = null;
         promise(current);
         describe(current);
+        unload();
         const turn = ++running;
         stand(turn).then((stood) => stood && (shown.verdict.textContent = say('ready')));
       }
 
-      // A row picked: its own controls shown at its defaults, the others hidden, its words told, and
-      // it plays.
+      // A row picked: its own controls shown at its defaults, the others hidden, its words told, the
+      // camera framed for it, and it plays.
       function pick(row) {
         current = row;
         for (const [name, spec] of PARAMS) {
@@ -907,10 +1119,12 @@
           showField(name, has);
           if (has) setField(name, 'options' in spec ? String(row.params[name].default) : row.params[name].default);
         }
+        showSide(row);
         for (const group of GROUPS) showField(`about-${group}`, row.tuning.includes(group));
         for (const { key, group } of TUNING) showField(key, row.tuning.includes(group));
         watch = null;
         measuredShown('—');
+        frame(row);
         play();
       }
 
@@ -925,7 +1139,8 @@
       });
 
       // ── EACH FRAME: the clock and its waits, the launcher rolling to its spot with its head on its
-      // aim, the cues of the acts held, the readouts.
+      // aim — wheeled round Hero while it braces —, the ball it holds loaded at its mouth, the cues
+      // of the acts held, the readouts.
       const flicker = (t, seed) => 0.7 + 0.18 * Math.sin(t * 23 + seed) + 0.12 * Math.sin(t * 37 + seed * 2.3);
       const from = math.vector3(),
         to = math.vector3(),
@@ -942,6 +1157,7 @@
           a.copy(b);
         });
       };
+      const face = math.vector3();
       let fire = 0,
         restrike = 0,
         since = 0;
@@ -949,8 +1165,16 @@
         clock += delta;
         for (let k = waits.length - 1; k >= 0; k--) if (waits[k].at <= clock) waits.splice(k, 1)[0].done();
         if (flaring > 0 && (flaring -= delta) <= 0) arrow.visible = false;
+        // Wheeled along its arc at the pace of a hand on its frame: eased out and in.
+        if (sweep) {
+          const k = Math.min(1, Math.max(0, (clock - sweep.start) / BRACE.time));
+          arcSpot(BRACE.from + (BRACE.to - BRACE.from) * k * k * (3 - 2 * k));
+          launcher.position.copy(spot);
+          if (k === 1) sweep = null;
+        }
         launcher.position.lerp(spot, 1 - Math.exp(-4 * delta));
         turnHead();
+        if (loaded) muzzleAt(loaded.position);
         // The ball in flight, each frame: its nearest pass to any part's capsule surface.
         if (watch?.ball && !watch.struck && clock < watch.until) for (const part of ragdoll.parts) watch.miss = Math.min(watch.miss, surfaceTo(part.index, watch.ball.position) - BALL);
 
@@ -1017,6 +1241,17 @@
           mesh.position.set(crown.x + 0.2 * Math.cos(turn), crown.y + 0.24 + 0.03 * Math.sin(turn * 2), crown.z + 0.2 * Math.sin(turn));
         });
 
+        // The fist that lands a blow on the head, in and back out.
+        drawFist(delta);
+        // The spot that hurts while its hands are held at it, pulsing: where the module sends them,
+        // the part's capsule centre and its radius out along the body's front (`frontAs`) — on its
+        // top, as it lies on its back.
+        pain.visible = Boolean(hurts) && ragdoll.acting('clutch');
+        if (pain.visible) {
+          centreOf(hurts.index, pain.position).addScaledVector(frontAs(face), SPEC[hurts.index].radius);
+          pain.scale.setScalar(0.8 + 0.35 * Math.max(0, Math.sin(clock * 7)));
+        }
+
         if (guides.visible) guides.update();
         if ((since += delta) < 0.05) return;
         since = 0;
@@ -1024,9 +1259,26 @@
         measure();
       });
 
-      // The mat seen from the front and a little to its side, the launcher in the foreground.
-      world.camera.position.set(2.4, 1.6, 4.6);
-      world.controls.target.set(0, 1.0, 0.6);
+      // ── THE CAMERA, framed for the row as it is picked (and left to the reader after): for a row
+      // on its feet, the mat from the front and a little to its side, the launcher in the
+      // foreground; for a row about an object, from its front left and farther back, Hero on the
+      // right of the frame and the launcher, wheeled round its right side, on the left; for a row
+      // that starts lying, over the mat from its left and above, Hero on its feet then falling
+      // back in frame, and lying on its back across it.
+      const VIEWS = {
+        standing: { camera: [2.4, 1.6, 4.6], target: [0, 1.0, 0.6] },
+        object: { camera: [2.6, 1.8, 5.4], target: [-1.2, 1.0, 1.0] },
+        lying: { camera: [2.6, 2.1, 0.9], target: [-0.1, 0.45, -0.6] },
+      };
+      let framed = null;
+      function frame(row) {
+        const view = row.from === 'lying' ? 'lying' : aboutObject(row) ? 'object' : 'standing';
+        if (view === framed) return;
+        framed = view;
+        world.camera.position.fromArray(VIEWS[view].camera);
+        world.controls.target.fromArray(VIEWS[view].target);
+      }
+      frame(current);
       world.controls.minDistance = 1.4;
       world.controls.maxDistance = 6;
       world.controls.maxPolarAngle = Math.PI / 2 - 0.05;

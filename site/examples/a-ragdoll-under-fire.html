@@ -128,16 +128,17 @@
 
       // EVERY SHOT REACTION OF THE ENGINE'S RAGDOLL, read from its catalogue: the rows of the family
       // 'shot' of `RAGDOLL_BEHAVIOURS` — the bullet's own call (`ragdoll.shot(point, impulse,
-      // reactions)`), each of its reactions alone (the flinch, the turn, doubling over, dropping to
-      // the knees, the look to the wound, the arms), and the deaths a bullet brings (`ragdoll.act
-      // ('giveWay')`: every muscle gone at once for a head shot, ebbing over a time for a body that
-      // sinks) —, behaviours Unreal's ragdoll lacks. A row the engine adds to the family is listed
-      // here with its own params. Each row says how it starts (`trigger`), what it takes
-      // (`params`: the part struck, the bullet's way and push, a reaction's weight, the arms' mode,
-      // how long its muscles take to go), what fits it to a body (`tuning`: groups of
-      // `RAGDOLL_TUNING`), what is done to the body (`stimulus`: the bullet of a death's row), and
-      // what it promises: the events it tells, in their order, and the state it is in `within`
-      // seconds. Play (Space) runs the row's own shot (`ragdoll.show(id, params)`), and a click
+      // reactions)`), from in front and in the back (thrown forward, its back arched over a wound
+      // no hand can reach: the engine sends no hand behind the trunk), each of its reactions alone
+      // (the flinch, the turn, doubling over, dropping to the knees, the look to the wound, the
+      // arms), and the deaths a bullet brings (`ragdoll.act('giveWay')`: every muscle gone at once
+      // for a head shot, ebbing over a time for a body that sinks) —, behaviours Unreal's ragdoll
+      // lacks. A row the engine adds to the family is listed here with its own params. Each row
+      // says how it starts (`trigger`), what it takes (`params`: the part struck, the bullet's way
+      // and push, a reaction's weight, the arms' mode, how long its muscles take to go), what fits
+      // it to a body (`tuning`: groups of `RAGDOLL_TUNING`), what is done to the body (`stimulus`:
+      // the bullet of a death's row), and what it promises: the events it tells, in their order,
+      // and the state it is in `within` seconds. Play (Space) runs the row's own shot (`ragdoll.show(id, params)`), and a click
       // shoots Hero where the ray meets it with the row's reactions; the card judges both.
       const ROWS = RAGDOLL_BEHAVIOURS.filter((row) => row.family === 'shot');
       const BY_ID = new Map(ROWS.map((row) => [row.id, row]));
@@ -249,11 +250,13 @@
       for (let z = -2.6; z <= LINE + 1; z += 1.8) slab(2 * HALF, 0.6, 0.05, felt, 0, 3.32, z).rotation.x = 0.55;
 
       // The backstop: a steel plate a lane, sloped back 29° from the floor 2.7 m behind Hero to
-      // 2.9 m up, over a berm of sand.
+      // 2.9 m up, over a berm of sand. Its face toward Hero at a height `y`: `faceAt(y)` along z.
       const steel = material.meshStandard({ color: '#3b3f45', metalness: 0.8, roughness: 0.42 });
+      const PLATE = { y: 1.449, z: -3.49, tilt: 0.5, thick: 0.05 };
+      const faceAt = (y) => PLATE.z + (PLATE.thick / 2 - Math.sin(PLATE.tilt) * (y - PLATE.y)) / Math.cos(PLATE.tilt);
       for (let lane = -2; lane <= 2; lane++) {
-        const plate = slab(LANE - 0.04, 3.3, 0.05, steel, lane * LANE, 1.449, -3.49);
-        plate.rotation.x = -0.5;
+        const plate = slab(LANE - 0.04, 3.3, PLATE.thick, steel, lane * LANE, PLATE.y, PLATE.z);
+        plate.rotation.x = -PLATE.tilt;
         plate.physics = 'static';
       }
       const sand = material.meshStandard({ color: '#9c8660', roughness: 1 });
@@ -341,6 +344,16 @@
         tracer.visible = spark.visible = true;
         flashing = 0.1;
       };
+      // Where a row's bullet is fired from: back along its line from where it lands, 4 m off and
+      // a little higher — or nearer, so that the shooter stands in the range: within its walls,
+      // short of the line's far end, in front of the backstop's face (a bullet in the back comes
+      // from between Hero and the backstop).
+      const inRange = (at) => Math.abs(at.x) < HALF - 0.3 && at.z < FRONT - 0.2 && at.z > faceAt(at.y) + 0.15;
+      const shooterOf = (point, way) => {
+        const from = math.vector3();
+        for (let reach = 4; reach > 0.6; reach -= 0.05) if (inRange(from.copy(point).addScaledVector(way, -reach).addScaledVector(UP, 0.05 * reach))) return from;
+        return from.copy(point).addScaledVector(way, -0.6);
+      };
 
       // HERO, the robot of Trillion3D, breathing in its idle clip; its ragdoll the one the
       // compiler fitted to its skin (`model.ragdoll()`), active: its muscles drive each part toward
@@ -367,15 +380,15 @@
       // that hand on it. Off, the joint goes and the pistol drops.
       const gunmetal = material.meshStandard({ color: '#24272c', metalness: 0.85, roughness: 0.32 });
       const polymer = material.meshStandard({ color: '#1a1b1e', roughness: 0.7 });
-      const pistol = object.group();
-      const piece = (shape, look, x, y, z, rake = 0) => (put(object.mesh(shape, look), x, y, z, pistol).rotation.x = rake);
-      piece(geometry.box(0.03, 0.034, 0.19), gunmetal, 0, 0.068, 0.045);
+      // The slide is the simulated body (its box its collision); the other pieces ride on it.
+      const pistol = object.mesh(geometry.box(0.03, 0.034, 0.19), gunmetal);
+      const piece = (shape, look, x, y, z, rake = 0) => (put(object.mesh(shape, look), x, y - 0.068, z - 0.045, pistol).rotation.x = rake);
       piece(geometry.box(0.028, 0.022, 0.11), polymer, 0, 0.042, 0.07);
       piece(geometry.box(0.03, 0.105, 0.046), polymer, 0, 0, 0, 0.28);
-      put(object.mesh(geometry.torus(0.017, 0.003, 6, 20), polymer), 0, 0.026, 0.045, pistol).rotation.y = Math.PI / 2;
+      put(object.mesh(geometry.torus(0.017, 0.003, 6, 20), polymer), 0, 0.026 - 0.068, 0, pistol).rotation.y = Math.PI / 2;
       // Where its line of fire leaves it, and the way it goes, in its own frame: points of
       // `{ x, y, z }` (`RagdollWeapon.muzzle`, `direction`).
-      const MUZZLE = { x: 0, y: 0.068, z: 0.14 }, BARREL = { x: 0, y: 0, z: 1 };
+      const MUZZLE = { x: 0, y: 0, z: 0.095 }, BARREL = { x: 0, y: 0, z: 1 };
       let grip = null,
         placed = false;
       const boneAt = (name) => model.bone(name).getWorldPosition(math.vector3());
@@ -385,13 +398,12 @@
         const along = math.vector3().subVectors(knuckle, wrist).normalize();
         const down = math.vector3().subVectors(boneAt('RightRing1'), boneAt('RightIndex1'));
         down.addScaledVector(along, -down.dot(along)).normalize();
-        pistol.position.copy(wrist).addScaledVector(along, 0.55 * wrist.distanceTo(knuckle)).addScaledVector(down, 0.01);
+        // The grip sits in the fist; the slide, the body's centre, 6.8 cm above it and 4.5 cm ahead.
+        pistol.position.copy(wrist).addScaledVector(along, 0.55 * wrist.distanceTo(knuckle) + 0.045).addScaledVector(down, 0.01 - 0.068);
         pistol.up.copy(down).negate();
         pistol.lookAt(math.vector3().addVectors(pistol.position, along));
         // Set again, the body is made anew where the pistol now stands, still.
-        // A group has no geometry of its own to take a shape from: its collision is declared, a
-        // box round the slide and the grip.
-        pistol.physics = { type: 'dynamic', mass: 0.9, shape: { type: 'box', halfExtents: [0.018, 0.07, 0.1] } };
+        pistol.physics = { type: 'dynamic', mass: 0.9 };
         if (!placed) world.scene.add(pistol);
         placed = true;
         grip = joint.fixed(ragdoll.part('hand', 1), pistol, { collide: false });
@@ -493,6 +505,7 @@
           ragdoll.lookAt(null);
           return;
         }
+        if (key === 'toward') return frameFor(current);
         const tuned = TUNING.find((each) => each.key === key);
         // A tuning value, live (`ragdoll.tuning = { group: { name: value } }`): the module takes it
         // in the body's metres at once.
@@ -635,38 +648,48 @@
       }
 
       // ── WHAT THE BODY DID after a shot, measured from the parts: how far its hips turned about its
-      // height (the spin), how far its trunk bent from where it stood (the guts), how low its hips
-      // went (the knees, a body that sinks), how low its head (a head shot), how near a free hand came
-      // to the wound, carried by the part struck (the arms' 'wound').
+      // height (the spin), how far its trunk bent from where it stood (the guts, the arch over a
+      // wound in the back), how far its hips were carried along the bullet's line (thrown forward
+      // by one in the back, back by one in front), how low its hips went (the knees, a body that
+      // sinks), how low its head (a head shot), how near a free hand came to the wound, carried by
+      // the part struck (the arms' 'wound': none reaches one on its back).
       const wound = math.vector3(),
-        trunk = math.vector3();
+        trunk = math.vector3(),
+        hipsFrom = math.vector3();
       let watch = null;
       const yawNow = () => (frameNow(), Math.atan2(right.z, right.x));
       const tiltNow = () => {
         trunk.subVectors(ragdoll.part('chest').position, ragdoll.part('pelvis').position);
         return Math.acos(Math.min(1, trunk.dot(UP) / trunk.length()));
       };
-      const watchFrom = (part, point) => {
+      const watchFrom = (part, point, from) => {
         const local = math.vector3().subVectors(point, part.position).applyQuaternion(math.quaternion().copy(part.quaternion).invert());
-        watch = { part: part.index, local, yaw: yawNow(), tilt: tiltNow(), turn: 0, bend: 0, low: Infinity, head: Infinity, hand: Infinity, until: clock + 7 };
+        // The bullet's line across the ground, from the shooter to the wound.
+        const line = math.vector3().subVectors(point, from);
+        line.y = 0;
+        line.normalize();
+        hipsFrom.copy(ragdoll.part('pelvis').position);
+        watch = { part: part.index, local, line, yaw: yawNow(), tilt: tiltNow(), turn: 0, bend: 0, carried: 0, low: Infinity, head: Infinity, hand: Infinity, until: clock + 7 };
       };
       const measure = () => {
         if (!watch || clock > watch.until) return;
         const turned = Math.abs(((yawNow() - watch.yaw + 3 * Math.PI) % (2 * Math.PI)) - Math.PI);
         watch.turn = Math.max(watch.turn, turned);
         watch.bend = Math.max(watch.bend, tiltNow() - watch.tilt);
-        watch.low = Math.min(watch.low, ragdoll.part('pelvis').position.y);
+        const pelvis = ragdoll.part('pelvis').position;
+        watch.carried = Math.max(watch.carried, (pelvis.x - hipsFrom.x) * watch.line.x + (pelvis.z - hipsFrom.z) * watch.line.z);
+        watch.low = Math.min(watch.low, pelvis.y);
         watch.head = Math.min(watch.head, ragdoll.part('head').position.y);
         const struck = ragdoll.parts[watch.part];
         wound.copy(watch.local).applyQuaternion(struck.quaternion).add(struck.position);
         for (const hand of ragdoll.parts) if (hand.role === 'hand' && !(grip && hand.side === 1)) watch.hand = Math.min(watch.hand, Math.max(0, surfaceTo(hand.index, wound)));
         const degrees = (angle) => Math.round((angle * 180) / Math.PI);
-        measuredShown(say('measured', { turn: degrees(watch.turn), bend: degrees(Math.max(0, watch.bend)), hips: number(watch.low), head: number(watch.head), hand: Number.isFinite(watch.hand) ? number(watch.hand) : '—' }));
+        measuredShown(say('measured', { turn: degrees(watch.turn), bend: degrees(Math.max(0, watch.bend)), carried: number(watch.carried), hips: number(watch.low), head: number(watch.head), hand: Number.isFinite(watch.hand) ? number(watch.hand) : '—' }));
       };
       const struckBy = (part, point, push, from) => {
         struckShown(say('struckAt', { part: partName(part), push: number(push, 1) }));
         fire(from, point);
-        watchFrom(part, point);
+        watchFrom(part, point, from);
       };
 
       // A row's reactions for a click, as its trigger gives them (`ragdoll.perform`): the call's,
@@ -739,7 +762,7 @@
           const part = partOf(bullet.role, bullet.side),
             way = wayOf(bullet.toward);
           const point = centreOf(part.index, math.vector3()).addScaledVector(way, -SPEC[part.index].radius);
-          struckBy(part, point, pushOf(bullet.speed), math.vector3().copy(point).addScaledVector(way, -4).addScaledVector(UP, 0.2));
+          struckBy(part, point, pushOf(bullet.speed), shooterOf(point, way));
         }
         while (clock - started < row.within + LATE) {
           await after(0.1);
@@ -820,8 +843,23 @@
         if (turn === running) letGo();
       });
 
-      // A row picked: its own controls shown at its defaults, the others hidden, its words told, and
-      // it plays.
+      // THE EYE, framed for the bullet's line: in front of Hero and a little to its side for a
+      // bullet from in front or across — the shooter's place —; from its side for one in its back
+      // (`toward: 'front'`), which throws it forward along the eye's own line: side on, its
+      // throw and the arch of its back cross the frame. Framed again only when that changes, so an
+      // eye the reader moved stays where it was.
+      const EYES = { front: { at: [1.15, 1.5, 3.9], target: [0, 1.0, 0] }, side: { at: [3.0, 1.45, 2.3], target: [0, 1.0, 0.35] } };
+      let framed = null;
+      function frameFor(row) {
+        const eye = Object.hasOwn(row.params, 'toward') && String(ui.toward) === 'front' ? 'side' : 'front';
+        if (framed === eye) return;
+        framed = eye;
+        world.camera.position.set(...EYES[eye].at);
+        world.controls.target.set(...EYES[eye].target);
+      }
+
+      // A row picked: its own controls shown at its defaults, the others hidden, its words told,
+      // the eye framed for its bullet, and it plays.
       function pick(row) {
         current = row;
         for (const [name, spec] of PARAMS) {
@@ -833,6 +871,7 @@
         for (const { key, group } of TUNING) showField(key, row.tuning.includes(group));
         triggerShown(triggerOf(row));
         stimulusShown(stimulusOf(row));
+        frameFor(row);
         play();
       }
 

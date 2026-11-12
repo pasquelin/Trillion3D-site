@@ -128,14 +128,17 @@
       // What a ragdoll's head and hands do, every row of the arms family of the engine's catalogue
       // (`RAGDOLL_BEHAVIOURS`): turning the head to a point (`ragdoll.lookAt`, as a neck turns
       // it), pointing an arm (`ragdoll.aim`), naming what a hand holds and its line of fire
-      // (`ragdoll.weapon`), reaching for a bar and gripping it (`ragdoll.grab`) and letting go
+      // (`ragdoll.weapon`), reaching for a bar and gripping it (`ragdoll.grab`), taking a bar over
+      // its head in both hands (the same call, its point the bar's) and letting go
       // (`ragdoll.release`) — and the acts of `ragdoll.act` that are the arms': circling them
-      // (`'circleArms'`), the kick of what an aiming hand fires (`'recoil'`), and keeping a
-      // reaching hand out of its own body (`'avoid'`). The page lists the rows from the table,
-      // never by hand: a row the engine adds to the family shows up here. Each is played whole by
-      // `ragdoll.show(id, params)` on Hero, at the station of a training hall built for what the
-      // row needs — a drone to watch, a firing range, a high bar over a mat or a crate on a shelf,
-      // a warm-up mat —, from the state the row starts in (on its feet, gripping, or already
+      // (`'circleArms'`), throwing its hands at a point with its weight behind them and bringing
+      // them back (`'strike'`: a punch, or a shove with both hands), the kick of what an aiming
+      // hand fires (`'recoil'`), and keeping a reaching hand out of its own body (`'avoid'`). The
+      // page lists the rows from the table, never by hand: a row the engine adds to the family
+      // shows up here. Each is played whole by `ragdoll.show(id, params)` on Hero, at the station
+      // of a training hall built for what the row needs — a drone to watch, a firing range, a
+      // high bar over a mat or a crate on a shelf, a warm-up mat, a heavy bag to punch, a swing
+      // door to shove —, from the state the row starts in (on its feet, gripping, or already
       // aiming), and judged on the row's own promise: the events it names, in their order, and the
       // state it is in `within` seconds after (`ragdoll.is(row.ends)`).
       const world = createWorld('view', { controls: 'orbit', physics: true });
@@ -191,14 +194,29 @@
         mesh.scale.set(1, length, 1);
       };
 
-      // Four stations along the hall, Hero facing +z at each (its right is −x): a drone circling
-      // for the head to follow, a lane of the firing range, a high bar over a landing mat, and a
-      // warm-up mat with nothing within an arm's reach. A row goes where what it needs is: the bar
-      // for a row that takes hold of it, the drone for a look, the range for a row that aims, holds
-      // a weapon or starts already aiming, and the mat for an act of the arms of its own.
-      const STATIONS = { look: { x: 6, z: -3 }, range: { x: 0, z: -3 }, gym: { x: -6, z: -3 }, warmUp: { x: 6, z: 3.5 } };
+      // Six stations about the hall, Hero facing +z at each (its right is −x): a drone circling
+      // for the head to follow, a lane of the firing range, a high bar over a landing mat, a
+      // warm-up mat with nothing within an arm's reach, a heavy bag over a canvas and a swing door
+      // in its frame. A row goes where what it needs is: the bar for a row that takes hold of it —
+      // a point to grip (`need.kind === 'anchor'`) or a fixed bar over its head (`'bar'`) —, the
+      // drone for a look, the range for a row that aims, holds a weapon or starts already aiming,
+      // the bag or the door for a blow (`act('strike')`), and the mat for an act of the arms of
+      // its own.
+      const STATIONS = { look: { x: 6, z: -3 }, range: { x: 0, z: -3 }, gym: { x: -6, z: -3 }, warmUp: { x: 6, z: 3.5 }, bag: { x: -7, z: 0.4 }, door: { x: -7, z: 4.4 } };
+      // What a blow meets: the heavy bag for a row that throws one hand by default — a punch —,
+      // the swing door for one that throws both — a shove —; for the row picked, what the panel
+      // chose (`struck`).
+      const struckBy = (row) => (row.params.side?.default === 0 ? 'door' : 'bag');
       const stationOf = (row) =>
-        needs(row, 'anchor') ? 'gym' : calls(row, 'lookAt') ? 'look' : calls(row, 'aim') || calls(row, 'weapon') || needs(row, 'weapon') || row.from === 'aiming' ? 'range' : 'warmUp';
+        actOf(row) === 'strike'
+          ? (row === current && ui.struck) || struckBy(row)
+          : needs(row, 'anchor') || needs(row, 'bar')
+            ? 'gym'
+            : calls(row, 'lookAt')
+              ? 'look'
+              : calls(row, 'aim') || calls(row, 'weapon') || needs(row, 'weapon') || row.from === 'aiming'
+                ? 'range'
+                : 'warmUp';
 
       // The look station: a drone, its glow lighting the face that follows it, and the circle it
       // flies on drawn on the floor.
@@ -253,6 +271,10 @@
       // The bar, 28 mm across as a gymnast's: static scenery, what `grab` with no object closes on.
       const bar = object.mesh(geometry.cylinder(0.014, 0.014, 2.4, 20), steel);
       bar.rotation.z = Math.PI / 2;
+      // The fixed bar a row needs over its head (`{ kind: 'bar' }`), as the engine sizes it: 1.2 m
+      // wide, 3 cm thick, across the body — on the same uprights, drawn in to its ends.
+      const crossbar = object.mesh(geometry.cylinder(0.015, 0.015, 1.2, 20), steel);
+      crossbar.rotation.z = Math.PI / 2;
       const unit = geometry.cylinder(0.5, 0.5, 1, 16);
       const posts = [0, 1].map(() => piece(unit, gunmetal));
       const wires = [0, 1, 2, 3].map(() => piece(geometry.cylinder(0.004, 0.004, 1, 6), steel));
@@ -289,6 +311,95 @@
       kettlebell(W.x + 1.95, W.z - 0.62, 0.085);
       piece(geometry.cylinder(0.075, 0.075, 0.9, 24), foam, [W.x - 1.8, 0.075, W.z + 1.1]).rotation.z = Math.PI / 2;
 
+      // What a blow meets: a heavy bag and a swing door, each a simulated body (`physics:
+      // 'dynamic'`) — an `object.mesh`, its own geometry its collision shape, its trim its children
+      // — held by a joint of the world (`b` null), so the blow moves it and the page measures how
+      // far. Each is set again before every blow, still, its near face on the row's point.
+      // The bag: 20 kg of leather 1.05 m long, its chain to a swivel at the hook of its stand — a
+      // ball joint there (`joint.point`, Unreal's physics constraint with its angles free): it
+      // swings and turns about the hook as a hung bag does.
+      const PUNCH = STATIONS.bag;
+      const canvas = material.meshStandard({ color: '#cfc6b2', roughness: 0.95 });
+      piece(geometry.box(2.4, 0.012, 2.4), canvas, [PUNCH.x, 0.006, PUNCH.z + 0.5]).castShadow = false;
+      const HEAVY = { radius: 0.17, length: 1.05, mass: 20, chain: 0.35 };
+      const bag = object.mesh(geometry.cylinder(HEAVY.radius, HEAVY.radius, HEAVY.length, 32), leather);
+      for (const y of [-0.4, 0.4]) piece(geometry.cylinder(HEAVY.radius + 0.003, HEAVY.radius + 0.003, 0.05, 32), polymer, [0, y, 0], bag);
+      piece(geometry.cylinder(0.05, HEAVY.radius * 0.96, 0.05, 32), polymer, [0, HEAVY.length / 2 + 0.025, 0], bag);
+      piece(geometry.cylinder(0.006, 0.006, HEAVY.chain, 8), steel, [0, HEAVY.length / 2 + HEAVY.chain / 2, 0], bag);
+      piece(geometry.torus(0.025, 0.006, 8, 20), steel, [0, HEAVY.length / 2 + HEAVY.chain, 0], bag);
+      // Its stand, scenery with no body: a foot, a post behind the bag, an arm out over the hook —
+      // hidden until it is first drawn to the bag.
+      const bagFoot = piece(geometry.box(0.6, 0.04, 0.8), gunmetal);
+      const bagPost = piece(unit, gunmetal);
+      const bagArm = piece(unit, gunmetal);
+      const bagDrop = piece(unit, steel);
+      const bagStand = [bagFoot, bagPost, bagArm, bagDrop];
+      for (const each of bagStand) each.visible = false;
+      let bagHook = null;
+      // The bag hung with its near face on `point` — never so low that it reaches the floor —,
+      // still, its stand drawn to it. Returns where its middle hangs at rest.
+      function hangBag(point) {
+        if (bagHook) world.physics.remove(bagHook);
+        world.scene.remove(bag);
+        const middle = v3(point.x, Math.max(point.y, HEAVY.length / 2 + 0.15), point.z + HEAVY.radius);
+        bag.position.copy(middle);
+        bag.quaternion.set(0, 0, 0, 1);
+        bag.physics = { type: 'dynamic', mass: HEAVY.mass, friction: 0.8, restitution: 0.1, damping: { linear: 0.05, angular: 0.3 } };
+        world.scene.add(bag);
+        const hook = v3(middle.x, middle.y + HEAVY.length / 2 + HEAVY.chain, middle.z);
+        bagHook = joint.point(bag, null, { anchor: hook });
+        world.physics.add(bagHook);
+        const top = hook.y + 0.08,
+          back = middle.z + HEAVY.radius + 0.55;
+        bagFoot.position.set(middle.x, 0.02, back);
+        span(bagPost, v3(middle.x, 0, back), v3(middle.x, top + 0.03, back));
+        bagPost.scale.set(0.07, bagPost.scale.y, 0.07);
+        span(bagArm, v3(middle.x, top, back + 0.03), v3(middle.x, top, middle.z - 0.04));
+        bagArm.scale.set(0.06, bagArm.scale.y, 0.06);
+        span(bagDrop, v3(middle.x, top, middle.z), hook);
+        bagDrop.scale.set(0.014, bagDrop.scale.y, 0.014);
+        for (const each of bagStand) each.visible = true;
+        return middle;
+      }
+
+      // The door: a painted leaf of 18 kg, 0.9 × 2 m, push plates at the hands' height and kick
+      // plates low on both faces, in a frame of its own — on a pin along its edge (`joint.hinge`,
+      // `axis` up, `limits` in radians from where it is made): it opens either way, 100° at most,
+      // as a kitchen's swing door, its hinge's friction (`damping.angular`) bringing it to rest.
+      // Its pin is on Hero's left (+x).
+      const SHOVE = STATIONS.door;
+      piece(geometry.box(1.1, 0.01, 0.8), rubber, [SHOVE.x, 0.005, SHOVE.z + 0.15]).castShadow = false;
+      const paint = material.meshStandard({ color: '#2f6d7a', roughness: 0.5 });
+      const LEAF = { width: 0.9, height: 2, thick: 0.045, mass: 18, gap: 0.012 };
+      const door = object.mesh(geometry.box(LEAF.width, LEAF.height, LEAF.thick), paint);
+      const plates = [-1, 1].map((face) => piece(geometry.box(0.42, 0.16, 0.003), steel, [0, 0, face * (LEAF.thick / 2 + 0.0015)], door));
+      for (const face of [-1, 1]) piece(geometry.box(LEAF.width - 0.04, 0.22, 0.003), steel, [0, 0.13 - LEAF.height / 2, face * (LEAF.thick / 2 + 0.0015)], door);
+      // Its frame, scenery with no body: two jambs a centimetre clear of the leaf and a head —
+      // hidden until it is first set about the door.
+      const JAMB = LEAF.gap + LEAF.height + 0.02;
+      const jambs = [-1, 1].map(() => piece(geometry.box(0.07, JAMB, 0.12), partition));
+      const lintel = piece(geometry.box(LEAF.width + 0.16, 0.07, 0.12), partition);
+      const doorFrame = [...jambs, lintel];
+      for (const each of doorFrame) each.visible = false;
+      let doorPin = null;
+      // The door closed with its near face on `point`, centred on it, still.
+      function hangDoor(point) {
+        if (doorPin) world.physics.remove(doorPin);
+        world.scene.remove(door);
+        const middle = v3(point.x, LEAF.gap + LEAF.height / 2, point.z + LEAF.thick / 2);
+        door.position.copy(middle);
+        door.quaternion.set(0, 0, 0, 1);
+        door.physics = { type: 'dynamic', mass: LEAF.mass, friction: 0.6, restitution: 0.05, damping: { linear: 0.05, angular: 0.8 } };
+        world.scene.add(door);
+        doorPin = joint.hinge(door, null, { anchor: v3(point.x + LEAF.width / 2, middle.y, middle.z), axis: [0, 1, 0], limits: { min: -1.75, max: 1.75 } });
+        world.physics.add(doorPin);
+        for (const plate of plates) plate.position.y = Math.min(LEAF.height / 2 - 0.12, Math.max(0.4 - LEAF.height / 2, point.y - middle.y));
+        jambs.forEach((jamb, k) => jamb.position.set(point.x + (k ? 1 : -1) * (LEAF.width / 2 + 0.045), JAMB / 2, middle.z));
+        lintel.position.set(point.x, JAMB + 0.035, middle.z);
+        for (const each of doorFrame) each.visible = true;
+        return middle;
+      }
+
       // A shot's flash at the muzzle, a twentieth of a second, and the light it throws.
       const flashLook = material.meshBasic({ color: '#ffd27a', transparent: true, opacity: 0.95, blending: 'additive', depthWrite: false });
       const muzzleFlash = piece(geometry.cone(0.035, 0.12, 12), flashLook);
@@ -308,7 +419,7 @@
       // The body's own measures (`ragdoll.measures`, metres): every length of a row is counted in
       // them — a point in its heights, the bar's reach in its arms —, so a row shows the same on
       // any body.
-      const { height, arm } = ragdoll.measures;
+      const { height, leg, arm } = ragdoll.measures;
       const boneOf = (part) => model.bone(ragdoll.asset.parts[part.index].boneName ?? ragdoll.asset.parts[part.index].bone);
       const head = ragdoll.part('head');
 
@@ -447,6 +558,7 @@
       if (ROWS.some(aimsAt)) Object.assign(SPECS, { pointRight: [-1, 1, 0, 0.02], pointUp: [-0.5, 0.5, 0, 0.02], pointFront: [-1, 1, 0, 0.02], moving: false });
       if (ROWS.some((row) => needs(row, 'weapon'))) SPECS.held = ['pistol', 'rifle', 'pair'];
       if (ROWS.some((row) => needs(row, 'anchor'))) Object.assign(SPECS, { grips: ['bar', 'crate'], hang: true });
+      if (ROWS.some((row) => actOf(row) === 'strike')) SPECS.struck = ['bag', 'door'];
       SPECS.capsules = false;
       for (const group of GROUPS) {
         SPECS[`about-${group}`] = `about-${group}`;
@@ -477,14 +589,16 @@
       world.scene.add(guides);
 
       // Whether a control changes what `row` shows: one of its params (a row starting from a grip,
-      // the grab's too), the point it is given or aims at, the gun it holds, the bar's box. Such a
-      // change plays the row again; the moving targets and the tuning change the row going on.
+      // the grab's too), the point it is given or aims at, the gun it holds, the bar's box, what
+      // its blow meets. Such a change plays the row again; the moving targets and the tuning
+      // change the row going on.
       function matters(row, key) {
         if ([...controlOf].some(([named, control]) => control === key && named.startsWith(`${row.id}:`))) return true;
         if (row.from === 'gripping' && GRAB && GRAB !== row && matters(GRAB, key)) return true;
         if (key.startsWith('point')) return aimsAt(row);
         if (key === 'held') return needs(row, 'weapon');
         if (key === 'hang' || key === 'grips') return needs(row, 'anchor');
+        if (key === 'struck') return actOf(row) === 'strike';
         return false;
       }
       let current = ROWS[0];
@@ -612,9 +726,19 @@
       const CLEAR = 0.22;
       const boxTop = (up) => Math.min(MAT_TOP + 1.7, Math.max(MAT_TOP + 0.3, MAT_TOP + CLEAR + arm + shoulderUp - up * height));
 
+      // The bar held now: the fixed bar over its head for a row that needs one, else the high bar.
+      const beam = () => (here?.bar ? crossbar : bar);
       function buildGym(set) {
         const [point] = set.points;
-        world.scene.remove(bar, crate, shelf);
+        world.scene.remove(bar, crossbar, crate, shelf);
+        // A bar over its head waits for the body to stand: it is placed from the made body
+        // (`measureBar`), never where the body has yet to be.
+        if (set.bar && !set.measured) {
+          for (const each of [...posts, ...wires]) each.visible = false;
+          world.scene.remove(plinth);
+          return;
+        }
+        const half = set.bar ? 0.64 : 1.2;
         // The crate: its near face's middle on the point, standing on its shelf.
         if (set.crate) {
           const bottom = point.y - CRATE;
@@ -627,12 +751,13 @@
           crate.physics = { type: 'dynamic', mass: 5 };
           world.scene.add(shelf, crate);
         } else {
-          bar.position.copy(point);
-          bar.physics = 'static';
-          world.scene.add(bar);
+          const rod = set.bar ? crossbar : bar;
+          rod.position.copy(point);
+          rod.physics = 'static';
+          world.scene.add(rod);
         }
         posts.forEach((post, k) => {
-          const x = point.x + (k ? 1.2 : -1.2);
+          const x = point.x + (k ? half : -half);
           post.visible = wires[2 * k].visible = wires[2 * k + 1].visible = !set.crate;
           span(post, v3(x, MAT_TOP, point.z), v3(x, point.y + 0.05, point.z));
           post.scale.set(0.07, post.scale.y, 0.07);
@@ -660,6 +785,10 @@
       function build(set) {
         if (set.name === 'gym') return buildGym(set);
         if (set.name === 'warmUp') return;
+        // The bag hung, or the door closed, on the point the row is given: still, its rest kept to
+        // measure the blow from.
+        if (set.name === 'bag') return void (set.rest = hangBag(set.points[0]));
+        if (set.name === 'door') return void (set.rest = hangDoor(set.points[0]));
         const [point] = set.points;
         if (set.name === 'look') {
           set.radius = Math.hypot(point.x - L.x, point.z - L.z);
@@ -713,6 +842,11 @@
         } else if (set.name === 'warmUp') {
           world.controls.target.set(x, 1.15, z + 0.2);
           world.camera.position.set(x + 2.3, 1.75, z + 3.1);
+        } else if (set.name === 'bag' || set.name === 'door') {
+          // From its right and ahead, on the lit side: the arm thrown in profile, and what it
+          // meets — the bag swinging away, the door opening — beside it.
+          world.controls.target.set(x, 1.2, z + 0.5);
+          world.camera.position.set(x - 2.6, 1.65, z + (set.name === 'bag' ? 1.2 : 1.6));
         } else {
           const middle = Math.max(1, set.points[0].y - 0.9);
           world.controls.target.set(x, middle, z + 0.3);
@@ -723,21 +857,38 @@
       // What a row's station holds for it: where Hero's soles stand — on the mat, or on the box to
       // hang —, whether it hangs, takes the crate or holds a pistol in each hand, and its point
       // placed by the body (shifted by the panel), mirrored for the second pistol. A row that starts
-      // aiming aims at the aim row's own point, on the side it fires with.
+      // aiming aims at the aim row's own point, on the side it fires with. A row that needs a bar
+      // over its head has it where its need says (`{ kind: 'bar', up, front }`: heights above the
+      // point under its pelvis a leg down and ahead, across the body), shifted by the panel, placed
+      // once the body stands (`bar`); the row is given that very bar as its point.
       function setFor(row) {
         const name = stationOf(row);
         const station = STATIONS[name];
-        const carries = name === 'gym' && ui.grips === 'crate';
-        const hangs = name === 'gym' && !carries && ui.hang === true;
-        const point = pointOf(row) ?? (needs(row, 'anchor') ? pointOf(GRAB) : row.from === 'aiming' ? pointOf(AIM) : null);
+        const carries = needs(row, 'anchor') && ui.grips === 'crate';
+        const hangs = needs(row, 'anchor') && !carries && ui.hang === true;
+        const barNeed = row.needs.find((need) => need.kind === 'bar');
+        const point = barNeed ? { right: 0, up: barNeed.up, front: barNeed.front } : (pointOf(row) ?? (needs(row, 'anchor') ? pointOf(GRAB) : row.from === 'aiming' ? pointOf(AIM) : null));
         const shifted = point && { right: point.right + (ui.pointRight ?? 0), up: point.up + (ui.pointUp ?? 0), front: point.front + (ui.pointFront ?? 0) };
-        // The bar is solid: kept ahead of the chest, never set through the body.
+        // The bar, the bag and the door are solid: kept ahead of the body — the door clear of its
+        // toes too —, never set through it.
         if (shifted && name === 'gym') shifted.front = Math.max(shifted.front, 0.14);
+        if (shifted && (name === 'bag' || name === 'door')) shifted.front = Math.max(shifted.front, 0.22);
         const soles = v3(station.x, name === 'gym' ? (hangs ? boxTop(shifted?.up ?? 0.75) : MAT_TOP) : 0, station.z);
         const pair = calls(row, 'weapon') && ui.held === 'pair';
         const points = shifted ? [bodyPoint(shifted, soles), bodyPoint({ ...shifted, right: -shifted.right }, soles)] : [v3(station.x, 1.4, station.z + 2), v3(station.x, 1.4, station.z + 2)];
         if (row.from === 'aiming' && 'side' in row.params && valueOf(row, 'side') < 0) points.reverse();
-        return { name, soles, hangs, crate: carries, pair, points };
+        return { name, soles, hangs, crate: carries, pair, points, bar: barNeed ? shifted : null, measured: false };
+      }
+
+      // The bar over its head, where the engine's own scene puts it: from the made body, under its
+      // pelvis (`ragdoll.parts[0]`) a leg down, then the need's `up` heights up and `front` heights
+      // ahead, as the panel shifts them (and to its right, by the panel alone). The bar is the
+      // point the row is given: it reaches for the very bar it sees.
+      function measureBar(set) {
+        const pelvis = ragdoll.parts[0].position;
+        set.points[0] = v3(pelvis.x - set.bar.right * height, pelvis.y - leg + set.bar.up * height, pelvis.z + set.bar.front * height);
+        set.measured = true;
+        buildGym(set);
       }
 
       // Hero brought to the station a row needs, the scene built for it, on its feet and active:
@@ -760,7 +911,9 @@
         if (mine !== turn) return null;
         ragdoll.mode = 'active';
         await after(0.7);
-        return mine === turn ? set : null;
+        if (mine !== turn) return null;
+        if (set.bar) measureBar(set);
+        return set;
       }
 
       // A row that starts gripping (`from: 'gripping'`): the bar or the crate taken first by the
@@ -873,7 +1026,16 @@
           }
         }
         if (row.from === 'aiming') fireFrom(params.side ?? side);
-        live = { ...(live ?? {}), row, side: params.side ?? side, act, level: lineOfFire(), climb: 0, travel: 0, last: null };
+        live = { ...(live ?? {}), row, side: params.side ?? side, act, level: lineOfFire(), climb: 0, travel: 0, last: null, reach: 0, to: 0, swing: 0 };
+        // A blow: each hand thrown — one, or both for side 0 — and the way from its shoulder to
+        // the point as it starts, which its reach is measured along.
+        if (act === 'strike' && params.at) {
+          live.throws = (live.side === 0 ? [-1, 1] : [live.side]).map((s) => {
+            const way = math.vector3().subVectors(params.at, ragdoll.part('upperArm', s).position);
+            return { side: s, distance: way.length(), way: way.normalize() };
+          });
+          live.to = live.throws[0].distance;
+        }
         // Taking the bar to hang, or the crate to carry: once it grips, the stand is rolled away.
         if (calls(row, 'grab') && (set.hangs || set.crate))
           told('grabbed', row.within).then(async (gripped) => {
@@ -906,6 +1068,7 @@
           setField(key, 'options' in param ? String(value) : value);
         }
         for (const key of ['pointRight', 'pointUp', 'pointFront']) if (key in SPECS) setField(key, 0);
+        if ('struck' in SPECS && actOf(current) === 'strike') setField('struck', struckBy(current));
         for (const { key, group, name } of TUNING) setField(key, START[group][name]);
         ragdoll.tuning = START;
         const mine = ++turn;
@@ -914,9 +1077,10 @@
       }
 
       // A row picked: its own controls shown at its defaults — a row starting from a grip, the grab's
-      // too —, the others hidden, and it plays.
+      // too; a blow, what it meets —, the others hidden, and it plays.
       function pick(row) {
         current = row;
+        if (actOf(row) === 'strike' && 'struck' in SPECS) setField('struck', struckBy(row));
         const own = (each) => [...controlOf].filter(([named]) => named.startsWith(`${each.id}:`)).map(([named, key]) => [named.slice(each.id.length + 1), key]);
         const shownKeys = new Set();
         for (const [name, key] of own(row)) {
@@ -932,6 +1096,7 @@
         showField('held', needs(row, 'weapon'));
         showField('grips', needs(row, 'anchor'));
         showField('hang', needs(row, 'anchor'));
+        showField('struck', actOf(row) === 'strike');
         const groups = new Set([...row.tuning, ...(row.from === 'gripping' && GRAB ? GRAB.tuning : [])]);
         for (const group of GROUPS) showField(`about-${group}`, groups.has(group));
         for (const { key, group } of TUNING) showField(key, groups.has(group));
@@ -973,6 +1138,26 @@
         if (calls(row, 'lookAt')) {
           const facing = v3(0, 0, 1).applyQuaternion(turned.copy(head.quaternion).multiply(headRest));
           return measured(say('headOff', { degrees: degrees(facing, A.subVectors(drone.position, capsuleOf(head).centre)) }));
+        }
+        if (live.throws) {
+          // A blow: the farthest a thrown hand's fingertips went from its shoulder toward the
+          // point (a hand hanging at its side is near 0 m), against the way there; then how far
+          // what it met went — the bag's middle from where it hung, the door's turn on its pin.
+          for (const thrown of live.throws) {
+            const out = A.subVectors(capsuleOf(ragdoll.part('hand', thrown.side)).tip, ragdoll.part('upperArm', thrown.side).position).dot(thrown.way);
+            if (out > live.reach) Object.assign(live, { reach: out, to: thrown.distance });
+          }
+          let met = '';
+          if (here.name === 'bag') {
+            live.swing = Math.max(live.swing, Math.hypot(bag.position.x - here.rest.x, bag.position.z - here.rest.z));
+            met = say('bagSwung', { centimetres: Math.round(live.swing * 100) });
+          } else if (here.name === 'door') {
+            // Its edge's way across the floor (+x closed): the door's turn about its pin.
+            const edge = A.set(1, 0, 0).applyQuaternion(door.quaternion);
+            live.swing = Math.max(live.swing, Math.abs(Math.atan2(-edge.z, edge.x)));
+            met = say('doorSwung', { degrees: Math.round((live.swing * 180) / Math.PI) });
+          }
+          return measured(`${say('handOut', { metres: number(live.reach, 2), distance: number(live.to, 2) })} · ${met}`);
         }
         if (here.name === 'warmUp') {
           if (live.act === 'avoid' || live.inward) {
@@ -1033,7 +1218,8 @@
           const { centre, axis, half, radius } = capsuleOf(part);
           soles = Math.min(soles, centre.y - Math.abs(axis.y) * half - radius);
         }
-        const reach = (ragdoll.part('upperArm', -1).position.distanceTo(bar.position) + ragdoll.part('upperArm', 1).position.distanceTo(bar.position)) / 2;
+        const rod = beam().position;
+        const reach = (ragdoll.part('upperArm', -1).position.distanceTo(rod) + ragdoll.part('upperArm', 1).position.distanceTo(rod)) / 2;
         measured(`${say(ragdoll.gripping ? 'gripping' : 'notGripping')} · ${say('soles', { metres: (soles - MAT_TOP).toFixed(2) })} · ${say('reach', { metres: reach.toFixed(2) })}`);
       }
 

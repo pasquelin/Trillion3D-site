@@ -111,6 +111,17 @@
       #promise .verdict.watching {
         color: #f4c56a;
       }
+      #promise .rule {
+        opacity: 0.85;
+        margin-bottom: 0.35rem;
+      }
+      #promise .balance {
+        margin-top: 0.2rem;
+        color: #59d18a;
+      }
+      #promise .balance.lost {
+        color: #ff8a7a;
+      }
     </style>
   </head>
   <body>
@@ -130,13 +141,19 @@
       // lies on, bracing on its hands, going over a low wall trunk first, the arms circling off a
       // high roof, the weak writhe of a body lying where it fell — reflexes of `ragdoll.reflexes` —,
       // and what a body does with a fall it is given time for — tucking into a ball and pedalling
-      // its legs, acts of `ragdoll.act` that start in the air (`from: 'falling'`). Each row says
+      // its legs, acts of `ragdoll.act` that start in the air (`from: 'falling'`) —, and landing on
+      // its feet from a drop its legs take, a garden wall stepped off (the row a group of its
+      // tuning starts, `ragdoll.tuning.fall`: `land`, the highest drop it lands). Each row says
       // what its scene holds (`needs`), what is done to the body (`stimulus`), what it then tells
       // (`events`) and the state it is in `within` seconds (`ends`). The page builds that scene in a
       // back garden — the lawn, the garden wall, the garage's flat roof, the tree house with its
       // trapdoor —, stands Hero on it, plays the row whole (`ragdoll.show`) and checks the promise.
       // Its params and the tuning that fits it to a body (`ragdoll.tuning`, `RAGDOLL_TUNING`) are
-      // the panel's.
+      // the panel's. A row that is shoved down a flight of stairs (`needs: [{ kind: 'stairs' }]`)
+      // stands on a terrace whose steps go down to the lawn, built from the row's own numbers: so
+      // many steps, so high and so deep each, the edge so far past its toes. A row let go over a
+      // low drop stands on a sitting wall that high, and the panel raises the drop: from higher
+      // than it lands, the engine promises a fall.
       //
       // The family's rows as the catalogue holds them today: a row the engine adds to the family is
       // listed, built and judged here as these are.
@@ -298,24 +315,42 @@
       const { height, leg } = ragdoll.measures;
       const MASS = ragdoll.asset.parts.reduce((sum, part) => sum + part.mass, 0);
 
-      // Where the front of its soles stands ahead of its model, facing +z: each foot's capsule end
-      // (`asset.parts[k]`: its middle, axis and radius in its bone's frame, turned by where its part
-      // stands, `ragdoll.parts[k]`), the way the engine finds it for a tip; its shins' ends with no
-      // feet. A row's ledge is measured from there. Its hips' place, for a row's wall. Measured once
-      // the made ragdoll shows its parts where the clip holds them (its pelvis off the ground).
+      // Where its soles reach, facing +z: each foot's capsule (`asset.parts[k]`: its middle, axis
+      // and radius in its bone's frame, turned by where its part stands, `ragdoll.parts[k]`), the
+      // way the engine finds it for a tip; its shins' with no feet. Their front, their back — its
+      // heels — and their lowest point, now.
+      const SOLE = ragdoll.parts.some((part) => part.role === 'foot') ? 'foot' : 'calf';
+      const soleMiddle = math.vector3(),
+        soleAxis = math.vector3(),
+        soleTurn = math.quaternion();
+      function soleExtent() {
+        let front = -Infinity,
+          back = Infinity,
+          low = Infinity;
+        ragdoll.asset.parts.forEach((part, k) => {
+          if (part.role !== SOLE) return;
+          const { position, quaternion } = ragdoll.parts[k];
+          soleMiddle.fromArray(part.center).applyQuaternion(quaternion).add(position);
+          soleAxis.set(0, part.halfHeight, 0).applyQuaternion(soleTurn.fromArray(part.rotation)).applyQuaternion(quaternion);
+          front = Math.max(front, soleMiddle.z + Math.abs(soleAxis.z) + part.radius);
+          back = Math.min(back, soleMiddle.z - Math.abs(soleAxis.z) - part.radius);
+          low = Math.min(low, soleMiddle.y - Math.abs(soleAxis.y) - part.radius);
+        });
+        return { front, back, low };
+      }
+      // Measured once the made ragdoll shows its parts where the clip holds them (its pelvis off the
+      // ground), on the lawn: its toes ahead of its model — a row's ledge is measured from there —,
+      // its heels behind it, and how high the clip holds its soles over the ground it stands on.
+      // Its hips' place, for a row's wall.
       await after(5, () => ragdoll.parts[0].position.y > height * 0.3);
       await after(0.1);
-      const SOLE = ragdoll.parts.some((part) => part.role === 'foot') ? 'foot' : 'calf';
-      let soles = -Infinity;
-      ragdoll.asset.parts.forEach((part, k) => {
-        if (part.role !== SOLE) return;
-        const { position, quaternion } = ragdoll.parts[k];
-        const middle = math.vector3().fromArray(part.center).applyQuaternion(quaternion).add(position);
-        const axis = math.vector3(0, part.halfHeight, 0).applyQuaternion(math.quaternion(...part.rotation)).applyQuaternion(quaternion);
-        soles = Math.max(soles, middle.z + Math.abs(axis.z) + part.radius);
-      });
-      const SOLES_AHEAD = soles - model.position.z;
+      const rest = soleExtent();
+      const SOLES_AHEAD = rest.front - model.position.z;
+      const HEELS_BEHIND = model.position.z - rest.back;
+      const SOLES_REST = Math.max(0, rest.low - model.position.y);
       const HIPS_AHEAD = ragdoll.parts[0].position.z - model.position.z;
+      // How far its soles are off the lawn now, beyond where the clip holds them standing.
+      const solesUp = () => Math.max(0, soleExtent().low - SOLES_REST);
 
       // ── THE GARDEN WALL, for a row that asks for one (`need.kind === 'wall'`): brick, a coping of
       // stone on top, as high as the row asks (`need.height` of the body's heights) and its near face
@@ -388,6 +423,54 @@
         put(geometry.box(0.04, 0.7, 1), glass, [x - side / 2 - 0.02, Math.min(1.6, top - 0.6), edge - 1.2], { shadow: false, into: meshes });
         // The ladder Hero went up by, leaning on the side wall.
         ladder(x - side / 2 - 0.05, edge - 3, top, Math.tan(0.25) * (top + 0.3), meshes);
+      }
+
+      // ── THE TERRACE, for a row that asks for a flight of stairs (`need.kind === 'stairs'`): a
+      // raised terrace of brick under a stone coping, as high as the row's `steps` stairs of `rise`
+      // of the body's heights each, its front edge `need.ahead` legs past Hero's toes; then the
+      // flight down to the lawn in front of it, each step `run` legs deep and `rise` lower than the
+      // one before, a block of stone under a slab — the last one `rise` over the lawn. Every block
+      // a static body of the world, its shape the box it is drawn as. Two bay trees in pots at the
+      // terrace's back corners, well behind Hero. Built again for another flight.
+      const STAIRS_SPOT = { x: -9.5, z: 3.6 };
+      let terrace = { need: null, meshes: [] };
+      const stairsEdge = (need) => STAIRS_SPOT.z + SOLES_AHEAD + need.ahead * leg;
+      const sameFlight = (a, b) => a !== null && a.steps === b.steps && a.rise === b.rise && a.run === b.run && a.ahead === b.ahead;
+      function buildStairs(need) {
+        if (sameFlight(terrace.need, need)) return;
+        for (const mesh of terrace.meshes) world.scene.remove(mesh);
+        const meshes = [];
+        terrace = { need, meshes };
+        const rise = need.rise * height,
+          run = need.run * leg,
+          top = need.steps * rise,
+          edge = stairsEdge(need),
+          back = STAIRS_SPOT.z - 1.3,
+          deep = edge - back,
+          wide = 2.6,
+          { x } = STAIRS_SPOT;
+        const stone = paint('#cfc8ba', 0.75),
+          slab = paint('#b9b2a5', 0.8);
+        // The terrace: its brick, then its coping a little proud of the brick at the front, the
+        // paving its top — both solid, the coping's front face the edge.
+        put(geometry.box(wide, top - 0.05, deep - 0.03), material.meshStandard({ map: bricks(wide, top), roughness: 0.9 }), [x, (top - 0.05) / 2, back + (deep - 0.03) / 2], { solid: true, into: meshes });
+        put(geometry.box(wide + 0.04, 0.05, deep), stone, [x, top - 0.025, back + deep / 2], { solid: true, into: meshes });
+        // The flight: step `k` down from the terrace, as wide, its nose the next edge.
+        for (let k = 1; k < need.steps; k++) {
+          const tall = top - k * rise,
+            middle = edge + (k - 0.5) * run;
+          put(geometry.box(wide, tall - 0.035, run - 0.02), slab, [x, (tall - 0.035) / 2, middle - 0.01], { solid: true, into: meshes });
+          put(geometry.box(wide, 0.035, run), stone, [x, tall - 0.0175, middle], { solid: true, into: meshes });
+        }
+        // The bay trees: a terracotta pot, a clipped ball of leaves on a stem.
+        const pot = paint('#b0623e', 0.85);
+        for (const side of [-1, 1]) {
+          const px = x + side * (wide / 2 - 0.3),
+            pz = back + 0.3;
+          put(geometry.cylinder(0.2, 0.15, 0.4, 20), pot, [px, top + 0.2, pz], { into: meshes });
+          put(geometry.cylinder(0.02, 0.025, 0.5, 8), bark, [px, top + 0.65, pz], { into: meshes });
+          put(geometry.sphere(0.34, 20, 14), leaves, [px, top + 1.1, pz], { into: meshes });
+        }
       }
 
       // ── THE TREE HOUSE, for a row that starts in the air (`from: 'falling'`) over a drop
@@ -472,14 +555,95 @@
         swing(treeHouse.open);
       });
 
+      // ── THE SITTING WALL, for a row let go in the air over a low drop (`need.kind === 'drop'`, up
+      // to `LOW_DROP` of the body's heights: a step down, a kerb, a low wall jumped off — the tree
+      // house is for the high ones): brick under a broad stone coping, its top as high as the drop
+      // the panel holds (the row's `need.height` to start with), Hero standing on the coping, its
+      // toes a little back from the front edge. Play puts it a step past that edge, in the air,
+      // and lets it go there: nothing under its soles but the drop to the lawn, the row's start
+      // (`from: 'falling'`). Brick and coping are static bodies of the world, the coping's top the
+      // drop's height. A pier with a cap at each end, a pot of geraniums on the far one, a border
+      // of lavender behind. Built again for another height.
+      const LOW_DROP = 0.5;
+      const isLowDrop = (need) => need.height <= LOW_DROP;
+      const LOW_WALL = { x: 2.6, z: -6.2, length: 3.4, back: 0.08 };
+      // The coping's front edge, `back` metres past Hero's toes as it stands on it.
+      const lowWallEdge = () => LOW_WALL.z + SOLES_AHEAD + LOW_WALL.back;
+      // Where its model is let go: its heels past that edge by a hand and more the higher the wall,
+      // clear of the wall's face as its knees give or it falls back.
+      const letGoZ = (top) => lowWallEdge() + HEELS_BEHIND + 0.12 + 0.12 * top;
+      const coping = paint('#cdc6b8', 0.75),
+        terracotta = paint('#b0623e', 0.85),
+        geraniumLeaf = paint('#4f7d3a', 0.85),
+        geranium = paint('#cf2f3c', 0.6),
+        lavender = paint('#7f8f6c', 0.9),
+        lavenderFlower = paint('#8c7cc0', 0.8);
+      let lowWall = { top: null, meshes: [] };
+      function buildLowWall(top) {
+        if (lowWall.top === top) return;
+        for (const mesh of lowWall.meshes) world.scene.remove(mesh);
+        const meshes = [];
+        lowWall = { top, meshes };
+        const { x, length } = LOW_WALL,
+          edge = lowWallEdge(),
+          deep = Math.max(0.46, SOLES_AHEAD + HEELS_BEHIND + LOW_WALL.back + 0.12),
+          slab = Math.min(0.06, top / 3),
+          z = edge - deep / 2;
+        // The brick, set 5 cm in under the coping all round, and the coping on it.
+        put(geometry.box(length - 0.1, top - slab, deep - 0.1), material.meshStandard({ map: bricks(length, top), roughness: 0.9 }), [x, (top - slab) / 2, z], { solid: true, into: meshes });
+        put(geometry.box(length, slab, deep), coping, [x, top - slab / 2, z], { solid: true, into: meshes });
+        // A pier at each end, 10 cm proud of the wall under its cap, well clear of Hero's arms.
+        for (const side of [-1, 1]) {
+          const px = x + side * (length / 2 + 0.22);
+          put(geometry.box(0.44, top + 0.1, deep + 0.04), material.meshStandard({ map: bricks(0.44, top + 0.1), roughness: 0.9 }), [px, (top + 0.1) / 2, z], { solid: true, into: meshes });
+          put(geometry.box(0.52, 0.06, deep + 0.12), coping, [px, top + 0.13, z], { solid: true, into: meshes });
+        }
+        // The pot on the far pier: terracotta, a ball of leaves, red flowers.
+        const potX = x + length / 2 + 0.22;
+        put(geometry.cylinder(0.15, 0.11, 0.26, 20), terracotta, [potX, top + 0.29, z], { into: meshes });
+        put(geometry.sphere(0.17, 16, 10), geraniumLeaf, [potX, top + 0.5, z], { into: meshes });
+        for (const [dx, dz] of [[0.06, 0.08], [-0.08, 0.03], [0.02, -0.08]]) put(geometry.sphere(0.055, 10, 6), geranium, [potX + dx, top + 0.62, z + dz], { shadow: false, into: meshes });
+        // The border behind it, on the lawn: dark soil, clumps of lavender in flower.
+        const soil = painted(64, 64, () => {
+          const tone = 0.8 + grain() * 0.35;
+          return [74 * tone, 54 * tone, 38 * tone];
+        }, [length / 1.5, 0.6]);
+        put(geometry.box(length, 0.02, 0.9), material.meshStandard({ map: soil, roughness: 0.95 }), [x, 0.01, edge - deep - 0.5], { shadow: false, into: meshes });
+        for (let k = 0; k < 6; k++) {
+          const cx = x - length / 2 + 0.3 + (k * (length - 0.6)) / 5,
+            cz = edge - deep - 0.48 + (k & 1) * 0.12;
+          put(geometry.sphere(0.24, 16, 10), lavender, [cx, 0.2, cz], { into: meshes }).scale.set(1, 0.8, 1);
+          put(geometry.sphere(0.2, 14, 8), lavenderFlower, [cx, 0.36, cz], { shadow: false, into: meshes }).scale.set(1.05, 0.45, 1.05);
+        }
+      }
+
       // ── WHERE A ROW STANDS, by what its scene holds: on the garage's roof, its toes the row's own
-      // distance from the edge; before the garden wall; on the tree house's trapdoor; or on the open
-      // lawn. Each spot with its camera, from the side the fall goes across.
+      // distance from the edge; before the garden wall; on the terrace at the head of its steps; on
+      // the sitting wall's coping or the tree house's trapdoor; or on the open lawn. Each spot with
+      // its camera, from the side the fall goes across.
       const needOf = (row, kind) => row.needs.find((need) => need.kind === kind);
+      // A row let go in the air that ends on its feet (`from: 'falling'`, `ends: 'standing'`): it
+      // lands from a drop its legs take — `tuning.fall.land` — and its drop is the panel's to raise.
+      const landsOnFeet = (row) => row.from === 'falling' && row.ends === 'standing';
+      // The drop a row is let go over, in the body's heights: its need's, or for a row that lands on
+      // its feet the one the panel holds (`heldDrop`, set with the panel's drop).
+      let heldDrop = null;
+      const dropOf = (row) => {
+        const need = needOf(row, 'drop');
+        return !need ? 0 : landsOnFeet(row) && heldDrop !== null ? heldDrop : need.height;
+      };
       function spotOf(row) {
         const ledge = needOf(row, 'ledge'),
           wall = needOf(row, 'wall'),
+          stairs = needOf(row, 'stairs'),
           drop = needOf(row, 'drop');
+        if (stairs) {
+          // Its soles on the terrace, the flight below it; seen from the east, across the steps,
+          // the lawn it comes to rest on in frame.
+          const top = stairs.steps * stairs.rise * height,
+            middle = stairsEdge(stairs) + ((stairs.steps - 1) * stairs.run * leg) / 2;
+          return { key: `stairs ${stairs.steps} ${stairs.rise} ${stairs.run} ${stairs.ahead}`, x: STAIRS_SPOT.x, y: top, z: STAIRS_SPOT.z, yaw: 0, eye: [STAIRS_SPOT.x + 6.2, top * 0.55 + 1.3, middle + 2.2], look: [STAIRS_SPOT.x, top * 0.45, middle] };
+        }
         if (ledge) {
           const top = ledge.height * height,
             edge = garageEdge(ledge);
@@ -488,6 +652,15 @@
         if (wall) {
           const near = WALL_SPOT.z + HIPS_AHEAD + wall.ahead * leg;
           return { key: `wall ${wall.height} ${wall.ahead}`, x: WALL_SPOT.x, y: 0, z: WALL_SPOT.z, yaw: 0, eye: [WALL_SPOT.x - 4.2, 1.6, WALL_SPOT.z + 0.3], look: [WALL_SPOT.x, 0.6, near + 0.1] };
+        }
+        if (drop && isLowDrop(drop)) {
+          // Its soles on the coping, the drop's height over the lawn; seen from the front and to
+          // its right, the wall's face, its edge and the lawn it lands on in frame, from farther
+          // back the higher the wall.
+          const top = dropOf(row) * height,
+            edge = lowWallEdge(),
+            far = 3.3 + top * 1.4;
+          return { key: `low ${top}`, x: LOW_WALL.x, y: top, z: LOW_WALL.z, yaw: 0, eye: [LOW_WALL.x - far * 0.8, top * 0.6 + 1.05, edge + far * 0.6], look: [LOW_WALL.x, top * 0.55 + 0.45, edge + 0.3] };
         }
         if (drop) {
           // Its soles on the shut trapdoor, the drop's height over the lawn; seen from the open
@@ -502,10 +675,13 @@
       function build(row) {
         const ledge = needOf(row, 'ledge'),
           wall = needOf(row, 'wall'),
+          stairs = needOf(row, 'stairs'),
           drop = needOf(row, 'drop');
         if (ledge) buildGarage(ledge);
         if (wall) buildWall(wall);
-        if (drop) buildTreeHouse(drop);
+        if (stairs) buildStairs(stairs);
+        if (drop && isLowDrop(drop)) buildLowWall(dropOf(row) * height);
+        else if (drop) buildTreeHouse(drop);
       }
       for (const row of ROWS) build(row);
 
@@ -525,29 +701,40 @@
       };
 
       // ── THE PANEL, from the rows: each param they take (`row.params`) — a number a slider within its
-      // bounds, a list a choice —, the shove a click gives, and every tuning value of the groups they
-      // name (`row.tuning`), under a line naming its group. A row shows its own and hides the others.
+      // bounds, a list a choice —, the drop of a row that lands on its feet, the shove a click
+      // gives, and every tuning value of the groups they name (`row.tuning`), under a line naming
+      // its group. A row a group of the tuning starts (`trigger.kind === 'tuning'`: the landing's,
+      // `params: RAGDOLL_TUNING.fall`) takes that group's values as its params: they are the
+      // group's sliders, not sliders of their own. A row shows its own and hides the others.
       const isPoint = (spec) => typeof spec.default === 'object';
+      const ownGroup = (row) => (row.trigger.kind === 'tuning' ? row.trigger.group : null);
+      const tunes = (row, group) => row.tuning.includes(group) || ownGroup(row) === group;
       const PARAMS = new Map();
-      for (const row of ROWS) for (const [name, spec] of Object.entries(row.params)) if (!PARAMS.has(name) && !isPoint(spec)) PARAMS.set(name, spec);
-      const GROUPS = Object.keys(RAGDOLL_TUNING).filter((group) => ROWS.some((row) => row.tuning.includes(group)));
+      for (const row of ROWS) if (!ownGroup(row)) for (const [name, spec] of Object.entries(row.params)) if (!PARAMS.has(name) && !isPoint(spec)) PARAMS.set(name, spec);
+      const GROUPS = Object.keys(RAGDOLL_TUNING).filter((group) => ROWS.some((row) => tunes(row, group)));
       const TUNING = GROUPS.flatMap((group) => Object.keys(RAGDOLL_TUNING[group]).map((name) => ({ key: `${group}-${name}`, group, name })));
       // The tuning the ragdoll was made with (its asset's over the engine's defaults), to go back to.
       const START = Object.fromEntries(GROUPS.map((group) => [group, Object.fromEntries(Object.keys(RAGDOLL_TUNING[group]).map((name) => [name, ragdoll.tuning[group][name]]))]));
+      // The first row that lands on its feet, whose drop the panel holds: from a kerb's (a tenth of
+      // the body's height) to the body's whole height, starting at its own.
+      const LANDING = ROWS.find(landsOnFeet);
+      const LANDING_DROP = LANDING ? needOf(LANDING, 'drop').height : 0;
       const SPECS = {
         behaviour: ROWS.map((row) => row.id),
         play: () => play(),
         reset: () => reset(),
+        ...(LANDING ? { drop: [Math.min(0.1, LANDING_DROP), 1, LANDING_DROP, 0.01] } : {}),
         // A choice's options are the panel's strings (a side's -1, 0 and 1 too), the row's own first.
         ...Object.fromEntries(
           [...PARAMS].map(([name, spec]) => [name, 'options' in spec ? [spec.default, ...spec.options.filter((option) => option !== spec.default)].map(String) : [spec.minimum, spec.maximum, spec.default]]),
         ),
         shove: [0, 6, 2.9, 0.05],
         capsules: false,
+        // A count (`unit: 'count'`, the steps in a row) moves by whole ones.
         ...Object.fromEntries(
           GROUPS.flatMap((group) => [
             [`about-${group}`, `about-${group}`],
-            ...Object.entries(RAGDOLL_TUNING[group]).map(([name, spec]) => [`${group}-${name}`, [spec.minimum, spec.maximum, START[group][name]]]),
+            ...Object.entries(RAGDOLL_TUNING[group]).map(([name, spec]) => [`${group}-${name}`, [spec.minimum, spec.maximum, START[group][name], ...(spec.unit === 'count' ? [1] : [])]]),
           ]),
         ),
       };
@@ -556,12 +743,19 @@
         if (key === undefined) return;
         if (key === 'behaviour') return pick(BY_ID.get(values.behaviour));
         if (key === 'capsules') return void (guides.visible = values.capsules);
+        // The drop raised or lowered: the wall built to it once the slider rests.
+        if (key === 'drop') {
+          heldDrop = values.drop;
+          return void dropMoved();
+        }
         // A param of the row, live: its trigger again with the new value (a reflex's weight).
         if (PARAMS.has(key)) return arm(current);
         const tuned = TUNING.find((each) => each.key === key);
         // A tuning value, live (`ragdoll.tuning = { group: { name: value } }`): the module takes it
-        // in the body's metres at once.
-        if (tuned) ragdoll.tuning = { [tuned.group]: { [tuned.name]: values[key] } };
+        // in the body's metres at once. The highest drop it lands is told beside the wall.
+        if (!tuned) return;
+        ragdoll.tuning = { [tuned.group]: { [tuned.name]: values[key] } };
+        if (tuned.group === 'fall') sceneShown(sceneOf(current));
       });
 
       // The panel's rows, one a declared control in their order (the kit's overlay): shown or hidden
@@ -587,14 +781,20 @@
       if (panel) Object.assign(panel.style, { maxHeight: 'calc(100% - 1.5rem)', overflowY: 'auto' });
       const titleOf = (row) => [...(field('behaviour')?.querySelector('select')?.options ?? [])].find((option) => option.value === row.id)?.textContent ?? row.id;
 
-      // The row's params as the panel holds them: a choice's value back to its option's own type.
+      // The row's params as the panel holds them: a choice's value back to its option's own type; a
+      // row a group of the tuning starts, that group's sliders.
       const params = (row) =>
-        Object.fromEntries(
-          Object.entries(row.params)
-            .filter(([, spec]) => !isPoint(spec))
-            .map(([name, spec]) => [name, 'options' in spec ? (spec.options.find((option) => String(option) === String(ui[name])) ?? spec.default) : ui[name]]),
-        );
-      const atDefaults = (row) => Object.entries(params(row)).every(([name, value]) => value === row.params[name].default) && TUNING.every(({ key, group, name }) => ui[key] === START[group][name]);
+        ownGroup(row)
+          ? Object.fromEntries(Object.keys(row.params).map((name) => [name, ui[`${ownGroup(row)}-${name}`]]))
+          : Object.fromEntries(
+              Object.entries(row.params)
+                .filter(([, spec]) => !isPoint(spec))
+                .map(([name, spec]) => [name, 'options' in spec ? (spec.options.find((option) => String(option) === String(ui[name])) ?? spec.default) : ui[name]]),
+            );
+      const atDefaults = (row) =>
+        Object.entries(params(row)).every(([name, value]) => value === row.params[name].default) &&
+        TUNING.every(({ key, group, name }) => ui[key] === START[group][name]) &&
+        (!landsOnFeet(row) || dropOf(row) === needOf(row, 'drop').height);
 
       // The ragdoll as a row wants it before anything is done to it: its own settings back, every act
       // let go of, the row's reflexes over them (`row.reflexes`: those that let it show alone, as the
@@ -602,12 +802,18 @@
       // (`ragdoll.perform`) when that trigger only sets a weight or a value — a reflex's weight —,
       // which starts nothing but that. An act's row is started by its showing alone: asked now, a
       // curl would let Hero down where it stands. A shove clicked then meets the row as it is set.
+      // A row that lands on its feet is let go from up on a wall, and its model stays up there,
+      // where the row started it; a get-up rises where its model stands — the engine moves the
+      // model across the ground, never down to it —, so on that row a body that does not land
+      // lies where it falls, as the catalogue's falls from a height do (`{ getUp: 0 }`): what the
+      // row promises within `within` is over long before a get-up would begin.
       function arm(row) {
         ragdoll.strength = REST.strength;
         ragdoll.hold = REST.hold;
         ragdoll.damping = REST.damping;
         ragdoll.reflexes = REST.reflexes;
         ragdoll.reflexes = row.reflexes;
+        if (landsOnFeet(row)) ragdoll.reflexes = { getUp: 0 };
         letGo();
         if (row.trigger.kind === 'reflex' || row.trigger.kind === 'setting') ragdoll.perform(row.id, params(row));
       }
@@ -616,10 +822,13 @@
       // 'animated'` puts its bodies on the clip's pose where its model now stands), or eased from
       // where it lies back onto its clip (`recover`) — the get-up may have turned and moved the
       // model where it rose, so both are set again —; then armed, `'active'`, and given a moment in
-      // its breath: the state a row starts from (`from: 'standing'`, and on the shut trapdoor
-      // `from: 'falling'`). A body that fell through the trapdoor lies under the deck: it is put
-      // back on it at once, never eased up through the boards. `turn` tells a later play.
+      // its breath: the state a row starts from (`from: 'standing'`, and on the shut trapdoor or
+      // the wall's coping `from: 'falling'`). A body that went down from a height — through the
+      // trapdoor, off the wall or the garage roof, down the terrace steps — lies below what it
+      // stood on: it is put back up at once, never eased up through the boards, the roof or the
+      // stone. `turn` tells a later play.
       const EASE = 0.5,
+        MOVED = 0.15,
         SETTLE = 0.9;
       let here = null,
         playing = 0;
@@ -627,7 +836,7 @@
         const spot = spotOf(row);
         build(row);
         const elsewhere = here?.key !== spot.key,
-          moved = elsewhere || row.from === 'falling';
+          moved = elsewhere || row.from === 'falling' || spot.y > 0;
         here = spot;
         if (treeHouse.need) shut();
         model.position.set(spot.x, spot.y, spot.z);
@@ -638,7 +847,7 @@
         }
         if (moved) ragdoll.mode = 'animated';
         else ragdoll.recover(EASE);
-        await after(moved ? 0.15 : EASE + 0.05);
+        await after(moved ? MOVED : EASE + 0.05);
         if (turn !== playing) return false;
         arm(row);
         ragdoll.mode = 'active';
@@ -677,18 +886,35 @@
         const given = Object.entries(params(row)).map(([name, value]) => `${name}: ${typeof value === 'string' ? `'${value}'` : +value.toFixed(3)}`);
         return `ragdoll.show('${row.id}'${given.length ? `, { ${given.join(', ')} }` : ''})`;
       };
-      let shown = { row: null, steps: [], end: null, extra: null, verdict: null, matched: 0, others: [] };
+      // The highest drop it lands on its feet, metres: `tuning.fall.land`, in its legs (what the
+      // panel set, live: a row's showing sets it again from the same sliders).
+      const landOf = () => ragdoll.tuning.fall.land * leg;
+      // What a row promises at the drop the panel holds: its own — or, for a row that lands on its
+      // feet let go higher than it lands from, what its summary says of a higher drop: its balance
+      // lost in the air, it falls, down within the same time.
+      const higher = (row) => landsOnFeet(row) && dropOf(row) * height > landOf();
+      const promiseOf = (row) => (higher(row) ? { events: ['lostBalance', 'fallen'], ends: 'fallen', within: row.within } : row);
+      // Within so much of the ground a sole is down, metres.
+      const TOUCH = 0.02;
+      // Its balance lost: when, and how far its soles still were off the ground.
+      const lostLine = ({ time, soles }) => say('balanceLost', { time, where: soles > TOUCH ? say('inAir', { metres: number(soles) }) : say('onFeet') });
+      let shown = { row: null, promise: null, landing: false, steps: [], end: null, extra: null, balance: null, verdict: null, matched: 0, others: [], lost: null };
       function promise(row) {
+        const kept = promiseOf(row),
+          landing = landsOnFeet(row);
         const list = el('ol');
-        const steps = row.events.map((event) => list.appendChild(step(say(`event-${event}`))));
-        const end = list.appendChild(step(say('ends', { state: say(`state-${row.ends}`), seconds: number(row.within) })));
-        shown = { row, steps, end, extra: el('div', 'extra'), verdict: el('div', 'verdict watching', say('gettingReady')), matched: 0, others: [] };
-        card.replaceChildren(el('div', 'title', titleOf(row)), el('div', 'summary', summaryOf(row)), el('code', '', callOf(row)), el('div', 'label', say('promise')), list, shown.extra, shown.verdict);
+        const steps = kept.events.map((event) => list.appendChild(step(say(`event-${event}`))));
+        const end = list.appendChild(step(say('ends', { state: say(`state-${kept.ends}`), seconds: number(kept.within) })));
+        shown = { row, promise: kept, landing, steps, end, extra: el('div', 'extra'), balance: landing ? el('div', 'balance', say('balanceSoFar')) : null, verdict: el('div', 'verdict watching', say('gettingReady')), matched: 0, others: [], lost: null };
+        // A row that lands on its feet says the drop and the highest it lands, and how its balance
+        // went: that is its promise too.
+        const rule = landing ? [el('div', 'rule', say('landRule', { drop: number(dropOf(row) * height), land: number(landOf()) }))] : [];
+        card.replaceChildren(el('div', 'title', titleOf(row)), el('div', 'summary', summaryOf(row)), el('code', '', callOf(row)), ...rule, el('div', 'label', say(kept === row ? 'promise' : 'promiseHigher')), list, ...(shown.balance ? [shown.balance] : []), shown.extra, shown.verdict);
       }
       // A shove clicked: no promise, the events told as they come.
       function freeCard(speed) {
         const list = el('ol');
-        shown = { row: null, steps: [], end: null, extra: list, verdict: el('div', 'verdict watching', say('yourShoveWatch')), matched: 0, others: [] };
+        shown = { row: null, promise: null, landing: false, steps: [], end: null, extra: list, balance: null, verdict: el('div', 'verdict watching', say('yourShoveWatch')), matched: 0, others: [], lost: null };
         card.replaceChildren(el('div', 'title', say('yourShove')), el('div', 'summary', say('yourShoveLine', { speed: number(speed), row: titleOf(current) })), el('div', 'label', say('told')), list, shown.verdict);
       }
 
@@ -703,22 +929,35 @@
             return;
           }
           if (judging !== shown.row) return;
-          const { row } = shown;
+          const { promise: kept } = shown;
+          // On a row that lands on its feet, its balance lost is told at once: when, and whether its
+          // soles were still off the ground.
+          if (event === 'lostBalance' && shown.landing && !shown.lost) {
+            shown.lost = { time, soles: solesUp() };
+            shown.balance.className = 'balance lost';
+            shown.balance.textContent = lostLine(shown.lost);
+          }
           // The next event the row names, in its order; any other is told beside.
-          if (shown.matched < row.events.length && event === row.events[shown.matched]) mark(shown.steps[shown.matched++], 'heard', time);
+          if (shown.matched < kept.events.length && event === kept.events[shown.matched]) mark(shown.steps[shown.matched++], 'heard', time);
           else {
             shown.others.push(`${say(`event-${event}`)} ${time}`);
             shown.extra.textContent = say('also', { events: shown.others.join(' · ') });
           }
         });
+      // The verdict at `within`: every event named heard in its order and the state it ends in
+      // (`ragdoll.is`); on a row that lands on its feet, its balance too — kept when it promises to
+      // stand, lost when it was let go higher than it lands.
       function judge(row) {
         judging = null;
+        const { promise: kept } = shown;
         shown.steps.forEach((item, k) => k >= shown.matched && mark(item, 'missed'));
-        const ends = ragdoll.is(row.ends);
-        mark(shown.end, ends ? 'heard' : 'missed', seconds(row.within));
-        const kept = shown.matched === row.events.length && ends;
-        shown.verdict.className = `verdict ${kept ? 'kept' : 'broken'}`;
-        shown.verdict.textContent = `${say(kept ? 'kept' : 'broken')} — ${say(atDefaults(row) ? 'atDefaults' : 'withYours')}`;
+        const ends = ragdoll.is(kept.ends);
+        mark(shown.end, ends ? 'heard' : 'missed', seconds(kept.within));
+        if (shown.balance && !shown.lost) shown.balance.textContent = say('balanceKept');
+        const balanced = !shown.landing || (kept.ends === 'standing') === !shown.lost;
+        const held = shown.matched === kept.events.length && ends && balanced;
+        shown.verdict.className = `verdict ${held ? 'kept' : 'broken'}`;
+        shown.verdict.textContent = `${say(held ? 'kept' : 'broken')} — ${say(atDefaults(row) ? 'atDefaults' : 'withYours')}`;
       }
 
       // ── PLAY: the row's scene and start, then the row shown whole (`ragdoll.show(id, params)`: the
@@ -726,7 +965,10 @@
       // that throws it down, or off the roof; for an act's row, the act asked with the panel's
       // values: `ragdoll.act('curl', { weight, value })`), watched for `within` seconds and judged.
       // A row that starts in the air is let go there first: the trapdoor opened under it in the very
-      // frame it is shown. An act that is held is let go of a moment after the verdict, the row over.
+      // frame it is shown, or Hero put a step past the wall's edge and let go. For the row a group
+      // of the tuning starts, its showing sets that group (`ragdoll.tuning = { fall: params }`) and
+      // does nothing more to the body: the drop is all. An act that is held is let go of a moment
+      // after the verdict, the row over.
       const LATE = 0.15,
         LINGER = 1.5;
       async function play() {
@@ -743,30 +985,64 @@
           await after(10, () => ragdoll.is('settled'));
           if (turn !== playing) return;
         }
-        if (row.from === 'falling') openTrapdoor();
+        if (row.from === 'falling') {
+          if (!isLowDrop(needOf(row, 'drop'))) openTrapdoor();
+          else if (!(await stepOff(turn))) return;
+        }
         started = now;
         judging = row;
         watchFrom(row);
         ragdoll.show(row.id, params(row));
-        while (now - started < row.within + LATE) {
+        const { within } = shown.promise;
+        while (now - started < within + LATE) {
           await after(0.1);
           if (turn !== playing) return;
-          shown.verdict.textContent = say('watching', { time: seconds(Math.min(now - started, row.within)), within: seconds(row.within) });
+          shown.verdict.textContent = say('watching', { time: seconds(Math.min(now - started, within)), within: seconds(within) });
         }
         judge(row);
         await after(LINGER);
         if (turn === playing) letGo();
       }
+      // Off the wall: Hero put a step past its edge at once, on its clip and still (`mode =
+      // 'animated'` from `'active'` puts its bodies on the clip's pose where its model now stands,
+      // in the air), then — its bodies there — `'active'` with nothing under its soles, shown in
+      // that very frame, as the engine's own showing lets a body go in the air. Leaving
+      // `'animated'`, its reflexes start afresh: the moment it is held there counts toward no fall.
+      async function stepOff(turn) {
+        shown.verdict.textContent = say('steppingOff');
+        model.position.z = letGoZ(lowWall.top);
+        ragdoll.mode = 'animated';
+        await after(MOVED);
+        if (turn !== playing) return false;
+        ragdoll.mode = 'active';
+        return true;
+      }
 
-      // Reset: the row's params and every tuning value back to what the ragdoll was made with, and
-      // Hero back on its spot, standing.
+      // Reset: the row's params, its drop and every tuning value back to what the ragdoll was made
+      // with — the values the page set forgotten (`ragdoll.resetTuning()`: its asset's over the
+      // engine's defaults again) —, and Hero back on its spot, standing.
       function reset() {
         for (const [name, spec] of PARAMS) {
           const value = (Object.hasOwn(current.params, name) ? current.params[name] : spec).default;
           setField(name, 'options' in spec ? String(value) : value);
         }
         for (const { key, group, name } of TUNING) setField(key, START[group][name]);
-        ragdoll.tuning = START;
+        if (LANDING) setField('drop', (heldDrop = landsOnFeet(current) ? needOf(current, 'drop').height : LANDING_DROP));
+        ragdoll.resetTuning();
+        judging = null;
+        sceneShown(sceneOf(current));
+        promise(current);
+        stand(current, ++playing).then((stood) => stood && (shown.verdict.textContent = say('ready')));
+      }
+      // The drop moved: once the slider rests a moment, the wall built to it — on the way to its
+      // spot —, its words told, and Hero stood on it again.
+      let dropTurn = 0;
+      async function dropMoved() {
+        const turn = ++dropTurn;
+        await after(0.25);
+        if (turn !== dropTurn) return;
+        judging = null;
+        sceneShown(sceneOf(current));
         promise(current);
         stand(current, ++playing).then((stood) => stood && (shown.verdict.textContent = say('ready')));
       }
@@ -824,8 +1100,12 @@
               : need.kind === 'wall'
                 ? say('scene-wall', { height: number(need.height * height), ahead: number(need.ahead * leg) })
                 : need.kind === 'drop'
-                  ? say('scene-drop', { drop: number(need.height * height) })
-                  : say(`scene-${need.kind}`),
+                  ? isLowDrop(need)
+                    ? say('scene-wallDrop', { drop: number(dropOf(row) * height), land: number(landOf()) })
+                    : say('scene-drop', { drop: number(need.height * height) })
+                  : need.kind === 'stairs'
+                    ? say('scene-stairs', { drop: number(need.steps * need.rise * height), steps: need.steps, rise: number(need.rise * height * 100, 0), run: number(need.run * leg * 100, 0), edge: number(need.ahead * leg * 100, 0) })
+                    : say(`scene-${need.kind}`),
           )
           .join(' + ');
       const stimulusOf = ({ stimulus: s }) =>
@@ -833,7 +1113,8 @@
 
       // What the body did since the row was shown, from its parts: how high its hips are over the
       // lawn and how far they were carried; tucked, how near its head comes to its shins (the curl
-      // the engine's own test measures); pedalling, how far its shins went round about its hips.
+      // the engine's own test measures); pedalling, how far its shins went round about its hips;
+      // let go to land, how far its soles are off the lawn and when the first came down on it.
       const actOf = (row) => (row.trigger.kind === 'act' ? row.trigger.act : null);
       const hipsFrom = math.vector3(),
         shins = math.vector3(),
@@ -841,7 +1122,11 @@
       let watch = null;
       function watchFrom(row) {
         hipsFrom.copy(ragdoll.part('pelvis').position);
-        watch = { act: actOf(row), carried: 0, nearest: Infinity, pedalled: 0, first: true };
+        watch = { act: actOf(row), landing: landsOnFeet(row), carried: 0, nearest: Infinity, pedalled: 0, first: true, down: null };
+      }
+      // Every frame of a landing's showing: the moment its first sole is down on the lawn.
+      function track() {
+        if (watch?.landing && watch.down === null && judging !== null && solesUp() < TOUCH) watch.down = now - started;
       }
       const calves = () => ragdoll.parts.filter((part) => part.role === 'calf');
       function measure() {
@@ -849,6 +1134,7 @@
         const pelvis = ragdoll.part('pelvis').position;
         watch.carried = Math.max(watch.carried, Math.hypot(pelvis.x - hipsFrom.x, pelvis.z - hipsFrom.z));
         let line = say('measuredHips', { up: number(pelvis.y), carried: number(watch.carried) });
+        if (watch.landing) line += ` · ${say('measuredLand', { soles: number(solesUp()), down: watch.down === null ? say('notDown') : seconds(watch.down) })}`;
         if (watch.act === 'curl') {
           const head = ragdoll.part('head').position;
           for (const calf of calves()) watch.nearest = Math.min(watch.nearest, head.distanceTo(calf.position));
@@ -865,8 +1151,9 @@
         measuredShown(line);
       }
 
-      // A row picked: its own controls shown at its defaults, the others hidden, the shove set to
-      // its stimulus's, its words told, and it plays.
+      // A row picked: its own controls shown at its defaults — a row that lands on its feet, its
+      // drop at its own —, the others hidden, its tuning groups shown (the one its trigger sets,
+      // its params, among them), the shove set to its stimulus's, its words told, and it plays.
       function pick(row) {
         current = row;
         for (const [name, spec] of PARAMS) {
@@ -874,8 +1161,12 @@
           showField(name, has);
           if (has) setField(name, 'options' in spec ? String(row.params[name].default) : row.params[name].default);
         }
-        for (const group of GROUPS) showField(`about-${group}`, row.tuning.includes(group));
-        for (const { key, group } of TUNING) showField(key, row.tuning.includes(group));
+        if (LANDING) {
+          showField('drop', landsOnFeet(row));
+          if (landsOnFeet(row)) setField('drop', (heldDrop = needOf(row, 'drop').height));
+        }
+        for (const group of GROUPS) showField(`about-${group}`, tunes(row, group));
+        for (const { key, group } of TUNING) showField(key, tunes(row, group));
         if (row.stimulus.speed !== undefined) setField('shove', row.stimulus.speed);
         triggerShown(triggerOf(row));
         sceneShown(sceneOf(row));
@@ -896,6 +1187,7 @@
       let since = 0;
       world.onFrame(({ delta }) => {
         if (guides.visible) guides.update();
+        track();
         if ((since += delta) < 0.1) return;
         since = 0;
         stateShown(
