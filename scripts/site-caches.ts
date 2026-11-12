@@ -23,8 +23,9 @@ import { materialJob } from '#engine/packages/sdk-core/src/contracts/materialOpt
 import { lightmapBakeJob } from '#engine/packages/sdk-core/src/contracts/lightmapBakeOptions.ts'
 import { partitionJobFields } from '#engine/packages/sdk-core/src/contracts/partitionOptions.ts'
 import { DISTRICT_HLOD } from './docs/examples/district.ts'
+import { HAMLETS_HLOD } from './docs/examples/hamlets.ts'
 import { ISLAND_HLOD, ISLAND_PARTITION } from './docs/examples/island-world.ts'
-import { ROOM_BAKE } from './docs/examples/room-lit-in-advance.ts'
+import { ROOM_BAKE, ROOM_BAKE_COARSE } from './docs/examples/room-lit-in-advance.ts'
 import { SPARKS_MATERIALS, SPARKS_RESPONSIVE } from './docs/examples/sparks.ts'
 import { MODEL_LIBRARY, placeLibraryFiles } from './docs/examples/library.ts'
 import { modelScenes } from './docs/examples/models.ts'
@@ -118,6 +119,16 @@ export const COOKED_SCENES: Record<string, CookedScene> = {
   // The room's volumetric lightmap is baked by the compiler as its example's code names it
   // (`ROOM_BAKE`).
   'a-room-lit-in-advance': { ...example('a-room-lit-in-advance'), lightmapBake: ROOM_BAKE },
+  // The same room baked coarse, into a cache of its own beside the fine one
+  // (`ROOM_BAKE_COARSE`): the page opens one or the other.
+  'a-room-lit-in-advance-coarse': {
+    ...example('a-room-lit-in-advance'),
+    cache: 'cache-coarse',
+    lightmapBake: ROOM_BAKE_COARSE,
+  },
+  // The hamlets' three chains of HLOD layers are written in their example's code
+  // (`HAMLETS_HLOD`).
+  'hlod-layers': { ...example('hlod-layers'), hlod: HAMLETS_HLOD },
   // The island's world file is cut into the grids and built into the HLOD its writer names
   // (`island-world.ts`).
   'a-world-from-a-world-file': {

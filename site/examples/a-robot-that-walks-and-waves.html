@@ -3,7 +3,7 @@
   <head>
     <meta charset="utf-8" />
     <title>Blending robot motions</title>
-    <meta name="thumbnail" content="2.3" />
+    <meta name="thumbnail" content="3.8" />
     <style>
       html,
       body {
@@ -66,47 +66,77 @@
       world.controls.target.set(0, 0.8, 0);
       world.controls.maxPolarAngle = Math.PI / 2 - 0.05;
 
-      // A state machine on its mixer, as Unreal's animation graph: standing (`idle`), or moving —
-      // a blend space where the walk and the run are mixed by the `speed` parameter, their steps in
-      // time. Each way between them is taken when its condition holds, cross-faded over 0.3 s.
+      // A state machine on its mixer, as Unreal's animation graph: standing (`idle`), moving — a
+      // blend space where the walk and the run are mixed by the `speed` parameter, their steps in
+      // time — or greeting with its whole body, played once and held (`loop: false`). It starts by
+      // greeting you (`initial`; else its first state). Each way is taken when its condition
+      // holds, cross-faded over its `blend` seconds. Out of the greeting: to a walk once three
+      // quarters of it are played (`exitTime: 0.75`, the wave played out), else back to standing
+      // as it ends (`atEnd`: taken with `blend` seconds of the clip left, the fade ending with it).
       const mixer = animation.createMixer(robot);
       // The speed it is asked to go, eased toward as a body gathers pace: read by the graph once an
       // update.
       let speed = 0;
       const graph = await animation.graph(mixer, {
         parameters: { speed: () => speed },
+        initial: 'greet',
         states: {
           idle: { clip: clips.idle },
           move: { blend: { x: 'speed', samples: [{ clip: clips.walk, x: 0.8 }, { clip: clips.run, x: 2.4 }] }, rootMotion: true },
+          greet: { clip: clips.greet, loop: false },
         },
         transitions: [
           { from: 'idle', to: 'move', when: [{ param: 'speed', op: '>', value: 0.2 }], blend: 0.3 },
           { from: 'move', to: 'idle', when: [{ param: 'speed', op: '<=', value: 0.2 }], blend: 0.3 },
+          { from: 'greet', to: 'move', when: [{ param: 'speed', op: '>', value: 0.2 }], exitTime: 0.75, blend: 0.45 },
+          { from: 'greet', to: 'idle', atEnd: true, blend: 0.3 },
         ],
       });
       // Root motion: the walk's and the run's move of the root joint is taken out of their pose
       // and moves the robot itself, so its feet carry it as far as its steps reach.
       mixer.rootBone = 'Root';
 
+      // The wave's own action: the clip's (no `instance` asked), the one `playMontage` plays. Told
+      // when it stops by itself, its fade out ended (`onFinished`). And a weight for each track of
+      // its clip, in the clip's order, over the bones it moves (`trackWeights`, Unreal's blend
+      // mask): its arm's tracks by the panel's `arm` — a half-raised wave at 0.5 —, its head's whole.
+      const wave = mixer.clipAction(clips.greet);
+      const ARM = ['RightShoulder', 'RightUpperArm', 'RightLowerArm', 'RightHand'];
+
       // `speed`: how fast it is asked to go. `greet`: a wave played once over whatever it does, on
       // its right arm and head alone (each bone named with every bone under it) — a montage in a
-      // layer over the base, Unreal's upper-body slot.
+      // layer over the base, Unreal's upper-body slot. `stopAndGreet`: the whole greeting, forced
+      // whatever the ways say (`setState`, faded into over 0.3 s): its ways lead on from there.
       const ui = controls(
         {
           speed: [0, 2.4, 0.8, 0.05],
-          greet: () => mixer.playMontage(clips.greet, { bones: ['RightShoulder', 'Neck'], blendIn: 0.2, blendOut: 0.3 }),
+          greet: () => {
+            mixer.playMontage(clips.greet, { bones: ['RightShoulder', 'Neck'], blendIn: 0.2, blendOut: 0.3 });
+            waved(say('waving'));
+          },
+          arm: [0, 1, 1, 0.05],
+          stopAndGreet: () => graph.setState('greet', 0.3),
           rootMotion: true,
           shadow: true,
         },
-        (values) => {
+        (values, key) => {
           spot.castShadow = values.shadow;
           spot.needsUpdate = true;
           mixer.applyRootMotion = values.rootMotion;
+          // Another array each time: the mixer reads the mask again only when a new one is set.
+          if (key === undefined || key === 'arm') wave.trackWeights = Float32Array.from(clips.greet.tracks, (track) => (ARM.includes(track.name.split('.')[0]) ? values.arm : 1));
         },
       );
 
       const state = readout('state'),
-        pace = readout('pace');
+        pace = readout('pace'),
+        way = readout('way'),
+        waved = readout('wave');
+      // Each state the graph enters, with the one it left (`onEnter`): the way it just took.
+      graph.onEnter = (to, from) => way(`${say(from)} → ${say(to)}`);
+      wave.onFinished = () => waved(say('finished'));
+      way('—');
+      waved('—');
       // Its walk round the stage: it steers by itself, turning as far as it went over the ring's
       // radius, so it keeps to the first ring. Without root motion it marks time where it stands.
       // It sets off on the ring's left, coming toward the camera.

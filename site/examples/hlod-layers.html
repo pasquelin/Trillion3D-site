@@ -1,0 +1,135 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Three stand-ins for one hamlet</title>
+    <meta name="thumbnail" content="6" />
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #a9c6e4;
+      }
+      canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+    <script type="module">
+      import { createWorld, light, math } from '../runtime/engine.js';
+      import { controls, ease, language, mix, onClick, opening, readout, words } from '../runtime/kit.js';
+      const say = words();
+
+      const world = createWorld('view', { controls: 'orbit' });
+      world.exposure = 1;
+      world.scene.background = math.color('#a9c6e4');
+      // A morning sun from the south-west, and the sky's own light on the sides it misses.
+      world.scene.add(
+        light.directional({ intensity: 3.2, color: '#ffe4bd', position: [-6, 9, 5], castShadow: true }),
+        light.hemisphere({ intensity: 0.9, color: '#d2e4ff', groundColor: '#6f7a4a' }),
+      );
+
+      // ONE HAMLET THREE TIMES OVER, compiled as one scene — a cottage, a barn, a tower, a well, a
+      // fenced garden, a gateway, three trees —, each copy marked for a chain of HLOD layers of its
+      // own (`extras.hlod`, the compile job's `hlod` in its expert form, `HlodLayer`,
+      // `scripts/docs/examples/hamlets.ts`). In each chain the objects themselves are HLOD 0 (an
+      // `instanced` layer), and the layer above builds the one actor that stands for them far away,
+      // HLOD 1, by its own builder (`HlodBuilder`):
+      // - west, `merge`: every object's own mesh at its lowest detail (`lodSelection: 'lowest'`),
+      //   merged into one mesh wearing one atlas of their materials (`mergeMaterials`,
+      //   `textureSize` 512): each post and rail of the fence is still there, in many triangles;
+      // - middle, `approximate`: a closed shell read on voxels of 40 cm (`accuracy`), simplified
+      //   within 15 cm (`deviation`), its atlas baked from views of the objects (`HlodApproximation`):
+      //   the fence thickened or gone, the gateway's arch closed or kept by its width, few triangles;
+      // - east, `simplify`: remeshed through the objects' volume on voxels of 30 cm
+      //   (`HlodSimplifySettings.voxel`), their materials carried onto it by rays.
+      // All of it is the compiler's: the page can only choose which level is drawn.
+      await world.scene.load('../assets/examples/hlod-layers/cache/native/full/manifest.json');
+
+      const MIDDLE = [64, 3, 64], FAR = [64, 46, 150], NEAR = [64, 24, 112];
+      world.camera.near = 0.1;
+      world.camera.far = 1500;
+      world.controls.target.set(...MIDDLE);
+      world.controls.minDistance = 8;
+      // The orbit stays within the main grid's range (256 m, the partition's default): left to their
+      // distance, the hamlets are drawn as their objects. Past it they would give way to their
+      // HLOD 0 actors, and past 512 m to their HLOD 1 stand-ins, each level's grid twice as coarse.
+      world.controls.maxDistance = 180;
+      world.controls.maxPolarAngle = Math.PI / 2 - 0.05;
+
+      // THE LEVEL DRAWN (`world.worldStreaming`, `hlodForcedLevel`): 1 draws each chain's HLOD 1,
+      // the stand-ins, wherever the view reaches; −1 each level where its distance puts it — the
+      // objects themselves, here. The ground is in no layer: it is drawn in both.
+      const VIEWS = { picture: 'beauty', triangles: 'triangles', hlod: 'hlod' };
+      const SPECS = { standIns: false, view: Object.keys(VIEWS) };
+      // A value the page sets, shown in the panel's own field (one row per control, in order).
+      const shown = (key, value) => {
+        const rows = document.querySelector('[data-example-overlay]')?.shadowRoot?.querySelector('[data-rows]');
+        const field = rows?.children[Object.keys(SPECS).indexOf(key)]?.querySelector('select, input');
+        if (field?.type === 'checkbox') field.checked = value;
+        else if (field) field.value = value;
+      };
+      // The stand-ins come on by themselves 2 s in, unless the reader has chosen first.
+      let unasked = true;
+      const apply = (values, key) => {
+        if (key) unasked = false;
+        world.worldStreaming = { hlodForcedLevel: values.standIns ? 1 : -1 };
+        // The view of what the frame draws: its triangles, each its own colour, or the HLOD view —
+        // white the objects of a loaded cell, blue an HLOD 0 actor, yellow HLOD 1.
+        const mode = VIEWS[values.view];
+        world.diagnostic.mode = world.diagnostic.modes.includes(mode) ? mode : 'beauty';
+        world.invalidate();
+      };
+      const ui = controls(SPECS, apply);
+      const toggle = () => {
+        shown('standIns', (ui.standIns = !ui.standIns));
+        apply(ui, 'standIns');
+      };
+
+      // The opening: a glide in from across the green, the stand-ins drawn at 2 s.
+      const glide = opening(world, (time) => {
+        const t = ease.inOut(time / 5);
+        world.camera.position.set(...mix({ math }, FAR, NEAR, t));
+        world.camera.lookAt(...MIDDLE);
+        if (unasked && time >= 2) {
+          shown('standIns', (ui.standIns = true));
+          apply(ui);
+          unasked = false;
+        }
+        return time < 5;
+      });
+
+      // Click or Space: the stand-ins on or off. R: the objects again, and the opening.
+      onClick(world.canvas, toggle);
+      addEventListener('keydown', (event) => {
+        if (event.repeat) return;
+        if (event.code === 'Space') {
+          event.preventDefault();
+          toggle();
+        } else if (event.code === 'KeyR') {
+          shown('standIns', (ui.standIns = false));
+          shown('view', (ui.view = 'picture'));
+          apply(ui);
+          unasked = true;
+          glide.restart();
+        }
+      });
+
+      // Which hamlet stands in how, west to east, and what the frame draws.
+      readout('west')(say('merged'));
+      readout('middle')(say('approximated'));
+      readout('east')(say('simplified'));
+      const triangles = readout('triangles');
+      world.onFrame(({ metrics }) => {
+        const selected = metrics.selectedTriangles;
+        triangles(selected == null ? '—' : selected.toLocaleString(language()));
+      });
+      addEventListener('pagehide', () => world.dispose(), { once: true });
+    </script>
+  </body>
+</html>

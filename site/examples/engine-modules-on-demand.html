@@ -1,0 +1,172 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Engine modules on demand</title>
+    <meta name="thumbnail" content="6" />
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #8d96a3;
+      }
+      canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+      }
+      p {
+        position: absolute;
+        bottom: 0;
+        margin: 0.5rem;
+        color: white;
+        font: 12px system-ui;
+      }
+      a {
+        color: inherit;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+    <p>
+      Hero © Alban Pasquelin —
+      <a href="https://polyformproject.org/licenses/noncommercial/1.0.0/">PolyForm Noncommercial 1.0.0</a>.
+    </p>
+    <script type="module">
+      import { animation, createWorld, geometry, light, material, math, object } from '../runtime/engine.js';
+      import { controls, language, readout, words } from '../runtime/kit.js';
+      const say = words();
+
+      // ENGINE MODULES, OFF UNTIL ASKED. A module is a whole feature of the engine, declared once
+      // (`ModuleDescriptor`: its name, whether it runs by default, the modules it needs, its parts)
+      // and switched by sources of different strength: the scene's word (`world.scene.sky`), then
+      // the quality preset's, then the page's (`world.modules`), then the editor's — the strongest
+      // that says something decides. The sky module (the air, the sun, the sky light, the height
+      // fog, the clouds and a backdrop, each a part) is off by default: off, it holds no light,
+      // draws no pass and allocates nothing. Here the page reads it as the sources change:
+      // `world.modules.state('sky')` says whether it runs, which source decided and its parts
+      // merged across the sources; `set('sky', value)` gives the page's word — `true`, `false`, or
+      // an object of parts —, `clear('sky')` takes it back. Each applies at once.
+      const world = createWorld('view', { controls: 'orbit' });
+      world.scene.background = math.color('#8d96a3');
+      world.camera.far = 4000;
+
+      // A paved court with a colonnade and Hero in its middle. Its own light is a dim sky-and-ground
+      // lamp alone (`light.hemisphere`): while the module is off, nothing else lights it; the
+      // automatic exposure brings either image to a middle grey.
+      const stone = material.meshStandard({ color: '#b9ad98', roughness: 0.85 });
+      const add = (shape, look, x, y, z) => {
+        const mesh = object.mesh(shape, look);
+        mesh.position.set(x, y, z);
+        mesh.castShadow = true;
+        world.scene.add(mesh);
+        return mesh;
+      };
+      add(geometry.box(120, 0.2, 120), material.meshStandard({ color: '#8f8576', roughness: 0.9 }), 0, -0.1, 0).castShadow = false;
+      for (let k = -3; k <= 3; k++) {
+        add(geometry.cylinder(0.3, 0.36, 4, 24), stone, k * 2.4, 2, -4);
+        add(geometry.box(0.9, 0.25, 0.9), stone, k * 2.4, 0.12, -4);
+      }
+      add(geometry.box(17.6, 0.6, 1.2), stone, 0, 4.3, -4);
+      add(geometry.box(1.6, 1, 1.6), stone, 3.5, 0.5, 1.5);
+      world.scene.add(light.hemisphere({ color: '#c9d4e6', groundColor: '#4a443c', intensity: 0.4 }));
+      const model = await world.scene.load('../assets/examples/hero/cache/native/full/manifest.json');
+      animation.createMixer(model).clipAction(model.animations.find(({ name }) => name === 'idle')).play();
+
+      // THE SCENE'S WORD: the whole level sky (`true`, every part at its default) or nothing
+      // (`null`, which gives the module back to the page's word, or to its default).
+      let asked = false, pending;
+      const sceneAsks = (asks = !asked) => {
+        clearTimeout(pending);
+        asked = asks;
+        world.scene.sky = asks ? true : null;
+        show();
+      };
+
+      // THE PAGE'S WORD (`world.modules`), over the scene's: none, off, on, or on with its clouds
+      // switched off — a part the page names wins over the scene's, the others keep theirs.
+      const PAGE = { none: null, off: false, on: true, noClouds: { clouds: false } };
+      let lines = null;
+      controls(
+        {
+          page: Object.keys(PAGE),
+          ask: () => sceneAsks(),
+          replay: () => replay(),
+        },
+        ({ page }) => {
+          if (PAGE[page] === null) world.modules.clear('sky');
+          else world.modules.set('sky', PAGE[page]);
+          show();
+        },
+      );
+      lines = { runs: readout('runs'), scene: readout('scene'), parts: readout('parts'), cost: readout('cost') };
+
+      // What the module is now, as the engine merged it: on or off, who decided — its default, a
+      // source, or a module that needs it (`{ requiredBy }`) —, and each part on or off.
+      function show() {
+        if (!lines) return;
+        const { enabled, by, parts: merged } = world.modules.state('sky');
+        const who = typeof by === 'object' ? say('by.requiredBy', { module: by.requiredBy }) : say(`by.${by}`);
+        lines.runs(say(enabled ? 'on' : 'off', { who }));
+        lines.scene(say(asked ? 'sceneAsks' : 'sceneSilent'));
+        lines.parts(
+          enabled
+            ? Object.entries(merged).map(([part, fields]) => `${say(`part.${part}`)} ${fields === false ? '✗' : '✓'}`).join(' · ')
+            : say('none'),
+        );
+      }
+      show();
+
+      // WHAT IT COSTS the GPU, read once a second: a reader of the frame's time
+      // (`world.diagnostic.time.open`) times one image in four, each pass on the GPU's own clock.
+      // The image's time, and the passes it ran (the work outside the images and the reader's own
+      // left out): the sky's appear with the module, and go with it. A device without GPU
+      // timestamps times nothing.
+      const ms = (value) => value.toLocaleString(language(), { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+      lines.cost(say('untimed'));
+      const timer = await world.diagnostic.time.open({ every: 4 });
+      const reading = setInterval(() => {
+        const { gpu } = timer.read() ?? {};
+        if (!gpu?.frame) return;
+        const labels = new Set();
+        for (const [stage, { passes }] of Object.entries(gpu.stages))
+          if (stage !== 'outside' && stage !== 'diagnostic') for (const label of Object.keys(passes)) labels.add(label);
+        lines.cost(say('cost', { ms: ms(gpu.frame.mean), passes: labels.size }));
+      }, 1000);
+
+      // Replay: the scene takes its word back, and asks again a moment later.
+      function replay() {
+        sceneAsks(false);
+        pending = setTimeout(() => sceneAsks(true), 1500);
+      }
+      addEventListener('keydown', (event) => {
+        if (event.repeat || event.ctrlKey || event.metaKey || event.altKey) return;
+        if (event.code === 'Space') {
+          event.preventDefault();
+          sceneAsks();
+        } else if (event.code === 'KeyR') replay();
+      });
+
+      // From the court's corner, a little low, the colonnade and the sky over it.
+      world.camera.position.set(6.5, 1.7, 8.5);
+      world.controls.target.set(0, 2.2, -1);
+      world.controls.maxPolarAngle = Math.PI / 2 - 0.03;
+      world.controls.maxDistance = 40;
+      addEventListener(
+        'pagehide',
+        () => {
+          clearTimeout(pending);
+          clearInterval(reading);
+          timer.close();
+          world.dispose();
+        },
+        { once: true },
+      );
+
+      // Once by itself: off at first, then the scene asks for its sky.
+      pending = setTimeout(() => sceneAsks(true), 1500);
+    </script>
+  </body>
+</html>

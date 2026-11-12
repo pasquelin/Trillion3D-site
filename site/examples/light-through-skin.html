@@ -192,10 +192,11 @@
           return d;
         };
       }
+      const RING_FINGER = [[-0.0105, 0.094, 0], 0.077, -5, 9, 0.0091];
       const fingers = [
         finger([0.029, 0.093, 0.001], 0.074, 7, 9, 0.0092),
         finger([0.0095, 0.097, 0], 0.082, 1.5, 8, 0.0096),
-        finger([-0.0105, 0.094, 0], 0.077, -5, 9, 0.0091),
+        finger(...RING_FINGER),
         finger([-0.029, 0.086, 0.001], 0.06, -13, 11, 0.0079),
       ].map((bones) => bounded(bones, 0.0015));
       const thumb = bounded(
@@ -276,17 +277,28 @@
       //   light of each pixel is kept apart from its highlight and spread over its neighbours by a
       //   screen-space pass over every pixel of a profile (`world.subsurfaceScattering`), then
       //   tinted by the skin's colour: the shadow's edge goes soft and red, a lit rim glows
-      //   across. The profile names how far the light goes (`scatterRadius`, in centimetres) and
-      //   the colour it takes (`falloffColor`); its other fields are the engine's default skin
-      //   (`SubsurfaceProfile`). Here `subsurfaceOpacity` is the share of that radius a pixel
-      //   scatters over, and at 0.1 or under the pixel is lit as the plain model. Each distinct
-      //   profile takes a row of the engine's profile table, kept while the page lives (255 at
-      //   most): the panel offers a radius in steps of a millimetre and four colours.
+      //   across. The profile (`SubsurfaceProfileInput`: the fields it leaves out are the engine's
+      //   default skin's, `SubsurfaceProfile`) is written in one of two ways. In the older terms
+      //   (`burley: false`, the default), how far the light goes (`scatterRadius`, in
+      //   centimetres) and the colour it takes (`falloffColor`). In Burley's normalised terms
+      //   (`burley: true`), the surface's own colour (`surfaceAlbedo`, linear) and how far the
+      //   light travels in each channel (`meanFreePathColor`) times a distance
+      //   (`meanFreePathDistance`, in centimetres), read as a true mean free path
+      //   (`meanFreePath: true`; false, the default skin's, reads it as a diffuse mean free path,
+      //   which reaches several times less far). The engine turns the older terms into Burley's
+      //   as it builds its table. Here `subsurfaceOpacity` is the share of that reach a pixel
+      //   scatters over, and at 0.1 or under the pixel is lit as the plain model. Two more
+      //   fields: how much light a pixel takes from a neighbour of another profile, per channel
+      //   (`boundaryColorBleed`: white lets it in whole, black keeps it out and darkens the seam
+      //   — the jade ring below), and how the profile is scattered (`implementation`:
+      //   `'importanceSampling'`, a few samples a pixel drawn from the profile itself, or
+      //   `'separable'`, two passes along the axes, quicker and coarser).
       // - The preintegrated skin (`'preintegratedSkin'`, Unreal's Preintegrated Skin): no screen
       //   pass; the light's cosine (N·L / 2 + 1/2) and 1 − `subsurfaceOpacity` read a table the
       //   engine precomputes, times the `subsurfaceColor`: the light wraps red past the shadow's
       //   edge on the lit side.
-      // Each falloff colour gives the profile its `falloffColor` and the two others their
+      // Each falloff colour gives the profile its `falloffColor` (in Burley's terms its
+      // `meanFreePathColor`, the albedo the skin's own colour) and the two others their
       // `subsurfaceColor` (`through`).
       const FALLOFFS = {
         skin: { falloff: [1, 0.37, 0.3], through: '#c84228' },
@@ -295,9 +307,32 @@
         pale: { falloff: [0.95, 0.72, 0.62], through: '#c89a84' },
       };
       const skin = material.meshStandard({ color: '#e0a488', roughness: 0.46 });
+      const albedo = math.color('#e0a488');
       const hand = object.mesh(handGeometry, skin);
       hand.position.set(0, 0.07, 0);
       world.scene.add(hand);
+      // A jade ring on the ring finger, past the middle of its first bone: always of the
+      // subsurface-profile model, a green profile of its own, so that where its pixels meet the
+      // skin's each takes the other's scattered light through its `boundaryColorBleed`.
+      const [[root, joint, r0, r1]] = finger(...RING_FINGER);
+      const seat = 0.55, tube = 0.0022;
+      const ring = object.mesh(geometry.torus(r0 + (r1 - r0) * seat + tube - 0.0004, tube, 16, 64), material.meshStandard({ color: '#6fae86', roughness: 0.22, shadingModel: 'subsurfaceProfile' }));
+      ring.position.set(...root.map((v, i) => v + (joint[i] - v) * seat));
+      ring.quaternion.setFromUnitVectors(math.vector3(0, 0, 1), math.vector3(...joint.map((v, i) => v - root[i])).normalize());
+      hand.add(ring);
+      // Each distinct profile takes a row of the engine's profile table for the page's life, and
+      // past 255 a new one is refused: the page stops at 250, keeps what it wears and says so.
+      const rows = new Set();
+      const wear = (surface, profile) => {
+        const key = JSON.stringify(profile);
+        if (!rows.has(key) && rows.size >= 250) return false;
+        rows.add(key);
+        surface.subsurfaceProfile = profile;
+        return true;
+      };
+      // Under the lower quality levels the engine scatters every profile in two passes
+      // (`subsurfaceHalfResolutionSeparable`): off, each profile's own `implementation` stands.
+      world.subsurfaceScattering = { subsurfaceHalfResolutionSeparable: false };
 
       // The hand stands on a turned plinth of dark walnut, on a dark column.
       const walnut = material.meshStandard({ color: '#1a120d', roughness: 0.62 });
@@ -344,14 +379,18 @@
       // ---- the panel ----
       const say = words();
       const SWING = 70;
-      let centre = 180, angle = 110, swinging = true, phase = -Math.PI / 2, redraw = 0;
+      let centre = 180, angle = 110, swinging = true, phase = -Math.PI / 2, redraw = 0, full = false;
       placeLamp(angle);
       const ui = controls(
         {
           model: ['subsurface', 'subsurfaceProfile', 'preintegratedSkin', 'defaultLit'],
+          terms: ['radius', 'meanFreePath'],
           scatterRadius: [0.2, 3, 1.2, 0.1],
+          meanFreePath: [0.3, 4.5, 1.8, 0.3],
           falloff: Object.keys(FALLOFFS),
           opacity: [0.3, 0.99, 0.99, 0.01],
+          bleed: true,
+          implementation: ['importanceSampling', 'separable'],
           thicknessMap: true,
           lamp: [0, 360, 180, 1],
           swing: true,
@@ -359,7 +398,14 @@
         (values, changed) => {
           const { falloff, through } = FALLOFFS[values.falloff];
           skin.shadingModel = values.model;
-          skin.subsurfaceProfile = { scatterRadius: Math.round(values.scatterRadius * 10) / 10, falloffColor: falloff };
+          // The skin's profile in the terms chosen, and the ring's, green, in the older ones; both
+          // take the bleed and the scattering the panel asks for.
+          const shared = { boundaryColorBleed: values.bleed ? [1, 1, 1] : [0, 0, 0], implementation: values.implementation };
+          const profile =
+            values.terms === 'radius'
+              ? { scatterRadius: Math.round(values.scatterRadius * 10) / 10, falloffColor: falloff, ...shared }
+              : { burley: true, meanFreePath: true, surfaceAlbedo: [albedo.r, albedo.g, albedo.b], meanFreePathColor: falloff, meanFreePathDistance: Math.round(values.meanFreePath * 10) / 100, ...shared };
+          full = !(wear(skin, profile) && wear(ring, { scatterRadius: 0.5, falloffColor: [0.35, 1, 0.55], ...shared }));
           skin.subsurfaceColor = through;
           skin.subsurfaceOpacity = values.opacity;
           skin.subsurfaceMap = values.thicknessMap ? thickness : null;
@@ -382,7 +428,10 @@
           return say('throughThin', { finger: share(1.6), palm: share(3) });
         }
         if (ui.model === 'subsurfaceProfile') {
-          return ui.opacity > 0.1 ? say('profileReach', { mm: (Math.round(ui.scatterRadius * 10) * ui.opacity).toFixed(1) }) : say('plain');
+          if (full) return say('tableFull');
+          if (ui.opacity <= 0.1) return say('plain');
+          // The opacity scales Burley's distance as it does the radius.
+          return ui.terms === 'radius' ? say('profileReach', { mm: (Math.round(ui.scatterRadius * 10) * ui.opacity).toFixed(1) }) : say('freePath', { mm: (ui.meanFreePath * ui.opacity).toFixed(1) });
         }
         return say(ui.model === 'preintegratedSkin' ? 'skinWrap' : 'plain');
       };

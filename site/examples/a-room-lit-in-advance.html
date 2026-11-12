@@ -65,7 +65,18 @@
       // The sun is the file's own light (`KHR_lights_punctual`, on `room.lights`): the engine draws
       // its direct light and its shadow every frame, and the lightmap adds the bounce. The room is
       // the first scene the world loads, so its cache's lightmap is the one the frame reads.
-      const room = await world.scene.load('../assets/examples/a-room-lit-in-advance/cache/native/full/manifest.json');
+      // THE BAKE, fine or coarse: the room was compiled twice from one source, its lightmap baked
+      // fine into `cache` and coarse into `cache-coarse` (`ROOM_BAKE_COARSE`,
+      // `scripts/docs/examples/room-lit-in-advance.ts`) — a sample every metre in place of every
+      // 25 cm (`detailCellSize`), 64 paths a sample in place of 2048 (`giSamples` ×
+      // `qualityMultiplier`), two levels of bricks in place of three (`maxRefinementLevels`), an
+      // irradiance cache of 32 passes in place of 256 (`irradianceCacheQuality`). A bake is the
+      // compiler's, and the frame keeps the lightmap of the first scene its world loaded: the page
+      // reads the bake from its address (`?bake=coarse`) and, asked for the other, opens again.
+      const address = new URL(location.href);
+      const BAKES = { fine: 'cache', coarse: 'cache-coarse' };
+      const bake = address.searchParams.get('bake') === 'coarse' ? 'coarse' : 'fine';
+      const room = await world.scene.load(`../assets/examples/a-room-lit-in-advance/${BAKES[bake]}/native/full/manifest.json`);
       if (!room.lights.length) throw new Error('The room must keep its sun');
 
       // Hero, the robot of Trillion3D: a body that moves, so a light baked onto surfaces could not
@@ -101,7 +112,7 @@
         live: { lightmap: false, bounce: true },
         none: { lightmap: false, bounce: false },
       };
-      const SPECS = { light: Object.keys(MODES), samples: false, walk: true };
+      const SPECS = { light: Object.keys(MODES), samples: false, walk: true, bake: Object.keys(BAKES) };
 
       // A value the page sets, shown in the panel's own field without running the change again: the
       // panel lives in the kit's overlay, one row per declared control, in their order.
@@ -117,6 +128,11 @@
       // .frame`, the number `gpuPassMs.frame` names an image by). `sampled`: the last one read.
       let switchedAt = -Infinity, sampled = -Infinity, averageMs = null;
       const apply = (values, key) => {
+        // The other bake: the room opened again on its cache, the address keeping the choice.
+        if (key === 'bake' && values.bake !== bake) {
+          address.searchParams.set('bake', values.bake);
+          return location.replace(address.href);
+        }
         // The samples are the lightmap's: asking for them reads the lightmap, and another light
         // puts them away, the panel following.
         if (key === 'samples' && values.samples && values.light !== 'baked') shown('light', (values.light = 'baked'));
@@ -136,6 +152,7 @@
         world.invalidate();
       };
       const ui = controls(SPECS, apply);
+      if (bake !== 'fine') shown('bake', (ui.bake = bake));
       // L: the next way of lighting, the panel's list following.
       addEventListener('keydown', (event) => {
         if (event.repeat || event.code !== 'KeyL') return;
@@ -211,7 +228,8 @@
         heading += went / RADIUS;
         hero.rotation.set(0, heading, 0);
         last.copy(hero.position);
-        file(lightmapBytes ? `${(lightmapBytes / 1e6).toFixed(1)} MB` : '—');
+        // Under a megabyte, as the coarse bake's file is, in kilobytes.
+        file(!lightmapBytes ? '—' : lightmapBytes < 1e6 ? `${Math.round(lightmapBytes / 1e3)} kB` : `${(lightmapBytes / 1e6).toFixed(1)} MB`);
         // Under a tenth of a millisecond the timestamps' own step is the measure; a dash while the
         // first images after a change come back.
         const frame = metric.frame(world),

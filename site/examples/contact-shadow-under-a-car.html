@@ -144,7 +144,7 @@
       const lipShape = geometry.torus(0.205, 0.014, 12, 72);
       const hubShape = geometry.cylinder(0.055, 0.065, 0.05, 24);
       const spokeShape = geometry.box(0.032, 0.03, 0.17);
-      const wheels = [];
+      const wheels = [], treads = [];
       for (const x of AXLES)
         for (const side of [-1, 1]) {
           const wheel = object.group(), spin = object.group();
@@ -157,7 +157,7 @@
             spin.add(mesh);
             return mesh;
           };
-          part(tyreShape, rubber);
+          treads.push(part(tyreShape, rubber));
           part(barrelShape, barrel);
           part(hubShape, alloy, 0.105);
           const lip = part(lipShape, alloy, 0.1);
@@ -181,7 +181,20 @@
       // where the car meets the ground and fades out a hand's breadth away. No texture is baked
       // or blurred: the shadow is traced again every frame, as the car moves. Two long softboxes
       // along the flanks only paint the reflections, and a pale sky lifts the shaded side.
-      const lamp = light.point({ color: '#fff7ee', intensity: 150, intensityUnits: 'candelas', radius: 1.5, distance: 40, castShadow: true });
+      // The lamp's CONTACT SHADOW is finer: from each pixel, a short ray toward the lamp through
+      // the image's depth (`contactShadowLength`, 15 cm, in metres with
+      // `contactShadowLengthInWorldSpace`), eight steps long, finds what stands against the
+      // surface — a tyre on the floor, an arch over a tyre — and darkens a crease there. Its shade
+      // where the ray meets a surface that casts contact shadows is `contactShadowCastingIntensity`
+      // (0 none, 1 whole); where it meets one that lets the rays through (an object's
+      // `castContactShadow = false`, as the tyres while the panel says so), it is
+      // `contactShadowNonCastingIntensity`. And the light of the lamp that the bounce carries
+      // (`world.bounce`, on by default: off the pale floor onto the car's underside, off the red
+      // flanks onto the floor) is its own times `indirectLightingIntensity`; 0 bounces none.
+      const lamp = light.point({
+        color: '#fff7ee', intensity: 150, intensityUnits: 'candelas', radius: 1.5, distance: 40, castShadow: true,
+        contactShadowLength: 0.15, contactShadowLengthInWorldSpace: true,
+      });
       lamp.position.set(0, 5.5, 0);
       const streaks = [-3, 3].map((z) => {
         const streak = light.rectArea({ color: '#ffffff', intensity: 1.25, intensityUnits: 'nits', width: 7, height: 0.6 });
@@ -220,10 +233,20 @@
           },
           paint: '#b0141f',
           drive: true,
+          contact: [0, 1, 1, 0.05],
+          tyresCast: true,
+          nonCasting: [0, 1, 0, 0.05],
+          bounce: [0, 4, 1, 0.1],
         },
         (values) => {
           lamp.radius = values.lampWidth / 2;
           paint.color.set(values.paint);
+          // The contact shadow's two shades, and the tyres stopping its rays or letting them
+          // through; a write of the same value is no change.
+          lamp.contactShadowCastingIntensity = values.contact;
+          lamp.contactShadowNonCastingIntensity = values.nonCasting;
+          for (const tread of treads) tread.castContactShadow = values.tyresCast;
+          lamp.indirectLightingIntensity = values.bounce;
           world.invalidate();
         },
       );
