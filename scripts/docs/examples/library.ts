@@ -29,6 +29,13 @@ const LIBRARY_FILES: Readonly<Record<string, string | Readonly<Record<string, st
     'box1.png': 'crate/box1.png',
   },
   hero: { 'hero.bin': 'hero/hero.bin' },
+  'a-world-from-a-world-file': { 'hero/hero.bin': 'hero/hero.bin' },
+  'kept-triangles': {
+    'marble_bust_01.bin': 'marble-bust/marble_bust_01.bin',
+    'textures/marble_bust_01_diff_1k.jpg': 'marble-bust/textures/marble_bust_01_diff_1k.jpg',
+    'textures/marble_bust_01_nor_gl_1k.jpg': 'marble-bust/textures/marble_bust_01_nor_gl_1k.jpg',
+    'textures/marble_bust_01_rough_1k.jpg': 'marble-bust/textures/marble_bust_01_rough_1k.jpg',
+  },
 }
 
 /**

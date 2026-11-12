@@ -99,8 +99,15 @@ export interface GltfNode {
   scale?: readonly number[]
   children?: number[]
   /** What the compiler reads beside the node: a soft body's `physics` options, the HLOD group or
-   *  layer its object enters (`HLOD_MARK`). */
-  extras?: { physics?: PhysicsOption; hlod?: string }
+   *  layer its object enters (`HLOD_MARK`), whether its object streams in a partition cell
+   *  (`spatiallyLoaded`, one of the object settings; `true` by default), the curve its mesh is
+   *  bent along as it is cooked (`splineMesh`, the reference's spline mesh component's fields). */
+  extras?: {
+    physics?: PhysicsOption
+    hlod?: string
+    spatiallyLoaded?: boolean
+    splineMesh?: Readonly<Record<string, readonly number[] | number | boolean | string>>
+  }
   /** What the node declares: a rigid body (`KHR_physics_rigid_bodies`), its motion and its
    *  collider, or its mesh drawn once per pose (`EXT_mesh_gpu_instancing`). */
   extensions?: Record<string, unknown>

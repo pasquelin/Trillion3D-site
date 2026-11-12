@@ -14,6 +14,7 @@ import { length2 } from '#engine/packages/math/src/vector/vector.ts'
 
 /** How fast Hero's gaits carry it, in metres a second: its legs are 0.66 m long. */
 const HERO_WALK_SPEED = 0.8
+const HERO_JOG_SPEED = 1.6
 const HERO_RUN_SPEED = 2.4
 
 const IDENTITY: readonly number[] = [0, 0, 0, 1]
@@ -27,12 +28,16 @@ const about = (axis: Vec3, degrees: number) =>
 const euler = ([x, y, z]: Vec3) =>
   product(product(about([1, 0, 0], x), about([0, 1, 0], y)), about([0, 0, 1], z))
 
+/** A bone's turn: degrees about its own axes (`euler`), or a quaternion worked out whole. */
+type Turn = Vec3 | Float64Array
+
 /**
  * A pose, as the mannequin's (`mannequin.ts`): each bone's turn in degrees about its own axes, as
  * if every bone stood unturned at rest with the arms hanging, facing +Z, its left +X; where the
- * hips stand over `Root`; where `Root` stands, the motion a gait carries forward.
+ * hips stand over `Root`; where `Root` stands, the motion a gait carries forward, and how far it
+ * has turned about the vertical, in degrees to the left (a turn on the spot).
  */
-type Pose = { root?: Vec3; hips: Vec3; turns: Readonly<Record<string, Vec3>> }
+type Pose = { root?: Vec3; rootTurn?: number; hips: Vec3; turns: Readonly<Record<string, Turn>> }
 
 /** Both sides at once: `Left` as given, `Right` mirrored across the body (its y and z negated). */
 const both = (name: string, [x, y, z]: Vec3, right: Vec3 = [x, -y, -z]) => ({
@@ -113,7 +118,9 @@ function solve(pose: Pose, rest: ReturnType<typeof restOf>) {
   for (const name of KEYED) {
     const up = nameOf.get(parent.get(node(name)) ?? -1)
     // As if at rest every bone were unturned, the arms hanging: the turns down from the hips.
-    const virtual = product(up ? moved.get(up)! : IDENTITY, euler(pose.turns[name] ?? [0, 0, 0]))
+    const turn = pose.turns[name]
+    const own = turn instanceof Float64Array ? turn : euler(turn ?? [0, 0, 0])
+    const virtual = product(up ? moved.get(up)! : IDENTITY, own)
     moved.set(name, virtual)
     const side = arm(name)
     const real = product(side ? product(virtual, HANG[side]) : virtual, world(node(name)))
@@ -124,10 +131,10 @@ function solve(pose: Pose, rest: ReturnType<typeof restOf>) {
   return turns
 }
 
-/** One leg's turns that put its ankle at `ankle`, from the hip joint at `hip`, both as (y, z) in
- *  the body's side plane, the foot pitched `pitch` degrees (toes up): Hero's thigh is 0.312 m and
- *  its shin 0.3445 m in that plane, both nearly straight down at rest. */
-function leg(hip: [number, number], ankle: [number, number], pitch = 0): Record<string, Vec3> {
+/** How far the thigh and the shin swing forward from their rest, in degrees, to put the ankle at
+ *  `ankle` from the hip joint at `hip`, both as (y, z) in the leg's plane: Hero's thigh is 0.312 m
+ *  and its shin 0.3445 m in that plane, both nearly straight down at rest. */
+function bends(hip: [number, number], ankle: [number, number]): [number, number] {
   const THIGH = 0.312,
     SHIN = 0.3445,
     THIGH_REST = Math.atan2(-0.001, 0.312),
@@ -143,9 +150,53 @@ function leg(hip: [number, number], ankle: [number, number], pitch = 0): Record<
     hip[1] + THIGH * Math.sin(thigh),
   ]
   const shin = Math.atan2(ankle[1] - knee[1], knee[0] - ankle[0])
-  const a = (thigh - THIGH_REST) / DEG2RAD,
-    b = (shin - SHIN_REST) / DEG2RAD
+  return [(thigh - THIGH_REST) / DEG2RAD, (shin - SHIN_REST) / DEG2RAD]
+}
+
+/** One leg's turns that put its ankle at `ankle`, from the hip joint at `hip`, both as (y, z) in
+ *  the body's side plane, the foot pitched `pitch` degrees (toes up). */
+function leg(hip: [number, number], ankle: [number, number], pitch = 0): Record<string, Vec3> {
+  const [a, b] = bends(hip, ankle)
   return { UpperLeg: [-a, 0, 0], LowerLeg: [a - b, 0, 0], Foot: [b - pitch, 0, 0] }
+}
+
+/** Where a hip joint stands out from the middle of the body, and where its ankle stands out from
+ *  the hip at rest — the knee bows out a little —, in metres. */
+const HIP_OUT = 0.1003,
+  ANKLE_OUT = 0.0536
+
+/**
+ * One leg's turns that put its ankle at `ankle`, from its hip joint at `hip`, both (x, y, z) in
+ * the body (x its left, y up, z ahead), `side` 1 for the left leg and −1 for the right: the leg's
+ * plane leaned about the body's forward axis, so the ankle stands out or in from where it rests —
+ * a step to the side —, and turned `yaw` degrees to the left about the vertical, the foot with
+ * it — a step round a turn. The foot stays level, pitched `pitch` degrees (toes up).
+ */
+function sideLeg(side: 1 | -1, hip: Vec3, ankle: Vec3, pitch = 0, yaw = 0): Record<string, Turn> {
+  // The ankle seen from a frame turned with the foot.
+  const back = -yaw * DEG2RAD,
+    dx = ankle[0] - hip[0],
+    dz = ankle[2] - hip[2]
+  const x = dx * Math.cos(back) + dz * Math.sin(back),
+    y = ankle[1] - hip[1],
+    z = -dx * Math.sin(back) + dz * Math.cos(back)
+  // The rest leg's ankle stands `out` across and `drop` down: leaned, it stands at `x` and `y`.
+  const out = side * ANKLE_OUT,
+    drop = Math.sqrt(Math.max(x * x + y * y - out * out, 1e-6))
+  const lean = (Math.atan2(x, -y) - Math.atan2(out, drop)) / DEG2RAD
+  const [a, b] = bends([0, 0], [-drop, z])
+  return {
+    [`${side > 0 ? 'Left' : 'Right'}UpperLeg`]: product(
+      product(about([0, 1, 0], yaw), about([0, 0, 1], lean)),
+      about([1, 0, 0], -a),
+    ),
+    [`${side > 0 ? 'Left' : 'Right'}LowerLeg`]: about([1, 0, 0], a - b),
+    // Level again: the shin's bend, lean and turn undone, the pitch alone kept.
+    [`${side > 0 ? 'Left' : 'Right'}Foot`]: product(
+      product(about([1, 0, 0], b), about([0, 0, 1], -lean)),
+      about([1, 0, 0], -pitch),
+    ),
+  }
 }
 
 /** `leg` for both sides, named. */
@@ -221,7 +272,11 @@ const ease = (t: number) => 0.5 - 0.5 * Math.cos(PI * clamp(t, 0, 1))
  * A gait of `period` seconds at `speed` metres a second, `keys` keys: each foot planted for
  * `stance` of the period, carried forward between, lifted `lift` metres; the hips dip `dip`
  * metres as a foot lands; `lean` degrees forward; the arms swing `swing` degrees, elbows bent
- * `elbow`. The feet stay where they land while `Root` carries the body on.
+ * `elbow`. The feet stay where they land while `Root` carries the body on — ahead, or along
+ * `way` (x, z) in the body, x its left: backwards, to a side, on a slant, each foot then set
+ * `width` metres further out than at rest so that the legs never cross. The left foot lands as
+ * the clip starts and the right foot half a period later, unless `from` starts the loop that
+ * share of a period on: 0.5 starts it on the right foot's landing.
  */
 function gait(o: {
   period: number
@@ -234,39 +289,59 @@ function gait(o: {
   swing: number
   elbow: number
   keys: number
+  way?: readonly [number, number]
+  width?: number
+  from?: number
 }): [number, Pose][] {
+  const [wayX, wayZ] = o.way ?? [0, 1],
+    width = o.width ?? 0,
+    from = o.from ?? 0
   const travel = o.speed * o.period * o.stance,
     reach = travel / 2
-  // One foot's place over the floor at `phase` (0: it lands), relative to the hips.
-  const foot = (phase: number): [number, number, number] => {
+  // One foot's height over the floor at `phase` (0: it lands) and how far along the way it stands
+  // from its rest under the hips.
+  const foot = (phase: number): [number, number] => {
     const p = ((phase % 1) + 1) % 1
-    if (p < o.stance) return [0.113, reach - (p / o.stance) * travel - 0.033, 0]
+    if (p < o.stance) return [0.113, reach - (p / o.stance) * travel]
     const u = (p - o.stance) / (1 - o.stance)
-    return [0.113 + o.lift * Math.sin(PI * u), -reach + 2 * reach * ease(u) - 0.033, 0]
+    return [0.113 + o.lift * Math.sin(PI * u), -reach + 2 * reach * ease(u)]
+  }
+  // The heel rises as the foot leaves the floor, the toes rise as it lands; walking backwards,
+  // the toes land first and the heel leaves last.
+  const roll = (p: number) => {
+    const q = ((p % 1) + 1) % 1
+    return (
+      (q < 0.08
+        ? 12 * (1 - q / 0.08)
+        : q > o.stance - 0.15 && q < o.stance
+          ? -25 * ease((q - o.stance + 0.15) / 0.15)
+          : 0) * wayZ
+    )
   }
   const poses: [number, Pose][] = []
   for (let key = 0; key <= o.keys; key++) {
     const t = (key / o.keys) * o.period,
-      phase = t / o.period
+      phase = t / o.period + from
     // The hips lowest as each foot lands, twice a period.
     const height = o.hips - o.dip * (0.5 + 0.5 * Math.cos(2 * TAU * phase))
     const hip: [number, number] = [height - 0.019, 0]
     const l = foot(phase),
       r = foot(phase + 0.5)
-    // The heel rises as the foot leaves the floor, the toes rise as it lands.
-    const roll = (p: number) => {
-      const q = ((p % 1) + 1) % 1
-      return q < 0.08
-        ? 12 * (1 - q / 0.08)
-        : q > o.stance - 0.15 && q < o.stance
-          ? -25 * ease((q - o.stance + 0.15) / 0.15)
-          : 0
-    }
-    const arm = o.swing * Math.cos(TAU * phase)
+    // Each foot along the way: straight ahead, the legs swing in the body's side plane; else
+    // each leg leans out or in as well.
+    const ahead = wayX === 0 && width === 0
+    const stride = ([y, along]: [number, number], side: 1 | -1, pitch: number) =>
+      sideLeg(
+        side,
+        [side * HIP_OUT, height - 0.019, 0],
+        [side * (HIP_OUT + ANKLE_OUT + width) + wayX * along, y, wayZ * along - 0.033],
+        pitch,
+      )
+    const arm = o.swing * wayZ * Math.cos(TAU * phase)
     poses.push([
       t,
       {
-        root: [0, 0, o.speed * t],
+        root: [wayX * o.speed * t, 0, wayZ * o.speed * t],
         hips: [0, height, 0],
         turns: {
           // The shoulders turn against the stride, the pelvis square: a turned pelvis would carry
@@ -275,10 +350,92 @@ function gait(o: {
           Chest: [o.lean * 0.3, -arm * 0.08, 0],
           UpperChest: [o.lean * 0.3, 0, 0],
           Head: [-o.lean * 0.6, 0, 0],
-          ...legs(leg(hip, [l[0], l[1]], roll(phase)), leg(hip, [r[0], r[1]], roll(phase + 0.5))),
+          ...(ahead
+            ? legs(
+                leg(hip, [l[0], wayZ * l[1] - 0.033], roll(phase)),
+                leg(hip, [r[0], wayZ * r[1] - 0.033], roll(phase + 0.5)),
+              )
+            : { ...stride(l, 1, roll(phase)), ...stride(r, -1, roll(phase + 0.5)) }),
           LeftUpperArm: [arm, 0, 9],
           RightUpperArm: [-arm, 0, -9],
           ...both('LowerArm', [-o.elbow, 0, 0]),
+        },
+      },
+    ])
+  }
+  return poses
+}
+
+/** `point` (x, y, z) turned `degrees` to the left about the vertical. */
+function turnedLeft([x, y, z]: Vec3, degrees: number): Vec3 {
+  const angle = degrees * DEG2RAD
+  return [x * Math.cos(angle) + z * Math.sin(angle), y, -x * Math.sin(angle) + z * Math.cos(angle)]
+}
+
+/**
+ * A quarter turn on the spot in `seconds`, `side` 1 to the left and −1 to the right: `Root` turns
+ * the body round between the feet, the head leading; the foot on the side it turns to steps round
+ * first, the other after it, each planted foot staying where it stands while the body turns over
+ * it. The feet end as they began, a quarter turn round. It stands still for its first and last
+ * fifth: a fade into it or out of it, shorter than that, leaves the turn whole.
+ */
+function quarterTurn(side: 1 | -1, seconds: number, keys: number): [number, Pose][] {
+  const QUARTER = 90 * side
+  // Each foot's ankle on the floor at the start and at the end, and the shares of the clip it
+  // steps between.
+  const feet = ([1, -1] as const).map((foot) => {
+    const start: Vec3 = [foot * (HIP_OUT + ANKLE_OUT), 0.113, -0.033]
+    return {
+      foot,
+      start,
+      end: turnedLeft(start, QUARTER),
+      steps: foot === side ? [0.16, 0.52] : [0.48, 0.84],
+    }
+  })
+  const poses: [number, Pose][] = []
+  for (let key = 0; key <= keys; key++) {
+    const t = key / keys,
+      turned = QUARTER * ease((t - 0.18) / 0.64)
+    const stepping = feet.map(({ steps }) => clamp((t - steps[0]) / (steps[1] - steps[0]), 0, 1))
+    // While a foot steps, the weight goes over the other one.
+    const shift = feet.reduce(
+      (sum, { foot }, k) => sum - foot * 0.03 * Math.sin(PI * stepping[k]),
+      0,
+    )
+    const turns: Record<string, Turn> = {}
+    for (const [k, { foot, start, end }] of feet.entries()) {
+      const u = stepping[k],
+        along = ease(u)
+      const onFloor: Vec3 = [
+        start[0] + (end[0] - start[0]) * along,
+        start[1] + 0.07 * Math.sin(PI * u),
+        start[2] + (end[2] - start[2]) * along,
+      ]
+      Object.assign(
+        turns,
+        sideLeg(
+          foot,
+          [foot * HIP_OUT + shift, HIPS[1] - 0.03 - 0.019, 0],
+          turnedLeft(onFloor, -turned),
+          0,
+          QUARTER * along - turned,
+        ),
+      )
+    }
+    // The head looks round first, the chest follows it, both straight again as the turn ends.
+    const look = Math.sin(PI * clamp((t - 0.1) / 0.75, 0, 1))
+    poses.push([
+      t * seconds,
+      {
+        root: [0, 0, 0],
+        rootTurn: turned,
+        hips: [shift, HIPS[1] - 0.03, 0],
+        turns: {
+          ...STAND.turns,
+          Spine: [2, 6 * side * look, 0],
+          Chest: [2, 6 * side * look, 0],
+          Head: [0, 22 * side * look, 0],
+          ...turns,
         },
       },
     ])
@@ -479,10 +636,14 @@ function wave(waves: number, seconds: number, once: boolean): [number, Pose][] {
  * `hero`: the robot of Trillion3D, its editor and AI Desktop Studio, as modelled
  * (`models/hero/`, `CREDITS.md`), with clips written here: `idle`; `walk` and `run`, which carry
  * it forward at its feet (`Root`, a joint under the model added below its hips: `HERO_WALK_SPEED`,
- * `HERO_RUN_SPEED`); `wave`, its right arm waved round and round; `greet`, a wave played once; and
+ * `HERO_RUN_SPEED`); `wave`, its right arm waved round and round; `greet`, a wave played once;
  * the two ways up from the floor, `getUpFaceUp` and `getUpFaceDown`, each starting lying as a
- * ragdoll comes to rest. The model's own file is the library's, served beside: this one adds a
- * root joint and its clips, in `clips.bin`.
+ * ragdoll comes to rest; the walk in seven more ways round (`walkBack`, `strafeLeft`,
+ * `strafeRight`, `walkForwardLeft`, `walkForwardRight`, `walkBackLeft`, `walkBackRight`), the
+ * `jog` (`HERO_JOG_SPEED`), and `turnLeft` and `turnRight`, quarter turns on the spot that turn
+ * `Root`. Every gait but the jog lands its left foot as it starts and its right foot half a
+ * period later; the jog starts on its right foot. The model's own file is the library's, served
+ * beside: this one adds a root joint and its clips, in `clips.bin`.
  */
 export async function writeHero(models: string, directory: string) {
   const gltf: GltfDocument = JSON.parse(await readFile(resolve(models, 'hero/hero.gltf'), 'utf8'))
@@ -516,8 +677,14 @@ export async function writeHero(models: string, directory: string) {
     const times = keys.map(([time]) => time)
     const input = pack.accessor(times, 1, 'key')
     const solved = keys.map(([, pose]) => solve(pose, rest))
+    // A turn on the spot turns `Root` too: what root motion hands on as a turn of the body.
+    const turning = keys.some(([, pose]) => pose.rootTurn !== undefined)
+    const rootTurns = keys.flatMap(([, pose]) =>
+      Array.from(about([0, 1, 0], pose.rootTurn ?? 0), (value) => Math.round(value * 1e6) / 1e6),
+    )
     const tracks: [number, 'translation' | 'rotation', number[]][] = [
       [root, 'translation', keys.flatMap(([, pose]) => [...(pose.root ?? [0, 0, 0])])],
+      ...(turning ? [[root, 'rotation', rootTurns] as [number, 'rotation', number[]]] : []),
       [hips, 'translation', keys.flatMap(([, pose]) => [...pose.hips])],
       ...KEYED.map((bone): [number, 'rotation', number[]] => [
         rest.node(bone),
@@ -574,6 +741,54 @@ export async function writeHero(models: string, directory: string) {
     keys.map(([time, pose]): [number, Pose] => [time, grounded(pose, rest)])
   clip('getUpFaceUp', onFloor(GET_UP_FACE_UP))
   clip('getUpFaceDown', onFloor(GET_UP_FACE_DOWN))
+  // The walk in the seven other ways round, at its pace, for a blend space of two parameters
+  // (`animation.graph`): backwards, the toes landing first; to each side in quick short steps,
+  // the feet set a little wider so that the legs never cross; on each slant between.
+  const SLANT = Math.SQRT1_2
+  const walkTo = (way: readonly [number, number], period: number, width: number, swing: number) =>
+    gait({
+      period,
+      speed: HERO_WALK_SPEED,
+      stance: 0.6,
+      lift: 0.065,
+      hips: 0.763,
+      dip: 0.02,
+      lean: way[1] < 0 ? 1 : 3,
+      swing,
+      elbow: 15,
+      keys: 24,
+      way,
+      width,
+    })
+  clip('walkBack', walkTo([0, -1], 0.86, 0, 12))
+  clip('strafeLeft', walkTo([1, 0], 0.6, 0.03, 0))
+  clip('strafeRight', walkTo([-1, 0], 0.6, 0.03, 0))
+  clip('walkForwardLeft', walkTo([SLANT, SLANT], 0.78, 0.02, 14))
+  clip('walkForwardRight', walkTo([-SLANT, SLANT], 0.78, 0.02, 14))
+  clip('walkBackLeft', walkTo([SLANT, -SLANT], 0.8, 0.02, 10))
+  clip('walkBackRight', walkTo([-SLANT, -SLANT], 0.8, 0.02, 10))
+  // A jog between the walk and the run, its loop cut on its right foot's landing, as a clip from
+  // another source may be: blended with the walk by the same share of their lengths, the legs
+  // would cross; by their sync markers (`Clip.markers`, a page's), they step together.
+  clip(
+    'jog',
+    gait({
+      period: 0.72,
+      speed: HERO_JOG_SPEED,
+      stance: 0.45,
+      lift: 0.11,
+      hips: 0.752,
+      dip: 0.03,
+      lean: 8,
+      swing: 30,
+      elbow: 60,
+      keys: 24,
+      from: 0.5,
+    }),
+  )
+  // A quarter turn on the spot each way, carried by `Root`'s turn: what root motion hands on.
+  clip('turnLeft', quarterTurn(1, 1.5, 30))
+  clip('turnRight', quarterTurn(-1, 1.5, 30))
   gltf.bufferViews.push(...pack.views)
   gltf.accessors.push(...pack.accessors)
   gltf.buffers.push({ uri: 'clips.bin', byteLength: pack.byteLength() })
