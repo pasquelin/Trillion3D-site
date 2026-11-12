@@ -12,7 +12,7 @@ import { inlineModules } from './inline-modules.ts'
 /** A file of the engine's browser SDK. */
 const sdk = (path: string) => resolve(ENGINE, 'packages/sdk-browser/src', path)
 
-/** The two modules an example page imports, `../runtime/<name>.js`. */
+/** The modules an example page imports, `../runtime/<name>.js`. */
 const RUNTIME_ENTRIES = {
   // The SDK whole, its `createWorld` telling the kit of each world (`site/examples/engine.ts`).
   engine: 'site/examples/engine.ts',
@@ -20,6 +20,9 @@ const RUNTIME_ENTRIES = {
   // and a piece builds with the engine families the page hands it. The few `packages/math`
   // constants and helpers they read are a chunk the engine shares, loaded once.
   kit: 'site/examples/kit/index.ts',
+  // The agent tools and `compareImages`, for the few pages that use them
+  // (`site/examples/tools.ts`): too heavy for the engine module every page loads.
+  tools: 'site/examples/tools.ts',
 }
 
 export async function buildRuntime(root: string, outdir: string) {
