@@ -736,11 +736,11 @@
         shown = { row, steps, end, extra: el('div', 'extra'), verdict: el('div', 'verdict watching', say('gettingReady')), matched: 0, others: [] };
         card.replaceChildren(el('div', 'title', titleOf(row)), el('div', 'summary', summaryOf(row)), el('code', '', callOf(row)), el('div', 'label', say('promise')), list, shown.extra, shown.verdict);
       }
-      // A shove clicked: no promise, the events told as they come.
-      function freeCard(speed) {
+      // A shove clicked, on the part it landed on: no promise, the events told as they come.
+      function freeCard(speed, part) {
         const list = el('ol');
         shown = { row: null, steps: [], end: null, extra: list, verdict: el('div', 'verdict watching', say('yourShoveWatch')), matched: 0, others: [] };
-        card.replaceChildren(el('div', 'title', say('yourShove')), el('div', 'summary', say('yourShoveLine', { speed: number(speed), row: titleOf(current) })), el('div', 'label', say('told')), list, shown.verdict);
+        card.replaceChildren(el('div', 'title', say('yourShove')), el('div', 'summary', say('yourShoveLine', { speed: number(speed), part: say(`role-${part.role}`), row: titleOf(current) })), el('div', 'label', say('told')), list, shown.verdict);
       }
 
       // Every event the ragdoll tells, timed from the moment the row was shown (or the shove given).
@@ -826,13 +826,15 @@
         stand(current, ++playing).then((stood) => stood && (shown.verdict.textContent = say('ready')));
       }
 
-      // A click on Hero shoves it as a row's stimulus does (`stimulus: 'shove'`): `ui.shove` legs a
-      // second given the whole body — `speed × leg × mass` N·s —, shared by the parts of its trunk
-      // and struck at each one's capsule (`ragdoll.hit(point, impulse)` pushes the part whose capsule
-      // is nearest the point), level, the way the click looks. The physics answers the ray on the
-      // capsules themselves, the bodies of its object type. A click on the flagstones, for a row
-      // that leans to a point, sets the lantern down there — the act held is asked again toward it.
-      const TRUNK = ['pelvis', 'spine', 'chest'];
+      // A click on Hero shoves the part it lands on, as a row's blow on a part does (`stimulus:
+      // { kind: 'hit' }`): `ui.shove` legs a second given the whole body — `speed × leg × mass`
+      // N·s —, level, the way the click looks, at the point the click meets. The physics answers
+      // the ray on the capsules themselves, the bodies of its object type, and names the part met
+      // (`hit.part`, a `RagdollPartControl`): that part is struck (`ragdoll.hit(point, impulse,
+      // part)`), not the one whose capsule lies nearest the point — an arm across the chest, a
+      // bent knee. On its trunk it steps or stumbles; on a hand or a foot the limb takes the blow
+      // first. A click on the flagstones, for a row that leans to a point, sets the lantern down
+      // there — the act held is asked again toward it.
       const takesPoint = (row) => Object.values(row.params).some(isPoint);
       onClick(document.getElementById('view'), async (event) => {
         const hit = await world.raycast({ x: event.offsetX, y: event.offsetY }, { exact: true, objectTypes: ['physicsBody'] });
@@ -850,20 +852,15 @@
           if (shown.row === current) card.querySelector('code').textContent = callOf(current);
           return;
         }
-        if (ragdoll.mode === 'animated') return;
+        if (ragdoll.mode === 'animated' || !hit.part) return;
         const way = math.vector3().subVectors(hit.point, world.camera.position);
         way.y = 0;
         way.normalize();
-        const trunk = ragdoll.parts.filter((part) => TRUNK.includes(part.role));
-        const each = (ui.shove * leg * MASS) / trunk.length;
-        for (const part of trunk) {
-          const middle = math.vector3().fromArray(ragdoll.asset.parts[part.index].center).applyQuaternion(part.quaternion).add(part.position);
-          ragdoll.hit(middle, math.vector3().copy(way).multiplyScalar(each));
-        }
+        ragdoll.hit(hit.point, way.multiplyScalar(ui.shove * leg * MASS), hit.part);
         playing++;
         judging = null;
         started = now;
-        freeCard(ui.shove);
+        freeCard(ui.shove, hit.part);
       });
 
       // ── WHAT THE PANEL TELLS of the row: how it is started, what its scene holds, what is done to
