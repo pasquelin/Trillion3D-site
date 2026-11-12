@@ -1,0 +1,190 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Muscles: strength and give</title>
+    <meta name="thumbnail" content="3" />
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #cfd6de;
+      }
+      canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+      }
+      p {
+        position: absolute;
+        bottom: 0;
+        margin: 0.5rem;
+        color: white;
+        font: 12px system-ui;
+      }
+      a {
+        color: inherit;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+    <p>
+      Hero © Alban Pasquelin —
+      <a href="https://polyformproject.org/licenses/noncommercial/1.0.0/">PolyForm Noncommercial 1.0.0</a>.
+    </p>
+    <script type="module">
+      import { RAGDOLL_CONTROLS, animation, createWorld, geometry, light, material, math, object, ragdollBehaviour, texture, wrap } from '../runtime/engine.js';
+      import { controls, onClick, readout, stage, words } from '../runtime/kit.js';
+      const say = words();
+
+      // One idea: what an active ragdoll's muscles are made of. Its muscles drive each part toward
+      // its animation; four behaviours of the engine's catalogue (`RAGDOLL_BEHAVIOURS`) set them:
+      // how strong all of them are (`strength`), their own spring — how fast they pull back, and
+      // whether they swing past (`stiffness`) —, how much each part's speed and spin is slowed
+      // (`damping`), and the muscle of one part and all that hangs from it (`partStrength`).
+      const [STRENGTH, STIFFNESS, DAMPING, PART] = ['strength', 'stiffness', 'damping', 'partStrength'].map(ragdollBehaviour);
+
+      const world = createWorld('view', { controls: 'orbit', physics: true });
+      world.exposure = 1;
+      stage(world, { geometry, light, material, math, object, texture, wrap }, { width: 12, depth: 10 });
+      // A boxing gym: a ring's canvas flush on the floor, its corner posts and ropes behind, a
+      // heavy bag hung at the side. The canvas is a static body Hero stands on (stone, as the
+      // stage's floor); the rest is drawn only.
+      const add = (shape, look, x, y, z) => {
+        const mesh = object.mesh(shape, look);
+        mesh.position.set(x, y, z);
+        mesh.castShadow = true;
+        world.scene.add(mesh);
+        return mesh;
+      };
+      const red = material.meshStandard({ color: '#b3262e', roughness: 0.6 });
+      add(geometry.box(4.4, 0.01, 4.4), material.meshStandard({ color: '#d9d2c3', roughness: 0.9, physics: 'stone' }), 0, 0.005, 0).physics = 'static';
+      for (const x of [-2.2, 2.2]) add(geometry.cylinder(0.07, 0.07, 1.5, 16), material.meshStandard({ color: '#20242a', roughness: 0.5 }), x, 0.75, -2.2);
+      for (const y of [0.55, 0.9, 1.25]) add(geometry.cylinder(0.025, 0.025, 4.4, 8).rotateZ(Math.PI / 2), red, 0, y, -2.2);
+      add(geometry.cylinder(0.01, 0.01, 1.6, 6), material.meshStandard({ color: '#777b80', metalness: 0.8, roughness: 0.4 }), 3.3, 3, -1.2);
+      add(geometry.capsule(0.2, 0.7, 6, 16), red, 3.3, 1.75, -1.2);
+
+      // Hero on the canvas, facing the eye, breathing in its idle clip: what its muscles pull toward.
+      const model = await world.scene.load('../assets/examples/hero/cache/native/full/manifest.json');
+      const clip = (name) => model.animations.find((each) => each.name === name);
+      animation.createMixer(model).clipAction(clip('idle')).play();
+      const ragdoll = await model.ragdoll();
+      ragdoll.mode = 'active';
+      ragdoll.getUpClips = { faceUp: clip('getUpFaceUp'), faceDown: clip('getUpFaceDown') };
+
+      // Waits `seconds` of the world's own time (`onFrame`'s `time`).
+      const after = (seconds) =>
+        new Promise((done) => {
+          let end;
+          const stop = world.onFrame(({ time }) => {
+            if (time >= (end ??= time + seconds)) {
+              stop();
+              done();
+            }
+          });
+        });
+
+      // THE PANEL. Each setting is its row's trigger, `ragdoll.perform(id, params)`, set as soon as
+      // it moves, and starts at that row's own default: all the muscles' strength (a multiple of
+      // each one's), their spring's rate in hertz, the share of its speed each part loses a second,
+      // and the part gone limp — at first the row's own, its arms, their muscle at the row's 0.1.
+      // The damping stops at 20 a second of the engine's 100: past it, the body barely moves.
+      let limp = null;
+      const ui = controls(
+        {
+          strength: [STRENGTH.params.strength.minimum, STRENGTH.params.strength.maximum, STRENGTH.params.strength.default, 0.05],
+          stiffness: [STIFFNESS.params.frequency.minimum, STIFFNESS.params.frequency.maximum, STIFFNESS.params.frequency.default, 0.5],
+          damping: [DAMPING.params.linear.minimum, 20, DAMPING.params.linear.default, 0.05],
+          limp: [PART.params.role.default, 'lowerArm', 'head', 'chest', 'none'],
+          reset: () => reset(),
+        },
+        (values, key) => {
+          if (!key || key === 'strength') ragdoll.perform('strength', { strength: values.strength });
+          if (!key || key === 'stiffness') ragdoll.perform('stiffness', { frequency: values.stiffness });
+          // Linear and angular alike; the whole body's tumble at the row's own.
+          if (!key || key === 'damping') ragdoll.perform('damping', { linear: values.damping, angular: values.damping });
+          if (!key || key === 'limp') {
+            // The part limp before given its muscle back (each part's own, 1), then the new one.
+            if (limp) ragdoll.perform('partStrength', { role: limp, strength: RAGDOLL_CONTROLS.partStrength.default });
+            limp = values.limp === 'none' ? null : values.limp;
+            if (limp) ragdoll.perform('partStrength', { role: limp });
+          }
+        },
+      );
+      const line = readout('now');
+      const tell = (key) => line(say(key));
+
+      // The way across the ground nearest `direction` (world), in Hero's own frame as the engine
+      // reads it: its right from its left hip to its right one, its front the world's up across it.
+      function wayOf(direction) {
+        const right = ragdoll.part('thigh', 1).position.clone().sub(ragdoll.part('thigh', -1).position);
+        const ahead = direction.x * right.z - direction.z * right.x,
+          aside = direction.x * right.x + direction.z * right.z;
+        return Math.abs(ahead) > Math.abs(aside) ? (ahead > 0 ? 'front' : 'back') : aside > 0 ? 'right' : 'left';
+      }
+
+      // A BLOW: the `strength` row shown whole (`ragdoll.show`) — its reflexes, every one off, so
+      // that what answers is the muscles alone; its setting, the panel's; then its hit, at its own
+      // push (`stimulus.speed`, in the body's legs a second): on its chest, or on the part you
+      // clicked, away from you. Judged when the row's time is up (`within`).
+      let turn = 0;
+      async function strike(part, direction) {
+        const mine = ++turn;
+        if (ragdoll.mode !== 'active' || ragdoll.fallen) return reset();
+        const stimulus = part ? { kind: 'hit', role: part.role, side: part.side || undefined, toward: wayOf(direction), speed: STRENGTH.stimulus.speed } : STRENGTH.stimulus;
+        ragdoll.show(STRENGTH.id, { strength: ui.strength }, stimulus);
+        tell('struck');
+        await after(STRENGTH.within);
+        if (mine === turn) tell(ragdoll.fallen ? 'sank' : 'held');
+      }
+
+      // Back on its spot: its pose eased from where it lies onto its clip (`recover`, `'animated'`),
+      // then active again, its settings kept.
+      async function reset() {
+        const mine = ++turn;
+        model.position.set(0, 0, 0);
+        model.rotation.set(0, 0, 0);
+        ragdoll.recover(0.5);
+        await after(0.5);
+        if (mine !== turn) return;
+        ragdoll.mode = 'active';
+        tell('ready');
+      }
+
+      // Too weak to hold its own weight, it sinks whether struck or not.
+      world.onFrame(() => {
+        if (ragdoll.mode === 'active' && ragdoll.fallen) tell('sank');
+      });
+
+      // A click on Hero strikes the part the ray meets (`hit.part`, named by the physics on its
+      // capsules), away from you.
+      onClick(world.canvas, async (event) => {
+        const hit = await world.raycast({ x: event.offsetX, y: event.offsetY }, { exact: true, objectTypes: ['physicsBody'] });
+        if (hit?.object === model && hit.part) strike(hit.part, math.vector3().subVectors(hit.point, world.camera.position));
+      });
+      // The keys the banner names: Space strikes its chest, R resets.
+      addEventListener('keydown', (event) => {
+        if (event.repeat) return;
+        if (event.code === 'Space') {
+          event.preventDefault();
+          strike(null);
+        } else if (event.code === 'KeyR') reset();
+      });
+
+      // The figure framed whole, a little from its side.
+      world.camera.position.set(1.8, 1.4, 3.2);
+      world.controls.target.set(0, 0.95, 0);
+      world.controls.minDistance = 1.5;
+      world.controls.maxDistance = 9;
+      world.controls.maxPolarAngle = Math.PI / 2 - 0.05;
+      addEventListener('pagehide', () => world.dispose(), { once: true });
+
+      // Once by itself, a moment after it stands, its arms limp: a blow on its chest. Then it waits.
+      tell('ready');
+      await after(1.5);
+      if (turn === 0) strike(null);
+    </script>
+  </body>
+</html>

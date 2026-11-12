@@ -1,0 +1,218 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Jump and land</title>
+    <meta name="thumbnail" content="3" />
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #cfd6de;
+      }
+      canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+      }
+      p {
+        position: absolute;
+        bottom: 0;
+        margin: 0.5rem;
+        color: white;
+        font: 12px system-ui;
+      }
+      a {
+        color: inherit;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+    <p>
+      Hero © Alban Pasquelin —
+      <a href="https://polyformproject.org/licenses/noncommercial/1.0.0/">PolyForm Noncommercial 1.0.0</a>.
+    </p>
+    <script type="module">
+      import { RAGDOLL_BEHAVIOURS, RAGDOLL_REFLEXES, animation, createWorld, geometry, light, material, math, object, texture, wrap } from '../runtime/engine.js';
+      import { controls, onClick, readout, stage, words } from '../runtime/kit.js';
+      const say = words();
+
+      // One idea: landing from a jump, as a behaviour of the engine's catalogue
+      // (`RAGDOLL_BEHAVIOURS`) played whole by `ragdoll.show(id)`. Let go in the air off a wall
+      // (`from: 'falling'`), it lands on its feet, its knees giving, from a drop its legs take
+      // (`landJump`, the group `tuning.fall`: `land`, the highest such drop); from higher, its
+      // balance is lost in the air and it falls. Trained (`landRoll`, `tuning.roll`), it lands feet
+      // first, tucks and rolls over a shoulder, and comes up on its feet. The slider is the drop.
+      const world = createWorld('view', { controls: 'orbit', physics: true });
+      world.exposure = 1;
+      stage(world, { geometry, light, material, math, object, texture, wrap }, { width: 16, depth: 14 });
+      // A concrete wall to jump off: one block, its front face at z = 0, as tall as the slider
+      // asks (`scale.y`: the engine makes its static body again at the new scale), its edge painted.
+      const block = object.mesh(geometry.box(2.4, 1, 2), material.meshStandard({ color: '#a7a39b', roughness: 0.9 }));
+      block.physics = 'static';
+      const stripe = object.mesh(geometry.box(2.42, 0.03, 0.05), material.meshStandard({ color: '#e0b02a', roughness: 0.6 }));
+      const raise = (high) => {
+        block.scale.y = high;
+        block.position.set(0, high / 2, -1);
+        stripe.position.set(0, high - 0.015, 0.005);
+      };
+
+      // Hero, the robot of Trillion3D, its idle clip playing: an active ragdoll's muscles drive
+      // each part toward it, so it stands as animated and lands as a body does.
+      const model = await world.scene.load('../assets/examples/hero/cache/native/full/manifest.json');
+      const clip = (name) => model.animations.find((each) => each.name === name);
+      animation.createMixer(model).clipAction(clip('idle')).play();
+      const ragdoll = await model.ragdoll();
+      ragdoll.getUpClips = { faceUp: clip('getUpFaceUp'), faceDown: clip('getUpFaceDown') };
+      // Its own measures (metres): a row's drop is counted in its heights, a speed in its legs.
+      const { height, leg } = ragdoll.measures;
+
+      // The page's behaviours as the catalogue holds them, only those this engine has: one it
+      // gains later (`landRoll`) joins the list by itself, first. Each row's drop (`needs`).
+      const ROWS = ['landRoll', 'landJump'].map((id) => RAGDOLL_BEHAVIOURS.find((row) => row.id === id)).filter(Boolean);
+      const dropOf = (row) => row.needs.find((need) => need.kind === 'drop');
+      const REFLEXES = Object.fromEntries(Object.entries(RAGDOLL_REFLEXES).map(([name, spec]) => [name, spec.default]));
+      // Hero faces +z, its left +x: the ways of its own frame in the world.
+      const WAYS = { front: [0, 0, 1], back: [0, 0, -1], left: [1, 0, 0], right: [-1, 0, 0] };
+      // Where it stands on the wall's top, and where it is let go, in the air past its edge.
+      const [STAND, OFF] = [-0.35, 0.4];
+
+      // Waits counted in the world's own seconds (`onFrame`'s `time`): a slow frame never cuts one
+      // short. `showing` tells a sequence the reader has started another meanwhile.
+      let now = 0,
+        showing = 0;
+      const timers = new Set();
+      const wait = (seconds) => new Promise((done) => timers.add({ at: now + seconds, done }));
+
+      // On the wall's top at once (`mode = 'animated'`: its bodies put on the clip's pose), what
+      // the last jump asked given back — its reflexes, its tuning (`resetTuning`) —, then active.
+      let row = ROWS[0],
+        ready = false,
+        left = null,
+        lost = false,
+        fell = false,
+        fastest = 0;
+      async function onTop(mine) {
+        ragdoll.reflexes = REFLEXES;
+        ragdoll.resetTuning();
+        [ready, left] = [false, null];
+        model.position.set(0, ui.height, STAND);
+        model.rotation.set(0, 0, 0);
+        ragdoll.mode = 'animated';
+        await wait(0.6);
+        if (mine !== showing) return false;
+        ragdoll.mode = 'active';
+        await wait(0.4);
+        return (ready = mine === showing);
+      }
+      const reset = () => onTop(++showing);
+
+      // The drop's own motion, where the row's says it runs (`run`, its legs a second along its
+      // way): each part pushed (`ragdoll.hit`, N·s) by its mass times that speed, at its capsule's
+      // middle — the whole body set moving, as the engine's own staging lets it go. Pushes that
+      // only set it going are no blows: its stagger, which gives under a blow, is off for them.
+      function launch(need) {
+        if (!need.run) return;
+        ragdoll.reflexes = { stagger: 0 };
+        const way = math.vector3(...WAYS[need.toward ?? 'front']).multiplyScalar(need.run * leg);
+        ragdoll.asset.parts.forEach((spec, k) => {
+          const { position, quaternion } = ragdoll.parts[k];
+          const middle = math.vector3(...spec.center).applyQuaternion(quaternion).add(position);
+          ragdoll.hit(middle, way.clone().multiplyScalar(spec.mass), k);
+        });
+      }
+
+      // The jump: eased off the edge into the air (`recover`: on its clip while it eases), its
+      // soles as high over the ground as the wall, then let go active and the row shown whole —
+      // the reflexes it sets, its group of tuning set (`fall`, or a trained `roll`).
+      async function jump() {
+        const mine = ++showing;
+        if (!ready && !(await onTop(mine))) return;
+        ready = false;
+        row = ROWS.find((each) => each.id === (ui.landing ?? ROWS[0].id));
+        model.position.set(0, ui.height, OFF);
+        ragdoll.recover(0.25);
+        await wait(0.3);
+        if (mine !== showing) return;
+        ragdoll.mode = 'active';
+        ragdoll.show(row.id);
+        launch(dropOf(row));
+        [left, lost, fell, fastest] = [now, false, false, 0];
+      }
+      ragdoll.on('lostBalance', () => (lost = true));
+      ragdoll.on('fallen', () => (fell = true));
+
+      // The camera keeps the wall and the ground before it in view, from where the reader turned it.
+      world.camera.position.set(4.4, 2, 3.4);
+      world.controls.target.set(0, 1, 0.8);
+      function frame(high) {
+        const away = world.camera.position.clone().sub(world.controls.target).normalize();
+        world.controls.target.set(0, (high + 1.8) / 2, 0.8);
+        world.camera.position.copy(world.controls.target).addScaledVector(away, Math.max(4.5, high + 3));
+      }
+
+      // The first row's own drop, in metres, is where the slider starts.
+      const first = Math.round(dropOf(ROWS[0]).height * height * 20) / 20;
+      const ui = controls(
+        {
+          ...(ROWS.length > 1 && { landing: ROWS.map((each) => each.id) }),
+          height: [0.1, 4, Math.min(4, Math.max(0.1, first)), 0.05],
+          jump: () => jump(),
+          reset: () => reset(),
+        },
+        (values, key) => {
+          if (key === 'landing') jump();
+          if (key && key !== 'height') return;
+          raise(values.height);
+          frame(values.height);
+          if (key) reset();
+        },
+      );
+      world.scene.add(block, stripe);
+      // The keys the banner names: Space jumps, R resets. A click on the scene jumps too.
+      addEventListener('keydown', (event) => {
+        if (event.repeat) return;
+        if (event.code === 'Space') {
+          event.preventDefault();
+          jump();
+        } else if (event.code === 'KeyR') reset();
+      });
+      onClick(document.getElementById('view'), () => jump());
+
+      // What it does, in a line, and how fast its pelvis came down: its time in the air past, from
+      // its state (`ragdoll.is`, `mode`, `settled`) and what it told.
+      const state = readout('state'),
+        speed = readout('speed');
+      let lastY = 0;
+      world.onFrame(({ time, delta }) => {
+        now = time;
+        for (const timer of timers)
+          if (now >= timer.at) {
+            timer.done();
+            timers.delete(timer);
+          }
+        const air = Math.sqrt((2 * ui.height) / 9.81) + 0.3;
+        const y = ragdoll.parts[0].position.y;
+        if (left !== null && now - left < air && delta > 0) fastest = Math.max(fastest, (lastY - y) / delta);
+        lastY = y;
+        speed(left === null ? '—' : `${Math.round(fastest * 3.6)} km/h`);
+        const roll = row.id === 'landRoll';
+        if (left === null) state(say('ready'));
+        else if (now - left < air) state(say('air'));
+        else if (ragdoll.mode === 'animated') state(say('gettingUp'));
+        else if (ragdoll.is('standing')) state(say(!(roll ? lost : fell) ? 'landed' : roll ? 'rolled' : 'gotUp'));
+        else state(say(roll && !ragdoll.settled ? 'rolling' : 'down'));
+      });
+      world.controls.minDistance = 2;
+      world.controls.maxDistance = 16;
+      world.controls.maxPolarAngle = Math.PI / 2 - 0.05;
+      addEventListener('pagehide', () => world.dispose(), { once: true });
+
+      // Up on the wall, then shown once by itself.
+      await onTop(++showing);
+      if (showing === 1) jump();
+    </script>
+  </body>
+</html>

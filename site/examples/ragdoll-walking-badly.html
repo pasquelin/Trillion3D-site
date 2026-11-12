@@ -1,0 +1,183 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Walking badly</title>
+    <meta name="thumbnail" content="7" />
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #cfd6de;
+      }
+      canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+      }
+      p {
+        position: absolute;
+        bottom: 0;
+        margin: 0.5rem;
+        color: white;
+        font: 12px system-ui;
+      }
+      a {
+        color: inherit;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+    <p>
+      Hero © Alban Pasquelin —
+      <a href="https://polyformproject.org/licenses/noncommercial/1.0.0/">PolyForm Noncommercial 1.0.0</a>.
+    </p>
+    <script type="module">
+      import { animation, createWorld, geometry, light, material, math, object, ragdollBehaviour, texture, wrap } from '../runtime/engine.js';
+      import { controls, language, onClick, readout, stage, words } from '../runtime/kit.js';
+      const say = words();
+      const number = (value, digits = 1) => value.toLocaleString(language(), { minimumFractionDigits: digits, maximumFractionDigits: digits });
+
+      // One idea: an active ragdoll that walks with no walking clip — its idle clip alone, its
+      // weight led ahead and its steps catching it, as a gait of numbers says (`tuning.gait`). Three
+      // behaviours of the engine's catalogue (`RAGDOLL_BEHAVIOURS`) set those numbers and ask the
+      // walk (`act('staggerWalk')`): a drunk's wide, swaying, uneven steps; a worn-out body's short
+      // slow steps on dragging feet, its fatigue asked along with it; a limp, a leg spared.
+      const ROWS = ['staggerWalk', 'exhaustedWalk', 'limpWalk'].map(ragdollBehaviour);
+      // The acts they ask — the walk, and with it a fatigue or a leg spared —, let go of together.
+      const ACTS = [...new Set(ROWS.flatMap((row) => [row.trigger.act, ...(row.trigger.with ?? []).map((also) => also.act)]))];
+
+      const world = createWorld('view', { controls: 'orbit', physics: true });
+      world.exposure = 1;
+      stage(world, { geometry, light, material, math, object, texture, wrap });
+      // A park path along the way it walks (+x), a white mark every metre, grass on both sides, lamp
+      // posts and a bench behind it. The path and the grass are static bodies it walks and falls on;
+      // the marks, the posts and the bench are drawn only.
+      const add = (shape, color, x, y, z) => {
+        const mesh = object.mesh(shape, material.meshStandard({ color, roughness: 0.8 }));
+        mesh.position.set(x, y, z);
+        mesh.castShadow = true;
+        world.scene.add(mesh);
+        return mesh;
+      };
+      const path = add(geometry.box(13, 0.01, 1.6), '#9a958c', 0, 0.006, 0);
+      for (let x = -6; x <= 6; x++) add(geometry.box(0.03, 0.002, 1.6), '#ece8de', x, 0.012, 0);
+      const grass = [-2.3, 2.3].map((z) => add(geometry.box(13, 0.01, 3), '#5f7f45', 0, 0.005, z));
+      for (const ground of [path, ...grass]) {
+        ground.material.physics = 'stone'; // as the stage's floor
+        ground.physics = 'static';
+      }
+      for (const x of [-4, 0, 4]) {
+        add(geometry.cylinder(0.05, 0.06, 3, 10), '#2f3a40', x, 1.5, -1.3);
+        add(geometry.sphere(0.16, 16, 12), '#fff4d6', x, 3.05, -1.3);
+      }
+      add(geometry.box(1.6, 0.08, 0.45), '#8a6239', 2, 0.45, -1.7);
+      add(geometry.box(1.6, 0.4, 0.06), '#8a6239', 2, 0.75, -1.93);
+      for (const x of [1.35, 2.65]) add(geometry.box(0.08, 0.45, 0.4), '#2f3a40', x, 0.225, -1.7);
+
+      // Hero at the left end of the path, facing along it (+x): its idle clip — no walk in it —,
+      // its get-up clips by the side it lies on.
+      const START = -4;
+      const model = await world.scene.load('../assets/examples/hero/cache/native/full/manifest.json');
+      const clip = (name) => model.animations.find((each) => each.name === name);
+      animation.createMixer(model).clipAction(clip('idle')).play();
+      model.position.x = START;
+      model.rotation.y = Math.PI / 2;
+      const ragdoll = await model.ragdoll();
+      ragdoll.mode = 'active';
+      ragdoll.getUpClips = { faceUp: clip('getUpFaceUp'), faceDown: clip('getUpFaceDown') };
+
+      // Waits `seconds` of the world's own time (`onFrame`'s `time`), or until `test` holds.
+      const after = (seconds, test = () => false) =>
+        new Promise((done) => {
+          let end;
+          const stop = world.onFrame(({ time }) => {
+            end ??= time + seconds;
+            if (time >= end || test()) {
+              stop();
+              done();
+            }
+          });
+        });
+
+      // Back at the start: every act let go of, its bodies put on its clip at once (`'animated'`),
+      // then active again and given a moment to settle.
+      let turn = 0,
+        walk = null,
+        now = 0;
+      async function place() {
+        const mine = ++turn;
+        walk = null;
+        for (const act of ACTS) ragdoll.act(act, null);
+        model.position.set(START, 0, 0);
+        ragdoll.mode = 'animated';
+        await after(0.2);
+        if (mine !== turn) return false;
+        ragdoll.mode = 'active';
+        await after(0.8);
+        return mine === turn;
+      }
+
+      // The walk: the behaviour shown whole (`ragdoll.show`) — its gait's numbers set, the walk
+      // asked along its front, a fatigue or a spared leg with it —, for as long as its row shows it
+      // (`within`). Then the walk alone is let go of: it stops and stands, still worn out or limping.
+      const current = () => ROWS.find((row) => row.id === ui.gait);
+      async function play() {
+        if (!(await place())) return;
+        const mine = turn,
+          row = current();
+        ragdoll.show(row.id);
+        walk = { from: ragdoll.parts[0].position.clone(), start: now, far: 0, time: 0 };
+        await after(row.within);
+        if (mine !== turn) return;
+        ragdoll.act(row.trigger.act, null);
+        walk.time = now - walk.start;
+      }
+
+      const ui = controls(
+        {
+          gait: ROWS.map((row) => row.id),
+          walk: () => play(),
+          reset: () => place(),
+        },
+        (values, key) => key === 'gait' && play(),
+      );
+
+      // One line: how far it has walked along the path, then its pace once it stops.
+      const line = readout('now');
+      world.onFrame(({ time }) => {
+        now = time;
+        if (ragdoll.is('fallen')) return line(say('down'));
+        if (!walk) return line(say('ready'));
+        const pelvis = ragdoll.parts[0].position;
+        if (!walk.time) walk.far = Math.hypot(pelvis.x - walk.from.x, pelvis.z - walk.from.z);
+        if (!walk.time) return line(say('walking', { far: number(walk.far) }));
+        line(say('walked', { far: number(walk.far), time: number(walk.time, 0), pace: number(walk.far / walk.time, 2) }));
+      });
+
+      // A click anywhere, or Space, walks it from the start; R puts it back there.
+      onClick(world.canvas, () => play());
+      addEventListener('keydown', (event) => {
+        if (event.repeat) return;
+        if (event.code === 'Space') {
+          event.preventDefault();
+          play();
+        } else if (event.code === 'KeyR') place();
+      });
+
+      // From the path's side, the whole of it in view.
+      world.camera.position.set(0, 1.8, 7);
+      world.controls.target.set(0, 0.9, 0);
+      world.controls.minDistance = 2;
+      world.controls.maxDistance = 14;
+      world.controls.maxPolarAngle = Math.PI / 2 - 0.05;
+      addEventListener('pagehide', () => world.dispose(), { once: true });
+
+      // Once by itself, a moment after it stands; then it waits for you.
+      await after(1.5);
+      if (turn === 0) play();
+    </script>
+  </body>
+</html>

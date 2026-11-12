@@ -1,0 +1,201 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>At the edge</title>
+    <meta name="thumbnail" content="4" />
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #cfd6de;
+      }
+      canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+      }
+      p {
+        position: absolute;
+        bottom: 0;
+        margin: 0.5rem;
+        color: white;
+        font: 12px system-ui;
+      }
+      a {
+        color: inherit;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+    <p>
+      Hero © Alban Pasquelin —
+      <a href="https://polyformproject.org/licenses/noncommercial/1.0.0/">PolyForm Noncommercial 1.0.0</a>.
+    </p>
+    <script type="module">
+      import { RAGDOLL_REFLEXES, animation, createWorld, geometry, light, material, math, object, ragdollBehaviour, texture, wrap } from '../runtime/engine.js';
+      import { controls, onClick, readout, stage, words } from '../runtime/kit.js';
+      const say = words();
+
+      // One idea: at the edge of a roof, an active ragdoll puts no foot past it. Nudged toward the
+      // drop, it is held back there, leaning away, arms circling, until it steadies (`teeter`);
+      // shoved hard, it goes over, its arms circling the way it tips (`windmill`). Two behaviours of
+      // the engine's catalogue (`RAGDOLL_BEHAVIOURS`), each shown on the roof it asks for (`needs`):
+      // the drop under the edge in the body's heights, and its toes' distance from it in its legs.
+      const ROWS = ['teeter', 'windmill'].map(ragdollBehaviour);
+      const ledgeOf = (row) => row.needs.find((need) => need.kind === 'ledge');
+
+      const world = createWorld('view', { controls: 'orbit', physics: true });
+      world.exposure = 1;
+      stage(world, { geometry, light, material, math, object, texture, wrap }, { height: 6 });
+
+      // Waits `seconds` of the world's own time (`onFrame`'s `time`), or until `test` holds.
+      const after = (seconds, test = () => false) =>
+        new Promise((done) => {
+          let end;
+          const stop = world.onFrame(({ time }) => {
+            end ??= time + seconds;
+            if (time >= end || test()) {
+              stop();
+              done();
+            }
+          });
+        });
+
+      // The building, `top` metres tall, its flat roof the platform, the roof's front edge at z = 0:
+      // a static body of the world's physics, its shape the box it is drawn as. On the roof an air
+      // unit and a vent, on its face a door and windows. Built again for a drop of another height.
+      let scenery = [];
+      const put = (shape, color, [x, y, z], solid = false) => {
+        const mesh = object.mesh(shape, material.meshStandard({ color, roughness: 0.85 }));
+        mesh.position.set(x, y, z);
+        mesh.castShadow = true;
+        if (solid) mesh.physics = 'static';
+        world.scene.add(mesh);
+        scenery.push(mesh);
+      };
+      function build(top) {
+        for (const mesh of scenery) world.scene.remove(mesh);
+        scenery = [];
+        put(geometry.box(5, top, 4.5), '#b9b2a4', [0, top / 2, -2.25], true);
+        put(geometry.box(1.1, 0.7, 0.8), '#d9dcdf', [1.4, top + 0.35, -3.4], true);
+        put(geometry.cylinder(0.12, 0.12, 0.9, 16), '#8d9399', [-1.6, top + 0.45, -3.6], true);
+        put(geometry.box(0.9, Math.min(2, top - 0.2), 0.04), '#5b4636', [1.4, Math.min(2, top - 0.2) / 2, 0.02]);
+        for (const x of [-1.6, -0.4]) for (let y = 1.4; y < top - 0.4; y += 1.3) put(geometry.box(0.8, 0.7, 0.04), '#2a3640', [x, y, 0.02]);
+      }
+
+      // From the side, framed on a roof `top` metres tall: its edge, Hero on it, the ground below.
+      const frame = (top) => {
+        world.camera.position.set(6.4, top + 0.9, 3.2);
+        world.controls.target.set(0, top * 0.65 + 0.4, 0.3);
+      };
+
+      // Hero on the roof, well back from the edge, facing it (+z): its idle clip, its get-up clips.
+      // Its measures (`ragdoll.measures`, metres): what the catalogue counts lengths in.
+      const START = ledgeOf(ROWS[0]).height;
+      const model = await world.scene.load('../assets/examples/hero/cache/native/full/manifest.json');
+      const clip = (name) => model.animations.find((each) => each.name === name);
+      animation.createMixer(model).clipAction(clip('idle')).play();
+      const ragdoll = await model.ragdoll();
+      ragdoll.getUpClips = { faceUp: clip('getUpFaceUp'), faceDown: clip('getUpFaceDown') };
+      const { height, leg } = ragdoll.measures;
+      let built = START * height;
+      build(built);
+      frame(built);
+      model.position.set(0, built, -1.5);
+      // Its own reflexes, given back before each push: a behaviour sets those it needs, and they
+      // stay set after it (`windmill` turns its get-up off).
+      const OWN = Object.fromEntries(Object.keys(RAGDOLL_REFLEXES).map((name) => [name, ragdoll.reflexes[name]]));
+
+      // Where the front of its soles stands ahead of its model: each foot's capsule end
+      // (`asset.parts[k]`, turned as its part stands, `ragdoll.parts[k]`), as the engine finds it for
+      // a tip — what a ledge's distance is counted from. Measured once its parts stand on its clip.
+      await after(5, () => ragdoll.parts[0].position.y > built + height * 0.3);
+      const SOLE = ragdoll.parts.some((part) => part.role === 'foot') ? 'foot' : 'calf';
+      let soles = -Infinity;
+      ragdoll.asset.parts.forEach((part, k) => {
+        if (part.role !== SOLE) return;
+        const { position, quaternion } = ragdoll.parts[k];
+        const middle = math.vector3().fromArray(part.center).applyQuaternion(quaternion).add(position);
+        const axis = math.vector3(0, part.halfHeight, 0).applyQuaternion(math.quaternion(...part.rotation)).applyQuaternion(quaternion);
+        soles = Math.max(soles, middle.z + Math.abs(axis.z) + part.radius);
+      });
+      const SOLES_AHEAD = soles - model.position.z;
+
+      // Hero on its spot for the chosen push: on a roof as tall as its behaviour asks, its toes as
+      // far from the edge (`need.ahead`, in its legs); put there at once (`'animated'`: its bodies on
+      // its clip's pose where the model now stands), then active again and given a moment to settle.
+      const current = () => ROWS.find((row) => row.id === ui.push);
+      let turn = 0;
+      async function place() {
+        const mine = ++turn,
+          ledge = ledgeOf(current()),
+          top = ledge.height * height;
+        if (top !== built) {
+          build((built = top));
+          frame(top);
+        }
+        model.position.set(0, top, -(SOLES_AHEAD + ledge.ahead * leg));
+        model.rotation.set(0, 0, 0);
+        ragdoll.reflexes = OWN;
+        ragdoll.mode = 'animated';
+        await after(0.2);
+        if (mine !== turn) return false;
+        ragdoll.mode = 'active';
+        await after(0.8);
+        if (mine === turn) tell('ready');
+        return mine === turn;
+      }
+
+      // The push: Hero put back on its spot, then the behaviour shown whole (`ragdoll.show`) — the
+      // reflexes it sets, its trigger (the teeter's or the windmill's weight), then what the catalogue
+      // does to the body: a tip sized to carry its weight just past its toes, or a hard shove.
+      // Judged when its time is up (`within`): on its feet at the edge, or over it.
+      async function play() {
+        if (!(await place())) return;
+        const mine = turn,
+          row = current();
+        ragdoll.show(row.id);
+        tell('pushed');
+        await after(row.within);
+        if (mine === turn) tell(ragdoll.is('standing') ? 'kept' : 'over');
+      }
+
+      const ui = controls(
+        {
+          push: ROWS.map((row) => row.id),
+          go: () => play(),
+          reset: () => place(),
+        },
+        (values, key) => key === 'push' && place(),
+      );
+      const line = readout('now');
+      const tell = (key) => line(say(key));
+
+      // What it does, told as it does it (`ragdoll.on`).
+      ragdoll.on('teetering', () => tell('teetering'));
+      ragdoll.on('lostBalance', () => tell('lost'));
+      ragdoll.on('fallen', () => tell('fell'));
+
+      // A click anywhere pushes it toward the drop; the keys the banner names: Space pushes, R resets.
+      onClick(world.canvas, () => play());
+      addEventListener('keydown', (event) => {
+        if (event.repeat) return;
+        if (event.code === 'Space') {
+          event.preventDefault();
+          play();
+        } else if (event.code === 'KeyR') place();
+      });
+
+      world.controls.minDistance = 2;
+      world.controls.maxDistance = 14;
+      world.controls.maxPolarAngle = Math.PI / 2 - 0.05;
+      addEventListener('pagehide', () => world.dispose(), { once: true });
+
+      // Once by itself, as soon as it stands at the edge; then it waits for you.
+      play();
+    </script>
+  </body>
+</html>

@@ -32,7 +32,7 @@ const euler = ([x, y, z]: Vec3) =>
 type Turn = Vec3 | Float64Array
 
 /**
- * A pose, as the mannequin's (`mannequin.ts`): each bone's turn in degrees about its own axes, as
+ * A pose: each bone's turn in degrees about its own axes, as
  * if every bone stood unturned at rest with the arms hanging, facing +Z, its left +X; where the
  * hips stand over `Root`; where `Root` stands, the motion a gait carries forward, and how far it
  * has turned about the vertical, in degrees to the left (a turn on the spot).
@@ -96,7 +96,7 @@ function restOf(gltf: GltfDocument) {
 
 /**
  * The arms hang from the shoulders: Hero's rest is a T, its arms along ±X; a quarter turn about Z
- * lowers each arm, and everything it holds, to the side of the body, as the mannequin stands.
+ * lowers each arm, and everything it holds, to the side of the body.
  */
 const HANG = { Left: about([0, 0, 1], -90), Right: about([0, 0, 1], 90) }
 
@@ -443,7 +443,7 @@ function quarterTurn(side: 1 | -1, seconds: number, keys: number): [number, Pose
   return poses
 }
 
-/** Up from the back, as the mannequin's (`mannequin.ts`), at Hero's height. */
+/** Up from the back, at Hero's height. */
 const GET_UP_FACE_UP: [number, Pose][] = [
   [0, { hips: [0, 0.13, 0], turns: { Hips: [-90, 0, 0], ...both('UpperArm', [0, 0, 12]) } }],
   [

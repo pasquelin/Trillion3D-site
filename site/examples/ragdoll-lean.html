@@ -1,0 +1,194 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>It leans</title>
+    <meta name="thumbnail" content="5" />
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #cfd6de;
+      }
+      canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+      }
+      p {
+        position: absolute;
+        bottom: 0;
+        margin: 0.5rem;
+        color: white;
+        font: 12px system-ui;
+      }
+      a {
+        color: inherit;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+    <p>
+      Hero © Alban Pasquelin —
+      <a href="https://polyformproject.org/licenses/noncommercial/1.0.0/">PolyForm Noncommercial 1.0.0</a>.
+    </p>
+    <script type="module">
+      import { animation, createWorld, geometry, light, material, math, object, ragdollBehaviour, texture, wrap } from '../runtime/engine.js';
+      import { controls, onClick, pointerOnPlane, readout, stage, words } from '../runtime/kit.js';
+      const say = words();
+
+      // One idea: leaning while it keeps its feet, an act the ragdoll holds until let go of
+      // (`ragdoll.act`). Three acts lean it: its weight, its trunk bending (`'lean'`); its hips, its
+      // trunk bending back over its feet (`'hipsLean'`); its trunk pushed by a share of its weight,
+      // which its ankles and hips hold or its steps follow (`'forceLean'`). Each leans toward a point,
+      // along one of the body's own ways, a way of its own that wanders, or toward an object it
+      // follows: twelve behaviours of the engine's catalogue, named by the act and what it leans to.
+      const ACTS = ['lean', 'hipsLean', 'forceLean'];
+      const ENDING = { point: 'ToPoint', way: '', wander: 'Random', ball: 'ToObject' };
+      const rowOf = () => ragdollBehaviour(ui.act + ENDING[ui.toward]);
+
+      const world = createWorld('view', { controls: 'orbit', physics: true });
+      world.exposure = 1;
+      stage(world, { geometry, light, material, math, object, texture, wrap });
+      // A studio's wooden floor where it stands, flush on the tiles: a static body (stone, as the
+      // stage's floor).
+      const boards = object.mesh(geometry.box(3.5, 0.01, 3.5), material.meshStandard({ color: '#c9a477', roughness: 0.6, physics: 'stone' }));
+      boards.position.y = 0.005;
+      boards.physics = 'static';
+      world.scene.add(boards);
+
+      // The lamp, the point it leans toward: set down where you click on the floor. Drawn only.
+      const LAMP = 1.1;
+      const lamp = object.mesh(geometry.cylinder(0.02, 0.03, LAMP, 12), material.meshStandard({ color: '#23272c', roughness: 0.5, metalness: 0.6 }));
+      const bulb = object.mesh(geometry.sphere(0.08, 20, 12), material.meshStandard({ color: '#000000', emissive: '#ffcf7a', emissiveIntensity: 4 }));
+      bulb.position.y = LAMP / 2 + 0.06;
+      lamp.add(bulb);
+      lamp.position.set(-1.3, LAMP / 2, 1);
+      world.scene.add(lamp);
+      const lampPoint = () => math.vector3(lamp.position.x, LAMP, lamp.position.z);
+
+      // The ball, the object it leans toward and follows as it moves: a body of the physics the page
+      // moves round Hero each frame (`kinematic`), colliding with nothing.
+      const ball = object.mesh(geometry.sphere(0.12, 24, 16), material.meshStandard({ color: '#e0551f', roughness: 0.4 }));
+      ball.physics = { type: 'kinematic', collision: { enabled: 'noCollision' } };
+      ball.visible = false;
+      world.scene.add(ball);
+      world.onFrame(({ time }) => {
+        const turn = (time / 9) * Math.PI * 2;
+        ball.position.set(1.5 * Math.sin(turn), 1.2, 1.5 * Math.cos(turn));
+      });
+
+      // Hero in the middle of the floor, facing +z: its idle clip, which an active ragdoll's muscles
+      // drive each part toward, and its get-up clips.
+      const model = await world.scene.load('../assets/examples/hero/cache/native/full/manifest.json');
+      const clip = (name) => model.animations.find((each) => each.name === name);
+      animation.createMixer(model).clipAction(clip('idle')).play();
+      const ragdoll = await model.ragdoll();
+      ragdoll.mode = 'active';
+      ragdoll.getUpClips = { faceUp: clip('getUpFaceUp'), faceDown: clip('getUpFaceDown') };
+
+      // Waits `seconds` of the world's own time (`onFrame`'s `time`).
+      const after = (seconds) =>
+        new Promise((done) => {
+          let end;
+          const stop = world.onFrame(({ time }) => {
+            end ??= time + seconds;
+            if (time < end) return;
+            stop();
+            done();
+          });
+        });
+
+      // The way of Hero's own nearest the lamp, as the engine reads its frame: its right from its
+      // left hip to its right one, its front the world's up across it.
+      function wayToLamp() {
+        const right = ragdoll.part('thigh', 1).position.clone().sub(ragdoll.part('thigh', -1).position);
+        const x = lamp.position.x - ragdoll.parts[0].position.x,
+          z = lamp.position.z - ragdoll.parts[0].position.z;
+        const ahead = x * right.z - z * right.x,
+          aside = x * right.x + z * right.z;
+        return Math.abs(ahead) > Math.abs(aside) ? (ahead > 0 ? 'front' : 'back') : aside > 0 ? 'right' : 'left';
+      }
+
+      // The lean: any other act let go of (`act(name, null)`), then the behaviour shown
+      // (`ragdoll.show`): its act asked with what it leans toward — the lamp's point (`at`), the way
+      // of its own nearest the lamp (`toward`), nothing for a way that wanders, or the ball
+      // (`object`). A held act asked again takes its new options where it stands.
+      function lean() {
+        const row = rowOf(),
+          way = wayToLamp();
+        for (const act of ACTS) if (act !== row.trigger.act && ragdoll.acting(act)) ragdoll.act(act, null);
+        ragdoll.show(row.id, { point: { at: lampPoint() }, way: { toward: way }, wander: {}, ball: { object: ball } }[ui.toward]);
+        lamp.visible = ui.toward === 'point' || ui.toward === 'way';
+        ball.visible = ui.toward === 'ball';
+        tell(`now-${row.id}`, { way: say(`way-${way}`) });
+      }
+      // Let go of: the body eases back over its feet. Asked again, it leans again.
+      function letGo() {
+        const held = ACTS.filter((act) => ragdoll.acting(act));
+        if (!held.length) return lean();
+        for (const act of held) ragdoll.act(act, null);
+        tell('letGo');
+      }
+      // Back on its spot, nothing held: its pose eased onto its clip's (`recover`), active again after.
+      async function reset() {
+        for (const act of ACTS) if (ragdoll.acting(act)) ragdoll.act(act, null);
+        model.position.set(0, 0, 0);
+        model.rotation.set(0, 0, 0);
+        ragdoll.recover(0.5);
+        await after(0.5);
+        ragdoll.mode = 'active';
+        tell('ready');
+      }
+
+      // The panel: what leans, and toward what. A change leans again at once.
+      const ui = controls({ act: ACTS, toward: Object.keys(ENDING), letGo: () => letGo(), reset: () => reset() }, (values, key) => (key === 'act' || key === 'toward') && lean());
+      const line = readout('now');
+      const tell = (key, values) => line(say(key, values));
+
+      // What it does beyond the lean, told as it does it (`ragdoll.on`): pushed hard enough, it steps.
+      ragdoll.on('stumbled', () => tell('stepped'));
+      ragdoll.on('fallen', () => tell('fell'));
+      ragdoll.on('gotUp', () => tell('up'));
+
+      // A click on the floor sets the lamp down there (`pointerOnPlane`: where the pointer's ray meets
+      // the ground), and Hero leans toward it at once: from a wandering way or the ball, "toward"
+      // turns to the lamp, its list in the panel (the kit's open shadow layer) set to match.
+      onClick(world.canvas, (event) => {
+        const spot = pointerOnPlane(world, event);
+        if (!spot) return;
+        lamp.position.set(spot[0], LAMP / 2, spot[1]);
+        if (ui.toward === 'wander' || ui.toward === 'ball') {
+          ui.toward = 'point';
+          const lists = document.querySelector('[data-example-overlay]')?.shadowRoot?.querySelectorAll('select') ?? [];
+          const list = [...lists].find((select) => [...select.options].some((option) => option.value === 'ball'));
+          if (list) list.value = 'point';
+        }
+        lean();
+      });
+      // The keys the banner names: Space lets go (or leans again), R resets.
+      addEventListener('keydown', (event) => {
+        if (event.repeat) return;
+        if (event.code === 'Space') {
+          event.preventDefault();
+          letGo();
+        } else if (event.code === 'KeyR') reset();
+      });
+
+      // The figure framed whole, from ahead and to its left: a lean toward the lamp is seen across.
+      world.camera.position.set(2.6, 1.5, 2.8);
+      world.controls.target.set(0, 0.9, 0.3);
+      world.controls.minDistance = 1.5;
+      world.controls.maxDistance = 9;
+      world.controls.maxPolarAngle = Math.PI / 2 - 0.05;
+      addEventListener('pagehide', () => world.dispose(), { once: true });
+
+      // Once by itself, a moment after it stands; then it waits for you.
+      tell('ready');
+      await after(1.5);
+      if (!ACTS.some((act) => ragdoll.acting(act))) lean();
+    </script>
+  </body>
+</html>

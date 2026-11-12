@@ -1,0 +1,198 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Tired, then crawling</title>
+    <meta name="thumbnail" content="12" />
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #bcd3ea;
+      }
+      canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+      }
+      p {
+        position: absolute;
+        bottom: 0;
+        margin: 0.5rem;
+        color: white;
+        font: 12px system-ui;
+      }
+      a {
+        color: inherit;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+    <p>
+      Hero © Alban Pasquelin —
+      <a href="https://polyformproject.org/licenses/noncommercial/1.0.0/">PolyForm Noncommercial 1.0.0</a>.
+    </p>
+    <script type="module">
+      import { RAGDOLL_BEHAVIOURS, RAGDOLL_REFLEXES, animation, createWorld, geometry, light, material, math, object, ragdollBehaviour } from '../runtime/engine.js';
+      import { controls, language, onClick, readout, words } from '../runtime/kit.js';
+      const say = words();
+      const metres = (value) => value.toLocaleString(language(), { minimumFractionDigits: 1, maximumFractionDigits: 1 });
+
+      // One idea: a body that tires. The engine's behaviour 'fatigue' wears it out over a time —
+      // weaker, lower, stooped —, an act of the ragdoll (`ragdoll.act`) held until let go of. Worn
+      // out, its legs give, and where the engine has the behaviour 'crawl' it crawls on its front to
+      // the finish line, an arm reaching and pulling as the other side's knee pushes. A row the
+      // catalogue lacks at run time is left out (`RAGDOLL_BEHAVIOURS`): it joins by itself.
+      const FATIGUE = ragdollBehaviour('fatigue');
+      const CRAWL = RAGDOLL_BEHAVIOURS.find((row) => row.id === 'crawl');
+
+      const world = createWorld('view', { controls: 'orbit', physics: true });
+      world.exposure = 1;
+      world.scene.background = math.color('#bcd3ea');
+      world.scene.sky = { atmosphere: false, sun: false, skyLight: false, clouds: false };
+
+      // THE END OF A RUNNING TRACK on a summer afternoon: red lanes on grass, the finish line 2 m in
+      // front of Hero (+z), an arch over it with a chequered board. Only the ground and the track
+      // are solid.
+      const FINISH = 2;
+      const look = (color, roughness = 0.85) => material.meshStandard({ color, roughness });
+      const put = (shape, finish, x, y, z) => {
+        const mesh = object.mesh(shape, finish);
+        mesh.position.set(x, y, z);
+        world.scene.add(mesh);
+        return mesh;
+      };
+      put(geometry.box(40, 0.2, 40), look('#4f7d3c', 0.95), 0, -0.1, 0).physics = 'static';
+      put(geometry.box(7.4, 0.01, 40), look('#a8432f', 0.9), 0, 0.005, 0).physics = 'static';
+      for (const x of [-3.05, -1.83, -0.61, 0.61, 1.83, 3.05]) put(geometry.box(0.05, 0.012, 40), look('#f2f0ea'), x, 0.006, 0);
+      put(geometry.box(7.4, 0.012, 0.08), look('#f2f0ea'), 0, 0.007, FINISH);
+      for (const x of [-3.9, 3.9]) put(geometry.cylinder(0.08, 0.08, 3, 16), look('#e8e6df', 0.4), x, 1.5, FINISH);
+      for (let k = 0; k < 26; k++)
+        for (let row = 0; row < 2; row++) put(geometry.box(0.3, 0.3, 0.05), look((k + row) % 2 ? '#16181c' : '#f2f0ea', 0.7), -3.75 + k * 0.3, 2.65 + row * 0.3, FINISH).castShadow = false;
+      world.scene.add(
+        light.directional({ color: '#fff3e0', intensity: 3, castShadow: true, position: [-5, 9, 6] }),
+        light.hemisphere({ color: '#dbe8ff', groundColor: '#5a6b48', intensity: 1.2 }),
+      );
+
+      // HERO in its lane, facing the line, breathing in its idle clip; its ragdoll active, its
+      // muscles driving each part toward the clip.
+      const model = await world.scene.load('../assets/examples/hero/cache/native/full/manifest.json');
+      const clip = (name) => model.animations.find((each) => each.name === name);
+      animation.createMixer(model).clipAction(clip('idle')).play();
+      const ragdoll = await model.ragdoll();
+      ragdoll.mode = 'active';
+      ragdoll.getUpClips = { faceUp: clip('getUpFaceUp'), faceDown: clip('getUpFaceDown') };
+      const OWN = Object.fromEntries(Object.entries(RAGDOLL_REFLEXES).map(([name, spec]) => [name, spec.default]));
+
+      // Waits counted in the world's own seconds (`onFrame`'s `time`). `turn` counts the runs, so a
+      // run knows when you have reset it meanwhile.
+      let now = 0,
+        turn = 0;
+      const waits = new Set();
+      const after = (seconds) => new Promise((done) => waits.add({ at: now + seconds, done }));
+      const until = async (test, most, mine) => {
+        for (let waited = 0; waited < most && !test() && mine === turn; waited += 0.1) await after(0.1);
+        return mine === turn;
+      };
+
+      // Where the run is: fresh, tiring (since `began`, for `lasts` seconds), worn out, down,
+      // crawling, over the line, resting.
+      let phase = 'fresh',
+        began = 0,
+        lasts = 1;
+      async function tire() {
+        if (phase !== 'fresh') return;
+        const mine = ++turn;
+        // Its fatigue shown whole (`ragdoll.show`): the act 'fatigue', worn out over the panel's seconds.
+        phase = 'tiring';
+        began = now;
+        lasts = ui.seconds;
+        ragdoll.show(FATIGUE.id, { seconds: lasts });
+        await after(lasts + 0.5);
+        if (mine !== turn) return;
+        phase = 'spent';
+        if (!CRAWL) return;
+        // Worn out, its legs give: let go (`fall()`), its get-up off, at rest on the ground — the
+        // crawl starts lying (`from: 'lying'`), staged as the engine stages it. Its fatigue let go
+        // of as it drops: the crawl pulls with its own share of the body's strength.
+        phase = 'down';
+        ragdoll.reflexes = { getUp: 0 };
+        ragdoll.fall();
+        ragdoll.act(FATIGUE.trigger.act, null);
+        if (!(await until(() => ragdoll.is('settled'), 8, mine))) return;
+        // Then it crawls: the reflexes its row sets, and its act asked toward a point of the line
+        // straight ahead of where it lies (`at`).
+        ragdoll.reflexes = CRAWL.reflexes;
+        ragdoll.act(CRAWL.trigger.act, { at: math.vector3(ragdoll.parts[0].position.x, 0, FINISH + 0.6) });
+        phase = 'crawling';
+      }
+
+      // Rested, on its spot again: its acts let go of and eased out while it is still simulated
+      // (`tuning.body.ease`), its own reflexes, its bodies put on its clip (`mode = 'animated'`),
+      // then active again.
+      async function reset() {
+        const mine = ++turn;
+        phase = 'resting';
+        ragdoll.act(FATIGUE.trigger.act, null);
+        if (CRAWL) ragdoll.act(CRAWL.trigger.act, null);
+        await after(ragdoll.tuning.body.ease + 0.1);
+        if (mine !== turn) return;
+        ragdoll.reflexes = OWN;
+        model.position.set(0, 0, 0);
+        model.rotation.set(0, 0, 0);
+        ragdoll.mode = 'animated';
+        await after(0.6);
+        if (mine !== turn) return;
+        ragdoll.mode = 'active';
+        phase = 'fresh';
+      }
+
+      const ui = controls({
+        seconds: [1, 20, FATIGUE.params.seconds.default, 1],
+        tire: () => tire(),
+        reset: () => reset(),
+      });
+      addEventListener('keydown', (event) => {
+        if (event.repeat) return;
+        if (event.code === 'Space') {
+          event.preventDefault();
+          tire();
+        } else if (event.code === 'KeyR') reset();
+      });
+      onClick(world.canvas, () => tire());
+
+      // How it is, in a line: how worn out, or how far it has still to crawl — its chest to the line.
+      const line = readout('hero');
+      world.onFrame(({ time }) => {
+        now = time;
+        for (const wait of waits)
+          if (now >= wait.at) {
+            waits.delete(wait);
+            wait.done();
+          }
+        const left = FINISH - ragdoll.part('chest').position.z;
+        if (phase === 'crawling' && left <= 0) {
+          ragdoll.act(CRAWL.trigger.act, null);
+          phase = 'over';
+        }
+        if (phase === 'tiring') line(say('tiring', { worn: Math.round(Math.min(1, (now - began) / lasts) * 100) }));
+        else if (phase === 'crawling') line(say('crawling', { left: metres(Math.max(0, left)) }));
+        else line(say(phase));
+      });
+
+      // From the side of the track: Hero, the line ahead of it and the arch over it.
+      world.camera.position.set(5, 1.6, 0.4);
+      world.controls.target.set(0, 0.7, 1);
+      world.controls.minDistance = 1.5;
+      world.controls.maxDistance = 12;
+      world.controls.maxPolarAngle = Math.PI / 2 - 0.05;
+      addEventListener('pagehide', () => world.dispose(), { once: true });
+
+      // Once by itself, a moment after it stands; then it waits for you.
+      await after(1.5);
+      if (turn === 0) tire();
+    </script>
+  </body>
+</html>

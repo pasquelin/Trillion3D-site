@@ -1,0 +1,214 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>A floor that moves</title>
+    <meta name="thumbnail" content="3" />
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #cfd6de;
+      }
+      canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+      }
+      p {
+        position: absolute;
+        bottom: 0;
+        margin: 0.5rem;
+        color: white;
+        font: 12px system-ui;
+      }
+      a {
+        color: inherit;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+    <p>
+      Hero © Alban Pasquelin —
+      <a href="https://polyformproject.org/licenses/noncommercial/1.0.0/">PolyForm Noncommercial 1.0.0</a>.
+    </p>
+    <script type="module">
+      import { animation, createWorld, geometry, light, material, math, object, ragdollBehaviour, texture, wrap } from '../runtime/engine.js';
+      import { controls, language, onClick, readout, stage, words } from '../runtime/kit.js';
+      const say = words();
+      const number = (value) => value.toLocaleString(language(), { maximumFractionDigits: 1 });
+
+      // One idea: a floor that sets off under an active ragdoll — a bus, a deck, a platform. Its
+      // balance (`movingFloor`, a behaviour of the engine's catalogue `RAGDOLL_BEHAVIOURS`) lets its
+      // soles ride the floor, leans its weight into the floor's gathering speed, steps when that
+      // carries it past its feet, and asks nothing of a steady speed. The row says the floor it is
+      // shown on (`needs`): a platform that gathers speed along a way of the body's.
+      const ROW = ragdollBehaviour('movingFloor');
+      const MOVER = ROW.needs.find((need) => need.kind === 'mover');
+
+      const world = createWorld('view', { controls: 'orbit', physics: true });
+      world.exposure = 1;
+      // A depot hall with a long track down its floor (x): the platform's way.
+      const TRACK = 24;
+      stage(world, { geometry, light, material, math, object, texture, wrap }, { width: TRACK + 4, depth: 10 });
+      const paint = (color, roughness = 0.8) => material.meshStandard({ color, roughness });
+      const add = (shape, look, [x, y, z], into = world.scene) => {
+        const mesh = object.mesh(shape, look);
+        mesh.position.set(x, y, z);
+        mesh.castShadow = true;
+        into.add(mesh);
+        return mesh;
+      };
+      // Two rails, a buffer stop at each end, crates along the back wall: drawn only.
+      for (const z of [-0.8, 0.8]) add(geometry.box(TRACK, 0.012, 0.07), paint('#4a4f57', 0.4), [0, 0.006, z]);
+      for (const side of [-1, 1]) add(geometry.box(0.3, 0.5, 2), paint('#c0392b'), [side * (TRACK / 2 + 0.2), 0.25, 0]);
+      for (const x of [-9, -6.5, 3, 7.5]) add(geometry.box(1.1, 0.9, 1.1), paint('#a07a4c'), [x, 0.45, -4]);
+
+      // The platform the row asks for: its top `DECK` m over the ground (a tenth of a metre), a
+      // kinematic body (`physics: 'kinematic'`): the page moves it, the physics carries what stands
+      // on it — Hero's soles ride it by their friction. Its stripes and wheels ride on it, drawn only.
+      const DECK = 0.1;
+      const START = -TRACK / 2 + 1.8,
+        END = TRACK / 2 - 1.8;
+      const deck = add(geometry.box(3, DECK, 2.2), paint('#8d6e4a', 0.75), [START, DECK / 2, 0]);
+      deck.physics = { type: 'kinematic', shape: { type: 'box', halfExtents: [1.5, DECK / 2, 1.1] } };
+      for (const x of [-1.42, 1.42]) add(geometry.box(0.16, 0.004, 2.2), paint('#e8b923', 0.5), [x, DECK / 2 + 0.002, 0], deck);
+      for (const x of [-1.1, 1.1]) for (const z of [-1.13, 1.13]) add(geometry.cylinder(0.06, 0.06, 0.05, 16).rotateX(Math.PI / 2), paint('#222222', 0.6), [x, 0.01, z], deck);
+
+      // Hero on the platform, turned so that the track (+x) is the row's way of its own
+      // (`toward`: its front, so it faces down the track): its idle clip, its get-up clips. Its
+      // measures (`ragdoll.measures`, metres): the catalogue counts the floor's speed in its legs.
+      const FACING = { front: Math.PI / 2, back: -Math.PI / 2, right: Math.PI, left: 0 };
+      const model = await world.scene.load('../assets/examples/hero/cache/native/full/manifest.json');
+      const clip = (name) => model.animations.find((each) => each.name === name);
+      animation.createMixer(model).clipAction(clip('idle')).play();
+      model.position.set(START, DECK, 0);
+      model.rotation.y = FACING[MOVER.toward];
+      const ragdoll = await model.ragdoll();
+      ragdoll.mode = 'active';
+      ragdoll.getUpClips = { faceUp: clip('getUpFaceUp'), faceDown: clip('getUpFaceDown') };
+      const { leg } = ragdoll.measures;
+
+      // Waits `seconds` of the world's own time (`onFrame`'s `time`).
+      const after = (seconds) =>
+        new Promise((done) => {
+          let end;
+          const stop = world.onFrame(({ time }) => {
+            end ??= time + seconds;
+            if (time < end) return;
+            stop();
+            done();
+          });
+        });
+
+      // The platform's run, written before each frame: from still it gathers speed at the panel's
+      // rate to its top speed and keeps it; `ROW.within` seconds after it set off — or where the
+      // track leaves just room to stop — it slows at the same rate to a stop. The camera rides along.
+      let phase = 'still',
+        speed = 0,
+        since = 0,
+        steady = false;
+      const ride = (dx) => {
+        deck.position.x += dx;
+        world.camera.position.x += dx;
+        world.controls.target.x += dx;
+      };
+      world.beforeFrame(({ delta }) => {
+        if (phase === 'still') return;
+        const rate = ui.rate,
+          top = ui.top / 3.6;
+        since += delta;
+        if (phase === 'going' && (since > ROW.within || END - deck.position.x <= speed ** 2 / (2 * rate))) {
+          phase = 'braking';
+          if (ragdoll.is('standing')) tell('braking');
+        }
+        speed = phase === 'braking' ? Math.max(0, speed - rate * delta) : Math.min(top, speed + rate * delta);
+        ride(speed * delta);
+        if (phase === 'going' && speed === top && !steady) {
+          steady = true;
+          if (ragdoll.is('standing')) tell('steady', { speed: number(ui.top) });
+        }
+        if (phase === 'braking' && speed === 0) {
+          phase = 'still';
+          if (ragdoll.is('standing')) tell('stopped');
+        }
+      });
+
+      // Back at the start: the platform and the camera carried back, Hero put on its spot at once
+      // (`'animated'`: its bodies on its clip's pose where its model stands), then active again.
+      let turn = 0;
+      async function reset() {
+        const mine = ++turn;
+        phase = 'still';
+        speed = 0;
+        ride(START - deck.position.x);
+        deck.position.x = START;
+        model.position.set(START, DECK, 0);
+        ragdoll.mode = 'animated';
+        await after(0.3);
+        if (mine !== turn) return false;
+        ragdoll.mode = 'active';
+        await after(0.5);
+        if (mine === turn) tell('ready');
+        return mine === turn;
+      }
+
+      // Set off: the row shown whole (`ragdoll.show`) — its trigger, the balance reflex at the
+      // row's weight —, then the platform starts; nothing more is done to the body, the floor does
+      // it. From down the track, or off its feet, Hero is put back first.
+      async function setOff() {
+        if (phase !== 'still' || ragdoll.mode === 'animated') return;
+        if ((deck.position.x !== START || !ragdoll.is('standing')) && !(await reset())) return;
+        ragdoll.show(ROW.id);
+        phase = 'going';
+        since = 0;
+        steady = false;
+        tell('off');
+      }
+
+      // The panel: how hard the platform speeds up and how fast it goes — at first the row's own,
+      // turned from Hero's legs into metres.
+      const RATE = Math.round(MOVER.accel * leg * 10) / 10,
+        TOP = Math.round(MOVER.speed * leg * 3.6 * 2) / 2;
+      const ui = controls({
+        rate: [0.5, 8, Math.min(8, Math.max(0.5, RATE)), 0.1],
+        top: [2, 12, Math.min(12, Math.max(2, TOP)), 0.5],
+        go: () => setOff(),
+        reset: () => reset(),
+      });
+      const line = readout('now');
+      const tell = (key, values) => line(say(key, values));
+
+      // What it does, told as it does it (`ragdoll.on`).
+      ragdoll.on('stumbled', () => tell('stepping'));
+      ragdoll.on('lostBalance', () => tell('lost'));
+      ragdoll.on('fallen', () => tell('fell'));
+      ragdoll.on('gotUp', () => tell('up'));
+
+      // A click anywhere sets it off; the keys the banner names: Space sets off, R resets.
+      onClick(world.canvas, () => setOff());
+      addEventListener('keydown', (event) => {
+        if (event.repeat) return;
+        if (event.code === 'Space') {
+          event.preventDefault();
+          setOff();
+        } else if (event.code === 'KeyR') reset();
+      });
+
+      // From the track's side, a little ahead of Hero.
+      world.camera.position.set(START + 1.2, 1.5, 4.6);
+      world.controls.target.set(START + 0.6, 0.8, 0);
+      world.controls.minDistance = 2;
+      world.controls.maxDistance = 14;
+      world.controls.maxPolarAngle = Math.PI / 2 - 0.05;
+      addEventListener('pagehide', () => world.dispose(), { once: true });
+
+      // Once by itself, a moment after it stands; then it waits for you.
+      tell('ready');
+      await after(1.5);
+      if (turn === 0) setOff();
+    </script>
+  </body>
+</html>

@@ -1,0 +1,250 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Cold, shock, fire</title>
+    <meta name="thumbnail" content="3.5" />
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #cfd6de;
+      }
+      canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+      }
+      p {
+        position: absolute;
+        bottom: 0;
+        margin: 0.5rem;
+        color: white;
+        font: 12px system-ui;
+      }
+      a {
+        color: inherit;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+    <p>
+      Hero © Alban Pasquelin —
+      <a href="https://polyformproject.org/licenses/noncommercial/1.0.0/">PolyForm Noncommercial 1.0.0</a>.
+    </p>
+    <script type="module">
+      import { RAGDOLL_BEHAVIOURS, animation, createWorld, geometry, light, material, math, object, texture, wrap } from '../runtime/engine.js';
+      import { controls, onClick, readout, seeded, stage, words } from '../runtime/kit.js';
+      const say = words();
+
+      // One idea: three ordeals of a stunt set, three rows of the ragdoll's catalogue, each an act
+      // the body holds until it is let go of. In the cold it trembles in every joint ('shiver');
+      // under a current every joint seizes in hard jerks, its back arches and it falls where it
+      // stands ('electrocute'); on fire it beats at its own body, driven about, and rolls once it
+      // lies ('onFire'). The snow, the sparks and the flames are drawn by the page as the cue
+      // alone, while the act is held (`ragdoll.acting`): what the body does is the engine's.
+      const ROWS = { fire: 'onFire', shock: 'electrocute', cold: 'shiver' };
+      const rowOf = (id) => RAGDOLL_BEHAVIOURS.find((row) => row.id === id);
+      const world = createWorld('view', { controls: 'orbit', physics: true });
+      world.exposure = 1;
+      stage(world, { geometry, light, material, math, object, texture, wrap }, { width: 12, depth: 9, daylight: 0.55 });
+      const random = seeded(7);
+      const UP = math.vector3(0, 1, 0);
+      const add = (shape, look, x, y, z, parent = world.scene) => {
+        const mesh = object.mesh(shape, look);
+        mesh.position.set(x, y, z);
+        parent.add(mesh);
+        return mesh;
+      };
+      const hidden = (mesh) => ((mesh.castShadow = false), (mesh.visible = false), mesh);
+      // A unit cylinder laid from `a` to `b`: a cable, an arc's stretch.
+      const span = (mesh, a, b) => {
+        const way = math.vector3().subVectors(b, a);
+        const length = Math.max(way.length(), 1e-4);
+        mesh.position.copy(a).addScaledVector(way, 0.5);
+        mesh.quaternion.setFromUnitVectors(UP, way.multiplyScalar(1 / length));
+        mesh.scale.set(1, length, 1);
+        return mesh;
+      };
+      const glowOf = (color) => material.meshBasic({ color, transparent: true, opacity: 0.9, blending: 'additive', depthWrite: false });
+      const steel = material.meshStandard({ color: '#3a3e44', metalness: 0.75, roughness: 0.45 });
+      const dark = material.meshStandard({ color: '#151618', roughness: 0.85 });
+
+      // THE SNOW MACHINE, at Hero's front left, its nozzle turned at its chest.
+      const SNOW = math.vector3(1.8, 2.2, 1.6);
+      add(geometry.cylinder(0.3, 0.34, 0.05, 24), dark, SNOW.x, 0.025, SNOW.z);
+      add(geometry.cylinder(0.025, 0.025, SNOW.y, 10), steel, SNOW.x, SNOW.y / 2, SNOW.z);
+      const snowHead = add(geometry.box(0.34, 0.3, 0.5), material.meshStandard({ color: '#d9dde2', roughness: 0.5, metalness: 0.3 }), SNOW.x, SNOW.y, SNOW.z);
+      add(geometry.cylinder(0.11, 0.08, 0.16, 20), dark, 0, 0, 0.32, snowHead).rotation.x = Math.PI / 2;
+      snowHead.lookAt(math.vector3(0, 1.25, 0));
+      const NOZZLE = math.vector3(0, 0, 0.42).applyQuaternion(snowHead.quaternion).add(SNOW);
+      const JET = math.vector3(0, 1.25, 0).sub(NOZZLE).normalize();
+      const flake = geometry.sphere(0.012, 6, 4),
+        snowLook = material.meshBasic({ color: '#f4f8ff' });
+      const flakes = Array.from({ length: 110 }, () => ({ mesh: hidden(add(flake, snowLook, 0, -1, 0)), velocity: math.vector3(), life: 0 }));
+
+      // THE SHOCK RIG: a transformer behind Hero to its right, its cable laid across the floor to
+      // a stripped end by Hero's right foot; arcs from there while the current runs.
+      add(geometry.box(0.6, 0.8, 0.45), material.meshStandard({ color: '#c9a227', roughness: 0.55, metalness: 0.4 }), -3, 0.4, -1.8).physics = 'static';
+      const CABLE = [math.vector3(-2.7, 0.03, -1.6), math.vector3(-1.9, 0.03, -0.8), math.vector3(-1.0, 0.03, 0.15), math.vector3(-0.42, 0.03, 0.36)];
+      const LIVE = CABLE[CABLE.length - 1];
+      for (let k = 1; k < CABLE.length; k++) span(add(geometry.cylinder(0.018, 0.018, 1, 10), dark, 0, 0, 0), CABLE[k - 1], CABLE[k]).castShadow = false;
+      const arcShape = geometry.cylinder(0.006, 0.006, 1, 5),
+        arcLook = glowOf('#bfe4ff');
+      const arcs = [0, 1, 2].map(() => Array.from({ length: 6 }, () => hidden(add(arcShape, arcLook, 0, -1, 0))));
+      const arcLight = light.point({ color: '#9fd0ff', intensity: 0, intensityUnits: 'candelas', distance: 5, castShadow: false, position: [LIVE.x, 0.3, LIVE.z] });
+      // An extinguisher on the back wall, and the fire's own light.
+      add(geometry.cylinder(0.08, 0.08, 0.5, 20), material.meshStandard({ color: '#b3201b', roughness: 0.35 }), 1.2, 0.95, -4.3);
+      const fireLight = light.point({ color: '#ff8a3a', intensity: 0, intensityUnits: 'candelas', distance: 6, castShadow: false, position: [0, 1, 0] });
+      world.scene.add(arcLight, fireLight);
+
+      // Hero, breathing in its idle clip, its ragdoll active; its get-up reflex kept to give back.
+      const model = await world.scene.load('../assets/examples/hero/cache/native/full/manifest.json');
+      const clip = (name) => model.animations.find((each) => each.name === name);
+      animation.createMixer(model).clipAction(clip('idle')).play();
+      const ragdoll = await model.ragdoll();
+      ragdoll.mode = 'active';
+      ragdoll.getUpClips = { faceUp: clip('getUpFaceUp'), faceDown: clip('getUpFaceDown') };
+      const GET_UP = ragdoll.reflexes.getUp;
+      const centreOf = (part) => math.vector3().fromArray(ragdoll.asset.parts[part.index].center).applyQuaternion(part.quaternion).add(part.position);
+      // Flames over its trunk and limbs: a tongue of orange, one of yellow inside it, on each part.
+      const tongue = geometry.cone(1, 1, 12),
+        tongues = [[glowOf('#ff6a1a'), 1], [glowOf('#ffd36a'), 0.55]];
+      const flames = ragdoll.parts
+        .filter((part) => ['pelvis', 'spine', 'chest', 'upperArm', 'lowerArm', 'thigh', 'calf'].includes(part.role))
+        .flatMap((part, k) => tongues.map(([look, scale]) => ({ part, scale, phase: k * 1.7, size: ragdoll.asset.parts[part.index].radius * 1.5, mesh: hidden(add(tongue, look, 0, -1, 0)) })));
+
+      const ui = controls({
+        ordeal: ['fire', 'shock', 'cold'],
+        seconds: [1, 10, 4, 0.5],
+        start: () => start(),
+        reset: () => reset(),
+      });
+
+      // START: the row shown as the engine shows it (`ragdoll.show(id)`: the reflexes its row sets
+      // — a shock's keeps it down while the current runs, `getUp` 0 —, then its act, held), for
+      // the panel's seconds. STOP: its act let go of (`ragdoll.act(row.trigger.act, null)`, the
+      // act its row names) and its get-up given back: down from a shock, it gets up once still.
+      let held = null,
+        until = 0,
+        clock = 0;
+      function start() {
+        stop();
+        if (ragdoll.mode !== 'active') return;
+        held = rowOf(ROWS[ui.ordeal]);
+        ragdoll.show(held.id);
+        until = clock + ui.seconds;
+      }
+      function stop() {
+        if (!held) return;
+        ragdoll.act(held.trigger.act, null);
+        ragdoll.reflexes = { getUp: GET_UP };
+        held = null;
+      }
+      onClick(document.getElementById('view'), () => start());
+
+      // Reset: the act let go of, Hero back on its mark, eased onto its clip, then active again.
+      const RECOVER = 0.5;
+      let recovering = 0;
+      function reset() {
+        stop();
+        model.position.set(0, 0, 0);
+        model.quaternion.identity();
+        ragdoll.recover(RECOVER);
+        recovering = RECOVER;
+      }
+      addEventListener('keydown', (event) => {
+        if (event.repeat) return;
+        if (event.code === 'Space') {
+          event.preventDefault();
+          start();
+        } else if (event.code === 'KeyR') reset();
+      });
+
+      // A jagged line of `bits` from `a` to `b`, each joint thrown aside at random.
+      const jitter = math.vector3();
+      const strike = (bits, a, b, jag) => {
+        const from = a.clone();
+        bits.forEach((bit, k) => {
+          const to = math.vector3().lerpVectors(a, b, (k + 1) / bits.length);
+          if (k < bits.length - 1) to.add(jitter.set(random() - 0.5, random() - 0.5, random() - 0.5).multiplyScalar(jag));
+          span(bit, from, to).visible = true;
+          from.copy(to);
+        });
+      };
+
+      // Each frame: the act's time, a first ordeal 1.5 s in, the cues of the act held, the line.
+      const status = readout('status');
+      const stateNow = () => (ragdoll.mode === 'animated' ? 'gettingUp' : ragdoll.fallen ? 'down' : ragdoll.is('lostBalance') ? 'falling' : 'standing');
+      let fire = 0,
+        restrike = 0;
+      world.onFrame(({ delta }) => {
+        clock += delta;
+        if (clock > 1.5 && clock - delta <= 1.5) start();
+        if (held && clock >= until) stop();
+        if (recovering > 0 && (recovering -= delta) <= 0 && ragdoll.mode === 'animated') ragdoll.mode = 'active';
+
+        // Snow while it shivers: flakes born at the nozzle, carried toward it, slowing, falling.
+        let born = ragdoll.acting('shiver') ? Math.ceil(delta * 160) : 0;
+        for (const f of flakes) {
+          if (f.life <= 0) {
+            if (born-- <= 0) continue;
+            f.life = 2.2;
+            f.mesh.position.copy(NOZZLE);
+            f.velocity.copy(JET).multiplyScalar(2.6 + random() * 1.4).add(jitter.set(random() - 0.5, random() - 0.5, random() - 0.5));
+            f.mesh.visible = true;
+          }
+          f.life -= delta;
+          f.velocity.multiplyScalar(1 - 0.9 * delta);
+          f.velocity.y -= 0.6 * delta;
+          f.mesh.position.addScaledVector(f.velocity, delta);
+          if (f.life <= 0 || f.mesh.position.y < 0.01) {
+            f.life = 0;
+            f.mesh.visible = false;
+          }
+        }
+
+        // Arcs while the current runs, struck anew twenty times a second: from the cable's end to
+        // the part nearest it, and across the body; their blue light flickering.
+        const shocked = ragdoll.acting('spasm');
+        if (shocked && (restrike -= delta) <= 0) {
+          restrike = 0.05;
+          const near = ragdoll.parts.reduce((best, part) => (centreOf(part).distanceTo(LIVE) < centreOf(best).distanceTo(LIVE) ? part : best));
+          strike(arcs[0], LIVE, centreOf(near), 0.12);
+          const pick = () => ragdoll.parts[Math.floor(random() * ragdoll.parts.length)];
+          for (const bits of arcs.slice(1)) strike(bits, centreOf(pick()), centreOf(pick()), 0.09);
+          arcLight.intensity = 4 + random() * 10;
+        } else if (!shocked && arcLight.intensity) {
+          arcLight.intensity = 0;
+          for (const bits of arcs) for (const bit of bits) bit.visible = false;
+        }
+
+        // Flames while it burns, licking up from each part, dying down once it is let go of.
+        fire = ragdoll.acting('flail') ? Math.min(1, fire + 2 * delta) : Math.max(0, fire - 1.5 * delta);
+        for (const f of flames) {
+          f.mesh.visible = fire > 0.01;
+          if (!f.mesh.visible) continue;
+          const lick = fire * (0.7 + 0.18 * Math.sin(clock * 23 + f.phase) + 0.12 * Math.sin(clock * 37 + f.phase * 2.3));
+          const size = f.size * f.scale;
+          f.mesh.position.copy(centreOf(f.part)).addScaledVector(UP, size * 0.9 * lick);
+          f.mesh.scale.set(size, size * 2.4 * lick, size);
+        }
+        fireLight.intensity = fire * 24;
+        if (fire > 0) fireLight.position.copy(centreOf(ragdoll.part('chest')));
+
+        status(held ? say(held.id, { left: Math.ceil(until - clock) }) : clock < 1.5 ? say('ready') : say(stateNow()));
+      });
+
+      // From in front of Hero and to its right: the snow machine on the right of the view, the
+      // transformer and its cable on the left.
+      world.camera.position.set(-0.9, 1.7, 3.8);
+      world.controls.target.set(0, 1, 0);
+      world.controls.minDistance = 1.5;
+      world.controls.maxDistance = 9;
+      world.controls.maxPolarAngle = Math.PI / 2 - 0.05;
+      addEventListener('pagehide', () => world.dispose(), { once: true });
+    </script>
+  </body>
+</html>

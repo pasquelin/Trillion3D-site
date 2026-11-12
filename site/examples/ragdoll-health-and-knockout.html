@@ -1,0 +1,211 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Health and knockout</title>
+    <meta name="thumbnail" content="6" />
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #15171c;
+      }
+      canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+      }
+      p {
+        position: absolute;
+        bottom: 0;
+        margin: 0.5rem;
+        color: white;
+        font: 12px system-ui;
+      }
+      a {
+        color: inherit;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+    <p>
+      Hero © Alban Pasquelin —
+      <a href="https://polyformproject.org/licenses/noncommercial/1.0.0/">PolyForm Noncommercial 1.0.0</a>.
+    </p>
+    <script type="module">
+      import { RAGDOLL_REFLEXES, animation, createWorld, geometry, light, material, math, object, ragdollBehaviour } from '../runtime/engine.js';
+      import { controls, onClick, readout, words } from '../runtime/kit.js';
+      const say = words();
+
+      // One idea: the condition a body is in. The engine's behaviour 'health' weakens every muscle
+      // and hold, slows its answers and sags its stance as its health ebbs; 'knockout' lets every
+      // muscle go: its legs give and it drops, neither braced nor writhing. Here each hit takes some
+      // of its health, and at none it is knocked out. Both are rows of the catalogue, read whole.
+      const HEALTH = ragdollBehaviour('health'),
+        KNOCKOUT = ragdollBehaviour('knockout'),
+        HIT = ragdollBehaviour('hit');
+
+      const world = createWorld('view', { controls: 'orbit', physics: true });
+      world.exposure = 1;
+      world.scene.background = math.color('#15171c');
+      world.scene.sky = { atmosphere: false, sun: false, skyLight: false, clouds: false };
+
+      // A BOXING RING in a dark gym, at floor level: a pale canvas on a blue apron, a padded post at
+      // each corner, three ropes a side, lamps over it. Only the floor, the apron and the canvas are
+      // solid (`physics`).
+      const look = (color, roughness = 0.8, metalness = 0) => material.meshStandard({ color, roughness, metalness });
+      const put = (shape, finish, x, y, z) => {
+        const mesh = object.mesh(shape, finish);
+        mesh.position.set(x, y, z);
+        world.scene.add(mesh);
+        return mesh;
+      };
+      put(geometry.box(18, 0.2, 16), look('#24262b', 0.9), 0, -0.1, 0).physics = 'static';
+      put(geometry.box(18, 6, 0.3), look('#5a2e27', 0.92), 0, 3, -6.5);
+      put(geometry.box(7.2, 0.01, 7.2), look('#1f3c78', 0.85), 0, 0.005, 0).physics = 'static';
+      put(geometry.box(6.4, 0.012, 6.4), look('#d9d3c4', 0.8), 0, 0.006, 0).physics = 'static';
+      const HALF = 3.2;
+      for (const [x, z, color] of [[-HALF, -HALF, '#b0221e'], [HALF, HALF, '#1f48a8'], [HALF, -HALF, '#e8e6df'], [-HALF, HALF, '#e8e6df']])
+        put(geometry.box(0.22, 1.5, 0.22), look(color, 0.6), x, 0.75, z);
+      for (const y of [0.5, 0.88, 1.26])
+        for (const [x, z] of [[0, -HALF], [0, HALF], [-HALF, 0], [HALF, 0]]) {
+          const rope = put(geometry.cylinder(0.022, 0.022, HALF * 2, 8), look(y === 0.88 ? '#e8e6df' : '#b0221e', 0.6), x, y, z);
+          rope.castShadow = false;
+          if (z) rope.rotation.z = Math.PI / 2;
+          else rope.rotation.x = Math.PI / 2;
+        }
+      for (const x of [-1.2, 1.2]) put(geometry.box(0.6, 0.06, 1.6), material.meshStandard({ color: '#000000', emissive: '#fff1dc', emissiveIntensity: 3 }), x, 5.2, 0).castShadow = false;
+      world.scene.add(
+        light.directional({ color: '#fff1dc', intensity: 2.4, castShadow: true, position: [1, 8, 3] }),
+        light.hemisphere({ color: '#8d9bb5', groundColor: '#2a2522', intensity: 0.7 }),
+      );
+
+      // HERO in the middle of the ring, facing the eye (+z), breathing in its idle clip; its ragdoll
+      // active, its muscles driving each part toward the clip; its get-up clips by the side it lies on.
+      const model = await world.scene.load('../assets/examples/hero/cache/native/full/manifest.json');
+      const clip = (name) => model.animations.find((each) => each.name === name);
+      animation.createMixer(model).clipAction(clip('idle')).play();
+      const ragdoll = await model.ragdoll();
+      ragdoll.mode = 'active';
+      ragdoll.getUpClips = { faceUp: clip('getUpFaceUp'), faceDown: clip('getUpFaceDown') };
+      // Its own reflexes, given back on reset: the knockout turns its get-up off.
+      const OWN = Object.fromEntries(Object.entries(RAGDOLL_REFLEXES).map(([name, spec]) => [name, spec.default]));
+      // A blow as the catalogue counts the row 'hit''s: `speed × leg × mass` N·s, the same on any body.
+      const mass = ragdoll.asset.parts.reduce((sum, part) => sum + part.mass, 0);
+      const BLOW = HIT.params.speed.default * ragdoll.measures.leg * mass;
+      // A part's capsule centre in the world, now (its asset's `center`, in the part's frame).
+      const centreOf = (part) => math.vector3().fromArray(ragdoll.asset.parts[part.index].center).applyQuaternion(part.quaternion).add(part.position);
+
+      // Waits counted in the world's own seconds (`onFrame`'s `time`). `turn` counts what was done,
+      // so a sequence knows when you have done something else meanwhile.
+      let now = 0,
+        turn = 0;
+      const waits = new Set();
+      const after = (seconds) => new Promise((done) => waits.add({ at: now + seconds, done }));
+
+      // ITS HEALTH, 1 whole: the act 'health' asked again with each new value
+      // (`ragdoll.perform('health', { health })`) — 1 changes nothing, 0 leaves it its weakest.
+      let health = 1,
+        out = false,
+        waking = false;
+      const setHealth = (value) => {
+        health = Math.max(0, value);
+        ragdoll.perform(HEALTH.id, { health });
+      };
+      // KNOCKED OUT: the row shown whole (`ragdoll.show`) — its get-up off, then the act 'giveWay',
+      // every muscle gone over the panel's seconds. It stays down until you wake it.
+      const knockOut = () => {
+        out = true;
+        ragdoll.show(KNOCKOUT.id, { seconds: ui.limp });
+      };
+
+      // A HIT on `part` at `point`, pushed across the ground away from the eye (`ragdoll.hit`, N·s):
+      // it takes the panel's share of its health, and the last of it knocks it out. None lands on a
+      // body knocked out, or being woken.
+      function strike(part, point) {
+        if (out || waking) return;
+        turn++;
+        const eye = world.camera.position;
+        ragdoll.hit(point, math.vector3(point.x - eye.x, 0, point.z - eye.z).normalize().multiplyScalar(BLOW), part);
+        setHealth(health - ui.damage / 100);
+        if (health <= 0) knockOut();
+      }
+      const jab = () => strike(ragdoll.part('head'), centreOf(ragdoll.part('head')));
+
+      // Back on its spot, whole: both acts let go of (`act(name, null)`) and eased out while it is
+      // still simulated (`tuning.body.ease`), its own reflexes, its bodies put on its clip
+      // (`mode = 'animated'`), then active again.
+      async function reset() {
+        const mine = ++turn;
+        out = false;
+        waking = true;
+        health = 1;
+        ragdoll.act(KNOCKOUT.trigger.act, null);
+        ragdoll.act(HEALTH.trigger.act, null);
+        await after(ragdoll.tuning.body.ease + 0.1);
+        if (mine !== turn) return;
+        ragdoll.reflexes = OWN;
+        model.position.set(0, 0, 0);
+        model.rotation.set(0, 0, 0);
+        ragdoll.mode = 'animated';
+        await after(0.6);
+        if (mine !== turn) return;
+        ragdoll.mode = 'active';
+        waking = false;
+      }
+
+      const ui = controls({
+        damage: [5, 100, 25, 5],
+        limp: [0, 3, KNOCKOUT.params.seconds.default, 0.1],
+        hit: () => jab(),
+        reset: () => reset(),
+      });
+      addEventListener('keydown', (event) => {
+        if (event.repeat) return;
+        if (event.code === 'Space') {
+          event.preventDefault();
+          jab();
+        } else if (event.code === 'KeyR') reset();
+      });
+      // A click on Hero hits the part the ray meets: the physics answers on its capsules
+      // (`objectTypes: ['physicsBody']`) and names that part (`hit.part`).
+      onClick(world.canvas, async (event) => {
+        const hit = await world.raycast({ x: event.offsetX, y: event.offsetY }, { exact: true, objectTypes: ['physicsBody'] });
+        if (hit?.object === model && hit.part) strike(hit.part, hit.point);
+      });
+
+      // How it is, in a line.
+      const line = readout('hero');
+      world.onFrame(({ time }) => {
+        now = time;
+        for (const wait of waits)
+          if (now >= wait.at) {
+            waits.delete(wait);
+            wait.done();
+          }
+        const left = { health: Math.round(health * 100) };
+        if (out) line(say(ragdoll.is('settled') ? 'out' : 'goingDown'));
+        else if (waking || ragdoll.mode === 'animated') line(say('gettingUp'));
+        else if (ragdoll.fallen) line(say('fell', left));
+        else line(say(health >= 1 ? 'fresh' : health > 0.5 ? 'hurt' : 'weak', left));
+      });
+
+      // From inside the ring, a little to Hero's left: its whole height and the canvas it falls on.
+      world.camera.position.set(2, 1.5, 2.6);
+      world.controls.target.set(0, 0.85, 0);
+      world.controls.minDistance = 1.5;
+      world.controls.maxDistance = 9;
+      world.controls.maxPolarAngle = Math.PI / 2 - 0.05;
+      addEventListener('pagehide', () => world.dispose(), { once: true });
+
+      // Once by itself: a flurry to the head until it is knocked out — stopped the moment you act.
+      await after(1.5);
+      for (let blows = 0; blows < 8 && turn === blows && !out; blows++) {
+        jab();
+        await after(0.7);
+      }
+    </script>
+  </body>
+</html>
