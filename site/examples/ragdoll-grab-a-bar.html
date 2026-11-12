@@ -1,0 +1,256 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Grab a bar</title>
+    <meta name="thumbnail" content="6" />
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #cfd6de;
+      }
+      canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+      }
+      p {
+        position: absolute;
+        bottom: 0;
+        margin: 0.5rem;
+        color: white;
+        font: 12px system-ui;
+      }
+      a {
+        color: inherit;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+    <p>
+      Hero © Alban Pasquelin —
+      <a href="https://polyformproject.org/licenses/noncommercial/1.0.0/">PolyForm Noncommercial 1.0.0</a>.
+    </p>
+    <script type="module">
+      import { RAGDOLL_BEHAVIOURS, animation, createWorld, geometry, light, material, math, object, texture, wrap } from '../runtime/engine.js';
+      import { controls, onClick, readout, stage, words } from '../runtime/kit.js';
+      const say = words();
+
+      // One idea: Hero takes hold of a bar over its head and hangs from it, then lets go. Three
+      // rows of the engine's catalogue: 'holdBar' (both hands laid on the bar where each arm meets
+      // it), 'grab' (a hand reaching for a point and gripping it once it touches), both by
+      // `ragdoll.grab`, and 'release' (`ragdoll.release`).
+      const row = (id) => RAGDOLL_BEHAVIOURS.find((each) => each.id === id);
+      const [GRAB, HOLD, RELEASE] = ['grab', 'holdBar', 'release'].map(row);
+      const world = createWorld('view', { controls: 'orbit', physics: true });
+      world.exposure = 1;
+      stage(world, { geometry, light, material, math, object, texture, wrap }, { width: 9, depth: 8 });
+      const v3 = (x = 0, y = 0, z = 0) => math.vector3(x, y, z);
+      const box = (w, h, d, matter, x, y, z, parent = world.scene) => {
+        const mesh = object.mesh(geometry.box(w, h, d), matter);
+        mesh.position.set(x, y, z);
+        parent.add(mesh);
+        return mesh;
+      };
+      const steel = material.meshStandard({ color: '#d4d7dc', metalness: 1, roughness: 0.22 });
+      const gunmetal = material.meshStandard({ color: '#2b2f35', metalness: 0.85, roughness: 0.35 });
+
+      // The world's own seconds, what its physics steps: the page's waits count them.
+      let clock = 0;
+      const waits = [];
+      const after = (seconds) => new Promise((done) => waits.push({ at: clock + seconds, done }));
+      world.beforeFrame(({ delta }) => {
+        clock += delta;
+        for (let k = waits.length - 1; k >= 0; k--) if (waits[k].at <= clock) waits.splice(k, 1)[0].done();
+      });
+
+      // The gym: a landing mat, and a vaulting box Hero stands on — sized once Hero is measured,
+      // rolled away from under its feet once it grips, so that it hangs.
+      const MAT_TOP = 0.12;
+      const mat = box(3, MAT_TOP, 2.8, material.meshStandard({ color: '#2f5c9a', roughness: 0.92 }), 0, MAT_TOP / 2, 0.4);
+      mat.physics = { type: 'static', friction: 0.8, restitution: 0.05 };
+      const plinth = object.mesh(geometry.box(0.9, 1, 0.6), material.meshStandard({ color: '#a8743f', roughness: 0.6, physics: 'wood' }));
+      const pad = box(0.92, 1, 0.62, material.meshStandard({ color: '#7a2f22', roughness: 0.55 }), 0, 0, 0, plinth);
+      const castors = box(0.92, 1, 0.62, material.meshStandard({ color: '#22262c', roughness: 0.9 }), 0, 0, 0, plinth);
+      // A unit cylinder laid from `a` to `b`, `thick` across: an upright, a guy wire.
+      const unit = geometry.cylinder(0.5, 0.5, 1, 16);
+      const span = (matter, a, b, thick) => {
+        const mesh = object.mesh(unit, matter);
+        const way = v3().subVectors(b, a);
+        mesh.position.copy(a).addScaledVector(way, 0.5);
+        mesh.quaternion.setFromUnitVectors(v3(0, 1, 0), way.clone().normalize());
+        mesh.scale.set(thick, way.length(), thick);
+        world.scene.add(mesh);
+      };
+
+      // Hero on the mat, facing +z (its right is −x), in its idle clip — `'animated'` until it
+      // stands on its box.
+      const model = await world.scene.load('../assets/examples/hero/cache/native/full/manifest.json');
+      model.position.set(0, MAT_TOP, 0);
+      const clip = (name) => model.animations.find((each) => each.name === name);
+      animation.createMixer(model).clipAction(clip('idle')).play();
+      const ragdoll = await model.ragdoll();
+      ragdoll.getUpClips = { faceUp: clip('getUpFaceUp'), faceDown: clip('getUpFaceDown') };
+      const { height, leg, arm } = ragdoll.measures;
+
+      // Taking the bar: with both hands, the row 'holdBar' at the bar's middle; with one, the row
+      // 'grab' at the bar straight above that shoulder. Each is `ragdoll.grab(at, { hands,
+      // strength, pull })`: the grip lets go past `strength` newtons (0: never), and `pull` bends
+      // the arms to lift the body — 0 hangs at arm's length, 1 a pull-up.
+      let BAR = null, TOP = MAT_TOP, turn = 0;
+      let held = null, letting = false, slipped = false, boxGone = false;
+      function take() {
+        const hands = Number(ui.hands);
+        const at = BAR.clone();
+        if (hands !== 0) at.x = ragdoll.part('upperArm', hands).position.x;
+        held = { row: hands === 0 ? HOLD : GRAB, at, hands };
+        letting = slipped = false;
+        ragdoll.show(held.row.id, { at, hands, strength: ui.grip, pull: ui.pull / 100 });
+      }
+      // Gripping (`'grabbed'`), the box is rolled away a moment later: a simulated body on its
+      // castors — gliding, `friction` low, its roll slowing by itself — pushed back.
+      ragdoll.on('grabbed', async () => {
+        if (!ui.away || boxGone) return;
+        await after(0.4);
+        if (!ragdoll.gripping || boxGone) return;
+        boxGone = true;
+        plinth.physics = { type: 'dynamic', mass: 20, friction: 0.02, restitution: 0, damping: { linear: 1.5, angular: 1 } };
+        plinth.physics.applyImpulse(0, 0, -20 * 3.5);
+      });
+      // The last hand off the bar (`'released'`): let go by the reader, or pulled past its grip.
+      ragdoll.on('released', () => {
+        slipped = !letting;
+        held = null;
+      });
+
+      // Back on the box, which stands again under its spot: the grips let go first
+      // (`ragdoll.release()`), then the body put back on its clip at once (`mode = 'animated'`),
+      // up on the box, and `'active'` again — its muscles and its balance.
+      async function reset(thenTake = false) {
+        if (!BAR) return;
+        const mine = ++turn;
+        letting = true;
+        ragdoll.release();
+        held = null;
+        plinth.position.set(0, (TOP + MAT_TOP) / 2, 0.05);
+        plinth.quaternion.set(0, 0, 0, 1);
+        plinth.physics = 'static';
+        boxGone = false;
+        ragdoll.mode = 'animated';
+        model.position.set(0, TOP, 0);
+        await after(0.4);
+        if (mine !== turn) return;
+        ragdoll.mode = 'active';
+        await after(1);
+        if (thenTake && mine === turn) take();
+      }
+
+      // One action: on the box, take the bar; holding it — or reaching —, let go (the row
+      // 'release'); down on the mat, back on the box to take it again.
+      function act() {
+        if (!BAR) return;
+        turn++;
+        if (ragdoll.gripping || held) {
+          [letting, held] = [true, null];
+          return ragdoll.show(RELEASE.id);
+        }
+        if (!boxGone && ragdoll.is('standing')) return take();
+        reset(true);
+      }
+      onClick(world.canvas, act);
+      addEventListener('keydown', (event) => {
+        if (event.repeat) return;
+        if (event.code === 'Space') {
+          event.preventDefault();
+          act();
+        } else if (event.code === 'KeyR') reset();
+      });
+
+      // The panel: the hands, from the row's own options, its default first; the pull and the
+      // grip's limit, asked again of the hands that grip — a hand asked anew on what it grips keeps
+      // it and takes the new pull and strength.
+      const HANDS = HOLD.params.hands;
+      const ui = controls(
+        {
+          hands: [HANDS.default, ...HANDS.options.filter((each) => each !== HANDS.default)].map(String),
+          pull: [0, 100, HOLD.params.pull.default * 100, 5],
+          grip: [0, HOLD.params.strength.maximum, HOLD.params.strength.default, 50],
+          away: true,
+          reset: () => reset(),
+        },
+        (values, key) => {
+          if ((key === 'pull' || key === 'grip') && held && ragdoll.gripping)
+            ragdoll.perform(held.row.id, { at: held.at, hands: held.hands, strength: values.grip, pull: values.pull / 100 });
+        },
+      );
+
+      // One line: what it does, and hanging, how high its soles are above the mat — the lowest
+      // point of its feet's capsules (`ragdoll.asset.parts[k]`, placed by each part's frame).
+      const status = readout('status');
+      const lowest = (part) => {
+        const spec = ragdoll.asset.parts[part.index], size = model.scale.x;
+        const centre = v3(...spec.center).multiplyScalar(size).applyQuaternion(part.quaternion).add(part.position);
+        const axis = v3(0, 1, 0).applyQuaternion(math.quaternion(...spec.rotation)).applyQuaternion(part.quaternion);
+        return centre.y - Math.abs(axis.y) * spec.halfHeight * size - spec.radius * size;
+      };
+      world.onFrame(() => {
+        const soles = Math.min(...ragdoll.parts.filter((part) => part.role === 'foot').map(lowest)) - MAT_TOP;
+        if (ragdoll.gripping) status(boxGone ? say('hanging', { centimetres: Math.max(0, Math.round(soles * 100)) }) : say('holding'));
+        else if (held) status(say('reaching'));
+        else if (ragdoll.fallen) status(say('down'));
+        else if (slipped) status(say('slipped', { newtons: ui.grip }));
+        else if (letting && boxGone) status(say('letGo'));
+        else status(say('onBox'));
+      });
+
+      // From ahead and to its right, on the lit side: Hero, the bar over it and the mat below.
+      world.camera.position.set(-2.8, 1.8, 3.4);
+      world.controls.target.set(0, 1.55, 0.1);
+      world.controls.minDistance = 1.5;
+      world.controls.maxDistance = 12;
+      world.controls.maxPolarAngle = Math.PI / 2 - 0.05;
+      addEventListener('pagehide', () => world.dispose(), { once: true });
+
+      // Hero measured as it stands on its clip. The box's top: high enough that, hanging at arm's
+      // length from the bar, its soles clear the mat by 22 cm — from its shoulders' height and its
+      // arm (`ragdoll.measures`). Then the bar where the row's need puts it (`HOLD.needs`, `{ kind:
+      // 'bar', up, front }`: `up` heights above the point under its pelvis a leg down, `front`
+      // heights ahead), measured on the body as made, as the engine's own staging does — 1.2 m
+      // wide, 3 cm thick, static scenery the hands close on, drawn with its uprights and wires.
+      await after(0.2);
+      const NEED = HOLD.needs.find((need) => need.kind === 'bar');
+      const shoulders = (ragdoll.part('upperArm', -1).position.y + ragdoll.part('upperArm', 1).position.y) / 2 - MAT_TOP;
+      TOP = Math.min(MAT_TOP + 1.7, Math.max(MAT_TOP + 0.3, MAT_TOP + 0.22 + arm + shoulders - NEED.up * height));
+      const tall = TOP - MAT_TOP;
+      plinth.scale.set(1, tall, 1);
+      pad.scale.set(1, 0.06 / tall, 1);
+      pad.position.y = 0.5 - 0.03 / tall;
+      castors.scale.set(1, 0.07 / tall, 1);
+      castors.position.y = -0.5 + 0.035 / tall;
+      plinth.position.set(0, (TOP + MAT_TOP) / 2, 0.05);
+      plinth.physics = 'static';
+      world.scene.add(plinth);
+      model.position.set(0, TOP, 0);
+      await after(0.2);
+      const pelvis = ragdoll.parts[0].position;
+      BAR = v3(pelvis.x, pelvis.y - leg + NEED.up * height, pelvis.z + NEED.front * height);
+      const bar = object.mesh(geometry.cylinder(0.015, 0.015, 1.2, 20), steel);
+      bar.position.copy(BAR);
+      bar.rotation.z = Math.PI / 2;
+      bar.physics = 'static';
+      world.scene.add(bar);
+      for (const side of [-1, 1]) {
+        const x = BAR.x + side * 0.64;
+        span(gunmetal, v3(x, MAT_TOP, BAR.z), v3(x, BAR.y + 0.05, BAR.z), 0.07);
+        for (const out of [-1, 1]) span(steel, v3(x, BAR.y + 0.04, BAR.z), v3(x + side * 0.7, 0, BAR.z + out * 1.5), 0.008);
+      }
+      ragdoll.mode = 'active';
+      // The row played by itself: Hero takes the bar, the box rolls away, and it hangs.
+      await after(1.2);
+      if (turn === 0) take();
+    </script>
+  </body>
+</html>

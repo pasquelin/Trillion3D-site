@@ -1,0 +1,202 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>A punch</title>
+    <meta name="thumbnail" content="2.5" />
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #cfd6de;
+      }
+      canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+      }
+      p {
+        position: absolute;
+        bottom: 0;
+        margin: 0.5rem;
+        color: white;
+        font: 12px system-ui;
+      }
+      a {
+        color: inherit;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+    <p>
+      Hero © Alban Pasquelin —
+      <a href="https://polyformproject.org/licenses/noncommercial/1.0.0/">PolyForm Noncommercial 1.0.0</a>.
+    </p>
+    <script type="module">
+      import { RAGDOLL_BEHAVIOURS, RAGDOLL_TUNING, animation, createWorld, geometry, light, material, math, object, texture, wrap } from '../runtime/engine.js';
+      import { controls, onClick, readout, stage, words } from '../runtime/kit.js';
+      const say = words();
+
+      // One idea: a punch to the head, the catalogue's row 'punch'. Hero goes with the blow, its
+      // neck giving and its trunk after it, a step to catch its balance, and it comes back on its
+      // feet. How long the head and neck take to gather themselves is the row's tuning
+      // (`ragdoll.tuning.stagger.time`); a hard enough punch puts it down.
+      const PUNCH = RAGDOLL_BEHAVIOURS.find((row) => row.id === 'punch');
+      const world = createWorld('view', { controls: 'orbit', physics: true });
+      world.exposure = 1;
+      stage(world, { geometry, light, material, math, object, texture, wrap }, { width: 12, depth: 10 });
+      const add = (shape, look, x, y, z, parent = world.scene) => {
+        const mesh = object.mesh(shape, look);
+        mesh.position.set(x, y, z);
+        parent.add(mesh);
+        return mesh;
+      };
+
+      // THE RING: a canvas floor, a static body Hero stands on (stone, as the stage's floor), a
+      // post at each corner, three ropes on each side.
+      const ring = add(geometry.box(5.6, 0.012, 5.6), material.meshStandard({ color: '#c8cdd4', roughness: 0.8, physics: 'stone' }), 0, 0.006, 0);
+      ring.castShadow = false;
+      ring.physics = 'static';
+      const post = material.meshStandard({ color: '#2a2d33', metalness: 0.6, roughness: 0.4 });
+      const corners = [material.meshStandard({ color: '#b3231d', roughness: 0.5 }), material.meshStandard({ color: '#1f4f8a', roughness: 0.5 })];
+      for (const [x, z, k] of [[-2.7, -2.7, 0], [2.7, 2.7, 1], [-2.7, 2.7, 2], [2.7, -2.7, 3]]) {
+        add(geometry.cylinder(0.06, 0.06, 1.4, 16), post, x, 0.7, z);
+        if (k < 2) add(geometry.box(0.16, 1.0, 0.16), corners[k], x * 0.98, 0.85, z * 0.98);
+      }
+      const rope = geometry.cylinder(0.02, 0.02, 5.4, 8);
+      const ropeLook = material.meshStandard({ color: '#eef0f2', roughness: 0.5 });
+      for (const y of [0.45, 0.8, 1.15])
+        for (const s of [-1, 1]) {
+          add(rope, ropeLook, 0, y, s * 2.7).rotation.z = Math.PI / 2;
+          add(rope, ropeLook, s * 2.7, y, 0).rotation.x = Math.PI / 2;
+        }
+
+      // THE GLOVE that lands the blow: drawn, never simulated — the blow is the row's own. Its
+      // knuckles along its +y, the cuff behind them.
+      const leather = material.meshStandard({ color: '#b3231d', roughness: 0.42 });
+      const glove = object.group();
+      add(geometry.sphere(1, 24, 16), leather, 0, 0, 0, glove).scale.set(0.07, 0.085, 0.064);
+      add(geometry.sphere(1, 16, 12), leather, 0.055, -0.01, 0.02, glove).scale.set(0.028, 0.045, 0.026);
+      add(geometry.cylinder(0.05, 0.048, 0.1, 20), material.meshStandard({ color: '#e6e2d8', roughness: 0.6 }), 0, -0.12, 0, glove);
+      add(geometry.cylinder(0.046, 0.044, 0.12, 20), leather, 0, -0.23, 0, glove);
+      glove.visible = false;
+      world.scene.add(glove);
+
+      // Hero, breathing in its idle clip, its ragdoll active: its muscles drive each part toward
+      // the clip, its reflexes give where it is struck, keep its balance and get it up.
+      const model = await world.scene.load('../assets/examples/hero/cache/native/full/manifest.json');
+      const clip = (name) => model.animations.find((each) => each.name === name);
+      animation.createMixer(model).clipAction(clip('idle')).play();
+      const ragdoll = await model.ragdoll();
+      ragdoll.mode = 'active';
+      ragdoll.getUpClips = { faceUp: clip('getUpFaceUp'), faceDown: clip('getUpFaceDown') };
+
+      // The row counts its push in the body's legs a second: `speed × leg × mass` N·s. The panel
+      // shows it in N·s, the row's own first, and the row's tuning in seconds.
+      const mass = ragdoll.asset.parts.reduce((sum, part) => sum + part.mass, 0);
+      const { leg } = ragdoll.measures;
+      const usual = Math.round(PUNCH.params.speed.default * leg * mass);
+      const ui = controls(
+        {
+          // The way the blow pushes, the row's own (`'left'`: a hook from its right) first.
+          toward: ['left', 'right', 'back'],
+          power: [1, usual * 6, usual, 1],
+          recovers: [RAGDOLL_TUNING.stagger.time.minimum, RAGDOLL_TUNING.stagger.time.maximum, ragdoll.tuning.stagger.time, 0.05],
+          punch: () => punch(),
+          reset: () => reset(),
+        },
+        (values, key) => key === 'recovers' && (ragdoll.tuning = { stagger: { time: values.recovers } }),
+      );
+
+      // A way of the body in the world, as the engine finds it: its right from its left hip to
+      // its right one, level; its front, up across its right.
+      const UP = math.vector3(0, 1, 0);
+      const wayOf = (toward) => {
+        const right = math.vector3().subVectors(ragdoll.part('thigh', 1).position, ragdoll.part('thigh', -1).position);
+        right.y = 0;
+        right.normalize();
+        if (toward === 'back') return math.vector3(-right.z, 0, right.x);
+        return toward === 'left' ? right.negate() : right;
+      };
+      const centreOf = (part) => math.vector3().fromArray(ragdoll.asset.parts[part.index].center).applyQuaternion(part.quaternion).add(part.position);
+
+      // THE PUNCH: the glove comes in along the push over 0.12 s to where the row strikes — the
+      // head's capsule, on the side the blow comes from — and the row is shown as it lands
+      // (`ragdoll.show('punch', { toward, speed })`: a hit on its head of `speed` legs a second,
+      // the panel's N·s over `leg × mass`); then the glove draws back over 0.35 s.
+      const IN = 0.12,
+        OUT = 0.35,
+        REACH = 0.5;
+      const fist = { at: math.vector3(), way: math.vector3(), time: 0, toward: 'left' };
+      let told = null;
+      function punch() {
+        if (ragdoll.mode !== 'active' || glove.visible) return;
+        const head = ragdoll.part('head');
+        fist.toward = ui.toward;
+        fist.way.copy(wayOf(ui.toward));
+        fist.at.copy(centreOf(head)).addScaledVector(fist.way, -ragdoll.asset.parts[head.index].radius);
+        fist.time = -IN;
+        glove.quaternion.setFromUnitVectors(UP, fist.way);
+        glove.position.copy(fist.at).addScaledVector(fist.way, -0.085 - REACH);
+        glove.visible = true;
+      }
+      function land() {
+        ragdoll.show('punch', { toward: fist.toward, speed: ui.power / (leg * mass) });
+        told = say('punched', { push: ui.power });
+      }
+      onClick(document.getElementById('view'), () => punch());
+
+      // Reset: Hero back in the middle of the ring, eased onto its clip (`'animated'`), then active.
+      const RECOVER = 0.5;
+      let recovering = 0;
+      function reset() {
+        model.position.set(0, 0, 0);
+        model.quaternion.identity();
+        ragdoll.recover(RECOVER);
+        recovering = RECOVER;
+        told = null;
+      }
+      addEventListener('keydown', (event) => {
+        if (event.repeat) return;
+        if (event.code === 'Space') {
+          event.preventDefault();
+          punch();
+        } else if (event.code === 'KeyR') reset();
+      });
+
+      // Each frame: a first punch 1.5 s in; the glove in and back out; the line of what Hero does.
+      const status = readout('status');
+      const stateNow = () => (ragdoll.mode === 'animated' ? 'gettingUp' : ragdoll.fallen ? 'down' : ragdoll.is('lostBalance') ? 'falling' : ragdoll.is('stumbling') ? 'stepping' : 'standing');
+      let clock = 0,
+        shown = false;
+      world.onFrame(({ delta }) => {
+        clock += delta;
+        if (!shown && clock > 1.5) {
+          shown = true;
+          punch();
+        }
+        if (glove.visible) {
+          const before = fist.time;
+          fist.time += delta;
+          if (before < 0 && fist.time >= 0) land();
+          const back = fist.time < 0 ? -fist.time / IN : fist.time / OUT;
+          glove.position.copy(fist.at).addScaledVector(fist.way, -0.085 - REACH * back * back);
+          if (fist.time > OUT) glove.visible = false;
+        }
+        if (recovering > 0 && (recovering -= delta) <= 0 && ragdoll.mode === 'animated') ragdoll.mode = 'active';
+        status(told ? `${told} — ${say(stateNow())}` : say('ready'));
+      });
+
+      // Inside the ring, in front of Hero and to its left: the hook from its right drives its head
+      // toward us.
+      world.camera.position.set(1.3, 1.55, 2.3);
+      world.controls.target.set(0, 1.25, 0);
+      world.controls.minDistance = 1.2;
+      world.controls.maxDistance = 9;
+      world.controls.maxPolarAngle = Math.PI / 2 - 0.05;
+      addEventListener('pagehide', () => world.dispose(), { once: true });
+    </script>
+  </body>
+</html>

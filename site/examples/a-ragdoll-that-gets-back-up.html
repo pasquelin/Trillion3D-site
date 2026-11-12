@@ -2,8 +2,8 @@
 <html lang="en">
   <head>
     <meta charset="utf-8" />
-    <title>A ragdoll that gets back up</title>
-    <meta name="thumbnail" content="4" />
+    <title>Getting up</title>
+    <meta name="thumbnail" content="7" />
     <style>
       html,
       body {
@@ -35,119 +35,151 @@
       <a href="https://polyformproject.org/licenses/noncommercial/1.0.0/">PolyForm Noncommercial 1.0.0</a>.
     </p>
     <script type="module">
-      import { animation, createWorld, geometry, helper, light, material, math, object, texture, wrap } from '../runtime/engine.js';
-      import { controls, language, readout, stage, words } from '../runtime/kit.js';
+      import { RAGDOLL_BEHAVIOURS, RAGDOLL_REFLEXES, animation, createWorld, geometry, light, material, math, object, texture, wrap } from '../runtime/engine.js';
+      import { controls, language, onClick, readout, stage, words } from '../runtime/kit.js';
       const say = words();
 
-      // One idea: an active ragdoll on its feet. It stands as its clip does; shoved, its reflexes —
-      // run by the physics each step — step to catch the push, or brace and
-      // guard its head as it falls, writhe, and get it up through the clip of the side it lies on.
+      // One idea: a body knocked down gets back up by itself. Each way is a behaviour of the
+      // engine's catalogue (`RAGDOLL_BEHAVIOURS`), played whole by `ragdoll.show(id)`: up through
+      // the get-up clip of the side it lies on (`getUp`), up by its own muscles with no clip
+      // (`riseUnaided`), or hurt, writhing where it fell and staying down (`writhe`). The same
+      // shove of its row knocks it over each time; its reflexes do the rest, run by the physics.
       const world = createWorld('view', { controls: 'orbit', physics: true });
       world.exposure = 1;
       stage(world, { geometry, light, material, math, object, texture, wrap });
-      // A training mat where it stands, flush on the floor.
-      const mat = object.mesh(geometry.box(3, 0.01, 3), material.meshStandard({ color: '#2f6f8f', roughness: 0.7 }));
+      // A gym: a training mat where it stands, flush with the floor, a static body; folded mats by
+      // the wall, drawn only.
+      const paint = (color) => material.meshStandard({ color, roughness: 0.75 });
+      const mat = object.mesh(geometry.box(4, 0.01, 4), paint('#2f6f8f'));
       mat.position.y = 0.005;
+      mat.material.physics = 'stone'; // as the stage's floor
+      mat.physics = 'static';
       world.scene.add(mat);
+      for (let k = 0; k < 4; k++) {
+        const folded = object.mesh(geometry.box(1.4, 0.16, 0.9), paint(k % 2 ? '#c4473a' : '#2f6f8f'));
+        folded.position.set(-3.4, 0.08 + k * 0.16, -4.2);
+        world.scene.add(folded);
+      }
 
-      // Hero, the robot of Trillion3D: its ragdoll the one the compiler fitted to its skin, a capsule a bone that
-      // counts and a swing-twist joint to the part above it (`model.skeleton.ragdoll`).
+      // Hero, the robot of Trillion3D, its idle clip playing: an active ragdoll's muscles drive
+      // each part toward it, so it stands as animated and gives under what strikes it.
       const model = await world.scene.load('../assets/examples/hero/cache/native/full/manifest.json');
       const clip = (name) => model.animations.find((each) => each.name === name);
-      // Its animation: a standing breath. An active ragdoll's muscles drive each part toward it.
       animation.createMixer(model).clipAction(clip('idle')).play();
       const ragdoll = await model.ragdoll();
       ragdoll.mode = 'active';
+      // The clips its get-up plays, by the side it lies on: from its back, from its front.
       ragdoll.getUpClips = { faceUp: clip('getUpFaceUp'), faceDown: clip('getUpFaceDown') };
 
-      // Its capsules and joint cones, as the Physics Asset editor draws them, on demand.
-      const guides = helper.ragdoll(ragdoll);
-      guides.visible = false;
-      world.scene.add(guides);
+      // The page's behaviours as the catalogue holds them, only those this engine has: one it
+      // gains later (`riseUnaided`) joins the list by itself.
+      const ROWS = ['getUp', 'riseUnaided', 'writhe'].map((id) => RAGDOLL_BEHAVIOURS.find((row) => row.id === id)).filter(Boolean);
+      // Every reflex at its default (`RAGDOLL_REFLEXES`): what each showing's own are set over.
+      const REFLEXES = Object.fromEntries(Object.entries(RAGDOLL_REFLEXES).map(([name, spec]) => [name, spec.default]));
 
-      // A push of `ui.push` newton-seconds on `part` at `point`, along `direction`, level with the
-      // floor (`ragdoll.hit(point, impulse, part)`: that very part, not the one nearest the point).
-      const strike = (point, direction, part) => ragdoll.hit(point, math.vector3(direction.x, 0, direction.z).normalize().multiplyScalar(ui.push), part);
-      // The shove: at the chest, away from the eye.
-      const shove = () => {
-        const chest = ragdoll.part('chest');
-        strike(chest.position, math.vector3().subVectors(chest.position, world.camera.position), chest);
-      };
-      // Up again by hand, where it lies: the model moved under it, its pose eased back onto the
-      // clip's over `RISE` seconds (`'animated'`), its mode given back after.
-      const RISE = 0.6;
-      let rising = 0;
-      const stand = () => {
-        const [root] = ragdoll.parts;
-        model.position.set(root.position.x, 0, root.position.z);
-        ragdoll.recover(RISE);
-        rising = RISE;
+      // Waits counted in the world's own seconds (`onFrame`'s `time`): a slow frame never cuts one
+      // short. `showing` tells a sequence the reader has started another meanwhile.
+      let now = 0,
+        showing = 0;
+      const timers = new Set();
+      const wait = (seconds) => new Promise((done) => timers.add({ at: now + seconds, done }));
+
+      // The row shown last; when it went down, and how long it took to stand again.
+      let row = ROWS[0],
+        down = null,
+        up = null;
+      ragdoll.on('fallen', () => (down ??= now));
+
+      // What the last showing asked, given back: its act let go (`act(name, null)`), its reflexes
+      // and its tuning the defaults again (`resetTuning`).
+      function quiet() {
+        for (const row of ROWS) if (row.trigger.kind === 'act') ragdoll.act(row.trigger.act, null);
+        ragdoll.reflexes = REFLEXES;
+        ragdoll.resetTuning();
+      }
+      // Back on its spot at once (`mode = 'animated'`: its bodies put on the clip's pose), facing
+      // the way it did — a get-up turns the model to where the body lay —, then active again.
+      async function stand(mine) {
+        quiet();
+        model.position.set(0, 0, 0);
+        model.rotation.set(0, 0, 0);
+        ragdoll.mode = 'animated';
+        await wait(0.6);
+        if (mine === showing) ragdoll.mode = 'active';
+        return mine === showing;
+      }
+      const reset = () => {
+        down = up = null;
+        stand(++showing);
       };
 
-      const REFLEXES = ['balance', 'brace', 'protectHead', 'writhe', 'getUp', 'stagger'];
+      // Knocked over by its row's own shove (`stimulus`: 2.9 of its legs a second on its trunk,
+      // toward its front), after the reflexes the row sets and its trigger — the get-up's weight,
+      // the writhe's, or the act `rise` held. Not standing on its spot, it is stood up there first.
+      async function knock() {
+        const mine = ++showing,
+          [pelvis] = ragdoll.parts;
+        down = up = null;
+        if (ragdoll.mode !== 'active' || !ragdoll.is('standing') || Math.hypot(pelvis.position.x, pelvis.position.z) > 0.5) {
+          if (!(await stand(mine))) return;
+          await wait(0.4);
+          if (mine !== showing) return;
+        }
+        quiet();
+        row = ROWS.find((each) => each.id === ui.way);
+        ragdoll.show(row.id);
+      }
+
       const ui = controls(
         {
-          shove: () => shove(),
-          stand: () => stand(),
-          push: [10, 200, 120, 5],
-          mode: ['active', 'limp', 'animated'],
-          strength: [0, 2, 1, 0.05],
-          ...Object.fromEntries(REFLEXES.map((name) => [name, [0, 1, ragdoll.reflexes[name], 0.05]])),
-          capsules: false,
+          way: ROWS.map((each) => each.id),
+          knock: () => knock(),
+          reset: () => reset(),
         },
-        (values, key) => {
-          if (key === 'mode') ragdoll.mode = values.mode;
-          ragdoll.strength = values.strength;
-          ragdoll.reflexes = Object.fromEntries(REFLEXES.map((name) => [name, values[name]]));
-          guides.visible = values.capsules;
-        },
+        // Another way picked: played at once.
+        (values, key) => key === 'way' && knock(),
       );
-
-      // The keys the banner names: Space shoves, R stands it up.
+      // The keys the banner names: Space knocks it down, R resets. A click on the scene knocks too.
       addEventListener('keydown', (event) => {
         if (event.repeat) return;
         if (event.code === 'Space') {
           event.preventDefault();
-          shove();
-        } else if (event.code === 'KeyR') stand();
+          knock();
+        } else if (event.code === 'KeyR') reset();
       });
-      // A click on Hero pushes the part it meets, where it meets it, along the ray: the
-      // physics answers the ray on the capsules themselves, the bodies of its object type (the
-      // Ragdoll profile lets the visibility channel through, as Unreal's), and names the part it
-      // met (`hit.part`), the one struck.
-      const canvas = document.getElementById('view');
-      canvas.addEventListener('pointerdown', async (event) => {
-        const hit = await world.raycast({ x: event.offsetX, y: event.offsetY }, { exact: true, objectTypes: ['physicsBody'] });
-        if (hit?.object === model && hit.part) strike(hit.point, math.vector3().subVectors(hit.point, world.camera.position), hit.part);
+      onClick(document.getElementById('view'), () => knock());
+
+      // What it does, in a line, read each frame from its state (`ragdoll.is`, `mode`, `settled`):
+      // a get-up by its clip is `'animated'` while it plays, one by its muscles kneels on the way.
+      const state = readout('state');
+      const seconds = (value) => value.toLocaleString(language(), { minimumFractionDigits: 1, maximumFractionDigits: 1 });
+      world.onFrame(({ time }) => {
+        now = time;
+        for (const timer of timers)
+          if (now >= timer.at) {
+            timers.delete(timer);
+            timer.done();
+          }
+        if (down !== null && up === null && ragdoll.mode === 'active' && ragdoll.is('standing')) up = now - down;
+        const hurt = row.id === 'writhe';
+        if (up !== null) state(say('up', { seconds: seconds(up) }));
+        else if (down === null) state(say(ragdoll.is('lostBalance') ? 'falling' : 'standing'));
+        else if (ragdoll.mode === 'animated' || ragdoll.is('kneeling')) state(say('rising'));
+        else if (ragdoll.settled) state(say(hurt ? 'staysDown' : 'resting'));
+        else state(say(hurt ? 'writhing' : 'down'));
       });
 
-      // What it does, told as it does it: its state, and its last few reflexes in a line.
-      const state = readout('state'),
-        told = readout('events');
-      const recent = [];
-      const showState = () => state(say(ragdoll.mode === 'animated' ? (ui.mode === 'animated' ? 'animated' : 'gettingUp') : ragdoll.settled ? 'lying' : ragdoll.fallen ? 'down' : 'standing'));
-      for (const event of ['stumbled', 'lostBalance', 'braced', 'fallen', 'settled', 'gotUp'])
-        ragdoll.on(event, () => {
-          recent.push(say(event));
-          if (recent.length > 4) recent.shift();
-          told(recent.join(' → '));
-          showState();
-        });
-      showState();
-      readout('parts')(ragdoll.parts.length.toLocaleString(language()));
-      world.onFrame(({ delta }) => {
-        if (rising > 0 && (rising -= delta) <= 0) ragdoll.mode = ui.mode;
-        if (guides.visible) guides.update();
-        showState();
-      });
-
-      // The figure framed whole and large, a little from its side.
-      world.camera.position.set(1.7, 1.35, 3.3);
-      world.controls.target.set(0, 0.92, 0);
+      // From its side: it falls across the view, and gets up where it lies.
+      world.camera.position.set(3.6, 1.5, 2.4);
+      world.controls.target.set(0, 0.6, 0.7);
       world.controls.minDistance = 1.5;
-      world.controls.maxDistance = 9;
+      world.controls.maxDistance = 10;
       world.controls.maxPolarAngle = Math.PI / 2 - 0.05;
       addEventListener('pagehide', () => world.dispose(), { once: true });
+
+      // Shown once by itself, a moment after it stands.
+      await wait(1);
+      if (showing === 0) knock();
     </script>
   </body>
 </html>

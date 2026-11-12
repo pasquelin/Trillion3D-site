@@ -1,0 +1,180 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Hit it anywhere</title>
+    <meta name="thumbnail" content="2.5" />
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #cfd6de;
+      }
+      canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+      }
+      p {
+        position: absolute;
+        bottom: 0;
+        margin: 0.5rem;
+        color: white;
+        font: 12px system-ui;
+      }
+      a {
+        color: inherit;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+    <p>
+      Hero © Alban Pasquelin —
+      <a href="https://polyformproject.org/licenses/noncommercial/1.0.0/">PolyForm Noncommercial 1.0.0</a>.
+    </p>
+    <script type="module">
+      import { RAGDOLL_BEHAVIOURS, animation, createWorld, geometry, helper, light, material, math, object, texture, wrap } from '../runtime/engine.js';
+      import { controls, onClick, readout, stage, words } from '../runtime/kit.js';
+      const say = words();
+
+      // One idea: a blow lands on whatever part of Hero you click. The physics names the part its
+      // ray met (`hit.part`), and `ragdoll.hit` pushes that very part at that very point: a head
+      // snaps back, a hand flies, a knee gives, and its balance steps to catch the rest. With the
+      // flinch on, Hero also raises its guard toward where the blow came from, bends away and ducks.
+      const HIT = RAGDOLL_BEHAVIOURS.find((row) => row.id === 'hit');
+      const world = createWorld('view', { controls: 'orbit', physics: true });
+      world.exposure = 1;
+      stage(world, { geometry, light, material, math, object, texture, wrap }, { width: 12, depth: 8 });
+      const add = (shape, look, x, y, z) => {
+        const mesh = object.mesh(shape, look);
+        mesh.position.set(x, y, z);
+        world.scene.add(mesh);
+        return mesh;
+      };
+      // A training corner: a blue mat under Hero, a static body (stone, as the stage's floor),
+      // padding on the wall, a heavy bag on its chain.
+      const mat = add(geometry.box(3, 0.01, 3), material.meshStandard({ color: '#24518c', roughness: 0.6, physics: 'stone' }), 0, 0.005, 0);
+      mat.castShadow = false;
+      mat.physics = 'static';
+      const padding = material.meshStandard({ color: '#1f4f8a', roughness: 0.45 });
+      for (let x = -3.5; x <= 3.5; x += 1) add(geometry.box(0.96, 1.5, 0.08), padding, x, 0.9, -3.96);
+      const steel = material.meshStandard({ color: '#3a3e44', metalness: 0.75, roughness: 0.45 });
+      add(geometry.box(0.08, 0.08, 1.9), steel, -2.6, 3.7, -3.05);
+      add(geometry.cylinder(0.012, 0.012, 1.2, 8), steel, -2.6, 3.1, -2.2);
+      add(geometry.capsule(0.19, 0.8, 8, 28), material.meshStandard({ color: '#6e2a22', roughness: 0.55 }), -2.6, 1.9, -2.2);
+
+      // Hero, breathing in its idle clip; its ragdoll active: its muscles drive each part toward
+      // the clip, its reflexes keep its balance, and get it up by the clip of the side it lies on.
+      const model = await world.scene.load('../assets/examples/hero/cache/native/full/manifest.json');
+      const clip = (name) => model.animations.find((each) => each.name === name);
+      animation.createMixer(model).clipAction(clip('idle')).play();
+      const ragdoll = await model.ragdoll();
+      ragdoll.mode = 'active';
+      ragdoll.getUpClips = { faceUp: clip('getUpFaceUp'), faceDown: clip('getUpFaceDown') };
+      // Its physics capsules, drawn on demand, the one struck shown selected.
+      const guides = helper.ragdoll(ragdoll);
+      world.scene.add(guides);
+
+      // The row counts its push in the body's legs a second: `speed × leg × mass` N·s, the same
+      // blow on any body. The panel shows it in N·s, the row's own push first.
+      const mass = ragdoll.asset.parts.reduce((sum, part) => sum + part.mass, 0);
+      const usual = Math.round(HIT.params.speed.default * ragdoll.measures.leg * mass);
+      const ui = controls(
+        {
+          blow: [0, usual * 8, usual, 1],
+          flinch: true,
+          capsules: false,
+          reset: () => reset(),
+        },
+        (values) => (guides.visible = values.capsules),
+      );
+
+      // A part's capsule centre in the world: its asset's centre, turned and placed with the part.
+      const centreOf = (part) => math.vector3().fromArray(ragdoll.asset.parts[part.index].center).applyQuaternion(part.quaternion).add(part.position);
+      const nameOf = (part) => (part.side ? say('sided', { side: say(part.side < 0 ? 'left' : 'right'), part: say(part.role) }) : say(part.role));
+
+      // The blow, drawn a moment where it lands: a glowing arrow along its push.
+      const glow = material.meshStandard({ color: '#000000', emissive: '#ff9b3d', emissiveIntensity: 12 });
+      const arrow = object.group();
+      for (const [shape, y] of [[geometry.cylinder(0.012, 0.012, 0.36, 10), 0.18], [geometry.cone(0.035, 0.1, 16), 0.41]]) {
+        const piece = object.mesh(shape, glow);
+        piece.position.y = y;
+        piece.castShadow = false;
+        arrow.add(piece);
+      }
+      arrow.visible = false;
+      world.scene.add(arrow);
+      let flare = 0;
+
+      // THE BLOW: `ui.blow` N·s along the line of sight, on the part named, at the point named
+      // (`ragdoll.hit(point, impulse, part)`, as Unreal's `AddImpulseAtLocation` on one body).
+      // The part struck gives, those hanging from it after it (the `stagger` reflex), and the
+      // balance steps to catch the push. While Hero gets up, the animation holds it: no blow lands.
+      const UP = math.vector3(0, 1, 0);
+      let struck = null;
+      function strike(part, point) {
+        if (ragdoll.mode !== 'active') return;
+        const way = math.vector3().subVectors(point, world.camera.position).normalize();
+        ragdoll.hit(point, way.clone().multiplyScalar(ui.blow), part);
+        // The flinch row: its act, over by itself, its guard raised toward where the blow came from.
+        if (ui.flinch) ragdoll.act('flinch', { toward: way.clone().negate() });
+        guides.select({ part: part.index, kind: 'capsule' });
+        arrow.quaternion.setFromUnitVectors(UP, way);
+        arrow.position.copy(point).addScaledVector(way, -0.46);
+        arrow.visible = true;
+        flare = 1.5;
+        struck = say('struck', { part: nameOf(part), push: ui.blow });
+      }
+
+      // A CLICK: the physics answers the ray on Hero's capsules (the bodies of its object type,
+      // `objectTypes: ['physicsBody']`) and names the part it met, whatever capsule is nearer.
+      onClick(document.getElementById('view'), async (event) => {
+        const hit = await world.raycast({ x: event.offsetX, y: event.offsetY }, { exact: true, objectTypes: ['physicsBody'] });
+        if (hit?.object === model && hit.part) strike(hit.part, hit.point);
+      });
+
+      // Reset: Hero back on its mark, its pose eased onto the clip over `RECOVER` seconds
+      // (`'animated'`), then active again.
+      const RECOVER = 0.5;
+      let recovering = 0;
+      function reset() {
+        model.position.set(0, 0, 0);
+        model.quaternion.identity();
+        ragdoll.recover(RECOVER);
+        recovering = RECOVER;
+        struck = null;
+        guides.select(null);
+      }
+      addEventListener('keydown', (event) => {
+        if (!event.repeat && event.code === 'KeyR') reset();
+      });
+
+      // Each frame: the first blow, on its head, 1.5 s in; the arrow fading; the line of what Hero does.
+      const status = readout('status');
+      const stateNow = () => (ragdoll.mode === 'animated' ? 'gettingUp' : ragdoll.fallen ? 'down' : ragdoll.is('lostBalance') ? 'falling' : ragdoll.is('stumbling') ? 'stepping' : 'standing');
+      let clock = 0,
+        shown = false;
+      world.onFrame(({ delta }) => {
+        clock += delta;
+        if (!shown && clock > 1.5) {
+          shown = true;
+          strike(ragdoll.part('head'), centreOf(ragdoll.part('head')));
+        }
+        if (recovering > 0 && (recovering -= delta) <= 0 && ragdoll.mode === 'animated') ragdoll.mode = 'active';
+        if (flare > 0 && (flare -= delta) <= 0) arrow.visible = false;
+        if (guides.visible) guides.update();
+        status(struck ? `${struck} — ${say(stateNow())}` : say('ready'));
+      });
+
+      // From in front of Hero and to its left, close: the whole of it, the mat around it.
+      world.camera.position.set(1.9, 1.5, 3.4);
+      world.controls.target.set(0, 1, 0);
+      world.controls.minDistance = 1.2;
+      world.controls.maxDistance = 9;
+      world.controls.maxPolarAngle = Math.PI / 2 - 0.05;
+      addEventListener('pagehide', () => world.dispose(), { once: true });
+    </script>
+  </body>
+</html>

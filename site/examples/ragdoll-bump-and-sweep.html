@@ -1,0 +1,235 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Bumped and swept</title>
+    <meta name="thumbnail" content="3" />
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #cfd6de;
+      }
+      canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+      }
+      p {
+        position: absolute;
+        bottom: 0;
+        margin: 0.5rem;
+        color: white;
+        font: 12px system-ui;
+      }
+      a {
+        color: inherit;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+    <p>
+      Hero © Alban Pasquelin —
+      <a href="https://polyformproject.org/licenses/noncommercial/1.0.0/">PolyForm Noncommercial 1.0.0</a>.
+    </p>
+    <script type="module">
+      import { animation, createWorld, geometry, light, material, math, object, ragdollBehaviour, texture, wrap } from '../runtime/engine.js';
+      import { controls, onClick, readout, stage, words } from '../runtime/kit.js';
+      const say = words();
+
+      // One idea: two blows from outside. 'bump': a body that strikes Hero — a crate thrown at it —
+      // is a hit by the share of the blow that body brought, answered as a punch is (`tuning.bump`).
+      // 'legSweep': a blow low across the shin of a leg it stands on takes that sole off its plant,
+      // and it falls to that side, its hands going out (`tuning.slip.sweep`). Both are rows of the
+      // engine's catalogue (`RAGDOLL_BEHAVIOURS`, read by `ragdollBehaviour`), which hold their defaults.
+      const BUMP = ragdollBehaviour('bump'),
+        SWEEP = ragdollBehaviour('legSweep');
+
+      const world = createWorld('view', { controls: 'orbit', physics: true });
+      world.exposure = 1;
+      stage(world, { geometry, light, material, math, object, texture, wrap }, { width: 12, depth: 10 });
+      // A stunt floor: a blue mat under Hero, a static body it stands and falls on (stone, as the
+      // stage's floor).
+      const mat = object.mesh(geometry.box(3.2, 0.01, 3.6), material.meshStandard({ color: '#2f6f8f', roughness: 0.75, physics: 'stone' }));
+      mat.position.set(0, 0.005, 0.4);
+      mat.castShadow = false;
+      mat.physics = 'static';
+      world.scene.add(mat);
+
+      // Hero on the mat, facing +z (its right toward −x), on its idle clip; its get-up clips.
+      const model = await world.scene.load('../assets/examples/hero/cache/native/full/manifest.json');
+      const clip = (name) => model.animations.find((each) => each.name === name);
+      animation.createMixer(model).clipAction(clip('idle')).play();
+      const ragdoll = await model.ragdoll();
+      ragdoll.mode = 'active';
+      ragdoll.getUpClips = { faceUp: clip('getUpFaceUp'), faceDown: clip('getUpFaceDown') };
+      // Its measures (metres) and mass (kg): the catalogue counts lengths in its heights and legs.
+      const { height, leg } = ragdoll.measures;
+      const mass = ragdoll.asset.parts.reduce((sum, part) => sum + part.mass, 0);
+      // Its own get-up reflex, given back before each blow: the sweep's row turns it off.
+      const GET_UP = ragdoll.reflexes.getUp;
+      // Which moving bodies' blows it answers as hits: `null`, every one's (a wall it walks into
+      // never counts, a static body).
+      ragdoll.struckBy = null;
+
+      // THE CRATE the bump row's scene holds (`needs`): a cube `size` heights wide weighing `mass`
+      // times Hero's own, on a stand `high` heights tall, its near face `ahead` legs before Hero's
+      // toes (some 15 cm before its place). A dynamic body: the row throws it at Hero's chest.
+      const need = BUMP.needs.find((each) => each.kind === 'crate');
+      const side = need.size * height,
+        high = need.high * height;
+      const SPOT = math.vector3(0, high + side / 2, 0.15 + need.ahead * leg + side / 2);
+      const stand = object.mesh(geometry.box(side, high, side), material.meshStandard({ color: '#4a5560', roughness: 0.6 }));
+      stand.position.set(0, high / 2, SPOT.z);
+      stand.physics = 'static';
+      const crate = object.mesh(geometry.box(side, side, side), material.meshStandard({ color: '#a77b4f', roughness: 0.8 }));
+      world.scene.add(stand, crate);
+      // Back on its stand, still: set again, its body is made anew where it now stands.
+      const crateBack = () => {
+        crate.position.copy(SPOT);
+        crate.quaternion.identity();
+        crate.physics = { type: 'dynamic', mass: need.mass * mass };
+      };
+      crateBack();
+
+      // A part's capsule centre in the world: its asset's centre, turned and placed with the part.
+      const centreOf = (part) => math.vector3().fromArray(ragdoll.asset.parts[part.index].center).applyQuaternion(part.quaternion).add(part.position);
+      // THE SWEEPER, drawn only: a padded bar on a rail behind Hero that runs in low from its right
+      // (−x) across its shins, mid-shin some 0.3 legs over its soles. As it meets the shin the row
+      // names (its right calf), the row's own blow lands.
+      const SHIN = ragdoll.part(SWEEP.params.role.default, SWEEP.params.side.default);
+      const PAD_FROM = -1.6;
+      const steel = material.meshStandard({ color: '#3a3e44', metalness: 0.7, roughness: 0.45 });
+      const rail = object.mesh(geometry.box(2.6, 0.03, 0.12), steel);
+      rail.position.set(-0.6, 0.015, -0.7);
+      const sweeper = object.group();
+      const carriage = object.mesh(geometry.box(0.18, 0.1, 0.2), steel);
+      carriage.position.set(0, 0.08, -0.7);
+      const pad = object.mesh(geometry.cylinder(0.07, 0.07, 0.95, 16).rotateX(Math.PI / 2), material.meshStandard({ color: '#c0392b', roughness: 0.6 }));
+      pad.position.set(0, 0.3 * leg, -0.3);
+      sweeper.add(carriage, pad);
+      sweeper.position.x = PAD_FROM;
+      world.scene.add(rail, sweeper);
+      let sweeping = null;
+
+      // Waits `seconds` of the world's own time (`onFrame`'s `time`).
+      const after = (seconds) =>
+        new Promise((done) => {
+          let end;
+          const stop = world.onFrame(({ time }) => {
+            end ??= time + seconds;
+            if (time >= end) {
+              stop();
+              done();
+            }
+          });
+        });
+
+      // THE BUMP, played whole (`ragdoll.show`): the row's tuning — `felt`, how strongly Hero feels
+      // a body's blow (0: pushed, no more); `share`, the striking body's own share of it —, then its
+      // stimulus: the crate thrown from its stand at Hero's chest at the row's speed.
+      // THE SWEEP, played whole as the pad meets the shin: its `slip` tuning — `sweep`, how much of
+      // a low blow its planted sole takes along the ground (0: its leg takes it all) —, then its call:
+      // a hit on the right calf toward its left at the row's push. It stays down (`getUp: 0`).
+      let turn = 0;
+      const kick = () => {
+        ragdoll.show(SWEEP.id, { sweep: ui.sweep ? 1 : 0 });
+        judge(turn, SWEEP);
+      };
+      async function play() {
+        if (ragdoll.fallen || ragdoll.mode !== 'active') await reset();
+        const mine = ++turn;
+        ragdoll.reflexes = { getUp: GET_UP };
+        if (ui.blow === 'legSweep') {
+          sweeping = 'in';
+          return tell('sweeping');
+        }
+        crateBack();
+        await after(0.3);
+        if (mine !== turn) return;
+        ragdoll.show(BUMP.id, { felt: ui.felt, object: crate });
+        tell('thrown');
+        judge(mine, BUMP);
+      }
+      // Judged when the row's time is up (`within`): still on its feet, or not.
+      async function judge(mine, row) {
+        await after(row.within);
+        if (mine === turn && ragdoll.mode === 'active' && !ragdoll.fallen) tell(row === BUMP ? 'tookIt' : 'held');
+      }
+
+      // Back on its spot: its pose eased onto its clip (`recover`, `'animated'`), then active again;
+      // the crate on its stand, the pad home.
+      async function reset() {
+        const mine = ++turn;
+        sweeping = null;
+        sweeper.position.x = PAD_FROM;
+        crateBack();
+        model.position.set(0, 0, 0);
+        model.rotation.set(0, 0, 0);
+        ragdoll.reflexes = { getUp: GET_UP };
+        ragdoll.recover(0.5);
+        await after(0.5);
+        ragdoll.mode = 'active';
+        if (mine === turn) tell('ready');
+      }
+
+      // The panel: which blow, how strongly a bump is felt (the row's own value first), whether the
+      // sweep takes the sole off its plant.
+      const ui = controls({
+        blow: [BUMP.id, SWEEP.id],
+        felt: [0, 4, BUMP.params.felt.default, 0.1],
+        sweep: SWEEP.params.sweep.default > 0,
+        go: () => play(),
+        reset: () => reset(),
+      });
+      const line = readout('now');
+      const tell = (key) => line(say(key));
+
+      // What it does, told as it does it (`ragdoll.on`).
+      ragdoll.on('stumbled', () => tell('stepping'));
+      ragdoll.on('lostBalance', () => tell('lost'));
+      ragdoll.on('fallen', () => tell(ragdoll.reflexes.getUp > 0 ? 'fellUp' : 'fellDown'));
+      ragdoll.on('gotUp', () => tell('up'));
+
+      // The pad's run: in at 4 m/s until it meets the shin (its capsule's edge, as it stands now),
+      // then home again, slowly.
+      world.onFrame(({ delta }) => {
+        if (sweeping === 'in') {
+          sweeper.position.x += 4 * delta;
+          if (sweeper.position.x >= centreOf(SHIN).x - 0.07 - ragdoll.asset.parts[SHIN.index].radius) {
+            sweeping = 'out';
+            kick();
+          }
+        } else if (sweeping === 'out' && (sweeper.position.x -= 1.2 * delta) <= PAD_FROM) {
+          sweeper.position.x = PAD_FROM;
+          sweeping = null;
+        }
+      });
+
+      // A click anywhere, or Space, plays the blow chosen; R resets.
+      onClick(world.canvas, () => play());
+      addEventListener('keydown', (event) => {
+        if (event.repeat) return;
+        if (event.code === 'Space') {
+          event.preventDefault();
+          play();
+        } else if (event.code === 'KeyR') reset();
+      });
+
+      // From Hero's front right: the crate's stand before it, the pad coming from its right.
+      world.camera.position.set(-3.4, 1.6, 3.2);
+      world.controls.target.set(0, 0.8, 0.5);
+      world.controls.minDistance = 1.5;
+      world.controls.maxDistance = 10;
+      world.controls.maxPolarAngle = Math.PI / 2 - 0.05;
+      addEventListener('pagehide', () => world.dispose(), { once: true });
+
+      // Once by itself, a moment after it stands; then it waits for you.
+      tell('ready');
+      await after(1.5);
+      if (turn === 0) play();
+    </script>
+  </body>
+</html>

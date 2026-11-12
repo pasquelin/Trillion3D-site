@@ -1,0 +1,199 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Curling up</title>
+    <meta name="thumbnail" content="5" />
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #2b2620;
+      }
+      canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+      }
+      p {
+        position: absolute;
+        bottom: 0;
+        margin: 0.5rem;
+        color: white;
+        font: 12px system-ui;
+      }
+      a {
+        color: inherit;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+    <p>
+      Hero © Alban Pasquelin —
+      <a href="https://polyformproject.org/licenses/noncommercial/1.0.0/">PolyForm Noncommercial 1.0.0</a>.
+    </p>
+    <script type="module">
+      import { RAGDOLL_REFLEXES, animation, createWorld, geometry, light, material, math, object, ragdollBehaviour } from '../runtime/engine.js';
+      import { controls, onClick, readout, words } from '../runtime/kit.js';
+      const say = words();
+
+      // One idea: a body folding itself up. Three rows of the engine's catalogue, each an act of the
+      // ragdoll (`ragdoll.act`) held until let go of: down on its bent legs, its trunk folded over
+      // its knees ('crouch', the act `crouch`); let down from its feet and rolled up into a ball, its
+      // arms round its knees ('rollUp'); curled up where it lies, knees to its chest ('foetal') —
+      // both the act `curl`, its hands at its chest or about its knees by the act's value.
+      const ROWS = ['rollUp', 'crouch', 'foetal'].map(ragdollBehaviour);
+
+      const world = createWorld('view', { controls: 'orbit', physics: true });
+      world.exposure = 1;
+      world.scene.background = math.color('#2b2620');
+      world.scene.sky = { atmosphere: false, sun: false, skyLight: false, clouds: false };
+
+      // A DOJO: a floor of tatami — straw mats edged in dark green — on dark boards, pale wooden
+      // walls between dark posts, a hanging scroll. Only the floor and its tatami are solid.
+      const look = (color, roughness = 0.8) => material.meshStandard({ color, roughness });
+      const put = (shape, finish, x, y, z) => {
+        const mesh = object.mesh(shape, finish);
+        mesh.position.set(x, y, z);
+        world.scene.add(mesh);
+        return mesh;
+      };
+      put(geometry.box(14, 0.2, 12), look('#4a3726', 0.7), 0, -0.1, 0).physics = 'static';
+      for (let row = 0; row < 6; row++)
+        for (let k = 0; k < 4; k++) {
+          const [x, z] = [-3 + k * 2, -2.5 + row];
+          const edge = put(geometry.box(2, 0.006, 1), look('#2f4a30'), x, 0.003, z),
+            straw = put(geometry.box(1.92, 0.008, 0.92), look('#c9b97a', 0.9), x, 0.004, z);
+          for (const mat of [edge, straw]) {
+            mat.castShadow = false;
+            mat.physics = 'static';
+          }
+        }
+      put(geometry.box(14, 4, 0.2), look('#d8c39a', 0.85), 0, 2, -3.6);
+      for (const x of [-6, -3, 0, 3, 6]) put(geometry.box(0.18, 4, 0.12), look('#3a2a1c', 0.7), x, 2, -3.45);
+      put(geometry.box(0.7, 1.6, 0.02), look('#f1ebdc', 0.9), 1.5, 2.2, -3.48);
+      put(geometry.box(0.08, 0.9, 0.025), look('#1d1a17', 0.9), 1.5, 2.25, -3.46);
+      world.scene.add(
+        light.directional({ color: '#ffe8c8', intensity: 2.6, castShadow: true, position: [-3, 8, 5] }),
+        light.hemisphere({ color: '#e9dcc4', groundColor: '#3b2f22', intensity: 1 }),
+      );
+
+      // HERO on the mats, facing the eye (+z), breathing in its idle clip; its ragdoll active, its
+      // get-up clips by the side it lies on.
+      const model = await world.scene.load('../assets/examples/hero/cache/native/full/manifest.json');
+      const clip = (name) => model.animations.find((each) => each.name === name);
+      animation.createMixer(model).clipAction(clip('idle')).play();
+      const ragdoll = await model.ragdoll();
+      ragdoll.mode = 'active';
+      ragdoll.getUpClips = { faceUp: clip('getUpFaceUp'), faceDown: clip('getUpFaceDown') };
+      // Its own reflexes, given back as it lets go: a curl turns its get-up off while it is held.
+      const OWN = Object.fromEntries(Object.entries(RAGDOLL_REFLEXES).map(([name, spec]) => [name, spec.default]));
+
+      // Waits counted in the world's own seconds (`onFrame`'s `time`); `turn` counts what was asked.
+      let now = 0,
+        turn = 0;
+      const waits = new Set();
+      const after = (seconds) => new Promise((done) => waits.add({ at: now + seconds, done }));
+
+      // The row held, if any, and whether it is lying down first.
+      let held = null,
+        lyingDown = false;
+      // On its spot, on its feet: what it let go of eased out while it is still simulated
+      // (`tuning.body.ease`), its bodies put on its clip (`mode = 'animated'`), then active.
+      async function stand(mine) {
+        await after(ragdoll.tuning.body.ease + 0.1);
+        if (mine !== turn) return false;
+        model.position.set(0, 0, 0);
+        model.rotation.set(0, 0, 0);
+        ragdoll.reflexes = OWN;
+        ragdoll.mode = 'animated';
+        await after(0.6);
+        if (mine === turn) ragdoll.mode = 'active';
+        return mine === turn;
+      }
+
+      // THE CHOSEN ROW, shown whole (`ragdoll.show`): the reflexes it sets — a curl's get-up off —
+      // then its act, at the panel's share. One that starts lying ('foetal', `from: 'lying'`) is
+      // staged as the engine stages it: its get-up off, let go (`fall()`), at rest on the mats.
+      async function curl() {
+        const mine = ++turn,
+          row = ROWS.find((each) => each.id === ui.pose);
+        lyingDown = false;
+        if (held) letGo();
+        if (ragdoll.mode !== 'active' || !ragdoll.is('standing')) if (!(await stand(mine))) return;
+        if (row.from === 'lying') {
+          lyingDown = true;
+          ragdoll.reflexes = { getUp: 0 };
+          ragdoll.fall();
+          for (let waited = 0; waited < 8 && !ragdoll.is('settled') && mine === turn; waited += 0.1) await after(0.1);
+          if (mine !== turn) return;
+          lyingDown = false;
+        }
+        ragdoll.show(row.id, { weight: ui.far / 100 });
+        held = row;
+      }
+      // LET GO (`act(name, null)`), its own reflexes back and active: crouched, it stands up;
+      // curled up on the ground, it gets up by itself through the clip of the side it lies on.
+      function letGo() {
+        ragdoll.act(held.trigger.act, null);
+        ragdoll.reflexes = OWN;
+        ragdoll.mode = 'active';
+        held = null;
+      }
+      const toggle = () => (held ? letGo() : curl());
+      // Everything let go of, and on its spot again.
+      function reset() {
+        held = null;
+        lyingDown = false;
+        for (const row of ROWS) ragdoll.act(row.trigger.act, null);
+        stand(++turn);
+      }
+
+      const ui = controls(
+        { pose: ROWS.map((row) => row.id), far: [10, 100, 100, 5], curl: () => toggle(), reset: () => reset() },
+        (values, key) => {
+          // Another pose: shown at once. Another share: the act held asked again with it.
+          if (key === 'pose') curl();
+          if (key === 'far' && held) ragdoll.perform(held.id, { weight: values.far / 100 });
+        },
+      );
+      addEventListener('keydown', (event) => {
+        if (event.repeat) return;
+        if (event.code === 'Space') {
+          event.preventDefault();
+          toggle();
+        } else if (event.code === 'KeyR') reset();
+      });
+      onClick(world.canvas, () => toggle());
+
+      // What it does, in a line.
+      const line = readout('hero');
+      world.onFrame(({ time }) => {
+        now = time;
+        for (const wait of waits)
+          if (now >= wait.at) {
+            waits.delete(wait);
+            wait.done();
+          }
+        if (lyingDown) line(say('lyingDown'));
+        else if (held) line(say(held.id === 'rollUp' && !ragdoll.fallen ? 'goingDown' : held.id));
+        else if (ragdoll.mode === 'animated') line(say('gettingUp'));
+        else line(say(ragdoll.is('standing') ? 'standing' : 'lying'));
+      });
+
+      // From the front, a little to its left and above: a body rolled up on the mats is seen whole.
+      world.camera.position.set(2.2, 1.6, 2.8);
+      world.controls.target.set(0, 0.6, 0);
+      world.controls.minDistance = 1.2;
+      world.controls.maxDistance = 9;
+      world.controls.maxPolarAngle = Math.PI / 2 - 0.05;
+      addEventListener('pagehide', () => world.dispose(), { once: true });
+
+      // Once by itself, a moment after it stands: it rolls up into a ball.
+      await after(1.5);
+      if (turn === 0) curl();
+    </script>
+  </body>
+</html>

@@ -36,7 +36,7 @@ scene of the lessons.
 
 ## Scenes modelled in code
 
-Thirty-two scenes are modelled in code for their example and released under
+Thirty-one scenes are modelled in code for their example and released under
 [CC0](https://creativecommons.org/publicdomain/zero/1.0/): nothing in them was taken from another
 work. Each has a writer under `scripts/docs/examples/`, seeded so the same code writes the same
 bytes on every machine, and is rebuilt, source and cache, by
@@ -64,7 +64,6 @@ scenes above (`full`, 2 threads, 256 MB, `qem-endpoints`, the default `bc7` text
 | `cooked-blocks/` | `cooked-blocks.ts` | `blocks.gltf`: forty-eight painted blocks over a stepped plinth, each node declaring a dynamic rigid body |
 | `long-district/` | `district.ts` | `district.gltf`: a street two kilometres long in metres, a bus shelter, shop windows, cars, flats with glazed windows, glass towers and a lake, a few models placed many times, each node marked for its HLOD group (`extras.hlod`) |
 | `particles-responsive/` | `sparks.ts` | `sparks.gltf`: two swarms of 150 glowing sparks whirling over a floor, one clip; the left swarm's materials keep a responsive temporal history |
-| `mannequin/` | `mannequin.ts` | `mannequin.gltf`: an artist's mannequin of 1.83 m skinned to Unreal's mannequin skeleton, a shell a bone and ball joints, and three clips: a standing breath and the two ways up from the floor; the compiler fits its ragdoll |
 | `hero/` | `hero.ts` | `hero.gltf` and `clips.bin`: the library's Hero (`models/hero/`, its `hero.bin` placed beside), a `Root` joint on the floor added above its hips, and seventeen clips written in code, no motion capture: a standing breath, a walk, a jog and a run that carry it forward at its feet, the walk in seven more directions (back, to each side, on each slant), two quarter turns on the spot that turn `Root`, a wave, a greeting, and the two ways up from the floor, each key of those resting its lowest part on the floor; the compiler fits its ragdoll |
 | `a-room-lit-in-advance/` | `room-lit-in-advance.ts` | `room.gltf` and `oak.png`: a gallery of 6 by 9 metres under beams, three tall west windows, a red and a teal wall, plaster forms on plinths, a terrace and a hedge outside, and its sun (`KHR_lights_punctual`); its job bakes a volumetric lightmap (`ROOM_BAKE`, `lightmapBake`) |
 | `reflections-from-the-scene/` | `mirror-room.ts` | `gallery.gltf`: a gallery of 10 by 10 metres closed on every side, a teal, a red and an ochre wall and a white one hung with three canvases, a polished stone floor, a mirror ball on a drum, a tall wall mirror, a slatted lantern and plaster forms on plinths |

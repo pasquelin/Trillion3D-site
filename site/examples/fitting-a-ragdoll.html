@@ -1,0 +1,161 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Fitting a ragdoll</title>
+    <meta name="thumbnail" content="4" />
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #262b33;
+      }
+      canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+    <p>
+      Hero © Alban Pasquelin —
+      <a href="https://polyformproject.org/licenses/noncommercial/1.0.0/">PolyForm Noncommercial 1.0.0</a>.
+    </p>
+    <script type="module">
+      import { animation, canvasRay, createWorld, geometry, helper, light, material, math, object, ragdoll as ragdolls, texture, wrap } from '../runtime/engine.js';
+      import { controls, language, readout, stage, words } from '../runtime/kit.js';
+      const say = words();
+
+      // Hero's ragdoll as Unreal's Physics Asset editor shows it: a capsule a body, a
+      // cone a joint. Hover and click to pick one; make the picked capsule thicker or thinner, fit
+      // the whole ragdoll again from Hero's skin with a smaller or larger least bone, or
+      // add a body to a bone that has none — each edit checked before it is made, the ragdoll
+      // swapped where it stands. Simulate lets it fall; paused, it advances a step at a time.
+      const world = createWorld('view', { controls: 'orbit', physics: true });
+      world.exposure = 1;
+      stage(world, { geometry, light, material, math, object, texture, wrap });
+
+      const HERO = '../assets/examples/hero';
+      const model = await world.scene.load(`${HERO}/cache/native/full/manifest.json`);
+      animation.createMixer(model).clipAction(model.animations.find((each) => each.name === 'idle')).play();
+      // `'animated'`: the clip moves it, the physics stands still — the editor's own pose.
+      const ragdoll = await model.ragdoll();
+      const fitted = ragdoll.asset;
+      const guides = helper.ragdoll(ragdoll);
+      world.scene.add(guides);
+
+      // The files Hero was compiled from: the compiler, run in the page, fits from them.
+      const files = new Map(
+        await Promise.all(
+          ['hero.gltf', 'hero.bin', 'clips.bin'].map(async (name) => [name, new Uint8Array(await (await fetch(`${HERO}/source/${name}`)).arrayBuffer())]),
+        ),
+      );
+      const source = { files, main: 'hero.gltf' };
+
+      // The bones a body can be added to: those of its skin holding none in the compile's fit.
+      const { bones, skins } = model.skeleton;
+      const skinned = new Set(skins.flatMap((skin) => skin.joints));
+      const bare = bones.filter((bone) => skinned.has(bone.index) && !fitted.parts.some((part) => part.bone === bone.index)).map((bone) => bone.name);
+
+      let selected = null;
+      // An edit, checked against Hero's skeleton first: refused, the ragdoll stays as it
+      // was and the problems are told; else it is swapped in where it stands.
+      const edit = async (asset) => {
+        const found = await ragdolls.check(asset, model);
+        problems(found.length ? found.map((each) => each.message).join(' · ') : say('none'));
+        if (found.length) return;
+        ragdoll.setAsset(asset);
+        if (selected && selected.part >= asset.parts.length) select(null);
+        show();
+      };
+      const scaled = (factor) => {
+        if (!selected) return;
+        edit({ parts: ragdoll.asset.parts.map((part, i) => (i === selected.part ? { ...part, radius: part.radius * factor } : part)) });
+      };
+      const refit = async () => edit(await ragdolls.refit(model, { source, ragdoll: { minBoneSize: ui.leastBone } }));
+      // A bone no vertex of the skin weighs on fits no body: the compiler refuses it, by name.
+      const addBody = async () => {
+        const part = await ragdolls.fitPart(model, ui.bone, { source, asset: ragdoll.asset }).catch((error) => {
+          if (!(error instanceof RangeError)) throw error;
+          problems(error.message);
+          return null;
+        });
+        if (part) edit({ parts: [...ragdoll.asset.parts, part] });
+      };
+
+      const ui = controls(
+        {
+          simulate: false,
+          paused: false,
+          step: () => world.physics.step(),
+          thicker: () => scaled(1.2),
+          thinner: () => scaled(1 / 1.2),
+          leastBone: [0.02, 0.3, 0.07, 0.01],
+          refit: () => refit(),
+          bone: bare.length ? bare : [''],
+          addBody: () => addBody(),
+          reset: () => edit(fitted),
+        },
+        (values, key) => {
+          // Simulating, it falls limp; stopped, it is back on its clip at once, as the editor's.
+          if (key === undefined || key === 'simulate') ragdoll.mode = values.simulate ? 'limp' : 'animated';
+          world.physics.paused = values.paused;
+        },
+      );
+
+      const parts = readout('parts'),
+        picked = readout('selected'),
+        size = readout('size'),
+        problems = readout('problems'),
+        pelvis = readout('pelvis');
+
+      // What the picked body is: its bone, its role, its capsule and its mass.
+      const metres = (value) => value.toLocaleString(language(), { maximumFractionDigits: 3 });
+      const show = () => {
+        parts(ragdoll.parts.length.toLocaleString(language()));
+        if (!selected) {
+          picked(say('nothing'));
+          size('—');
+          return;
+        }
+        const part = ragdoll.asset.parts[selected.part];
+        picked(say('picked', { bone: bones[part.bone].name, kind: say(selected.kind), role: part.role }));
+        size(say('size', { radius: metres(part.radius), length: metres(part.halfHeight * 2), mass: metres(part.mass) }));
+      };
+      const select = (pick) => {
+        selected = pick && { part: pick.part, kind: pick.kind };
+        guides.select(selected);
+        show();
+      };
+      problems(say('none'));
+      show();
+
+      // The pointer picks what it is over, a capsule exactly, a cone by its drawn surface; a click
+      // selects it, or clears the selection over nothing.
+      const canvas = document.getElementById('view');
+      const pickAt = (event) => guides.pick(canvasRay(world.camera, canvas, { x: event.offsetX, y: event.offsetY }));
+      canvas.addEventListener('pointermove', (event) => guides.hover(pickAt(event)));
+      canvas.addEventListener('click', (event) => select(pickAt(event)));
+      world.onFrame(() => {
+        guides.update();
+        pelvis(`${metres(ragdoll.part('pelvis').position.y)} m`);
+      });
+
+      // The keys the banner names, each a button of the panel too.
+      const KEYS = { KeyT: () => scaled(1.2), KeyG: () => scaled(1 / 1.2), KeyF: refit, KeyB: addBody, KeyP: () => world.physics.step(), KeyR: () => edit(fitted) };
+      addEventListener('keydown', (event) => {
+        if (!event.repeat) KEYS[event.code]?.();
+      });
+
+      // The figure framed whole and large, its guides in front of the wall.
+      world.camera.position.set(1.8, 1.5, 3);
+      world.controls.target.set(0, 0.95, 0);
+      world.controls.minDistance = 1;
+      world.controls.maxDistance = 8;
+      addEventListener('pagehide', () => world.dispose(), { once: true });
+    </script>
+  </body>
+</html>

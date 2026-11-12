@@ -1,0 +1,182 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Breaking the fall</title>
+    <meta name="thumbnail" content="3" />
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #cfd6de;
+      }
+      canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+      }
+      p {
+        position: absolute;
+        bottom: 0;
+        margin: 0.5rem;
+        color: white;
+        font: 12px system-ui;
+      }
+      a {
+        color: inherit;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+    <p>
+      Hero © Alban Pasquelin —
+      <a href="https://polyformproject.org/licenses/noncommercial/1.0.0/">PolyForm Noncommercial 1.0.0</a>.
+    </p>
+    <script type="module">
+      import { RAGDOLL_BEHAVIOURS, RAGDOLL_REFLEXES, animation, createWorld, geometry, light, material, math, object, texture, wrap } from '../runtime/engine.js';
+      import { controls, onClick, readout, stage, words } from '../runtime/kit.js';
+      const say = words();
+
+      // One idea: the reflexes that break a fall, each a behaviour of the engine's catalogue
+      // (`RAGDOLL_BEHAVIOURS`) played whole by `ragdoll.show(id, params)`. Shoved over, it reaches
+      // its hands for the ground, elbows giving (`brace`); struck on the head, it brings its arms up
+      // beside it and drops its chin (`protectHead`); or every reflex of its fall at once, from a
+      // dead weight to each as strong as its own (`fallReaction`). The slider is the row's own
+      // param: turned down, the same fall is taken with nothing to break it.
+      const world = createWorld('view', { controls: 'orbit', physics: true });
+      world.exposure = 1;
+      stage(world, { geometry, light, material, math, object, texture, wrap });
+      // A dojo: tatami where it falls — straw mats of 0.9 by 1.8 m in dark edging —, flush with
+      // the floor, static bodies that bear the body (stone, as the stage's floor).
+      const edging = object.mesh(geometry.box(5.5, 0.008, 5.5), material.meshStandard({ color: '#2d3a2a', roughness: 0.8, physics: 'stone' }));
+      edging.position.y = 0.004;
+      edging.physics = 'static';
+      world.scene.add(edging);
+      const straw = material.meshStandard({ color: '#c9c08a', roughness: 0.9, physics: 'stone' });
+      for (let x = 0; x < 6; x++)
+        for (let z = 0; z < 3; z++) {
+          const tatami = object.mesh(geometry.box(0.86, 0.008, 1.76), straw);
+          tatami.position.set(-2.25 + x * 0.9, 0.008, -1.8 + z * 1.8);
+          tatami.physics = 'static';
+          world.scene.add(tatami);
+        }
+
+      // Hero, the robot of Trillion3D, its idle clip playing: an active ragdoll's muscles drive
+      // each part toward it, so it stands as animated and gives under what strikes it.
+      const model = await world.scene.load('../assets/examples/hero/cache/native/full/manifest.json');
+      const clip = (name) => model.animations.find((each) => each.name === name);
+      animation.createMixer(model).clipAction(clip('idle')).play();
+      const ragdoll = await model.ragdoll();
+      ragdoll.mode = 'active';
+      ragdoll.getUpClips = { faceUp: clip('getUpFaceUp'), faceDown: clip('getUpFaceDown') };
+
+      // The page's behaviours as the catalogue holds them, only those this engine has: one it
+      // gains later (`fallReaction`) joins the list by itself.
+      const ROWS = ['brace', 'protectHead', 'fallReaction'].map((id) => RAGDOLL_BEHAVIOURS.find((row) => row.id === id)).filter(Boolean);
+      // Every reflex at its default (`RAGDOLL_REFLEXES`): what each showing's own are set over.
+      const REFLEXES = Object.fromEntries(Object.entries(RAGDOLL_REFLEXES).map(([name, spec]) => [name, spec.default]));
+
+      // Waits counted in the world's own seconds (`onFrame`'s `time`): a slow frame never cuts one
+      // short. `showing` tells a sequence the reader has started another meanwhile.
+      let now = 0,
+        showing = 0;
+      const timers = new Set();
+      const wait = (seconds) => new Promise((done) => timers.add({ at: now + seconds, done }));
+
+      // Back on its spot at once (`mode = 'animated'`: its bodies put on the clip's pose), its
+      // reflexes and tuning the defaults again (`resetTuning`), then active.
+      let row = ROWS[0],
+        struck = null;
+      const told = new Set();
+      async function stand(mine) {
+        ragdoll.reflexes = REFLEXES;
+        ragdoll.resetTuning();
+        model.position.set(0, 0, 0);
+        model.rotation.set(0, 0, 0);
+        ragdoll.mode = 'animated';
+        await wait(0.6);
+        if (mine === showing) ragdoll.mode = 'active';
+        return mine === showing;
+      }
+      const reset = () => {
+        struck = null;
+        told.clear();
+        stand(++showing);
+      };
+
+      // The row shown whole: the reflexes it sets, its trigger with the slider's strength — a
+      // reflex's `weight`, or the fall's `reactions` (`tuning.fall`) —, then what its row does to
+      // the body (`stimulus`): a shove of 2.9 of its legs a second on its trunk, or a tap on its
+      // head. Not standing on its spot, it is stood up there first.
+      async function push() {
+        const mine = ++showing,
+          shown = struck !== null;
+        struck = null;
+        told.clear();
+        if (shown || ragdoll.mode !== 'active' || !ragdoll.is('standing')) {
+          if (!(await stand(mine))) return;
+          await wait(0.4);
+          if (mine !== showing) return;
+        }
+        row = ROWS.find((each) => each.id === ui.reflex);
+        const param = 'weight' in row.params ? 'weight' : 'reactions';
+        ragdoll.show(row.id, { [param]: ui.strength / 100 });
+        struck = now;
+      }
+      // What it tells as it falls: its balance lost, a hand braced on the ground, fallen.
+      for (const event of ['lostBalance', 'braced', 'fallen']) ragdoll.on(event, () => told.add(event));
+
+      const ui = controls(
+        {
+          reflex: ROWS.map((each) => each.id),
+          strength: [0, 100, 100, 5],
+          push: () => push(),
+          reset: () => reset(),
+        },
+        // Another reflex picked: played at once.
+        (values, key) => key === 'reflex' && push(),
+      );
+      // The keys the banner names: Space pushes it, R resets. A click on the scene pushes too.
+      addEventListener('keydown', (event) => {
+        if (event.repeat) return;
+        if (event.code === 'Space') {
+          event.preventDefault();
+          push();
+        } else if (event.code === 'KeyR') reset();
+      });
+      onClick(document.getElementById('view'), () => push());
+
+      // What it does, in a line: from what it told, and — struck on the head — whether it is still
+      // on its feet once its row's time (`within`) is past.
+      const state = readout('state');
+      world.onFrame(({ time }) => {
+        now = time;
+        for (const timer of timers)
+          if (now >= timer.at) {
+            timer.done();
+            timers.delete(timer);
+          }
+        if (told.has('braced')) state(say('caught'));
+        else if (told.has('fallen')) state(say('flat'));
+        else if (told.has('lostBalance')) state(say('falling'));
+        else if (struck === null) state(say('standing'));
+        else if (row.id !== 'protectHead') state(say('pushed'));
+        else state(say(now - struck > row.within && ragdoll.is('standing') ? 'guarded' : 'struck'));
+      });
+
+      // From its side: it falls across the view, toward its front.
+      world.camera.position.set(3.4, 1.5, 2.4);
+      world.controls.target.set(0, 0.7, 0.6);
+      world.controls.minDistance = 1.5;
+      world.controls.maxDistance = 10;
+      world.controls.maxPolarAngle = Math.PI / 2 - 0.05;
+      addEventListener('pagehide', () => world.dispose(), { once: true });
+
+      // Shown once by itself, a moment after it stands.
+      await wait(1);
+      if (showing === 0) push();
+    </script>
+  </body>
+</html>
