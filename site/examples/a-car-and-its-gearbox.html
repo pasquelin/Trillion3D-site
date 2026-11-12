@@ -32,8 +32,9 @@
     <canvas id="view"></canvas>
     <canvas id="trace" width="720" height="240" data-example-overlay></canvas>
     <script type="module">
-      import { createWorld, geometry, light, material, math, object, terrain, vehicle } from '../runtime/engine.js';
-      import { controls, readout, valueNoise, vehicles } from '../runtime/kit.js';
+      import { VEHICLE_SPECS, createWorld, geometry, light, material, math, object, terrain, vehicle } from '../runtime/engine.js';
+      import { controls, readout, valueNoise, vehicles, words } from '../runtime/kit.js';
+      const say = words();
 
       const world = createWorld('view', { physics: true });
       world.exposure = 1;
@@ -97,16 +98,46 @@
       // changed over `switchTime` and the clutch closes again over `clutchReleaseTime`; no other
       // shift is made for `switchLatency` after. The panel changes them, and the steering's lock and
       // the engine's peak torque: the car is made again where it runs, keeping its pace.
+      // And the machine itself (`VehicleSpec`), from a few presets over the engine's Corvette
+      // (`VEHICLE_SPECS.car`): the torque curve, points `[rpm / maxRPM, torque / peak]`; the redline,
+      // the gears and the final drive; the springs' ride frequency (Hz), damping ratio (0 none, 1
+      // critical) and travel (m), longer than the sag their frequency asks; and the grip the brakes
+      // lock the wheels at.
+      const MACHINES = {
+        corvette: {},
+        racer: {
+          maxRPM: 8000,
+          torqueCurve: [[0, 0.45], [0.5, 0.75], [0.85, 1], [1, 0.92]],
+          gears: [2.9, 2.2, 1.75, 1.45, 1.22, 1.05],
+          finalDrive: 4.1,
+          suspensionFrequency: 2.6,
+          suspensionDamping: 0.7,
+          suspensionTravel: 0.08,
+          brakeGrip: 1.4,
+        },
+        tourer: {
+          idleRPM: 600,
+          maxRPM: 4500,
+          torqueCurve: [[0, 0.85], [0.35, 1], [0.7, 0.95], [1, 0.7]],
+          gears: [3, 1.95, 1.35, 1, 0.74],
+          finalDrive: 2.9,
+          suspensionFrequency: 1,
+          suspensionDamping: 0.3,
+          suspensionTravel: 0.3,
+          brakeGrip: 0.7,
+        },
+      };
       const { car, park, right, chase } = vehicles(world, { geometry, material, object, math, vehicle }, { above: 80 });
       let driven = null;
       const ui = controls(
         {
           autopilot: true,
           cruise: [20, 200, 150, 5],
+          machine: Object.keys(MACHINES),
           switchTime: [0, 2, 0.5, 0.05],
           clutchReleaseTime: [0, 1, 0.3, 0.05],
           switchLatency: [0, 2, 0.5, 0.05],
-          shiftUpRPM: [3000, 6000, 5400, 100],
+          shiftUpRPM: [3000, 7500, 5400, 100],
           maxSteerAngle: [0.2, 1, 0.5, 0.01],
           maxTorque: [200, 800, 475, 25],
           reset: () => right(driven),
@@ -118,15 +149,23 @@
           world.controls.enabled = !values.autopilot;
         },
       );
-      const options = () => ({
-        switchTime: ui.switchTime,
-        clutchReleaseTime: ui.clutchReleaseTime,
-        switchLatency: ui.switchLatency,
-        shiftUpRPM: ui.shiftUpRPM,
-        shiftDownRPM: ui.shiftUpRPM * 0.6,
-        maxSteerAngle: ui.maxSteerAngle,
-        maxTorque: ui.maxTorque,
-      });
+      // The machine picked, its shifts the panel's: up held under its redline (the engine refuses a
+      // shift up at or past it), down at 0.6 of that, below where each preset's largest step between
+      // gears lands, so that a shift never hunts back.
+      const options = () => {
+        const machine = MACHINES[ui.machine],
+          up = Math.min(ui.shiftUpRPM, 0.9 * (machine.maxRPM ?? VEHICLE_SPECS.car.maxRPM));
+        return {
+          ...machine,
+          switchTime: ui.switchTime,
+          clutchReleaseTime: ui.clutchReleaseTime,
+          switchLatency: ui.switchLatency,
+          shiftUpRPM: up,
+          shiftDownRPM: up * 0.6,
+          maxSteerAngle: ui.maxSteerAngle,
+          maxTorque: ui.maxTorque,
+        };
+      };
       driven = { ...car(options()), eye: [0, 3.2, 9] };
       // Set on the road where the page wrote its height: no ray need wait for the ground to stream in.
       await park(driven, [RING, 0], 0, heights[Math.round(HALF / QUAD) * SAMPLES + Math.round((RING + HALF) / QUAD)]);
@@ -160,7 +199,8 @@
       const speed = readout('speed'),
         gear = readout('gear'),
         rpm = readout('rpm'),
-        shift = readout('lastShift');
+        shift = readout('lastShift'),
+        specLine = readout('spec');
       const named = (g) => (g === -1 ? 'R' : g === 0 ? 'N' : String(g));
       // The engine speed and the gear over the last twelve seconds, drawn on the trace: each shift
       // a step of the gear and a dip of the engine while the clutch is open.
@@ -174,7 +214,7 @@
         trace.clearRect(0, 0, width, height);
         trace.lineWidth = 3;
         for (const [field, colour, scale] of [
-          ['rpm', '#ffd166', 6500],
+          ['rpm', '#ffd166', Math.max(6500, driven.driver.spec.maxRPM * 1.08)],
           ['gear', '#7fe3ff', 7],
         ]) {
           trace.strokeStyle = colour;
@@ -204,6 +244,9 @@
         speed(`${Math.round(Math.abs(driver.speed) * 3.6)} km/h`);
         gear(named(driver.gear));
         rpm(`${Math.round(driver.rpm)}`);
+        // The machine as the vehicle reads it (`driver.spec`: the kind's own, the options over it).
+        const { spec } = driver;
+        specLine(say('spec', { gears: spec.gears.length, finalDrive: spec.finalDrive, redline: spec.maxRPM, hz: spec.suspensionFrequency }));
         draw();
       });
       world.camera.position.set(RING + 6, 6, 12);

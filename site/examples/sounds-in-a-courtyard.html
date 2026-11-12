@@ -147,9 +147,13 @@
       world.scene.add(drone);
 
       // The hall is a room of sound: a box whose reverb the listener hears inside it, faded in and
-      // out, and whose walls lower and darken the sounds crossing them.
+      // out, and whose walls lower and darken the sounds crossing them. Its reverb (`SoundReverb`):
+      // early reflections, timed by the engine from the box's own sizes, then the late tail. The panel sets when the first reflection comes (`reflectionsDelay`), when the tail
+      // follows (`lateDelay`), how much of the trebles the reflections keep (`gainHF`) and how smooth
+      // the tail is (`diffusion`) — grainy only while it is also thin (`density`, below 1 here); the
+      // reverb's overall level is `gain`, the air's share of the tail's trebles `airAbsorptionGainHF`.
       const room = object.audioVolume(
-        { decayTime: 2.4, decayHFRatio: 0.7, reflectionsGain: 0.6, lateGain: 0.8, volume: 0.6, fadeTime: 0.5 },
+        { decayTime: 2.4, decayHFRatio: 0.7, reflectionsGain: 0.6, lateGain: 0.8, volume: 0.6, fadeTime: 0.5, density: 0.3, gain: 0.32, airAbsorptionGainHF: 0.994 },
         { exteriorVolume: 0.5, exteriorLPF: 2500, interiorVolume: 0.5, interiorLPF: 2500 },
       );
       room.position.set(hx, height / 2, hz);
@@ -190,14 +194,28 @@
           stand: Object.keys(STANDS),
           doppler: [0, 2, 1, 0.05],
           occlusion: true,
+          occlusionCheck: [0, 2, 0.1, 0.05],
           reverb: true,
+          firstReflection: [0, 0.3, 0.007, 0.001],
+          tailAfter: [0, 0.1, 0.011, 0.001],
+          trebles: [0, 1, 0.89, 0.01],
+          diffusion: [0, 1, 1, 0.05],
+          wallsEase: [0, 5, 0.5, 0.1],
           shapes: false,
           volume: [0, 1, 0.8, 0.05],
         },
         (values, key) => {
           whine.doppler = values.doppler;
           radio.attenuation = { ...radio.attenuation, occlusion: values.occlusion };
-          room.reverb = { ...room.reverb, apply: values.reverb };
+          // Seconds between two looks at what stands between the music box and the listener: long,
+          // its muffling comes or goes that late as you pass the doorway.
+          radio.occlusionInterval = values.occlusionCheck;
+          room.reverb = { ...room.reverb, apply: values.reverb, reflectionsDelay: values.firstReflection, lateDelay: values.tailAfter, gainHF: values.trebles, diffusion: values.diffusion };
+          // The walls' change (`SoundAmbientZone`): as the listener crosses them, the level and the
+          // cutoff of the sounds on the other side ease to theirs over these seconds — of those
+          // outside heard inside (`exterior…Time`), of those inside heard outside (`interior…Time`).
+          const ease = values.wallsEase;
+          room.zone = { ...room.zone, exteriorTime: ease, exteriorLPFTime: ease, interiorTime: ease, interiorLPFTime: ease };
           for (const shape of shapes) shape.setVisible(values.shapes);
           world.listener.volume = values.volume;
           if (!key || key === 'stand') {

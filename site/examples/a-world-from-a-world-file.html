@@ -36,7 +36,7 @@
       <a href="https://polyformproject.org/licenses/noncommercial/1.0.0/">PolyForm Noncommercial 1.0.0</a>.
     </p>
     <script type="module">
-      import { animation, createWorld, math } from '../runtime/engine.js';
+      import { animation, createWorld, math, object } from '../runtime/engine.js';
       import { controls, ease, language, mix, onClick, opening, readout, words } from '../runtime/kit.js';
       const say = words();
 
@@ -76,6 +76,45 @@
       const mixer = animation.createMixer(island);
       for (const clip of island.animations) if (clip.name === 'sails') mixer.clipAction(clip).play();
 
+      // A STREAMING SOURCE OF THE PAGE'S OWN at the lighthouse, on the headland (Unreal's World
+      // Partition streaming source component, `world.partition().addSource`): the island's cells
+      // stream round its node as they stream round the camera, wherever the camera flies. What it
+      // asks of them (`targetState`: `'activated'` loaded and drawn, `'loaded'` held in memory and
+      // drawn by nothing); the grids it streams, by name (`targetGrids`, read as `targetBehavior`
+      // says: `'include'` only those, `'exclude'` all but those; none named, every grid); and its
+      // shapes: none, one circle of each grid's own range; or 300 m for every grid
+      // (`useGridRange: false`, `radius`); or a 90° wedge of twice each range (`rangeScale`,
+      // `sector`, `sectorAngle`) opening toward the church (`axis`, in its node's frame). Each is
+      // a member of its handle, read at the next frame; `enabled` turns it off.
+      const partition = await world.partition();
+      const LIGHTHOUSE = actors.get('lighthouse').translation, CHURCH = actors.get('church').translation;
+      const lookout = object.group();
+      lookout.position.set(...LIGHTHOUSE);
+      const lighthouseSource = partition.addSource({ object: lookout, name: 'lighthouse' });
+      const inland = Math.hypot(CHURCH[0] - LIGHTHOUSE[0], CHURCH[2] - LIGHTHOUSE[2]);
+      const SHAPES = {
+        ranges: [],
+        circle: [{ useGridRange: false, radius: 300 }],
+        wedge: [{ rangeScale: 2, sector: true, sectorAngle: 90, axis: [(CHURCH[0] - LIGHTHOUSE[0]) / inland, 0, (CHURCH[2] - LIGHTHOUSE[2]) / inland] }],
+      };
+      const GRIDS = { all: ['include', []], main: ['include', ['main']], notMain: ['exclude', ['main']] };
+
+      // EACH CELL HEARD AS IT CHANGES (`partition.onCell`, Unreal's OnCellShown and OnCellHidden):
+      // a cell file of a main grid (`kind: 'cell'`) or an HLOD actor (`'hlod'`), `loaded` then
+      // `shown`, `hidden` then `unloaded`, the rank of its grid among the model's
+      // (`partition.grids`, which names them) and, a cell file, its coordinates on it
+      // (`[level, x, z]`). The page counts the cells held and shown, every source's together, and
+      // names the last.
+      const gridNames = partition.grids(island).map((grid) => grid.name ?? String(grid.rank));
+      const held = { cell: { loaded: 0, shown: 0 }, hlod: { loaded: 0, shown: 0 } };
+      const COUNTED = { loaded: ['loaded', 1], unloaded: ['loaded', -1], shown: ['shown', 1], hidden: ['shown', -1] };
+      let lastCell = null;
+      partition.onCell((event) => {
+        const [field, by] = COUNTED[event.state];
+        held[event.kind][field] += by;
+        lastCell = event;
+      });
+
       // THE GRIDS, as the writer compiled them (`ISLAND_PARTITION`): the main grid's cells are
       // 64 m a side, each loaded while the camera stands within 160 m of what it holds. An actor
       // may name another grid (`runtimeGrid`): the trees stream on the woods' grid, loaded 700 m
@@ -83,7 +122,8 @@
       // landmarks, the church and the lighthouse, on a grid loaded 1.2 km away. Past its range, a
       // cell is drawn by its HLOD actors, each level on a grid twice as coarse and loaded twice as
       // far: the objects themselves batched (HLOD 0), then one merged mesh and one atlas a cell
-      // (HLOD 1 and 2). No engine call reads a partition's grids back: the page names them.
+      // (HLOD 1 and 2). The page names their ranges; the engine reads the grids back by name
+      // (`partition.grids`, above).
       const RANGES = { mainRange: 160, woodsRange: 700, landmarkRange: 1200 };
 
       // THE FLIGHT: a loop over the harbour, the village, the farms, the headland and its
@@ -157,13 +197,18 @@
       //   levels drawn as voxels — bricks of 4³ — in their level's colour, triangles grey. The
       //   spruces turn to voxels where their voxels are finer than their simplified tiers; the oaks
       //   from the second level of their DAG, which their mesh names (`voxelLevel`).
+      // - The lighthouse's own source, in the HLOD view from 520 m out to sea and 320 m up: past
+      //   the camera's own HLOD 0 range, so the white round the lighthouse is its source's doing.
       const LOOKS = {
         island: { view: 'beauty', shot: 'flight' },
         standIns: { view: 'hlod', shot: 'flight' },
         square: { view: 'beauty', shot: 'square' },
         wall: { view: 'lod', shot: 'wall' },
         woods: { view: 'voxels', shot: 'woods' },
+        lighthouse: { view: 'hlod', shot: 'lighthouse' },
       };
+      // The way from the island's middle out past the lighthouse.
+      const OUT = Math.atan2(LIGHTHOUSE[2], LIGHTHOUSE[0]);
       const SHOTS = {
         flight: (time) => {
           const metres = overSquare + SPEED * Math.max(0, time - HOLD);
@@ -181,6 +226,13 @@
         woods: (time) => {
           const away = pulled(time, 90, 760, 24);
           return { position: [WOOD[0] + EAST[0] * away, WOOD[1] + 0.47 * away, WOOD[2] + EAST[1] * away], target: WOOD };
+        },
+        lighthouse: (time) => {
+          const turn = OUT + 0.25 * Math.sin(time / 8);
+          return {
+            position: [LIGHTHOUSE[0] + 520 * Math.cos(turn), 320, LIGHTHOUSE[2] + 520 * Math.sin(turn)],
+            target: [LIGHTHOUSE[0] - 80 * Math.cos(OUT), 30, LIGHTHOUSE[2] - 80 * Math.sin(OUT)],
+          };
         },
       };
       // Each shot flies the camera on its own until a press on the view, or one of the keys,
@@ -208,6 +260,9 @@
           range: [0.25, 3, 1, 0.05],
           standIns: true,
           standIn: ['none', '0', '1', '2'],
+          source: ['activated', 'loaded', 'off'],
+          sourceGrids: ['all', 'main', 'notMain'],
+          sourceShape: Object.keys(SHAPES),
           again: () => fly(LOOKS[values.look].shot),
         },
         (values, key) => {
@@ -224,6 +279,13 @@
           if (key === undefined || key === 'range' || key === 'standIns')
             world.worldStreaming = { worldStreamingRangeScale: values.range, hlodEnabled: values.standIns };
           if (key === 'standIn') showStandIn();
+          // The lighthouse's source, written member by member.
+          if (key === undefined || key.startsWith('source')) {
+            lighthouseSource.enabled = values.source !== 'off';
+            if (values.source !== 'off') lighthouseSource.targetState = values.source;
+            [lighthouseSource.targetBehavior, lighthouseSource.targetGrids] = GRIDS[values.sourceGrids];
+            lighthouseSource.shapes = SHAPES[values.sourceShape];
+          }
           ranges();
           world.invalidate();
         },
@@ -239,6 +301,7 @@
         for (const [show, metres] of rangeReadouts) show(`${count(Math.round(metres * values.range))} m`);
       };
       const drawn = readout('triangles');
+      const cellsHeld = readout('cells'), standInsHeld = readout('hlodActors'), lastHeard = readout('lastCell');
       const picked = readout('picked'), model = readout('model'), mesh = readout('mesh'), settings = readout('settings');
       const drawnAs = readout('drawnAs'), standInsOf = readout('standIns');
       picked(say('clickOne'));
@@ -360,6 +423,11 @@
       world.onFrame(({ metrics }) => {
         const selected = metrics.selectedTriangles;
         drawn(selected == null ? '—' : count(selected));
+        cellsHeld(say('held', { loaded: count(held.cell.loaded), shown: count(held.cell.shown) }));
+        standInsHeld(say('held', { loaded: count(held.hlod.loaded), shown: count(held.hlod.shown) }));
+        if (!lastCell) return;
+        const { state, kind, grid, coordinates, cell } = lastCell;
+        lastHeard(say(kind === 'cell' ? 'cellEvent' : 'actorEvent', { state: say(`state-${state}`), grid: gridNames[grid], at: coordinates?.join(', '), cell }));
       });
       addEventListener('pagehide', () => world.dispose(), { once: true });
     </script>

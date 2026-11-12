@@ -1,0 +1,202 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Staged by the engine</title>
+    <meta name="thumbnail" content="7" />
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #cfd6de;
+      }
+      canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+      }
+      p {
+        position: absolute;
+        bottom: 0;
+        margin: 0.5rem;
+        color: white;
+        font: 12px system-ui;
+      }
+      a {
+        color: inherit;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+    <p>
+      Hero © Alban Pasquelin —
+      <a href="https://polyformproject.org/licenses/noncommercial/1.0.0/">PolyForm Noncommercial 1.0.0</a>.
+    </p>
+    <script type="module">
+      import { animation, createWorld, geometry, light, material, math, object, RAGDOLL_STAGING, ragdollBehaviour, texture, wrap } from '../runtime/engine.js';
+      import { controls, language, onClick, readout, stage, words } from '../runtime/kit.js';
+      const say = words();
+      const metres = (value) => value.toLocaleString(language(), { maximumFractionDigits: 2 });
+
+      // One idea: a page needs no scenery code of its own. Given the world, `ragdoll.show(id,
+      // params, stimulus, world, options)` stages a behaviour of the engine's catalogue
+      // (`RAGDOLL_BEHAVIOURS`) by itself: it builds what the row's `needs` ask about Hero's place —
+      // a ladder, a beam, a trampoline's bed on its spring, a ledge, a flight of stairs, another
+      // Hero —, sized by Hero's measures, brings Hero into the state the row starts from (`from`:
+      // on its feet, let go over a drop, hanging by both hands from the ledge, the stand it stood on
+      // taken away), then plays the row. It resolves with what it built (`RagdollStaged`).
+      const ROWS = ['ladder', 'beam', 'trampoline', 'ledgeHang', 'rollDownStairs', 'grabAndThrow'].map(ragdollBehaviour);
+      const byId = Object.fromEntries(ROWS.map((row) => [row.id, row]));
+
+      const world = createWorld('view', { controls: 'orbit', physics: true });
+      world.exposure = 1;
+      stage(world, { geometry, light, material, math, object, texture, wrap });
+
+      // Hero on its mark, facing +z: its idle clip, its get-up clips.
+      const HERO = '../assets/examples/hero/cache/native/full/manifest.json';
+      const clipOf = (model, name) => model.animations.find((each) => each.name === name);
+      const model = await world.scene.load(HERO);
+      animation.createMixer(model).clipAction(clipOf(model, 'idle')).play();
+      const ragdoll = await model.ragdoll();
+      ragdoll.getUpClips = { faceUp: clipOf(model, 'getUpFaceUp'), faceDown: clipOf(model, 'getUpFaceDown') };
+
+      // The other Heros a row's scene holds (its need 'character'): the staging asks
+      // `options.another()` for each — a figure of Hero's own skeleton in no scene and with no
+      // ragdoll —, then places it, turns it and makes its ragdoll with Hero's asset. A second load
+      // of Hero's manifest is another placement of the same model; on its idle clip, kept out of
+      // the scene until the engine places it.
+      const OTHERS = Math.max(0, ...ROWS.flatMap((row) => row.needs.filter((need) => need.kind === 'character').map((need) => need.count)));
+      const spares = [];
+      for (let k = 0; k < OTHERS; k++) {
+        const spare = await world.scene.load(HERO);
+        animation.createMixer(spare).clipAction(clipOf(spare, 'idle')).play();
+        spare.removeFromParent();
+        spares.push(spare);
+      }
+      let given = 0;
+      const another = () => spares[given++];
+
+      // Waits `seconds` of the world's own time (`onFrame`'s `time`).
+      const after = (seconds) =>
+        new Promise((done) => {
+          let end;
+          const stop = world.onFrame(({ time }) => {
+            end ??= time + seconds;
+            if (time < end) return;
+            stop();
+            done();
+          });
+        });
+
+      // R: what the row asked let go of — its act, its grips —, then what the engine built taken
+      // away (`staged.dispose()`: its boxes, its spring, the other Heros); the reflexes and the
+      // tuning a row sets back to Hero's own (`resetReflexes`, `resetTuning`); Hero put on its clip
+      // on its mark at once (`'animated'`), then active, on its feet.
+      let staged = null,
+        busy = false,
+        turn = 0;
+      async function stand() {
+        const mine = ++turn;
+        for (const row of ROWS) if (row.trigger.kind === 'act') ragdoll.act(row.trigger.act, null);
+        ragdoll.release();
+        staged?.dispose();
+        staged = null;
+        ragdoll.resetReflexes();
+        ragdoll.resetTuning();
+        model.position.set(0, 0, 0);
+        model.rotation.set(0, 0, 0);
+        ragdoll.mode = 'animated';
+        built(say('nothing'));
+        await after(0.3);
+        if (mine !== turn) return false;
+        ragdoll.mode = 'active';
+        tell('ready');
+        return true;
+      }
+
+      // SPACE: the chosen row staged and played by the engine. The staging runs over a few
+      // seconds of the world and cannot be stopped, so nothing else is asked meanwhile (`busy`).
+      // Its one value the panel sets: how long Hero stands still on its feet before the row
+      // starts (`RAGDOLL_STAGING.wait.settle`, through `options.staging`); every other at its
+      // default. Once played, the row is judged by the state it ends in (`ends`) after `within`.
+      async function play() {
+        if (busy) return;
+        busy = true;
+        const row = byId[ui.scene];
+        await stand();
+        tell('building');
+        given = 0;
+        const options = { another, staging: { wait: { settle: ui.settle } } };
+        staged = await ragdoll.show(row.id, {}, undefined, world, options).catch((error) => (console.warn(error), null));
+        busy = false;
+        if (!staged) return tell('refused');
+        const mine = turn;
+        // The engine draws what it builds as plain boxes: the page only tints them and lets them
+        // cast their shadows.
+        for (const [kind, nodes] of staged.nodes)
+          for (const node of nodes) {
+            node.material?.color.set(TINT[kind] ?? '#b9b1a4');
+            node.castShadow = true;
+          }
+        built(builtBy(staged));
+        tell(row.id);
+        await after(row.within);
+        if (mine === turn) tell(ragdoll.is(row.ends) ? `${row.id}Done` : 'otherwise');
+      }
+      const TINT = { ladder: '#a0703c', beam: '#8a5a2b', trampoline: '#23262b', platform: '#9aa3ad', stairs: '#b9b1a4' };
+
+      // What the engine built, by the need that asked it (`staged.nodes`: a ladder's rungs, the
+      // stairs' blocks…), and the other Heros it made (`staged.others`; `staged.about` is the part
+      // of the first its act is about — the other's chest, for the throw), sized to Hero
+      // (`ragdoll.measures`, metres): every length of a row is in Hero's heights and legs.
+      function builtBy({ nodes, others }) {
+        const what = [...nodes].filter(([, list]) => list.length).map(([kind, list]) => say(`${kind}Built`, { n: list.length }));
+        if (others.length) what.push(say('characterBuilt', { n: others.length }));
+        return say('built', { what: what.join(', '), m: metres(ragdoll.measures.height) });
+      }
+
+      // The panel: which scene, and how long Hero stands still first (s), within the staging's
+      // own bounds. A scene picked is played at once.
+      const SETTLE = RAGDOLL_STAGING.wait.settle;
+      const ui = controls(
+        {
+          scene: ROWS.map((row) => row.id),
+          settle: [SETTLE.minimum, Math.min(3, SETTLE.maximum), SETTLE.default, 0.1],
+          play: () => play(),
+          reset: () => !busy && stand(),
+        },
+        (values, key) => key === 'scene' && play(),
+      );
+      const built = readout('built'),
+        now = readout('now');
+      const tell = (key) => now(say(key));
+
+      // A click anywhere plays; the keys the banner names: Space plays, R resets.
+      onClick(world.canvas, () => play());
+      addEventListener('keydown', (event) => {
+        if (event.repeat) return;
+        if (event.code === 'Space') {
+          event.preventDefault();
+          play();
+        } else if (event.code === 'KeyR' && !busy) stand();
+      });
+
+      // From Hero's left, a little behind and above: each scene in profile — what the engine
+      // builds stands before Hero (+z), the face of the ledge it hangs from toward the camera.
+      world.camera.position.set(6.5, 2.8, -1.2);
+      world.controls.target.set(0, 1.5, 0.9);
+      world.controls.minDistance = 2;
+      world.controls.maxDistance = 20;
+      world.controls.maxPolarAngle = Math.PI / 2 - 0.05;
+      addEventListener('pagehide', () => world.dispose(), { once: true });
+
+      // Once by itself, a moment after Hero stands; then it waits for you.
+      if ((await stand()) && turn === 1) {
+        await after(0.5);
+        if (turn === 1 && !busy) play();
+      }
+    </script>
+  </body>
+</html>

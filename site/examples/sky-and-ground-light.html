@@ -22,7 +22,8 @@
     <canvas id="view"></canvas>
     <script type="module">
       import { createWorld, geometry, material, object, light, math } from '../runtime/engine.js';
-      import { controls, readout, opening, ease } from '../runtime/kit.js';
+      import { controls, readout, opening, ease, words } from '../runtime/kit.js';
+      const say = words();
 
       const world = createWorld('view', { controls: 'orbit' });
       world.exposure = 1;
@@ -83,12 +84,38 @@
       world.controls.maxDistance = 34;
       world.controls.maxPolarAngle = Math.PI / 2 - 0.05;
 
+      // THE SKY CAPTURED. The two colours stand for a sky; the sky module computes one
+      // (`world.scene.sky`): the air lit by the page's sun (`atmosphere`, its own sun left out),
+      // caught into a cube that lights the scene (`skyLight`): the sky above, and below the horizon
+      // the place's ground as one colour (`lowerHemisphereColor`, linear: its colour times the
+      // light a high sun and the sky shed on it, over π). The sun then crosses the sky by itself,
+      // from high to the horizon and back, and the cube must follow (`world.skyQuality`):
+      // - 'spread over images', the engine's default: the capture cut into steps, one an image,
+      //   the cube swapped when they are done — some 16 images at 2 faces of the sky an image
+      //   (`skyLightTimeSlicing`, `skyLightFacesPerFrame` 1 to 6), so the light follows the sky
+      //   by small jumps;
+      // - 'every image': captured whole again in each image, no slicing: it follows smoothly,
+      //   at a cost each image;
+      // - 'once': no real-time capture (`skyLightRealTimeCapture` off): the sky is caught when it
+      //   is asked, then kept while the sun moves on — the sculptures keep the light of a sky that
+      //   is no longer there.
+      const CAPTURES = {
+        'spread over images': { skyLightRealTimeCapture: true, skyLightTimeSlicing: true },
+        'every image': { skyLightRealTimeCapture: true, skyLightTimeSlicing: false },
+        'once': { skyLightRealTimeCapture: false, skyLightTimeSlicing: true },
+      };
+      const SUN_FAR = Math.hypot(6, 10, 5), SUN_ROUND = Math.atan2(6, 5);
+      let sunTime = 0;
+
       let skyShown = null, groundShown = null;
       const ui = controls({
         place: Object.keys(PLACES),
         skyStrength: [0, 3, 1.6, 0.05],
         sun: true,
         float: true,
+        capturedSky: false,
+        capture: Object.keys(CAPTURES),
+        facesPerFrame: [1, 6, 2, 1],
       }, (values, key) => {
         const place = PLACES[values.place];
         if (key === undefined || key === 'place') {
@@ -96,14 +123,33 @@
           sky.groundColor.set(place.ground);
           sun.color.set(place.sun);
           floorMatter.color.set(place.ground).multiplyScalar(0.8);
-          skyShown?.(place.sky);
           groundShown?.(place.ground);
         }
-        sky.intensity = values.skyStrength;
+        skyShown?.(values.capturedSky ? say('computedSky') : place.sky);
+        // The captured sky in place of the two colours: at a sky strength of 1.6 its light is the
+        // air's as computed (`skyLight.intensity` 1). The air's light is the sun's, a small share
+        // of it, so the exposure is then the engine's own (`'auto'`).
+        sky.intensity = values.capturedSky ? 0 : values.skyStrength;
+        if (values.capturedSky && ['capturedSky', 'place', 'skyStrength'].includes(key))
+          world.scene.sky = {
+            atmosphere: true,
+            sun: false,
+            clouds: false,
+            heightFog: false,
+            skyLight: { intensity: values.skyStrength / 1.6, lowerHemisphereIsSolidColor: true, lowerHemisphereColor: math.color(place.ground).multiplyScalar(0.45).toArray() },
+          };
+        else if (key === 'capturedSky') world.scene.sky = false;
+        if (key === 'capturedSky') {
+          sunTime = 0;
+          sun.position.set(6, 10, 5);
+          world.exposure = values.capturedSky ? 'auto' : 1;
+        }
+        world.skyQuality = { ...CAPTURES[values.capture], skyLightFacesPerFrame: values.facesPerFrame };
         // Behind the sculptures, the place's sky itself, fading to dusk as its light is turned down.
         backdrop.copy(DUSK).lerp(sky.color, math.clamp(values.skyStrength / 1.6, 0, 1));
         // Without the sun, only the sky and the ground light the scene: no shadow, no key, just
-        // the gradient from one colour to the other.
+        // the gradient from one colour to the other. Under the captured sky the air goes dark with
+        // it: nothing lights it any more.
         sun.intensity = values.sun ? 1.4 : 0;
         world.invalidate();
       });
@@ -122,6 +168,12 @@
       let time = 0;
       world.onFrame(({ delta }) => {
         time += Math.min(delta, 0.05);
+        // Under the captured sky, the sun from 52° high down to 2° and back every 16 s.
+        if (ui.capturedSky) {
+          sunTime += Math.min(delta, 0.05);
+          const up = math.degToRad(27 + 25 * Math.cos((sunTime / 16) * Math.PI * 2));
+          sun.position.set(Math.cos(up) * Math.sin(SUN_ROUND) * SUN_FAR, Math.sin(up) * SUN_FAR, Math.cos(up) * Math.cos(SUN_ROUND) * SUN_FAR);
+        }
         for (const { mesh, x, y, z, bob, rest, phase, delay } of floaters) {
           const lift = ease.inOut((time - 0.3 - delay) / 1.6);
           const drift = ui.float ? Math.sin(time * 0.8 + phase) * bob : 0;

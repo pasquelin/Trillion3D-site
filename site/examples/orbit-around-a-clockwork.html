@@ -22,7 +22,8 @@
     <canvas id="view"></canvas>
     <script type="module">
       import { createWorld, geometry, material, object, light, math, effect } from '../runtime/engine.js';
-      import { controls } from '../runtime/kit.js';
+      import { controls, readout, words } from '../runtime/kit.js';
+      const say = words();
 
       // The gear train, in two planes: front (z 0.3) and back (z -0.3). A gear's pitch radius is
       // MODULE × teeth / 2; two gears that mesh stand exactly the sum of their radii apart, and a
@@ -176,14 +177,36 @@
       };
       look(VIEWS['three-quarter']);
 
+      // The turntable: the orbit turns round its target by itself, radians a second
+      // (`world.controls.autoRotate`; negative the other way, 0 holds it), until the first press or
+      // wheel notch on the canvas — the viewer has taken the camera, and it rests for good. A view
+      // picked or the slider moved gives it back: the orbit made again on the same camera and
+      // target (`world.controls.follow()`) is a fresh one, which turns again.
+      let taken = false;
+      const giveBack = () => {
+        if (!taken) return;
+        taken = false;
+        world.controls.follow();
+      };
+      for (const type of ['pointerdown', 'wheel']) world.canvas.addEventListener(type, () => (taken = true));
+
       const ui = controls({
         view: Object.keys(VIEWS),
         speed: [0, 3, 1], brass: '#d4a24c',
+        turntable: [-30, 30, 6, 1],
+        rotateSpeed: [0.2, 3, 1, 0.1],
       }, (values, key) => {
         if (key === 'view') look(VIEWS[values.view]);
         if (key === 'brass' || key === undefined) brass.color.set(values.brass);
+        if (key === 'turntable' || key === 'view') giveBack();
+        world.controls.autoRotate = (values.turntable * Math.PI) / 180;
+        // How far a drag turns it (`world.controls.rotateSpeed`): at 1, a drag the canvas's
+        // height long goes once round; at 2, twice.
+        world.controls.rotateSpeed = values.rotateSpeed;
         world.invalidate();
       });
+      // Whether the turntable turns, stands still at 0, or rests in the viewer's hand.
+      const table = readout('turntable');
       let time = 0;
       world.onFrame(({ delta }) => {
         time += delta * ui.speed;
@@ -193,6 +216,7 @@
         const ticks = Math.floor(time) + Math.min(1, (time % 1) * 6);
         const turn = (-ticks * Math.PI * 2) / escape.spec.teeth / escape.ratio;
         for (const { mesh, ratio, phase } of gears.values()) mesh.rotation.z = phase + turn * ratio;
+        table(say(!ui.turntable ? 'still' : taken ? 'taken' : 'turning'));
         // Stopped at speed zero, the clock is a still image.
         if (ui.speed) world.invalidate();
       });

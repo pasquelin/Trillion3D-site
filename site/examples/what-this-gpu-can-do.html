@@ -1,0 +1,208 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>What this GPU can do</title>
+    <meta name="thumbnail" content="5" />
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #1b222c;
+      }
+      canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+    <script type="module">
+      import { createWorld, detectCapabilities, geometry, light, material, math, object, probeWorldDevice, texture } from '../runtime/engine.js';
+      import { controls, language, onClick, readout, words } from '../runtime/kit.js';
+      const say = words();
+
+      // WHAT THIS GPU CAN DO, asked before any world is made — the check a page runs to show
+      // something else on a machine the engine cannot draw on.
+      // 1. `detectCapabilities()` asks the browser for a WebGPU adapter (`GpuCapabilities`): its
+      //    tier — `'full'` with GPU timestamps, `'degraded'` without them, `'unavailable'` with no
+      //    adapter, or a shader language that lacks what the engine's programs need —, the features
+      //    it offers (`extensions`), one sentence of why (`reason`) and the adapter itself.
+      // 2. `probeWorldDevice()` asks the device the engine draws with: every optional feature it can
+      //    use that the adapter offers, and the limits it binds raised up to the adapter's own. A
+      //    machine with none refuses by name (`WEBGPU_UNAVAILABLE`), which the page's card shows.
+      //    The page hands it to its world (`createWorld(…, { device })`), which draws on it and
+      //    never destroys it: the page does, when it leaves.
+      // Beside it, a device asked of the first adapter with nothing (`requestDevice()`): WebGPU's
+      // defaults, what a page that asks nothing gets.
+
+      // The replay, once the board is built (below).
+      let play = () => {};
+      controls({ replay: () => play() });
+      const tier = readout('tier'),
+        adapter = readout('adapter'),
+        features = readout('features'),
+        limits = readout('limits'),
+        picked = readout('picked');
+      const found = await detectCapabilities();
+      tier(say(`tier.${found.tier}`));
+      const info = found.adapter?.info ?? {};
+      adapter([info.vendor, info.architecture].filter(Boolean).join(' · ') || '—');
+      let plain = null;
+      try {
+        const asked = await found.adapter?.requestDevice();
+        if (asked) {
+          plain = {};
+          for (const name in asked.limits) plain[name] = asked.limits[name];
+          asked.destroy();
+        }
+      } catch {
+        // An adapter that refuses a second device: no defaults to set the engine's beside.
+      }
+      const device = await probeWorldDevice();
+      const world = createWorld('view', { controls: 'orbit', device });
+      world.exposure = 1;
+      world.scene.background = math.color('#1b222c');
+      world.scene.add(
+        light.directional({ color: '#fff3e0', intensity: 2.5, castShadow: true, position: [-4, 9, 6] }),
+        light.hemisphere({ color: '#dfe8ff', groundColor: '#3a3f46', intensity: 1.2 }),
+      );
+
+      // THE BOARD: a circuit board, the features on its left, the limits on its right.
+      const board = object.mesh(geometry.box(14, 0.12, 7.2), material.meshStandard({ color: '#1f4d3a', roughness: 0.6 }));
+      board.position.y = -0.06;
+      world.scene.add(board);
+      // A plate lying on the board, its text drawn on a canvas (`texture.canvas`), unlit
+      // (`meshBasic`) so that it reads the same under any light; a second, smaller line under it.
+      const PIXELS = 300;
+      function plate(text, width, height, x, z, under = '') {
+        const canvas = Object.assign(document.createElement('canvas'), { width: Math.round(width * PIXELS), height: Math.round(height * PIXELS) });
+        const pen = canvas.getContext('2d'), pad = canvas.height * 0.2, room = canvas.width - 2 * pad;
+        pen.fillStyle = '#0f2219';
+        pen.fillRect(0, 0, canvas.width, canvas.height);
+        pen.fillStyle = '#e8f0ea';
+        pen.textBaseline = 'middle';
+        pen.font = `${Math.round(canvas.height * (under ? 0.4 : 0.55))}px ui-monospace, Menlo, monospace`;
+        pen.fillText(text, pad, canvas.height * (under ? 0.32 : 0.5), room);
+        if (under) {
+          pen.fillStyle = '#93c5fd';
+          pen.font = `${Math.round(canvas.height * 0.3)}px system-ui, sans-serif`;
+          pen.fillText(under, pad, canvas.height * 0.74, room);
+        }
+        const mesh = object.mesh(geometry.plane(width, height), material.meshBasic({ map: texture.canvas(canvas) }));
+        mesh.rotation.x = -Math.PI / 2;
+        mesh.position.set(x + width / 2, 0.005, z);
+        world.scene.add(mesh);
+        return mesh;
+      }
+      plate(say('heading.features'), 4, 0.42, -6.6, -3.1);
+      plate(say('heading.limits'), 4, 0.42, 0.6, -3.1);
+
+      // What a click names: each plate and each mark, the item it stands for.
+      const items = new Map();
+      const number = (value) => value.toLocaleString(language());
+      const BYTES = /Size$|Bytes/;
+      const amount = (name, value) => {
+        if (!BYTES.test(name)) return number(value);
+        const [unit, scale] = value >= 2 ** 30 ? ['GiB', 2 ** 30] : value >= 2 ** 20 ? ['MiB', 2 ** 20] : value >= 2 ** 10 ? ['KiB', 2 ** 10] : ['B', 1];
+        return say(`unit.${unit}`, { n: (value / scale).toLocaleString(language(), { maximumFractionDigits: 1 }) });
+      };
+
+      // THE FEATURES the adapter offers, four a row, each with a lamp: green where the engine's
+      // device holds it, amber where the adapter offers it and the engine does not use it.
+      const offered = [...found.extensions].sort();
+      const granted = offered.filter((name) => device.features.has(name));
+      features(say('features', { granted: granted.length, offered: offered.length }));
+      const dark = material.meshStandard({ color: '#202422', roughness: 0.4 });
+      const lit = { granted: '#39ff6a', offered: '#ffb020' };
+      const glow = Object.fromEntries(Object.entries(lit).map(([key, colour]) => [key, material.meshStandard({ color: '#000000', emissive: colour, emissiveIntensity: 2 })]));
+      const lamp = geometry.sphere(0.07, 16, 12);
+      const lamps = offered.map((name, k) => {
+        const x = -6.6 + (k % 4) * 1.6, z = -2.45 + Math.floor(k / 4) * 0.5;
+        const state = device.features.has(name) ? 'granted' : 'offered';
+        const bulb = object.mesh(lamp, dark);
+        bulb.position.set(x + 0.08, 0.07, z);
+        world.scene.add(bulb);
+        const item = () => say(`feature.${state}`, { name });
+        items.set(bulb, item).set(plate(name, 1.3, 0.3, x + 0.2, z), item);
+        return { bulb, state };
+      });
+
+      // THE LIMITS the engine raised above WebGPU's defaults, one row each: the default as a wide
+      // grey bar, the engine's as a blue one over it, a doubling of the value every half metre.
+      const raised = plain ? Object.keys(plain).filter((name) => device.limits[name] > plain[name]) : [];
+      limits(plain ? say('limits', { raised: raised.length }) : '—');
+      const unit = geometry.box(1, 0.1, 0.18), wide = geometry.box(1, 0.06, 0.26);
+      const grey = material.meshStandard({ color: '#6b7280', roughness: 0.7 }), blue = material.meshStandard({ color: '#3b82f6', roughness: 0.4 });
+      const START = 3.6, BASE = 0.3;
+      const bars = raised.map((name, k) => {
+        const z = -2.45 + k * 0.48, from = plain[name], to = device.limits[name];
+        const item = () => say('limit', { name, from: amount(name, from), to: amount(name, to) });
+        items.set(plate(name, 2.9, 0.4, 0.6, z, `${amount(name, from)} → ${amount(name, to)}`), item);
+        const base = object.mesh(wide, grey);
+        base.scale.x = BASE;
+        base.position.set(START + BASE / 2, 0.03, z);
+        const bar = object.mesh(unit, blue);
+        bar.scale.x = BASE;
+        bar.position.set(START + BASE / 2, 0.11, z);
+        world.scene.add(base, bar);
+        items.set(base, item).set(bar, item);
+        return { bar, length: Math.min(BASE + 0.5 * Math.log2(to / from), 3.2) };
+      });
+
+      // THE READING, played a second after the load and again on R: the lamps light one by one,
+      // the bars grow from the default to the engine's value. A material is put on only when it
+      // changes: each one put on is a write the world hears, and draws.
+      let started = null, playing = true;
+      play = () => {
+        started = null;
+        playing = true;
+        world.invalidate();
+      };
+      world.beforeFrame(({ time }) => {
+        if (!playing) return;
+        started ??= time;
+        const t = time - started - 1;
+        lamps.forEach((one, k) => {
+          const look = t >= k * 0.06 ? glow[one.state] : dark;
+          if (one.bulb.material !== look) one.bulb.material = look;
+        });
+        const grow = Math.min(Math.max(t / 1.2, 0), 1), eased = 0.5 - 0.5 * Math.cos(Math.PI * grow);
+        for (const { bar, length } of bars) {
+          bar.scale.x = BASE + (length - BASE) * eased;
+          bar.position.x = START + bar.scale.x / 2;
+        }
+        playing = t < Math.max(lamps.length * 0.06, 1.2);
+        world.invalidate();
+      });
+
+      // A click names what is under it.
+      onClick(world.canvas, async (event) => {
+        const hit = await world.raycast({ x: event.offsetX, y: event.offsetY });
+        const item = items.get(hit?.object);
+        if (item) picked(item());
+      });
+      picked(say('clickOne'));
+      addEventListener('keydown', (event) => {
+        if (event.code === 'KeyR' && !event.repeat && !event.ctrlKey && !event.metaKey) play();
+      });
+
+      // From above the board's front edge, looking down on it.
+      world.camera.position.set(0, 7.5, 7.5);
+      world.controls.target.set(0, 0, -0.2);
+      world.controls.maxPolarAngle = Math.PI / 2 - 0.1;
+      world.controls.maxDistance = 25;
+      addEventListener(
+        'pagehide',
+        () => {
+          world.dispose();
+          device.destroy();
+        },
+        { once: true },
+      );
+    </script>
+  </body>
+</html>
