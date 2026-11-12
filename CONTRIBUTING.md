@@ -29,6 +29,9 @@ mission, the image rules and the code rules; this page says what applies here.
 
 ## Contribution workflow
 
+The path of a change through GitHub. A session on the maintainer's machine lands its work on local
+`develop` instead, as AGENTS.md rules 7 and 8 say.
+
 1. Claim the issue (`in progress`, assignee `pasquelin`); branch `<issue>-<name>` from `develop` in
    `.worktrees/<branch>/`, `pnpm install`.
 2. Deliver every To-do and Proof item, nothing beyond.
