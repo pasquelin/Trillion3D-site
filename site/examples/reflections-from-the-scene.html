@@ -1,0 +1,145 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Reflections from the scene</title>
+    <meta name="thumbnail" content="6" />
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #0c0d10;
+      }
+      canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+    <script type="module">
+      import { createWorld, light, math } from '../runtime/engine.js';
+      import { circling, controls, ease, opening, readout, words } from '../runtime/kit.js';
+
+      const world = createWorld('view', { controls: 'orbit' });
+      world.scene.background = math.color('#0c0d10');
+      world.exposure = 1;
+      const say = words();
+
+      // A gallery closed on every side round a mirror ball, compiled from the scene written in code
+      // (`scripts/docs/examples/mirror-room.ts`): teal at the back, red on the left, ochre on the
+      // right, and behind the camera a white wall hung with a blue, a yellow and a green canvas. The
+      // compiler gave every mesh its cards — a few flat views of it, front, back and sides, the
+      // surface cache's frame — beside its distance field and the triangles' acceleration
+      // structure: what the reflected rays travel and read.
+      await world.scene.load('../assets/examples/reflections-from-the-scene/cache/native/full/manifest.json');
+
+      // Four lamps under the ceiling wash the four walls, a faint light from all round fills the
+      // shadows, and the bounced light carries the walls' colours round the room. Only the lamps
+      // of the back and front walls cast shadows: the room is closed, and every shadow map is a
+      // pass of its own each frame.
+      for (const [x, z] of [[0, 1], [0, -1], [1, 0], [-1, 0]])
+        world.scene.add(light.spot({ color: '#ffe2bc', intensity: 170, intensityUnits: 'candelas', distance: 14, outerConeAngle: 0.8, innerConeAngle: 0.3, castShadow: x === 0, position: [x * 1.6, 3.65, z * 1.6], target: [x * 5, 1.4, z * 5] }));
+      world.scene.add(light.hemisphere({ color: '#c9d4e4', groundColor: '#3a3430', intensity: 0.3 }));
+      // The lantern on the teal wall: a spot inside the slatted box, its cone passing wholly
+      // through the slats, so it throws upright stripes across the white wall behind the camera,
+      // edges as sharp as its shadow map holds them.
+      world.scene.add(light.spot({ color: '#fff0d8', intensity: 1300, intensityUnits: 'candelas', distance: 15, outerConeAngle: 0.3, innerConeAngle: 0.22, castShadow: true, position: [3.35, 3.48, -4.6], target: [0.6, 2.1, 5] }));
+
+      // The quality preset ('auto' by default, `world.quality`) holds the cache and the traced
+      // reflections at its lowest level: its 'smooth' row of the indirect light turns the bounce
+      // and the screen probes off, and the surface cache with them, and traces no reflection
+      // (`reflectionQuality: 'off'`). The page asks for them itself: the bounce, the screen probes'
+      // 'high' level (the one the 'balanced' and 'fine' rows choose) and, below, the reflections'
+      // 'ultra' level, a ray a pixel.
+      world.bounce = true;
+      world.indirectLight = { screenProbes: 'high' };
+
+      world.camera.fov = 60;
+      world.controls.target.set(0, 1.1, 0);
+      world.controls.minDistance = 2.2;
+      world.controls.maxDistance = 4.3;
+      world.controls.minPolarAngle = 0.95;
+      world.controls.maxPolarAngle = 1.62;
+      world.controls.enablePan = false;
+      opening(world, (time) => {
+        const t = ease.inOut(Math.min(time / 3, 1));
+        const turn = math.lerp(-0.8, 0.15, t), distance = math.lerp(4.3, 4.0, t);
+        world.camera.position.set(Math.sin(turn) * distance, math.lerp(2.6, 1.7, t), Math.cos(turn) * distance);
+        world.camera.lookAt(world.controls.target);
+        return time < 3;
+      });
+
+      // WHERE THE REFLECTIONS COME FROM (`world.screenSpaceTracing.reflectionMethod`, Unreal's
+      // Lumen reflections against its screen-space reflections):
+      // - 'screen': each ray marches the depth just drawn and reads the last lit image. What the
+      //   screen does not hold — the wall behind the camera, the far side of the ball — the
+      //   mirrors cannot show: it goes black.
+      // - 'scene': the rays the screen cannot answer go on through the scene's triangles
+      //   (`world.reflections.reflectionHardwareRayTracing`: walked by a compute program, no
+      //   WebGPU device tracing rays in hardware), and where one meets a surface it reads the light
+      //   the surface cache holds there: the light of the card that covers that point, kept up to
+      //   date a few pages a frame. The cards' direct light is shadowed by one ray through the
+      //   coarse global distance field (`surfaceCacheDirectLightingHardwareRayTracing`, off by
+      //   default), which holds no slat a centimetre wide: in the cache, the lantern's stripes melt
+      //   away, and the white wall in the mirrors is lit evenly.
+      // - 'hits': the hit lighting (`hardwareRayTracingLightingMode: 'hitLightingForReflections'`):
+      //   every hit is lit again where it stands, its own material under the scene's lamps with a
+      //   shadow ray each through the triangles, the cache's indirect light added. The shadow
+      //   rays meet the slats, and the stripes come back sharp in both mirrors, at the cost of a
+      //   second trace (the 'GPU this frame' readout).
+      // THE VIEW shows the surface cache itself, as the rays read it: `world.indirectLight`'s
+      // `visualizeMode` (Unreal's Lumen scene view) traces a ray from the eye through every pixel
+      // and draws what it meets as the cache holds it: the scene lit by the cards alone (3), the
+      // light the lamps put on the cards (12), or the light that bounced onto them (13). The last
+      // choice shows the cards' atlas, flat, each card a colour of its own
+      // (`world.diagnostic.mode = 'surface-cache-cards'`).
+      // The button sends the camera round the ball, slowly, until the next drag (`circling`): the
+      // walls pass behind it, out of the screen and, with the screen's reflections, out of the
+      // mirrors too.
+      const SCENE_VIEWS = { picture: 0, traced: 3, direct: 12, indirect: 13, atlas: 0 };
+      let round;
+      controls(
+        {
+          reflections: ['scene', 'hits', 'screen'],
+          view: ['picture', 'traced', 'direct', 'indirect', 'atlas'],
+          circle: () => {
+            round?.dispose();
+            round = circling(world, 0.15);
+          },
+        },
+        (values) => {
+          world.screenSpaceTracing = { reflectionMethod: values.reflections === 'screen' ? 'screen' : 'scene' };
+          world.reflections = {
+            reflectionQuality: 'ultra',
+            reflectionHardwareRayTracing: true,
+            hardwareRayTracingLightingMode: values.reflections === 'hits' ? 'hitLightingForReflections' : 'surfaceCache',
+          };
+          world.indirectLight = { visualizeMode: SCENE_VIEWS[values.view] };
+          world.diagnostic.mode = values.view === 'atlas' ? 'surface-cache-cards' : 'beauty';
+          world.invalidate();
+        },
+      );
+      // The surface cache as the last frame left it (`metrics.surfaceCache`): the cards it
+      // follows, how full its atlas is, the pages it captured this frame and its GPU memory; and
+      // the GPU time of the last frame the engine timed (`metrics.gpuFrameMs`).
+      const cards = readout('cards');
+      const pages = readout('pages');
+      const captured = readout('captured');
+      const memory = readout('memory');
+      const cost = readout('cost');
+      world.onFrame(({ metrics }) => {
+        const cache = metrics.surfaceCache;
+        cards(cache ? String(cache.cards) : '—');
+        pages(cache ? say('share', { used: cache.pagesUsed, total: cache.pagesTotal }) : '—');
+        captured(cache?.captured != null ? String(cache.captured) : '—');
+        memory(cache ? say('megabytes', { n: (cache.bytes / 1048576).toFixed(0) }) : '—');
+        if (metrics.gpuFrameMs != null) cost(say('milliseconds', { n: metrics.gpuFrameMs.toFixed(1) }));
+      });
+      addEventListener('pagehide', () => world.dispose(), { once: true });
+    </script>
+  </body>
+</html>

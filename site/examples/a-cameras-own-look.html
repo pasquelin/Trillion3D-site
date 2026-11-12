@@ -3,26 +3,40 @@
   <head>
     <meta charset="utf-8" />
     <title>A camera's own look</title>
-    <meta name="thumbnail" content="2" />
+    <meta name="thumbnail" content="3" />
     <style>
       html,
       body {
         margin: 0;
         height: 100%;
-        background: #1d2430;
+        background: #101216;
       }
       canvas {
         display: block;
         width: 100%;
         height: 100%;
       }
+      p {
+        position: absolute;
+        bottom: 0;
+        margin: 0.5rem;
+        color: #cbd5e1;
+        font: 12px system-ui;
+      }
+      a {
+        color: inherit;
+      }
     </style>
   </head>
   <body>
     <canvas id="view"></canvas>
+    <p>
+      Hero © Alban Pasquelin —
+      <a href="https://polyformproject.org/licenses/noncommercial/1.0.0/">PolyForm Noncommercial 1.0.0</a>.
+    </p>
     <script type="module">
-      import { createWorld, geometry, light, material, math, object, texture, wrap } from '../runtime/engine.js';
-      import { controls, readout, stage, words } from '../runtime/kit.js';
+      import { animation, buffer, createWorld, geometry, light, material, math, object } from '../runtime/engine.js';
+      import { controls, readout, words } from '../runtime/kit.js';
       const say = words();
 
       // A camera that carries its own picture settings, as an Unreal camera does: its Post Process
@@ -32,33 +46,139 @@
       // (`constrainAspectRatio`, Unreal's Constrain Aspect Ratio).
       const world = createWorld('view', { controls: 'orbit' });
       world.exposure = 1;
-      stage(world, { geometry, light, material, math, object, texture, wrap }, { width: 12, depth: 8 });
+      world.scene.background = math.color('#101216');
+      // No sky module (`world.scene.sky`): the studio is lit by its lamps alone, and no height fog
+      // lifts its blacks.
+      world.scene.sky = false;
 
-      // Something to grade: a colour chart of six blocks, white to black and three primaries,
-      // between two columns, and a ball of each kind of surface.
-      const CHART = ['#f2f2f2', '#8c8c8c', '#1e1e1e', '#c8322d', '#2f9a48', '#2d55c8'];
-      CHART.forEach((color, rank) => {
-        const block = object.mesh(geometry.box(0.7, 0.7, 0.7), material.meshStandard({ color, roughness: 0.7 }));
-        block.position.set((rank - 2.5) * 0.9, 0.35, -1.5);
-        world.scene.add(block);
-      });
-      for (const x of [-3.6, 3.6]) {
-        const column = object.mesh(geometry.cylinder(0.3, 0.35, 3, 32), material.meshStandard({ color: '#d9cbb0', roughness: 0.8 }));
-        column.position.set(x, 1.5, -1.5);
-        world.scene.add(column);
+      // A camera test, as a crew shoots one before a film: a stand-in — Hero — and a colour chart
+      // before a studio sweep, a floor that curves up into the wall with no corner. Its profile is
+      // laid point by point with the normal it faces and pulled 24 m wide, so the light falls off
+      // across it in smooth gradients: where a display's steps show, and a grade's.
+      const profile = [];
+      for (let k = 0; k <= 13; k++) profile.push([12 - k, 0, 0, 1]);
+      for (let k = 1; k <= 32; k++) {
+        const a = (k / 32) * (Math.PI / 2);
+        profile.push([-1 - 2.5 * Math.sin(a), 2.5 - 2.5 * Math.cos(a), Math.sin(a), Math.cos(a)]);
       }
-      [['#e8c27a', 1, 0.3], ['#ffffff', 0, 0.15], ['#7aa6d9', 0, 0.8]].forEach(([color, metalness, roughness], rank) => {
-        const ball = object.mesh(geometry.sphere(0.4, 48, 24), material.meshStandard({ color, metalness, roughness }));
-        ball.position.set((rank - 1) * 1.4, 0.4, 0.6);
-        world.scene.add(ball);
+      for (let k = 1; k <= 5; k++) profile.push([-3.5, 2.5 + k, 1, 0]);
+      const position = [], normal = [], index = [];
+      profile.forEach(([z, y, nz, ny], k) => {
+        position.push(-12, y, z, 12, y, z);
+        normal.push(0, ny, nz, 0, ny, nz);
+        if (k) index.push(2 * k - 2, 2 * k - 1, 2 * k + 1, 2 * k - 2, 2 * k + 1, 2 * k);
       });
+      const sweep = object.mesh(
+        geometry.createBuffer({ position: buffer.float32(new Float32Array(position), 3), normal: buffer.float32(new Float32Array(normal), 3), index: buffer.uint32(index) }),
+        material.meshStandard({ color: '#7c8088', roughness: 0.95 }),
+      );
+      world.scene.add(sweep);
 
-      // The looks the camera carries: none (the world's own picture), and three gradings.
+      // The stand-in: Hero, idling on its mark — a T of yellow tape on the floor.
+      const hero = await world.scene.load('../assets/examples/hero/cache/native/full/manifest.json');
+      const clips = Object.fromEntries(hero.animations.map((clip) => [clip.name, clip]));
+      if (!clips.idle) throw new Error('Hero must keep its idle');
+      hero.rotation.y = -0.35;
+      animation.createMixer(hero).play(clips.idle);
+      const tape = material.meshStandard({ color: '#e8c21a', roughness: 0.6 });
+      for (const [w, d, x, z] of [[0.36, 0.05, 0, 0.32], [0.05, 0.3, 0, 0.47]]) {
+        const strip = object.mesh(geometry.box(w, 0.004, d), tape);
+        strip.position.set(x, 0.002, z);
+        world.scene.add(strip);
+      }
+
+      // The chart on its stand: twenty-four patches — skin, sky, foliage, the primaries and
+      // secondaries, six greys from white to black —, what a grade is judged by.
+      const PATCHES = [
+        '#735244', '#c29682', '#627a9d', '#576c43', '#8580b1', '#67bdaa',
+        '#d67e2c', '#505ba6', '#c15a63', '#5e3c6c', '#9dbc40', '#e0a32e',
+        '#383d96', '#469449', '#af363c', '#e7c71f', '#bb5695', '#0885a1',
+        '#f3f3f2', '#c8c8c8', '#a0a0a0', '#7a7a79', '#555555', '#343434',
+      ];
+      const black = material.meshStandard({ color: '#151618', metalness: 0.4, roughness: 0.5 });
+      const chart = object.group();
+      chart.position.set(-1.25, 0, 1.1);
+      chart.rotation.y = 0.35;
+      const board = object.mesh(geometry.box(0.86, 0.6, 0.025), material.meshStandard({ color: '#121212', roughness: 0.8 }));
+      board.position.y = 1.2;
+      board.rotation.x = -0.1;
+      chart.add(board);
+      const patch = geometry.box(0.12, 0.12, 0.01);
+      PATCHES.forEach((color, rank) => {
+        const square = object.mesh(patch, material.meshStandard({ color, roughness: 0.85 }));
+        square.position.set(((rank % 6) - 2.5) * 0.135, (1.5 - Math.floor(rank / 6)) * 0.135, 0.016);
+        board.add(square);
+      });
+      // Its stand: a pole on three feet.
+      const pole = object.mesh(geometry.cylinder(0.015, 0.015, 0.92, 12), black);
+      pole.position.set(0, 0.46, -0.04);
+      chart.add(pole);
+      for (let k = 0; k < 3; k++) {
+        const foot = object.mesh(geometry.box(0.03, 0.02, 0.36), black);
+        foot.rotation.y = (k / 3) * Math.PI * 2;
+        foot.position.set(Math.sin(foot.rotation.y) * 0.16, 0.01, -0.04 + Math.cos(foot.rotation.y) * 0.16);
+        chart.add(foot);
+      }
+      world.scene.add(chart);
+
+      // The light: a key from the front, off the picture, aimed between Hero and the chart so that
+      // both stand in the even middle of its cone — the chart's twenty-four patches lit alike, as a
+      // grade is judged by them; and a Fresnel lamp on its stand behind Hero, which rims the robot
+      // and turns its lens, far brighter than white, toward the camera — a hard bright edge near
+      // the side of the picture, where a lens's colour fringe shows.
+      const key = light.spot({ position: [2.4, 2.6, 3.4], target: [-0.7, 1.1, 0.6], color: '#ffe3bd', intensity: 60, intensityUnits: 'candelas', distance: 16, outerConeAngle: 0.56, innerConeAngle: 0.34, castShadow: true });
+      const lamp = object.group();
+      // It stands where the floor is still flat, before the sweep curves up (z −1).
+      const LAMP = math.vector3(1.75, 1.95, -0.95), AIM = math.vector3(0, 1.3, 0.3);
+      lamp.position.copy(LAMP);
+      // Its stand: a pole on three feet, as the chart's.
+      const stand = object.group();
+      stand.position.set(LAMP.x, 0, LAMP.z);
+      const pillar = object.mesh(geometry.cylinder(0.02, 0.025, LAMP.y, 12), black);
+      pillar.position.y = LAMP.y / 2;
+      stand.add(pillar);
+      for (let k = 0; k < 3; k++) {
+        const foot = object.mesh(geometry.box(0.03, 0.02, 0.42), black);
+        foot.rotation.y = (k / 3) * Math.PI * 2 + 0.5;
+        foot.position.set(Math.sin(foot.rotation.y) * 0.19, 0.01, Math.cos(foot.rotation.y) * 0.19);
+        stand.add(foot);
+      }
+      const body = object.mesh(geometry.cylinder(0.17, 0.2, 0.34, 32), black);
+      body.rotation.x = Math.PI / 2;
+      const lens = object.mesh(geometry.cylinder(0.14, 0.14, 0.02, 32), material.meshStandard({ color: '#000000', emissive: '#ffe6c2', emissiveIntensity: 24 }));
+      lens.rotation.x = Math.PI / 2;
+      lens.position.z = 0.17;
+      lamp.add(body, lens);
+      for (const [w, h, x, y] of [[0.36, 0.01, 0, 0.19], [0.36, 0.01, 0, -0.19], [0.01, 0.34, 0.19, 0], [0.01, 0.34, -0.19, 0]]) {
+        const door = object.mesh(geometry.box(w, h, 0.16), black);
+        door.position.set(x, y, 0.26);
+        lamp.add(door);
+      }
+      // A group turned with `lookAt` faces its +z, where the lens is, toward the point.
+      lamp.lookAt(AIM);
+      world.scene.add(stand, lamp);
+      // Its light leaves from just in front of the lens, so the lamp's own body casts it no shadow.
+      const out = LAMP.clone().lerp(AIM, 0.4 / LAMP.distanceTo(AIM));
+      const rim = light.spot({ position: out.toArray(), target: AIM.toArray(), color: '#fff0dc', intensity: 40, intensityUnits: 'candelas', distance: 10, outerConeAngle: 0.35, innerConeAngle: 0.2, castShadow: false });
+
+      // The sweep's own light: a cool pool high on the wall behind Hero, falling off smoothly to
+      // the floor; and a soft fill.
+      const pool = light.spot({ position: [0.6, 4.6, 2.4], target: [-0.4, 2.2, -3.5], color: '#7ea6ff', intensity: 220, intensityUnits: 'candelas', distance: 16, outerConeAngle: 0.5, innerConeAngle: 0.05, castShadow: false });
+      world.scene.add(key, pool, rim, light.hemisphere({ color: '#8a96b0', groundColor: '#2a2622', intensity: 0.6 }));
+
+      // The looks the camera carries: none (the world's own picture), and five. Each is a set of
+      // the world's settings by their names — the grade, the white balance, the grain, the colour
+      // fringe (`chromaticAberration`, from `…StartOffset` out), the vignette's strength and its
+      // shape, colour and centre (`vignetteType`, `vignetteSizeX`…), the tonemapper's sharpening
+      // (`sharpness`, 0 to 10) — which the camera's view takes over the world's: a number blended
+      // its weight of the way, a choice taken whole once the weight is above 0.
       const LOOKS = [
         ['none', null],
         ['warmFilm', { sceneColorTintRed: 1.1, sceneColorTintGreen: 0.97, sceneColorTintBlue: 0.8, colorSaturationMaster: 1.15, vignette: 0.9, filmGrainIntensity: 0.25 }],
+        ['oldLens', { chromaticAberration: 3.5, chromaticAberrationStartOffset: 0.15, vignette: 0.8, vignetteType: 'oval', vignetteSizeX: 1.15, vignetteSizeY: 0.9, vignetteSoftness: 3, vignetteColorRed: 0.06, vignetteColorGreen: 0.03, sceneColorTintBlue: 0.9, colorSaturationMaster: 0.85, filmGrainIntensity: 0.35 }],
         ['nightWatch', { colorSaturationMaster: 0.1, colorContrastMaster: 1.35, sceneColorTintGreen: 1.12, vignette: 1.2, filmGrainIntensity: 0.6 }],
         ['bleachBypass', { colorSaturationMaster: 0.45, colorContrastMaster: 1.4, whiteTemperature: 7800 }],
+        ['crispVideo', { sharpness: 3, colorContrastMaster: 1.12, colorSaturationMaster: 1.1, vignette: 0 }],
       ];
       const camera = world.camera;
       let look = 0;
@@ -74,10 +194,28 @@
         camera.constrainAspectRatio = !camera.constrainAspectRatio;
         world.invalidate();
       };
-      controls({ weight: [0, 1, 1, 0.01], overscan: [0, 0.5, 0, 0.01], nextLook, letterbox }, (values) => {
+      // The display's dither, which no camera carries — it is the world's film (`world.film`): a
+      // noise of one step of the display's channel added to the colour shown, so a smooth
+      // gradient does not band. Its step comes from the display (`quantizationDitheringBits` 0,
+      // 1/255 on an 8-bit one); 32 bits makes it far finer than the display holds, as good as
+      // none, and the sweep's gradients show their steps; 3 bits makes it coarse enough to see.
+      const DITHER = { display: 0, none: 32, coarse: 3 };
+      // The quality preset may lower the tonemapper below where it draws the grain and the fringe
+      // (`tonemapperQuality` under 4, `chromaticAberrationQuality` 'off'): the world's film
+      // writes them at their top, so a camera's grain and fringe show on every machine.
+      world.film = { tonemapperQuality: 5, chromaticAberrationQuality: 'high' };
+      // A look with grain covers the sweep in a noise far coarser than the dither: a new choice of
+      // dither shows the world's own look, which has none, so the sweep's dark gradient shows its
+      // steps, or not.
+      const ui = controls({ weight: [0, 1, 1, 0.01], overscan: [0, 0.5, 0, 0.01], dither: Object.keys(DITHER), nextLook, letterbox }, (values, key) => {
+        if (key === 'dither' && LOOKS[look][1]?.filmGrainIntensity) {
+          look = LOOKS.length - 1;
+          nextLook();
+        }
         camera.postProcessBlendWeight = values.weight;
         camera.overscan = values.overscan;
         camera.updateProjectionMatrix();
+        world.film = { quantizationDitheringBits: DITHER[values.dither] };
         world.invalidate();
       });
       // The panel's buttons, and their keys: L the next look, K the letterbox.
@@ -86,20 +224,29 @@
         if (event.code === 'KeyL') nextLook();
         else if (event.code === 'KeyK') letterbox();
       });
+      // The first look shown is the old lens: its fringe, its oval vignette and its grain.
+      look = 1;
       nextLook();
 
-      const shownLook = readout('look'), weight = readout('weightRead'), overscan = readout('overscanRead'), shape = readout('shape');
+      const shownLook = readout('look'), weight = readout('weightRead'), overscan = readout('overscanRead'), shape = readout('shape'), step = readout('ditherStep');
       world.onFrame(() => {
         shownLook(say(LOOKS[look][0]));
         weight(camera.postProcessSettings ? `${Math.round(camera.postProcessBlendWeight * 100)} %` : '—');
         overscan(`${Math.round(camera.overscan * 100)} %`);
         shape(camera.constrainAspectRatio ? `${camera.aspect.toFixed(2)}:1 ${say('bars')}` : say('fills'));
+        const bits = DITHER[ui.dither];
+        step(!bits ? say('displayStep') : bits < 16 ? `1/${2 ** bits - 1}` : (1 / (2 ** bits - 1)).toExponential(1));
       });
 
-      camera.position.set(0, 2.2, 6.5);
-      world.controls.target.set(0, 0.8, -0.5);
+      camera.fov = 34;
+      camera.position.set(0.5, 1.45, 5.6);
+      world.controls.target.set(-0.3, 1.0, 0.2);
+      // The orbit keeps the camera in front of the sweep — its arc ±0.9 rad about the first view,
+      // its reach 7 m — and over the floor, which runs out to z 12.
       world.controls.minDistance = 2;
-      world.controls.maxDistance = 16;
+      world.controls.maxDistance = 7;
+      world.controls.minAzimuthAngle = 0.15 - 0.9;
+      world.controls.maxAzimuthAngle = 0.15 + 0.9;
       world.controls.maxPolarAngle = Math.PI / 2 - 0.05;
       addEventListener('pagehide', () => world.dispose(), { once: true });
     </script>

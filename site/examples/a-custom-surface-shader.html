@@ -1,0 +1,120 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>A custom shader</title>
+    <meta name="thumbnail" content="4" />
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        overflow: hidden;
+        background: #07070a;
+      }
+      canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+    <script type="module">
+      import { createWorld, effect, geometry, light, material, math, object } from '../runtime/engine.js';
+      import { controls, readout } from '../runtime/kit.js';
+
+      // A SURFACE WRITTEN AS A PROGRAM: molten rock, every pixel of it worked out by a material
+      // graph of the page's own (`material.graph('surface')`) — what Unreal writes as a material
+      // graph and what a shader written by hand would be. The engine runs no shader text a page
+      // writes (`material.createShader` keeps it unread); its custom shaders are graphs, compiled
+      // by the engine to the passes' own code, checked (`material.check`) and costed
+      // (`material.cost`) as it compiles them, and drawn with the light, the shadows and the
+      // reflections every surface has. Nothing here is a texture: noises, the time and arithmetic.
+      const world = createWorld('view', { controls: 'orbit' });
+      world.exposure = 1;
+      world.scene.background = math.color('#07070a');
+      world.effects.add(effect.bloom({ intensity: 0.06 }));
+
+      const g = material.graph('surface');
+      // Where the point lies on the knot, in metres from its middle; and the time, slowed: the noise
+      // slides along z as time passes, so the rock flows through it.
+      const local = g.subtract(g.worldPosition(), g.objectPosition());
+      const flow = g.multiply(g.time(), g.scalarParameter('flow', 0.12));
+      const at = (scale) => g.add(g.multiply(local, scale), g.appendVector(g.constant(0, 0), flow));
+      // The crust: plates of cooled rock, cells of a Voronoi noise (the distance to the nearest of
+      // points jittered in each cell), cracked open where a pixel lies far from its cell's point.
+      // A second, finer noise breaks the cracks' edges.
+      const cells = g.noise({ position: at(g.scalarParameter('plates', 4.2)), noiseFunction: 'voronoi', quality: 2, levels: 1, turbulence: false, outputMin: 0, outputMax: 1 });
+      const grit = g.noise({ position: at(16), levels: 3, turbulence: false, outputMin: -0.5, outputMax: 0.5 });
+      const opened = g.subtract(g.add(cells, g.multiply(grit, 0.12)), g.oneMinus(g.scalarParameter('heat', 0.55)));
+      const crack = g.saturate(g.multiply(opened, 3.2));
+      // A slow pulse runs through the cracks, as the rock under them breathes.
+      const pulse = g.add(0.75, g.multiply(g.sine(g.add(g.multiply(g.time(), 0.35), g.multiply(cells, 3))), 0.25));
+      const glow = g.multiply(g.power(crack, 1.6), pulse);
+      // Its colour: the black body's ramp, dark red to orange to a yellow white, brighter the
+      // hotter (`glow`), times the glow's own strength.
+      const ramp = g.lerp(g.lerp(g.constant(0.5, 0.02, 0), g.constant(1, 0.28, 0.02), g.saturate(g.multiply(glow, 2))), g.constant(1, 0.85, 0.45), g.saturate(g.multiply(g.subtract(glow, 0.5), 2)));
+      g.output('emissive', g.multiply(ramp, g.multiply(glow, g.scalarParameter('glow', 9))));
+      // The crust is a rough basalt, a little glassy where it cooled fast near a crack.
+      const rock = g.lerp(g.constant(0.018, 0.016, 0.016), g.constant(0.06, 0.045, 0.04), g.add(0.5, grit));
+      g.output('baseColor', g.multiply(rock, g.oneMinus(crack)));
+      g.output('roughness', g.lerp(0.85, 0.35, g.saturate(g.multiply(g.subtract(cells, 0.45), 2))));
+      // The surface swells a little over the hot seams: its vertices move along their normal
+      // (`worldPositionOffset`, held to `maxWorldPositionOffset`), the same cracks worked out at
+      // each vertex.
+      g.output('worldPositionOffset', g.multiply(g.vertexNormal(), g.multiply(crack, g.scalarParameter('swell', 0.025))));
+      const lava = material.meshStandard({ graph: g, maxWorldPositionOffset: 0.05 });
+
+      // The knot, floating over a floor of polished obsidian, smooth enough to mirror it: the
+      // engine reflects a smooth surface by tracing its rays through the image it has drawn.
+      const knot = object.mesh(geometry.torusKnot(0.62, 0.21, 512, 64, 2, 3), lava);
+      knot.position.set(0, 1.25, 0);
+      world.scene.add(knot);
+      const floor = object.mesh(geometry.cylinder(6, 6, 0.1, 128), material.meshStandard({ color: '#08080a', roughness: 0.08, metalness: 0 }));
+      floor.position.y = -0.05;
+      world.scene.add(floor);
+      // The light the rock gives: a lamp at the knot's heart, its colour the cracks', and a faint
+      // cold sky from above. The lamp gives its diffuse light alone (`specularShare: 0`, Unreal's
+      // Specular Scale): the glossy floor takes its glow, not a highlight of a bulb the rock has
+      // not — the floor's mirror shows the cracks themselves.
+      const heart = light.point({ color: '#ff7a2a', intensity: 6, intensityUnits: 'candelas', distance: 8, radius: 0.05, castShadow: false, specularShare: 0 });
+      heart.position.copy(knot.position);
+      world.scene.add(heart, light.hemisphere({ color: '#2a3550', groundColor: '#050506', intensity: 0.5 }));
+      world.scene.add(light.directional({ color: '#9fb4ff', intensity: 0.4, position: [3, 6, -4], castShadow: true }));
+
+      // The panel writes the graph's parameters (`graph.set`): the same program, new numbers,
+      // nothing compiles.
+      controls(
+        { heat: [0.2, 0.85, 0.55, 0.01], plates: [1.5, 9, 4.2, 0.1], flow: [0, 0.6, 0.12, 0.01], glow: [0, 20, 9, 0.5], swell: [0, 0.05, 0.025, 0.001] },
+        (values) => {
+          for (const name of ['heat', 'plates', 'flow', 'glow', 'swell']) g.set(name, values[name]);
+          heart.intensity = 2 + values.glow * values.heat * 0.9;
+          world.invalidate();
+        },
+      );
+
+      // The program the graph compiled to, as the engine counts it: its nodes, the instructions
+      // of the stage that places the vertices and of the one that shades the pixels, the textures
+      // it reads (none), and the refusals compiling it met (none).
+      const nodes = readout('nodes'), vertex = readout('vertexInstructions'), pixel = readout('pixelInstructions'), textures = readout('textures'), refusals = readout('refusals');
+      nodes(String(g.nodes.length));
+      material.cost(g).then((cost) => {
+        vertex(String(cost.vertex.instructions));
+        pixel(String(cost.pixel.instructions));
+        textures(String(cost.textures.used));
+      });
+      material.check(g).then((found) => refusals(String(found.length)));
+
+      // The rock reads the time: the world draws on.
+      world.onFrame(() => world.invalidate());
+      world.camera.position.set(0.35, 1.45, 3.6);
+      world.controls.target.set(0, 1.2, 0);
+      world.controls.minDistance = 1.4;
+      world.controls.maxDistance = 9;
+      world.controls.maxPolarAngle = Math.PI / 2 - 0.05;
+      addEventListener('pagehide', () => world.dispose(), { once: true });
+    </script>
+  </body>
+</html>

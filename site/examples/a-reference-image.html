@@ -16,7 +16,8 @@
         width: 100%;
         height: 100%;
       }
-      #reference {
+      #truth,
+      #shown {
         position: absolute;
         inset: 0;
         pointer-events: none;
@@ -26,98 +27,169 @@
   </head>
   <body>
     <canvas id="view"></canvas>
-    <canvas id="reference"></canvas>
+    <canvas id="truth"></canvas>
+    <canvas id="shown" data-example-overlay></canvas>
     <script type="module">
-      import { createWorld, geometry, material, object, light, math, capture } from '../runtime/engine.js';
+      import { capture, createWorld, geometry, light, material, math, object } from '../runtime/engine.js';
+      import { compareImages } from '../runtime/tools.js';
       import { controls, readout, words } from '../runtime/kit.js';
       const say = words();
 
-      // Reference mode: the live view is drawn at the display's full size with no temporal
-      // antialiasing, and the world's capture is the reference image — the mean of factor × factor
-      // whole frames of the still view, each shifted by a fraction of a pixel.
-      const world = createWorld('view', { controls: 'orbit', reference: { factor: 4 } });
-      world.exposure = 1;
-      world.scene.background = math.color('#1b2130');
+      // A REFERENCE IMAGE, AND HOW FAR THE VIEW IS FROM IT, MEASURED. Two worlds draw the same scene.
+      // The one on screen is the engine as it runs, its temporal antialiasing at the level chosen.
+      // The other, never shown, is made in reference mode (`createWorld(…, { reference })`, read once):
+      // its view drawn at the display's full size with no temporal antialiasing, and its capture the
+      // reference image — the mean of factor × factor whole frames of the still view, each shifted by
+      // a fraction of a pixel. The page then captures the running view at the same size and holds the
+      // two images to each other with the engine's `compareImages` (`trillion3d`'s diagnostics, as
+      // its tests compare images): the root mean square of the errors, the largest error of a
+      // channel, and how many pixels are not exactly equal — any difference counts, a level of one
+      // in 255 too, so that share stays high whatever the level: the RMSE is the measure to read.
+      // Unreal holds its temporal upscaler to a reference the same way.
+      // The hidden world is made first: the page's own world, which the kit's "Download the project"
+      // exports, is the last one made.
+      const truth = createWorld('truth', { reference: { factor: 4 } });
+      const world = createWorld('view', { controls: 'orbit' });
+      // A capture of the running view draws it aside, the temporal antialiasing accumulating over
+      // `cutViewCaptureDelay` images (4 by default): 32 here, so the image measured is a settled one,
+      // as the view on screen is.
+      world.cut = { cutViewCaptureDelay: 32 };
 
-      // Edges thinner than a pixel: a wheel of steel spokes and a fence of pickets running into the
-      // distance. One frame steps along them; the reference shows how much of each pixel they cover.
-      const ground = object.mesh(geometry.box(14, 0.2, 14), material.meshStandard({ color: '#5d6470', roughness: 0.9 }));
-      ground.position.y = -0.1;
-      const steel = material.meshStandard({ color: '#e8e4da', metalness: 1, roughness: 0.25 });
-      const wheel = object.group();
-      const spoke = geometry.cylinder(0.012, 0.012, 2.4, 8);
-      for (let k = 0; k < 24; k++) {
-        const bar = object.mesh(spoke, steel);
-        bar.rotation.z = (k / 24) * Math.PI;
-        wheel.add(bar);
+      // Edges thinner than a pixel: a wheel of steel spokes on its stand and a fence of pickets
+      // running into the distance. One frame steps along them; the reference shows how much of each
+      // pixel they cover. The same scene in each world, built by one function: a floor running out
+      // into a haze of the background's colour (the sky module's height fog alone), so no edge of
+      // it cuts the view.
+      // Two things that are no antialiasing are left out of both, so the measure is of it alone:
+      // the bounce light (`world.bounce`), whose rays are a noise of their own, frame to frame; and
+      // the effect chain a world starts with, a motion blur and a bloom (`world.effects.clear()`),
+      // which the reference draws and a capture of a running view does not.
+      function build(into) {
+        into.exposure = 1;
+        into.bounce = false;
+        into.effects.clear();
+        const backdrop = math.color('#1b2130');
+        into.scene.background = backdrop;
+        into.scene.sky = { atmosphere: false, sun: false, skyLight: false, clouds: false, heightFog: { color: backdrop.toArray(), near: 9, far: 34 } };
+        const ground = object.mesh(geometry.box(200, 0.2, 200), material.meshStandard({ color: '#5d6470', roughness: 0.9 }));
+        ground.position.y = -0.1;
+        const steel = material.meshStandard({ color: '#e8e4da', metalness: 1, roughness: 0.25 });
+        const iron = material.meshStandard({ color: '#2c2f36', metalness: 0.7, roughness: 0.45 });
+        const wheel = object.group();
+        const spoke = geometry.cylinder(0.012, 0.012, 2.4, 8);
+        for (let k = 0; k < 24; k++) {
+          const bar = object.mesh(spoke, steel);
+          bar.rotation.z = (k / 24) * Math.PI;
+          wheel.add(bar);
+        }
+        wheel.add(object.mesh(geometry.torus(1.2, 0.03, 12, 128), steel));
+        // The hub the spokes meet in, and the axle that carries it back to its post.
+        const hub = object.mesh(geometry.cylinder(0.1, 0.1, 0.14, 32), steel);
+        hub.rotation.x = Math.PI / 2;
+        const axle = object.mesh(geometry.cylinder(0.035, 0.035, 0.24, 16), iron);
+        axle.rotation.x = Math.PI / 2;
+        axle.position.z = -0.17;
+        wheel.add(hub, axle);
+        wheel.position.set(-1.3, 1.45, -0.6);
+        const post = object.mesh(geometry.cylinder(0.05, 0.07, 1.5, 16), iron);
+        post.position.set(-1.3, 0.75, -0.89);
+        const foot = object.mesh(geometry.box(0.5, 0.06, 0.5), iron);
+        foot.position.set(-1.3, 0.03, -0.89);
+        into.scene.add(post, foot);
+        const paint = material.meshStandard({ color: '#f2efe6', roughness: 0.6 });
+        const picket = geometry.box(0.04, 0.9, 0.04);
+        for (let k = 0; k < 40; k++) {
+          const post = object.mesh(picket, paint);
+          post.position.set(1.4, 0.45, 1.5 - k * 0.22);
+          into.scene.add(post);
+        }
+        const ball = object.mesh(geometry.sphere(0.45, 64, 32), material.meshStandard({ color: '#d0623c', roughness: 0.35 }));
+        ball.position.set(0.2, 0.45, 0.6);
+        into.scene.add(ground, wheel, ball);
+        into.scene.add(
+          light.directional({ intensity: 3.2, color: '#fff0dc', position: [4, 7, 5], castShadow: true }),
+          light.hemisphere({ intensity: 0.8, color: '#c8d8ff', groundColor: '#5a4f44' }),
+        );
       }
-      wheel.add(object.mesh(geometry.torus(1.2, 0.03, 12, 128), steel));
-      wheel.position.set(-1.3, 1.45, -0.6);
-      const paint = material.meshStandard({ color: '#f2efe6', roughness: 0.6 });
-      const picket = geometry.box(0.04, 0.9, 0.04);
-      for (let k = 0; k < 40; k++) {
-        const post = object.mesh(picket, paint);
-        post.position.set(1.4, 0.45, 1.5 - k * 0.22);
-        world.scene.add(post);
-      }
-      const ball = object.mesh(geometry.sphere(0.45, 64, 32), material.meshStandard({ color: '#d0623c', roughness: 0.35 }));
-      ball.position.set(0.2, 0.45, 0.6);
-      world.scene.add(ground, wheel, ball);
-      world.scene.add(
-        light.directional({ intensity: 3.2, color: '#fff0dc', position: [4, 7, 5], castShadow: true }),
-        light.hemisphere({ intensity: 0.8, color: '#c8d8ff', groundColor: '#5a4f44' }),
-      );
+      build(world);
+      build(truth);
       world.camera.position.set(3.4, 1.8, 4.4);
       world.controls.target.set(0, 0.9, -1);
       world.controls.update();
 
-      // The reference is drawn at the canvas's own size and shown over the view, pixel for pixel.
+      // What the overlay shows over the view, pixel for pixel: the reference, or the difference —
+      // each pixel's largest channel error, brightened four times, black where the two agree.
       const view = world.canvas,
-        shown = document.getElementById('reference'),
+        shown = document.getElementById('shown'),
         picture = shown.getContext('2d');
-      let taken = false,
-        showing = true,
-        busy = false;
+      let reference = null,
+        difference = null,
+        busy = false,
+        showing = 'difference',
+        level = 'high';
       function show() {
-        shown.style.visibility = taken && showing ? 'visible' : 'hidden';
+        const image = showing === 'reference' ? reference : showing === 'difference' ? difference : null;
+        if (image) {
+          shown.width = image.width;
+          shown.height = image.height;
+          picture.putImageData(image, 0, 0);
+        }
+        shown.style.visibility = image ? 'visible' : 'hidden';
       }
-      controls({ takeReference: () => take(), showReference: true }, (values) => {
-        showing = values.showReference;
-        show();
-      });
-      const samples = readout('samples'),
+      controls(
+        {
+          takeReference: () => take(),
+          antialiasing: ['high', 'off', 'low', 'medium', 'max'],
+          show: ['difference', 'reference', 'view'],
+        },
+        (values, key) => {
+          // The level of the running view's temporal antialiasing (`world.temporalAntialiasing`);
+          // the reference stays, and the view is measured again against it.
+          world.temporalAntialiasing = level = values.antialiasing;
+          showing = values.show;
+          if (key === 'antialiasing' && reference) measure();
+          show();
+        },
+      );
+      const rmse = readout('rmse'),
+        worst = readout('worst'),
+        differ = readout('differ'),
+        samples = readout('samples'),
         holdFrames = readout('holdFrames'),
-        holdSeconds = readout('holdSeconds'),
         takenIn = readout('takenIn'),
         state = readout('state');
       state(say('idle'));
       // `world.reference` says what the mode draws; null until the world's first frame.
-      world.onFrame(() => world.reference && samples(String(world.reference.samples)));
+      truth.onFrame(() => truth.reference && samples(String(truth.reference.samples)));
 
+      // RGBA bytes, top row first, as a picture the overlay draws: alpha set opaque, the colours as
+      // they were drawn.
+      const pictureOf = ({ width, height, data }) => {
+        for (let i = 3; i < data.length; i += 4) data[i] = 255;
+        return new ImageData(new Uint8ClampedArray(data.buffer, data.byteOffset, data.length), width, height);
+      };
+
+      // THE REFERENCE: the hidden world given the view's camera, then its capture — the frames held,
+      // the samples drawn and averaged.
       async function take() {
         if (busy) return;
         busy = true;
-        // The view stays still while the samples draw: the hand is kept off the camera.
         view.style.pointerEvents = 'none';
         state(say('taking'));
         const started = performance.now();
         try {
-          const { width, height, data } = await capture.buffer(world, { width: view.width, height: view.height });
-          // Alpha is set opaque: the picture shows the colours drawn, whatever the view kept there.
-          for (let i = 3; i < data.length; i += 4) data[i] = 255;
-          shown.width = width;
-          shown.height = height;
-          picture.putImageData(new ImageData(new Uint8ClampedArray(data.buffer), width, height), 0, 0);
-          const { last } = world.reference;
-          holdFrames(String(last.holdFrames));
-          holdSeconds(`${last.holdSeconds.toFixed(1)} s`);
+          truth.camera.position.copy(world.camera.position);
+          truth.camera.quaternion.copy(world.camera.quaternion);
+          truth.invalidate();
+          reference = pictureOf(await capture.buffer(truth, { width: truth.canvas.width, height: truth.canvas.height }));
+          holdFrames(String(truth.reference.last.holdFrames));
           takenIn(`${((performance.now() - started) / 1000).toFixed(1)} s`);
-          taken = true;
-          state(say('ready'));
+          busy = false;
+          await measure();
         } catch (error) {
           // A refusal is named: the view did not hold, the canvas changed size, the device could not
           // hold the sums.
-          taken = false;
+          reference = null;
           state(say('refused', { code: error.code ?? error.name }));
         } finally {
           busy = false;
@@ -125,15 +197,59 @@
           show();
         }
       }
-      // A hand on the camera makes the reference another view's: it is hidden until taken again.
+
+      // THE MEASURE: the running view captured at the reference's size, and the two held to each
+      // other (`compareImages`, alpha set aside: the colours alone).
+      async function measure() {
+        if (busy || !reference) return;
+        busy = true;
+        state(say('measuring'));
+        try {
+          const live = await capture.buffer(world, { width: reference.width, height: reference.height });
+          const ran = pictureOf(live);
+          const { differentPixels, maxChannelError, rmse: error } = compareImages(ran.data, reference.data, { alpha: false });
+          rmse(error.toFixed(2));
+          worst(`${maxChannelError} / 255`);
+          differ(`${((100 * differentPixels) / (ran.width * ran.height)).toFixed(1)} %`);
+          const heat = new ImageData(ran.width, ran.height);
+          for (let i = 0; i < heat.data.length; i += 4) {
+            const d = Math.max(Math.abs(ran.data[i] - reference.data[i]), Math.abs(ran.data[i + 1] - reference.data[i + 1]), Math.abs(ran.data[i + 2] - reference.data[i + 2]));
+            heat.data[i] = Math.min(255, d * 4);
+            heat.data[i + 1] = Math.min(255, d * 2);
+            heat.data[i + 2] = Math.min(255, d);
+            heat.data[i + 3] = 255;
+          }
+          difference = heat;
+          state(say('ready', { level: say(`level_${level}`) }));
+        } catch (error) {
+          state(say('refused', { code: error.code ?? error.name }));
+        } finally {
+          busy = false;
+          show();
+        }
+      }
+
+      // A hand on the camera makes the reference another view's: it is let go until taken again.
       const moved = () => {
-        if (!taken) return;
-        taken = false;
+        if (!reference) return;
+        reference = difference = null;
         show();
+        for (const line of [rmse, worst, differ]) line('—');
         state(say('moved'));
       };
       view.addEventListener('pointerdown', moved);
       view.addEventListener('wheel', moved, { passive: true });
+      addEventListener(
+        'pagehide',
+        () => {
+          truth.dispose();
+          world.dispose();
+        },
+        { once: true },
+      );
+      // The reference is taken once the world has drawn, then measured.
+      await world.awaitPages();
+      take();
     </script>
   </body>
 </html>

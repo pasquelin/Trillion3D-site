@@ -1,0 +1,326 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>A boat kept dry</title>
+    <meta name="thumbnail" content="8" />
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #9cb8cf;
+      }
+      canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+      }
+      p {
+        position: absolute;
+        bottom: 0;
+        margin: 0.5rem;
+        color: white;
+        font: 12px system-ui;
+      }
+      a {
+        color: inherit;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+    <p>
+      Hero © Alban Pasquelin —
+      <a href="https://polyformproject.org/licenses/noncommercial/1.0.0/">PolyForm Noncommercial 1.0.0</a>.
+    </p>
+    <script type="module">
+      import { animation, buffer, createWorld, geometry, joint, light, material, math, object, side, texture } from '../runtime/engine.js';
+      import { controls, ease, readout, seeded, valueNoise, words } from '../runtime/kit.js';
+
+      // A boat on a lake, its floor 38 cm under the water outside. The lake is single-layer water
+      // (its graph wires the water's outputs), a surface drawn over the scene wherever it lies:
+      // across the inside of the hull too, unless a box says otherwise. That box is Unreal's Water
+      // Body Exclusion Volume (`object.waterExclusion()`): inside it, the water bodies it excludes
+      // are not drawn, and a camera standing in it is out of them. It is a node: it rides in the
+      // boat, and the boat rides the lake's waves.
+      const world = createWorld('view', { controls: 'orbit', physics: true });
+      world.camera.far = 900;
+      // Hero is asked for first, so that it loads while the lake is built; it is awaited last.
+      const heroLoading = world.scene.load('../assets/examples/hero/cache/native/full/manifest.json');
+      world.scene.sky = { atmosphere: true, sun: false, skyLight: true, heightFog: false, clouds: false };
+      const sun = light.directional({ intensity: 6, castShadow: true, atmosphereSunIndex: 0 });
+      sun.position.set(30, 38, -40);
+      world.scene.add(sun);
+
+      // The lake's bed and its banks, a grid whose heights are written here: a shore rising behind
+      // the jetty, a bed 3 m down, low hills all round far off; sand and pebbles under the water,
+      // grass above it, in its points' colours.
+      const noise = valueNoise({ math });
+      const rise = (from, to, x) => ease.smooth((x - from) / (to - from));
+      const ground = (x, z) => {
+        const out = Math.hypot(x * 0.8, z + 20);
+        const bank = rise(9, 16, z), hills = rise(45, 90, out);
+        return -3 + 0.25 * noise(x / 6, z / 6) + 3.7 * bank + 14 * hills * (0.6 + 0.4 * noise(x / 30, z / 30, 0, 3));
+      };
+      const bed = geometry.plane(200, 200, 160, 160).rotateX(-Math.PI / 2);
+      const points = bed.attributes.position.array, colour = new Float32Array(points.length);
+      for (let at = 0; at < points.length; at += 3) {
+        const y = (points[at + 1] = ground(points[at], points[at + 2])), grass = rise(0.1, 0.5, y);
+        colour[at] = 0.42 - 0.24 * grass;
+        colour[at + 1] = 0.37 - 0.05 * grass;
+        colour[at + 2] = 0.28 - 0.16 * grass;
+      }
+      bed.setAttribute('color', buffer.float32(colour, 3));
+      bed.computeVertexNormals();
+      world.scene.add(object.mesh(bed, material.meshStandard({ vertexColors: true, roughness: 0.95 })));
+
+      // Pictures painted here, texel by texel, each written straight into its bytes (alpha
+      // opaque): the jetty's weathered planking, its grain along the picture's width, and the
+      // boat's floorboards, four to the picture, their grain along its height. The grain is growth
+      // rings wavering slowly along the wood, fine streaks, and one draw of noise per texel.
+      const next = seeded(11);
+      const painted = (size, paint) => {
+        const texels = new Uint8Array(size * size * 4).fill(255);
+        for (let y = 0, at = 0; y < size; y++) for (let x = 0; x < size; x++, at += 4) paint(x, y, texels, at);
+        return texels;
+      };
+      // At most 0.86 + 0.08 + 0.06 + 0.015: no byte runs past 255 and wraps round to black.
+      const grain = (along, across) =>
+        0.86 + 0.08 * Math.sin(across * 0.55 + 2.4 * noise(along / 48, across / 20, 0, 5)) + 0.06 * noise(along / 9, across / 1.2, 0, 6) + 0.03 * (next() - 0.5);
+      const weathered = painted(256, (x, y, rgb, at) => {
+        const shade = grain(x, y);
+        rgb[at] = 134 * shade;
+        rgb[at + 1] = 114 * shade;
+        rgb[at + 2] = 94 * shade;
+      });
+      const BOARD_JOINT = [58, 40, 26];
+      const boards = painted(256, (x, y, rgb, at) => {
+        if (x % 64 < 2) return rgb.set(BOARD_JOINT, at);
+        const shade = grain(y, x + 37 * (x >> 6));
+        rgb[at] = 176 * shade;
+        rgb[at + 1] = 124 * shade;
+        rgb[at + 2] = 76 * shade;
+      });
+      // A picture as a material's colour, read as sRGB, `repeat` times over the face from `offset`.
+      const wood = (texels, roughness, repeat = [1, 1], offset = [0, 0]) => {
+        const map = texture.data(texels, 256, 256, 'rgba');
+        map.colorSpace = 'srgb';
+        map.repeat.set(...repeat);
+        map.offset.set(...offset);
+        return material.meshStandard({ map, roughness });
+      };
+      const part = (shape, matter, x, y, z) => {
+        const mesh = object.mesh(shape, matter);
+        mesh.position.set(x, y, z);
+        return mesh;
+      };
+
+      // THE JETTY, from open water to the bank: planks laid across two stringers with a finger's
+      // gap between them, on two rows of posts driven into the lake bed. The posts stand a hand's
+      // breadth proud of the deck, bollards the boat's lines are tied to. The planks are one shape
+      // drawn at many placements (`object.instanced`), in four meshes that each read their own
+      // band of the picture (`map.offset`), so neighbouring planks never share a grain.
+      const JETTY = { x: -2.1, width: 1.6, from: 3, to: 16.2, top: 0.6 };
+      const POST = { radius: 0.09, rows: [-2.8, -1.4], along: [3.4, 6, 8.6, 11.2, 13.8], top: 0.85, foot: -3.6 };
+      const PLANK = { wide: 0.14, gap: 0.012, thick: 0.04 }, PITCH = PLANK.wide + PLANK.gap;
+      const PLANKS = Math.floor((JETTY.to - JETTY.from) / PITCH), BANDS = 4;
+      const plank = geometry.box(JETTY.width, PLANK.thick, PLANK.wide), placing = math.matrix4();
+      for (let band = 0; band < BANDS; band++) {
+        const laid = object.instanced(plank, wood(weathered, 0.85, [1, 1 / BANDS], [0, band / BANDS]), Math.ceil((PLANKS - band) / BANDS));
+        for (let k = band, at = 0; k < PLANKS; k += BANDS, at++)
+          laid.setMatrixAt(at, placing.makeTranslation(JETTY.x, JETTY.top - PLANK.thick / 2, JETTY.from + PITCH * (k + 0.5)));
+        world.scene.add(laid);
+      }
+      const oak = material.meshStandard({ color: '#4d3826', roughness: 0.85 });
+      for (const edge of [-1, 1])
+        world.scene.add(part(geometry.box(0.1, 0.2, JETTY.to - JETTY.from), oak, JETTY.x + edge * 0.55, JETTY.top - PLANK.thick - 0.1, (JETTY.from + JETTY.to) / 2));
+      const postShape = geometry.cylinder(POST.radius, POST.radius, POST.top - POST.foot, 14);
+      for (const z of POST.along) for (const x of POST.rows) world.scene.add(part(postShape, oak, x, (POST.top + POST.foot) / 2, z));
+
+      // THE LAKE. A wide grid on the water's rest level, its points carried by the physics' waves
+      // (`mesh.waves`), so the water drawn is the water that floats the boat. Its graph wires the
+      // water's outputs: a lake's absorption and scattering, per centimetre, red, green and blue.
+      // Both its sides are drawn (`side.double`): the engine culls a blended surface by its
+      // material's side, so a camera turned under the lake still finds its surface overhead.
+      const g = material.graph('surface');
+      g.output('baseColor', g.constant(0, 0, 0));
+      g.output('roughness', g.constant(0.03));
+      g.output('specular', g.constant(0.255));
+      g.output('opacity', g.constant(0));
+      g.output('absorptionCoefficients', g.constant(0.006, 0.0022, 0.0028));
+      g.output('scatteringCoefficients', g.constant(0.0006, 0.0009, 0.0007));
+      g.output('phaseG', g.constant(0.4));
+      g.output('refraction', g.constant(1.33));
+      const lake = object.mesh(geometry.plane(180, 180, 240, 240).rotateX(-Math.PI / 2), material.meshStandard({ graph: g, side: side.double }));
+      lake.castShadow = false;
+      world.scene.add(lake);
+      world.physics.water = {
+        level: 0,
+        waves: [
+          { direction: [0.3, 1], wavelength: 9, amplitude: 0.07, steepness: 0.2 },
+          { direction: [1, 0.4], wavelength: 5.5, amplitude: 0.04, steepness: 0.2 },
+          { direction: [-0.6, 1], wavelength: 3.2, amplitude: 0.02, steepness: 0.15 },
+        ],
+      };
+      lake.waves = world.physics.waterSurface;
+
+      // THE BOAT, in its own frame: the floor's middle at the origin, its top 3 cm up. The hull is
+      // 1.22 m by 2.96 m outside, its sides 72 cm high on a bottom skin, capped along every
+      // gunwale. Below the waterline it is painted red, as boats are against weed; a white band
+      // marks the line itself; above it the sides are green. Outside, the band shows where the
+      // lake stands on the hull; inside, the floor lies 38 cm under it.
+      const HULL = { half: [0.61, 1.48], bottom: -0.07, floor: 0.03, gunwale: 0.74, waterline: 0.41 };
+      const topsides = material.meshStandard({ color: '#2d5a4a', roughness: 0.55 }), varnish = material.meshStandard({ color: '#b07a45', roughness: 0.45 });
+      const antifouling = material.meshStandard({ color: '#8e3328', roughness: 0.7 }), bootTop = material.meshStandard({ color: '#efeee6', roughness: 0.5 });
+      const [HX, HZ] = HULL.half, SIDE = 0.72, PAINT = 0.008, BAND = [HULL.waterline + 0.01, HULL.waterline + 0.06];
+      // The floor fills the hull wall to wall, eight boards across.
+      const boat = object.mesh(geometry.box(2 * HX - 0.12, 0.06, 2 * HZ - 0.12), wood(boards, 0.6, [2, 1]));
+      boat.add(
+        part(geometry.box(2 * HX, 0.04, 2 * HZ), antifouling, 0, -0.05, 0),
+        // The sides sit on the skin, between the ends, so that no two faces share a plane.
+        part(geometry.box(0.06, SIDE, 2 * HZ - 0.12), topsides, -HX + 0.03, SIDE / 2 - 0.03, 0),
+        part(geometry.box(0.06, SIDE, 2 * HZ - 0.12), topsides, HX - 0.03, SIDE / 2 - 0.03, 0),
+        part(geometry.box(2 * HX, SIDE, 0.06), topsides, 0, SIDE / 2 - 0.03, -HZ + 0.03),
+        part(geometry.box(2 * HX, SIDE, 0.06), topsides, 0, SIDE / 2 - 0.03, HZ - 0.03),
+        // The caps: along the sides end to end, across the ends between them.
+        part(geometry.box(0.1, 0.05, 3), varnish, -HX + 0.03, HULL.gunwale - 0.025, 0),
+        part(geometry.box(0.1, 0.05, 3), varnish, HX - 0.03, HULL.gunwale - 0.025, 0),
+        part(geometry.box(2 * HX - 0.16, 0.05, 0.1), varnish, 0, HULL.gunwale - 0.025, -HZ + 0.03),
+        part(geometry.box(2 * HX - 0.16, 0.05, 0.1), varnish, 0, HULL.gunwale - 0.025, HZ - 0.03),
+        // Two thwarts to sit on.
+        part(geometry.box(1.1, 0.05, 0.3), varnish, 0, 0.42, -0.95),
+        part(geometry.box(1.1, 0.05, 0.3), varnish, 0, 0.42, 0.95),
+      );
+      // The paint outside: a skin of red up to just over the waterline, the white band over it.
+      for (const [from, to, matter] of [[-0.03, BAND[0], antifouling], [...BAND, bootTop]]) {
+        const tall = to - from, middle = (from + to) / 2;
+        for (const x of [-1, 1]) boat.add(part(geometry.box(PAINT, tall, 2 * (HZ + PAINT)), matter, x * (HX + PAINT / 2), middle, 0));
+        for (const z of [-1, 1]) boat.add(part(geometry.box(2 * HX, tall, PAINT), matter, 0, middle, z * (HZ + PAINT / 2)));
+      }
+      // Its body (`physics`): a box the size of the whole hull, as if it were decked, so the air in
+      // the hull floats it as a real one's does. A body floats as deep as the water it displaces
+      // weighs as much as it does (fresh water, 1000 kg/m³): to float with the lake 41 cm up its
+      // sides, 48 cm above the bottom, it weighs 1000 × 1.22 × 2.96 × 0.48 kg. Its centre of mass is
+      // moved down from the box's middle to just over the floor (`centerOfMassOffset`, Unreal's
+      // Center Of Mass Offset), where a laden boat's lies: it rights itself when the waves roll it.
+      const DRAUGHT = HULL.waterline - HULL.bottom, DECK = (HULL.gunwale - HULL.bottom) / 2;
+      boat.physics = {
+        type: 'dynamic',
+        mass: 1000 * 2 * HX * 2 * HZ * DRAUGHT,
+        shape: { type: 'compound', parts: [{ type: 'box', halfExtents: [HX, DECK, HZ], position: [0, HULL.bottom + DECK, 0] }] },
+        centerOfMassOffset: [0, -0.25, 0],
+      };
+      boat.position.set(0, -HULL.waterline, 3);
+      boat.rotation.y = 0.15;
+      world.scene.add(boat);
+
+      // Moored to two bollards of the jetty, a little slack: a line from each end of the gunwale on
+      // the jetty's side (a point of the boat's frame, carried into the world where the boat is
+      // set, `boat.localToWorld`) to the face of a post, just over the planks. A distance joint
+      // takes both ends in the world, as they stand when it is made. Each line is drawn as a rope
+      // stretched between its two ends before every image, its boat end carried with the boat.
+      boat.updateMatrixWorld(true);
+      const rope = geometry.cylinder(0.012, 0.012, 1, 6), hemp = material.meshStandard({ color: '#bba47c', roughness: 0.9 });
+      const lines = [[1.3, 6], [-1.3, 3.4]].map(([end, post]) => {
+        const onGunwale = math.vector3(-HX, HULL.gunwale, end);
+        const onBoat = boat.localToWorld(onGunwale.clone());
+        const onPost = math.vector3(POST.rows[1] + POST.radius, POST.top - 0.07, post);
+        world.physics.add(joint.distance(boat, null, { anchor: onBoat, anchorB: onPost, limits: { max: onBoat.distanceTo(onPost) + 0.15 }, spring: { frequency: 0.4, damping: 0.5 } }));
+        const drawn = object.mesh(rope, hemp);
+        world.scene.add(drawn);
+        return { onGunwale, onPost, drawn };
+      });
+      const UP = math.vector3(0, 1, 0), from = math.vector3(), span = math.vector3();
+      const stretch = () => {
+        for (const { onGunwale, onPost, drawn } of lines) {
+          boat.localToWorld(from.copy(onGunwale));
+          span.subVectors(onPost, from);
+          const length = span.length();
+          drawn.position.copy(from).addScaledVector(span, 0.5);
+          drawn.scale.set(1, length, 1);
+          drawn.quaternion.setFromUnitVectors(UP, span.divideScalar(length));
+        }
+      };
+      stretch();
+
+      // The hold: a box over the inside of the hull, from its floor to a hand over its gunwale,
+      // wall to wall just short of the hull's outer faces (the unit cube, scaled), riding with the
+      // boat. `mode` says which bodies it keeps out: every one it overlaps but those it lists
+      // (`allExceptListed`, none listed: the lake), or only those it lists (`onlyListed`, none: it
+      // keeps nothing out). Its sides lie inside the hull's walls, which hide the cut.
+      const hold = object.waterExclusion();
+      hold.scale.set(2 * HX - 0.02, 0.95, 2 * HZ - 0.02);
+      hold.position.set(0, 0.475, 0);
+      boat.add(hold);
+
+      // Hero stands in the boat on its dry floor, turned toward the stern, and waves when asked.
+      const hero = await heroLoading;
+      const clips = Object.fromEntries(hero.animations.map((clip) => [clip.name, clip]));
+      if (!clips.idle || !clips.wave) throw new Error('Hero must keep its idle and its wave');
+      const mixer = animation.createMixer(hero);
+      mixer.clipAction(clips.idle).play();
+      hero.position.set(0, HULL.floor, 0.5);
+      hero.rotation.y = Math.PI + 0.35;
+      boat.add(hero);
+
+      // The cameras, set where the boat lies at the start (`boat.localToWorld`).
+      const inBoat = (x, y, z) => boat.localToWorld(math.vector3(x, y, z)).toArray();
+      const VIEWS = [
+        // Low over the stern, the eye 75 cm above the lake and 80 cm behind the boat: across the
+        // stern's gunwale, down the dry hold to Hero's feet, the lake on either side of it and the
+        // white band along the hull where the lake stands.
+        { position: inBoat(0.1, HULL.waterline + 0.75, -HZ - 0.8), target: inBoat(0, 0.7, 0.8) },
+        // Standing on the jetty by the bow: the lines to the bollards, and the hold from above.
+        { position: [JETTY.x, JETTY.top + 1.65, 7.4], target: inBoat(0, 0.3, 0) },
+        // Out on the lake: the boat, the jetty and the bank behind them.
+        { position: [6.5, 2.6, -4], target: [-0.8, 0.4, 5] },
+      ];
+      let view = 0;
+      const showView = () => {
+        world.camera.position.set(...VIEWS[view].position);
+        world.controls.target.set(...VIEWS[view].target);
+      };
+
+      // The panel: whether the hold keeps the lake out, and the next camera. Its keys: K the hold,
+      // C the next camera, V a wave.
+      const dry = () => {
+        hold.mode = hold.mode === 'allExceptListed' ? 'onlyListed' : 'allExceptListed';
+        world.invalidate();
+      };
+      const camera = () => {
+        view = (view + 1) % VIEWS.length;
+        showView();
+      };
+      const wave = () => mixer.playMontage(clips.wave, { blendIn: 0.2, blendOut: 0.3 });
+      controls({ dry, camera, wave });
+      // A key the camera's controls took (a held flight's W, A, S, D, E and Q, which they mark
+      // `defaultPrevented`) or one pressed with a modifier is not the page's.
+      addEventListener('keydown', (event) => {
+        if (event.repeat || event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey) return;
+        if (event.code === 'KeyK') dry();
+        else if (event.code === 'KeyC') camera();
+        else if (event.code === 'KeyV') wave();
+      });
+
+      // Before every image, once the physics has moved the boat: the ropes follow it, and the
+      // readouts say what the hold keeps out and how deep the floor lies under the lake's surface
+      // there, waves included (`waterSurface.height`, the very surface the buoyancy reads).
+      const say = words();
+      const keeps = readout('keeps'), floorUnder = readout('floorUnder');
+      const floorAt = math.vector3();
+      world.beforeFrame(() => {
+        stretch();
+        keeps(say(hold.mode === 'allExceptListed' ? 'theLake' : 'nothing'));
+        boat.localToWorld(floorAt.set(0, HULL.floor, 0));
+        const surface = world.physics.waterSurface;
+        if (surface) floorUnder(`${(surface.height(floorAt.x, floorAt.z) - floorAt.y).toFixed(2)} m`);
+      });
+
+      showView();
+      world.controls.minDistance = 1;
+      world.controls.maxDistance = 40;
+      addEventListener('pagehide', () => world.dispose(), { once: true });
+    </script>
+  </body>
+</html>

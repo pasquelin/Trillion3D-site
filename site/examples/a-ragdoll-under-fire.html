@@ -1,0 +1,665 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>A ragdoll under fire</title>
+    <meta name="thumbnail" content="4" />
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #0d1014;
+      }
+      canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+        cursor: crosshair;
+      }
+      p {
+        position: absolute;
+        bottom: 0;
+        margin: 0.5rem;
+        color: white;
+        font: 12px system-ui;
+      }
+      a {
+        color: inherit;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+    <p>
+      Hero © Alban Pasquelin —
+      <a href="https://polyformproject.org/licenses/noncommercial/1.0.0/">PolyForm Noncommercial 1.0.0</a>.
+    </p>
+    <script type="module">
+      import { RAGDOLL_BEHAVIOURS, RAGDOLL_EVENTS, RAGDOLL_REFLEXES, RAGDOLL_SHOT, RAGDOLL_STATES, RAGDOLL_TUNING, animation, createWorld, effect, geometry, helper, joint, light, material, math, object, texture, wrap } from '../runtime/engine.js';
+      import { announce, controls, language, onClick, readout, seeded, words } from '../runtime/kit.js';
+      const say = words();
+      const shown = (value, digits = 2) => value.toLocaleString(language(), { minimumFractionDigits: digits, maximumFractionDigits: digits });
+
+      // EVERY SHOT REACTION OF THE ENGINE'S RAGDOLL, read from its catalogue: the rows of the
+      // family 'shot' of `RAGDOLL_BEHAVIOURS` (Euphoria's shot behaviours, which Unreal lacks), a
+      // row the engine adds to the family listed here with its own params. Each row says how it
+      // starts (`trigger`: the call `ragdoll.shot`, or a shot with one reaction alone), what it
+      // takes (`params`: the part struck, the bullet's way and push, the reaction's weight or the
+      // arms' mode), what fits it to a body (`tuning`: groups of `RAGDOLL_TUNING`), and what it
+      // promises: the events it tells, in their order, and the state it is in `within` seconds.
+      // Play (Space) runs the row's own shot (`ragdoll.show(id, params)`), and a click shoots Hero
+      // where the ray meets it (`ragdoll.shot(point, impulse, reactions)`); the page judges both
+      // against that promise.
+      const ROWS = RAGDOLL_BEHAVIOURS.filter((row) => row.family === 'shot');
+      const BY_ID = new Map(ROWS.map((row) => [row.id, row]));
+
+      const world = createWorld('view', { controls: 'orbit', physics: true });
+      world.exposure = 1;
+      world.scene.background = math.color('#0d1014');
+      world.scene.sky = { atmosphere: false, sun: false, skyLight: false, clouds: false };
+      // A little bloom, for the tracer and the lamps' faces.
+      world.effects.add(effect.bloom({ intensity: 0.05 }));
+
+      // THE RANGE, built in the page: an indoor firing range of five lanes 1.8 m wide, Hero on the
+      // middle one 5.4 m down from the firing line, a sloped steel backstop over a sand berm behind
+      // it, sound baffles on the walls and overhead, paper targets on their carriers in the other
+      // lanes. Hero faces +Z, toward the line, where the eye stands: the shooter.
+      const HALF = 4.5, LANE = 1.8, LINE = 5.4, BACK = -4.8, FRONT = 7.4, ROOF = 3.5;
+      const random = seeded(23);
+      const put = (mesh, x, y, z, parent = world.scene) => (mesh.position.set(x, y, z), parent.add(mesh), mesh);
+      const slab = (w, h, d, look, x, y, z, parent) => put(object.mesh(geometry.box(w, h, d), look), x, y, z, parent);
+      // A picture painted once on a canvas, repeated over a face `across` by `down` times.
+      const painting = (width, height, draw, across = 1, down = 1) => {
+        const canvas = document.createElement('canvas');
+        canvas.width = width;
+        canvas.height = height;
+        draw(canvas.getContext('2d'), width, height);
+        const map = texture.canvas(canvas);
+        map.wrapS = map.wrapT = wrap.repeat;
+        map.repeat.set(across, down);
+        return map;
+      };
+      // Poured concrete, tile of 3.6 m: a mottle of lighter and darker blots, a grit of specks,
+      // and the saw cut along two edges.
+      const floorWidth = 2 * HALF + 0.4, floorLength = FRONT - BACK;
+      const concrete = painting(
+        1024,
+        1024,
+        (pen, w, h) => {
+          pen.fillStyle = '#7b7d7f';
+          pen.fillRect(0, 0, w, h);
+          for (let k = 0; k < 60; k++) {
+            const x = random() * w, y = random() * h, r = 30 + random() * 180;
+            const blot = pen.createRadialGradient(x, y, 0, x, y, r);
+            blot.addColorStop(0, random() < 0.5 ? 'rgba(255,255,248,0.05)' : 'rgba(20,20,22,0.09)');
+            blot.addColorStop(1, 'rgba(0,0,0,0)');
+            pen.fillStyle = blot;
+            pen.fillRect(x - r, y - r, 2 * r, 2 * r);
+          }
+          for (let k = 0; k < 30000; k++) {
+            const g = Math.round(85 + random() * 90);
+            pen.fillStyle = `rgba(${g},${g},${g - 2},0.45)`;
+            pen.fillRect(random() * w, random() * h, 1 + random() * 1.5, 1 + random() * 1.5);
+          }
+          pen.fillStyle = 'rgba(38,38,40,0.85)';
+          pen.fillRect(0, 0, w, 3);
+          pen.fillRect(0, 0, 3, h);
+        },
+        floorWidth / 3.6,
+        floorLength / 3.6,
+      );
+      const floor = slab(floorWidth, 0.2, floorLength, material.meshStandard({ map: concrete, roughness: 0.8 }), 0, -0.1, (FRONT + BACK) / 2);
+      floor.physics = { type: 'static', friction: 0.8, restitution: 0.1 };
+
+      // Paint on the floor: the lane lines, a stripe every 1.8 m down the range, the firing line,
+      // and Hero's mark.
+      const yellow = material.meshStandard({ color: '#d4ad21', roughness: 0.55 });
+      const white = material.meshStandard({ color: '#d9d8d2', roughness: 0.6 });
+      const red = material.meshStandard({ color: '#b3261e', roughness: 0.55 });
+      const paint = (w, d, look, x, z) => (slab(w, 0.004, d, look, x, 0.002, z).castShadow = false);
+      for (const x of [-2.7, -0.9, 0.9, 2.7]) paint(0.06, LINE + 2.6, yellow, x, (LINE - 2.6) / 2);
+      for (const z of [1.8, 3.6]) for (let lane = -2; lane <= 2; lane++) paint(0.5, 0.05, white, lane * LANE, z);
+      paint(2 * HALF, 0.12, red, 0, LINE);
+      for (const [w, d, x, z] of [[0.8, 0.05, 0, 0.3], [0.8, 0.05, 0, -0.3], [0.05, 0.6, 0.4, 0], [0.05, 0.6, -0.4, 0]]) paint(w, d, white, x, z);
+
+      // Walls of painted block — courses of 20 cm, blocks of 40 —, a tile of 1.6 m.
+      const blockWall = (w, h) =>
+        material.meshStandard({
+          roughness: 0.9,
+          map: painting(
+            512,
+            512,
+            (pen, width, height) => {
+              pen.fillStyle = '#6d706d';
+              pen.fillRect(0, 0, width, height);
+              for (let row = 0; row < 8; row++)
+                for (let col = -1; col < 4; col++) {
+                  const g = Math.round(150 + random() * 16);
+                  pen.fillStyle = `rgb(${g},${g + 3},${g + 1})`;
+                  pen.fillRect((col + (row % 2) * 0.5) * 128 + 3, row * 64 + 3, 122, 58);
+                }
+              for (let k = 0; k < 6000; k++) {
+                pen.fillStyle = `rgba(60,62,60,${0.08 + random() * 0.12})`;
+                pen.fillRect(random() * width, random() * height, 2, 2);
+              }
+            },
+            w / 1.6,
+            h / 1.6,
+          ),
+        });
+      for (const side of [-1, 1]) slab(0.2, ROOF, floorLength, blockWall(floorLength, ROOF), side * (HALF + 0.1), ROOF / 2, (FRONT + BACK) / 2).physics = 'static';
+      slab(floorWidth, ROOF, 0.2, blockWall(floorWidth, ROOF), 0, ROOF / 2, BACK - 0.1).physics = 'static';
+
+      // Sound baffles: dark felt slabs angled off the side walls, and across the range overhead.
+      const felt = material.meshStandard({ color: '#2a2e33', roughness: 0.95 });
+      for (const side of [-1, 1])
+        for (let z = -2.4; z <= LINE; z += 1.6) {
+          const baffle = slab(1.0, 2.3, 0.07, felt, side * (HALF - 0.34), 1.5, z);
+          baffle.rotation.y = side * 0.6;
+        }
+      for (let z = -2.6; z <= LINE + 1; z += 1.8) slab(2 * HALF, 0.6, 0.05, felt, 0, 3.32, z).rotation.x = 0.55;
+
+      // The backstop: a steel plate a lane, sloped back 29° from the floor 2.7 m behind Hero to
+      // 2.9 m up, over a berm of sand.
+      const steel = material.meshStandard({ color: '#3b3f45', metalness: 0.8, roughness: 0.42 });
+      for (let lane = -2; lane <= 2; lane++) {
+        const plate = slab(LANE - 0.04, 3.3, 0.05, steel, lane * LANE, 1.449, -3.49);
+        plate.rotation.x = -0.5;
+        plate.physics = 'static';
+      }
+      const sand = material.meshStandard({ color: '#9c8660', roughness: 1 });
+      const berm = put(object.mesh(geometry.cylinder(0.55, 0.55, 2 * HALF, 40), sand), 0, -0.25, -2.55);
+      berm.rotation.z = Math.PI / 2;
+      berm.physics = 'static';
+
+      // Overhead: a carrier rail down each lane, and a lamp strip on either side of Hero's lane.
+      const rail = material.meshStandard({ color: '#5b6068', metalness: 0.7, roughness: 0.4 });
+      const glow = material.meshStandard({ color: '#000000', emissive: '#fff3e2', emissiveIntensity: 3 });
+      for (let lane = -2; lane <= 2; lane++) slab(0.05, 0.05, LINE + 2.4, rail, lane * LANE, 2.85, (LINE - 2.4) / 2).castShadow = false;
+      for (const x of [-0.9, 0.9]) for (const z of [-0.6, 2.4]) slab(0.12, 0.04, 1.2, glow, x, 3.0, z).castShadow = false;
+
+      // Paper targets on their carriers in the other lanes, out of Hero's reach: a silhouette, its
+      // rings, on buff paper.
+      const target = painting(256, 432, (pen, w, h) => {
+        pen.fillStyle = '#ebe1c7';
+        pen.fillRect(0, 0, w, h);
+        pen.fillStyle = '#1f2328';
+        pen.beginPath();
+        pen.arc(w / 2, 92, 46, 0, 2 * Math.PI);
+        pen.fill();
+        pen.beginPath();
+        pen.moveTo(36, h);
+        pen.lineTo(44, 214);
+        pen.quadraticCurveTo(52, 160, 104, 150);
+        pen.lineTo(152, 150);
+        pen.quadraticCurveTo(204, 160, 212, 214);
+        pen.lineTo(220, h);
+        pen.fill();
+        pen.strokeStyle = '#ebe1c7';
+        pen.lineWidth = 3;
+        for (const r of [18, 42, 66]) {
+          pen.beginPath();
+          pen.arc(w / 2, 270, r, 0, 2 * Math.PI);
+          pen.stroke();
+        }
+        for (const y of [62, 92, 122]) pen.strokeRect(w / 2 - 14, y - 14, 28, 28);
+      });
+      const paper = material.meshStandard({ map: target, roughness: 0.85 });
+      const card = material.meshStandard({ color: '#8a6d4a', roughness: 0.9 });
+      for (const [x, z] of [[-1.8, 1.7], [1.8, 2.5], [-3.6, 0.6], [3.6, -0.7]]) {
+        slab(0.18, 0.1, 0.22, rail, x, 2.77, z);
+        for (const dx of [-0.18, 0.18]) put(object.mesh(geometry.cylinder(0.004, 0.004, 0.86, 6), rail), x + dx, 2.29, z);
+        slab(0.48, 0.78, 0.008, card, x, 1.47, z - 0.006);
+        put(object.mesh(geometry.plane(0.44, 0.74), paper), x, 1.47, z);
+      }
+
+      // THE LIGHT: a warm key and a cool fill on Hero from cans over the lane, a wash on the
+      // backstop, two lamps down the hall and a faint bounce from the walls. The cans are drawn
+      // where their lights stand.
+      const can = material.meshStandard({ color: '#1d2024', metalness: 0.6, roughness: 0.5 });
+      const lens = material.meshStandard({ color: '#000000', emissive: '#ffe6c4', emissiveIntensity: 8 });
+      const spot = (colour, candelas, from, to, shadow) => {
+        world.scene.add(light.spot({ color: colour, intensity: candelas, intensityUnits: 'candelas', distance: 14, outerConeAngle: 0.62, innerConeAngle: 0.3, castShadow: shadow, position: from, target: to }));
+        const housing = object.group();
+        put(object.mesh(geometry.cylinder(0.08, 0.1, 0.22, 20), can), 0, 0, -0.06, housing).rotation.x = Math.PI / 2;
+        put(object.mesh(geometry.circle(0.07, 24), lens), 0, 0, 0.051, housing).castShadow = false;
+        housing.position.set(from[0], from[1] + 0.02, from[2]);
+        housing.lookAt(to[0], to[1], to[2]);
+        world.scene.add(housing);
+      };
+      spot('#ffe7c6', 80, [1.3, 2.9, 2.5], [0, 1.0, 0], true);
+      spot('#dce6ff', 30, [-1.6, 2.9, 2.1], [0, 1.1, 0], false);
+      spot('#ffd9a8', 30, [0.6, 2.9, -0.9], [0, 1.2, -3.6], false);
+      for (const z of [-1.2, 4.0]) world.scene.add(light.point({ color: '#fff1dc', intensity: 10, intensityUnits: 'candelas', distance: 9, castShadow: false, position: [0, 2.7, z] }));
+      world.scene.add(light.hemisphere({ color: '#9fb2c8', groundColor: '#3b362f', intensity: 0.3 }));
+
+      // The tracer of a shot and its spark where it lands, a tenth of a second each.
+      const flash = material.meshStandard({ color: '#000000', emissive: '#ffcf7a', emissiveIntensity: 40 });
+      const tracer = object.group();
+      const streak = put(object.mesh(geometry.cylinder(0.004, 0.004, 1, 6), flash), 0, 0, 0.5, tracer);
+      streak.rotation.x = Math.PI / 2;
+      streak.castShadow = false;
+      const spark = put(object.mesh(geometry.sphere(0.022, 12, 8), flash), 0, 0, 0);
+      spark.castShadow = false;
+      tracer.visible = spark.visible = false;
+      world.scene.add(tracer);
+      let flashing = 0;
+      const fire = (from, to) => {
+        tracer.position.copy(from);
+        tracer.scale.set(1, 1, from.distanceTo(to));
+        tracer.lookAt(to);
+        spark.position.copy(to);
+        tracer.visible = spark.visible = true;
+        flashing = 0.1;
+      };
+
+      // HERO, the robot of Trillion3D, breathing in its idle clip; its ragdoll the one the
+      // compiler fitted to its skin (`model.ragdoll()`), active: its muscles drive each part toward
+      // the clip, and it stands on its own balance. Down after a fall of its own, it gets up by the
+      // clip of the side it lies on.
+      const model = await world.scene.load('../assets/examples/hero/cache/native/full/manifest.json');
+      const clip = (name) => model.animations.find((each) => each.name === name);
+      animation.createMixer(model).clipAction(clip('idle')).play();
+      const ragdoll = await model.ragdoll();
+      ragdoll.mode = 'active';
+      ragdoll.getUpClips = { faceUp: clip('getUpFaceUp'), faceDown: clip('getUpFaceDown') };
+      // Its reflexes as it came, which every row starts from (a row sets its own over them).
+      const OWN_REFLEXES = Object.fromEntries(Object.keys(RAGDOLL_REFLEXES).map((name) => [name, ragdoll.reflexes[name]]));
+      // A row counts a push in the body's legs a second (`ragdoll.measures.leg`): `speed × leg ×
+      // mass` N·s, the same push on any body.
+      const { leg } = ragdoll.measures;
+      const mass = ragdoll.asset.parts.reduce((sum, part) => sum + part.mass, 0);
+      const pushOf = (speed) => speed * leg * mass;
+
+      // ITS PISTOL: a simulated body welded to its right hand (`joint.fixed`, the contacts between
+      // the two passed over: `collide: false`), its grip in the fist — the barrel along the hand,
+      // the grip down the row of knuckles —, registered as that hand's weapon with its line of fire
+      // along its own +Z (`ragdoll.weapon`): the arm aims that line, and the shot's arms leave
+      // that hand on it. Off, the joint goes and the pistol drops.
+      const gunmetal = material.meshStandard({ color: '#24272c', metalness: 0.85, roughness: 0.32 });
+      const polymer = material.meshStandard({ color: '#1a1b1e', roughness: 0.7 });
+      const pistol = object.group();
+      const piece = (shape, look, x, y, z, rake = 0) => (put(object.mesh(shape, look), x, y, z, pistol).rotation.x = rake);
+      piece(geometry.box(0.03, 0.034, 0.19), gunmetal, 0, 0.068, 0.045);
+      piece(geometry.box(0.028, 0.022, 0.11), polymer, 0, 0.042, 0.07);
+      piece(geometry.box(0.03, 0.105, 0.046), polymer, 0, 0, 0, 0.28);
+      put(object.mesh(geometry.torus(0.017, 0.003, 6, 20), polymer), 0, 0.026, 0.045, pistol).rotation.y = Math.PI / 2;
+      // Where its line of fire leaves it, and the way it goes, in its own frame: points of
+      // `{ x, y, z }` (`RagdollWeapon.muzzle`, `direction`).
+      const MUZZLE = { x: 0, y: 0.068, z: 0.14 }, BARREL = { x: 0, y: 0, z: 1 };
+      let grip = null,
+        placed = false;
+      const boneAt = (name) => model.bone(name).getWorldPosition(math.vector3());
+      const takePistol = () => {
+        if (grip) return;
+        const wrist = boneAt('RightHand'), knuckle = boneAt('RightMiddle1');
+        const along = math.vector3().subVectors(knuckle, wrist).normalize();
+        const down = math.vector3().subVectors(boneAt('RightRing1'), boneAt('RightIndex1'));
+        down.addScaledVector(along, -down.dot(along)).normalize();
+        pistol.position.copy(wrist).addScaledVector(along, 0.55 * wrist.distanceTo(knuckle)).addScaledVector(down, 0.01);
+        pistol.up.copy(down).negate();
+        pistol.lookAt(math.vector3().addVectors(pistol.position, along));
+        // Set again, the body is made anew where the pistol now stands, still.
+        // A group has no geometry of its own to take a shape from: its collision is declared, a
+        // box round the slide and the grip.
+        pistol.physics = { type: 'dynamic', mass: 0.9, shape: { type: 'box', halfExtents: [0.018, 0.07, 0.1] } };
+        if (!placed) world.scene.add(pistol);
+        placed = true;
+        grip = joint.fixed(ragdoll.part('hand', 1), pistol, { collide: false });
+        world.physics.add(grip);
+        ragdoll.weapon(1, { object: pistol, muzzle: MUZZLE, direction: BARREL });
+      };
+      const dropPistol = () => {
+        if (!grip) return;
+        ragdoll.weapon(1, null);
+        world.physics.remove(grip);
+        grip = null;
+      };
+
+      // Its capsules and joint cones, as Unreal's Physics Asset editor draws them, on demand.
+      const guides = helper.ragdoll(ragdoll);
+      guides.visible = false;
+      world.scene.add(guides);
+
+      // THE BODY'S FRAME AND PARTS, as the engine finds them (`ragdollPerform.ts`): its right from
+      // its left hip to its right one, level; its front, up across it. A part's capsule is its
+      // asset's (`ragdoll.asset.parts`: centre and turn in the bone's frame, radius, half height),
+      // placed where the part stands (`part.position`, `part.quaternion`); Hero is unscaled. Lying
+      // on its side, its hips one over the other, its right is the model's (−X at rest).
+      const UP = math.vector3(0, 1, 0);
+      const SPEC = ragdoll.asset.parts;
+      const TURNS = SPEC.map((part) => math.quaternion().fromArray(part.rotation));
+      const right = math.vector3(),
+        front = math.vector3(),
+        centre = math.vector3(),
+        axis = math.vector3(),
+        offset = math.vector3();
+      const frameNow = () => {
+        right.subVectors(ragdoll.part('thigh', 1).position, ragdoll.part('thigh', -1).position);
+        right.addScaledVector(UP, -right.dot(UP));
+        if (right.length() < 0.05) right.set(-1, 0, 0).applyQuaternion(model.quaternion);
+        right.normalize();
+        front.crossVectors(UP, right);
+      };
+      const wayOf = (toward) => {
+        frameNow();
+        const way = math.vector3().copy(toward === 'front' || toward === 'back' ? front : right);
+        return toward === 'back' || toward === 'left' ? way.negate() : way;
+      };
+      const centreOf = (k, into) => into.fromArray(SPEC[k].center).applyQuaternion(ragdoll.parts[k].quaternion).add(ragdoll.parts[k].position);
+      // How far `point` is from part `k`'s capsule surface, metres (below 0 inside).
+      const surfaceTo = (k, point) => {
+        centreOf(k, centre);
+        axis.set(0, 1, 0).applyQuaternion(TURNS[k]).applyQuaternion(ragdoll.parts[k].quaternion);
+        offset.subVectors(point, centre);
+        const half = SPEC[k].halfHeight;
+        return offset.addScaledVector(axis, -Math.max(-half, Math.min(half, offset.dot(axis)))).length() - SPEC[k].radius;
+      };
+      // The part of `role` a row strikes: on `side` where the body has two.
+      const partOf = (role, side) => ragdoll.part(role, ragdoll.parts.some((part) => part.role === role && part.side !== 0) ? (side ?? 1) : undefined);
+      const partName = (part) => (part.side ? say('sided', { side: say(part.side > 0 ? 'right' : 'left'), part: say(`role-${part.role}`) }) : say(`role-${part.role}`));
+
+      // THE PANEL, from the table. Each param of the family's rows once, as the first row naming
+      // it gives it: a number as a slider within its bounds, an option as a choice — the first
+      // choice the row's own, then the options the body has (a role it lacks is no part to
+      // strike). A row takes its own params alone (`ragdoll.show` refuses a param the row lacks).
+      const PARAMS = {};
+      for (const row of ROWS) for (const [name, param] of Object.entries(row.params)) PARAMS[name] ??= param;
+      const hasRole = (role) => ragdoll.parts.some((part) => part.role === role);
+      const paramControls = {};
+      for (const [name, param] of Object.entries(PARAMS)) {
+        if ('options' in param) paramControls[name] = ['row', ...param.options.filter((option) => name !== 'role' || hasRole(option)).map(String)];
+        else if ('minimum' in param) paramControls[name] = [param.minimum, param.maximum, param.default];
+      }
+      const givenFor = (row) => {
+        const given = {};
+        for (const [name, param] of Object.entries(row.params)) {
+          const value = ui[name];
+          if ('options' in param) given[name] = value === 'row' ? param.default : (param.options.find((option) => String(option) === value) ?? param.default);
+          else if ('minimum' in param) given[name] = Math.min(param.maximum, Math.max(param.minimum, value));
+        }
+        if (row.needs.some((need) => need.kind === 'weapon')) given.object = pistol;
+        return given;
+      };
+
+      // The tuning that fits the family's rows to a body (`ragdoll.tuning`, `RAGDOLL_TUNING`): every
+      // value of their groups — the shot's, the body's reaction time, the look's —, each with its
+      // bounds and unit. One at a time is scaled from its own value, the one Hero came with; the
+      // one before goes back to its own.
+      const GROUPS = [...new Set(ROWS.flatMap((row) => row.tuning))];
+      const TUNED = GROUPS.flatMap((group) => Object.keys(RAGDOLL_TUNING[group]).map((name) => `${group}.${name}`));
+      const OWN_TUNING = Object.fromEntries(TUNED.map((key) => [key, ragdoll.tuning[key.split('.')[0]][key.split('.')[1]]]));
+      let tuned = null;
+      const tune = (key, factor) => {
+        if (tuned && tuned !== key) {
+          const [group, name] = tuned.split('.');
+          ragdoll.tuning = { [group]: { [name]: OWN_TUNING[tuned] } };
+        }
+        const [group, name] = key.split('.'),
+          spec = RAGDOLL_TUNING[group][name];
+        const value = Math.min(spec.maximum, Math.max(spec.minimum, OWN_TUNING[key] * factor));
+        ragdoll.tuning = { [group]: { [name]: value } };
+        tuned = key;
+        tunedShown(say('tunedValue', { value: shown(value, 3), unit: say(`unit-${spec.unit}`), minimum: spec.minimum, maximum: spec.maximum, own: shown(OWN_TUNING[key], 3) }));
+      };
+
+      const ui = controls(
+        {
+          behaviour: ROWS.map((row) => row.id),
+          play: () => play(),
+          stand: () => standUp(),
+          ...paramControls,
+          tuning: TUNED,
+          scale: [0, 4, 1, 0.05],
+          pistol: true,
+          facesYou: true,
+          capsules: false,
+        },
+        (values, key) => {
+          guides.visible = values.capsules;
+          if (key === 'behaviour') {
+            announce('', say(`summary-${values.behaviour}`));
+            play();
+          } else if (key === 'tuning' || key === 'scale') tune(values.tuning, values.scale);
+          else if (key === 'pistol') (values.pistol ? takePistol : dropPistol)();
+          else if (key === 'facesYou' && !values.facesYou) {
+            ragdoll.aim(null, 1);
+            ragdoll.lookAt(null);
+          }
+        },
+      );
+      const current = () => BY_ID.get(ui.behaviour);
+
+      // What the row is and promises, what it told, how it ended; where the last shot struck and
+      // what the body did after it.
+      const triggerShown = readout('trigger'),
+        promiseShown = readout('promise'),
+        eventsShown = readout('events'),
+        verdictShown = readout('verdict'),
+        stateShown = readout('state'),
+        struckShown = readout('struck'),
+        measuredShown = readout('measured'),
+        tunedShown = readout('tuned');
+      const describe = (row) => {
+        const { kind, key, method, path } = row.trigger;
+        triggerShown(kind === 'reflex' ? `ragdoll.reflexes.${key}` : kind === 'shot' ? `ragdoll.shot(…, { ${key} })` : kind === 'call' ? `ragdoll.${method}(…)` : kind === 'setting' ? `ragdoll.${path}` : say('joint'));
+        const told = row.events.map((event) => say(`event-${event}`)).join(' → ');
+        promiseShown(say(told ? 'promiseTold' : 'promiseQuiet', { events: told, ends: say(`state-${row.ends}`), within: shown(row.within, 1) }));
+      };
+      const statesNow = () => [say(`mode-${ragdoll.mode}`), ...RAGDOLL_STATES.filter((state) => ragdoll.is(state)).map((state) => say(`state-${state}`))].join(' · ');
+
+      // THE WORLD'S CLOCK: every wait counts the seconds the world lives (`frame.delta`), as the
+      // simulation does, so a row's `within` is its time.
+      let clock = 0;
+      const waits = [];
+      const after = (seconds) => new Promise((done) => waits.push({ at: clock + seconds, done }));
+
+      // Every event the ragdoll tells (`ragdoll.on`), timed from the shot.
+      let heard = [],
+        since = 0;
+      for (const event of RAGDOLL_EVENTS)
+        ragdoll.on(event, () => {
+          heard.push({ event, at: clock - since });
+          eventsShown(heard.slice(-4).map(({ event: name, at }) => say('eventAt', { event: say(`event-${name}`), at: shown(at, 1) })).join(' → '));
+        });
+
+      // A row's start: its reflexes over Hero's own (`row.reflexes`: the knees' row turns the get-up
+      // off, so it stays down), and the events heard from now.
+      const begin = (row) => {
+        ragdoll.reflexes = { ...OWN_REFLEXES, ...row.reflexes };
+        heard = [];
+        since = clock;
+        eventsShown('—');
+      };
+
+      // Its promise kept or not: `within` seconds after the shot, every event it names told in its
+      // order (others may come between), and `ragdoll.is(row.ends)`.
+      let running = 0;
+      const judge = async (row, turn) => {
+        const start = clock;
+        while (clock - start < row.within) {
+          verdictShown(say('watching', { left: shown(Math.max(0, row.within - (clock - start)), 1) }));
+          await after(0.1);
+          if (turn !== running) return;
+        }
+        let next = 0;
+        for (const { event } of heard) if (event === row.events[next]) next++;
+        const kept = next === row.events.length && ragdoll.is(row.ends);
+        const told = `${kept ? 'kept' : 'broken'}${row.events.length ? 'Told' : 'Quiet'}`;
+        verdictShown(say(told, { ends: say(`state-${row.ends}`), now: statesNow(), within: shown(row.within, 1), told: next, count: row.events.length }));
+      };
+
+      // WHAT THE BODY DID after a shot, measured from the parts: how far its hips turned about its
+      // height (the spin), how far its trunk bent from where it stood (the guts), how low its hips
+      // went (the knees), how near a free hand came to the wound, carried by the part struck (the
+      // arms' 'wound').
+      const wound = math.vector3(),
+        trunk = math.vector3();
+      let watch = null;
+      const yawNow = () => (frameNow(), Math.atan2(right.z, right.x));
+      const tiltNow = () => {
+        trunk.subVectors(ragdoll.part('chest').position, ragdoll.part('pelvis').position);
+        return Math.acos(Math.min(1, trunk.dot(UP) / trunk.length()));
+      };
+      const watchFrom = (part, point) => {
+        const local = math.vector3().subVectors(point, part.position).applyQuaternion(math.quaternion().copy(part.quaternion).invert());
+        watch = { part: part.index, local, yaw: yawNow(), tilt: tiltNow(), turn: 0, bend: 0, low: Infinity, hand: Infinity, until: clock + 6 };
+      };
+      const measure = () => {
+        if (!watch || clock > watch.until) return;
+        const turned = Math.abs(((yawNow() - watch.yaw + 3 * Math.PI) % (2 * Math.PI)) - Math.PI);
+        watch.turn = Math.max(watch.turn, turned);
+        watch.bend = Math.max(watch.bend, tiltNow() - watch.tilt);
+        watch.low = Math.min(watch.low, ragdoll.part('pelvis').position.y);
+        const struck = ragdoll.parts[watch.part];
+        wound.copy(watch.local).applyQuaternion(struck.quaternion).add(struck.position);
+        for (const hand of ragdoll.parts) if (hand.role === 'hand' && !(grip && hand.side === 1)) watch.hand = Math.min(watch.hand, Math.max(0, surfaceTo(hand.index, wound)));
+        const degrees = (angle) => Math.round((angle * 180) / Math.PI);
+        measuredShown(say('measured', { turn: degrees(watch.turn), bend: degrees(Math.max(0, watch.bend)), hips: shown(watch.low), hand: Number.isFinite(watch.hand) ? shown(watch.hand) : '—' }));
+      };
+      const struckBy = (part, point, push, from) => {
+        struckShown(say('struckAt', { part: partName(part), push: shown(push, 1) }));
+        fire(from, point);
+        watchFrom(part, point);
+      };
+
+      // A row's reactions for a click, as its trigger gives them (`ragdoll.perform`): the call's,
+      // every reaction at its default; a reaction's row, that reaction alone at its weight — or
+      // the arms' mode —, every other off.
+      const reactionsOf = (row, given) => {
+        if (row.trigger.kind !== 'shot') return undefined;
+        const reactions = { arms: 'none' };
+        for (const name of Object.keys(RAGDOLL_SHOT)) reactions[name] = 0;
+        if (row.trigger.key === 'arms') reactions.arms = given.arms;
+        else reactions[row.trigger.key] = given.weight;
+        return reactions;
+      };
+
+      // Back on its mark: the model put there, square to the line, the pose it lies in eased onto
+      // the clip (`ragdoll.recover`, 'animated' while it eases), then active again and given a
+      // moment to settle on its feet — the start every row of the family asks (`from: 'standing'`).
+      // A shot during the rise does not keep it 'animated': the last rise asked ends active. The
+      // settle gives its arm the time to come up to its aim (`tuning.aim.rise`) before the shot.
+      const RISE = 0.5,
+        SETTLE = 0.8;
+      let rising = 0;
+      const stand = async (turn) => {
+        const rise = ++rising;
+        ragdoll.reflexes = OWN_REFLEXES;
+        model.position.set(0, 0, 0);
+        model.quaternion.identity();
+        ragdoll.recover(RISE);
+        await after(RISE + 0.05);
+        if (rise === rising) ragdoll.mode = 'active';
+        if (turn !== running) return;
+        await after(SETTLE);
+      };
+      const standUp = () => {
+        const turn = ++running;
+        verdictShown('—');
+        stand(turn);
+      };
+
+      // PLAY: the row's own shot on Hero standing on its mark (`ragdoll.show(id, params)`: its
+      // reflexes, then its shot — on its part of `role`, on the capsule's side the bullet comes
+      // from, its push `speed` legs a second —), from a shooter on that side.
+      async function play() {
+        const turn = ++running,
+          row = current();
+        describe(row);
+        verdictShown(say('ready'));
+        await stand(turn);
+        if (turn !== running) return;
+        const given = givenFor(row);
+        begin(row);
+        try {
+          ragdoll.show(row.id, given);
+        } catch (error) {
+          verdictShown(say('refused', { reason: error.message }));
+          return;
+        }
+        if (given.role) {
+          const part = partOf(given.role, given.side),
+            way = wayOf(given.toward);
+          const point = centreOf(part.index, math.vector3()).addScaledVector(way, -SPEC[part.index].radius);
+          struckBy(part, point, pushOf(given.speed), math.vector3().copy(point).addScaledVector(way, -4).addScaledVector(UP, 0.2));
+        }
+        judge(row, turn);
+      }
+
+      // A CLICK: a bullet where the ray meets the robot — the physics answers the ray on its
+      // capsules, the bodies of its object type —, from the eye, with the row's reactions and its
+      // push. Judged when it was on its feet.
+      const canvas = document.getElementById('view');
+      const gunPoint = () => {
+        const ahead = math.vector3().subVectors(world.controls.target, world.camera.position).normalize();
+        const aside = math.vector3().crossVectors(ahead, UP).normalize();
+        return math.vector3().copy(world.camera.position).addScaledVector(ahead, 0.5).addScaledVector(aside, 0.12).addScaledVector(UP, -0.18);
+      };
+      onClick(canvas, async (event) => {
+        const hit = await world.raycast({ x: event.offsetX, y: event.offsetY }, { exact: true, objectTypes: ['physicsBody'] });
+        if (hit?.object !== model) return;
+        const row = current(),
+          given = givenFor(row),
+          standing = ragdoll.mode === 'active' && ragdoll.is('standing');
+        const turn = ++running;
+        describe(row);
+        begin(row);
+        const push = pushOf(given.speed ?? PARAMS.speed.default);
+        const way = math.vector3().subVectors(hit.point, world.camera.position).normalize();
+        const part = ragdoll.shot(hit.point, way.multiplyScalar(push), reactionsOf(row, given));
+        struckBy(part, hit.point, push, gunPoint());
+        if (standing) judge(row, turn);
+        else verdictShown(say('notJudged'));
+      });
+      // The keys the banner names: Space plays the row, R stands it up.
+      addEventListener('keydown', (event) => {
+        if (event.repeat) return;
+        if (event.code === 'Space') {
+          event.preventDefault();
+          play();
+        } else if (event.code === 'KeyR') standUp();
+      });
+
+      // It aims at the eye and watches it (`ragdoll.aim`, `ragdoll.lookAt`, asked each frame as
+      // the eye moves: a call asking the point it has changes nothing).
+      const eye = math.vector3();
+      world.beforeFrame(() => {
+        if (!ui.facesYou) return;
+        eye.copy(world.camera.position);
+        ragdoll.aim(eye, 1);
+        ragdoll.lookAt(eye);
+      });
+      world.onFrame(({ delta }) => {
+        clock += delta;
+        for (let k = waits.length - 1; k >= 0; k--) if (waits[k].at <= clock) waits.splice(k, 1)[0].done();
+        if (flashing > 0 && (flashing -= delta) <= 0) tracer.visible = spark.visible = false;
+        stateShown(statesNow());
+        measure();
+        if (guides.visible) guides.update();
+      });
+
+      // Facing it from just behind the firing line's side, as the one it aims at; the eye kept on
+      // the shooter's side of the range.
+      world.camera.position.set(1.15, 1.5, 3.9);
+      world.controls.target.set(0, 1.0, 0);
+      world.controls.minDistance = 1.2;
+      world.controls.maxDistance = 5.2;
+      world.controls.maxPolarAngle = Math.PI / 2 - 0.05;
+      world.controls.minAzimuthAngle = -1;
+      world.controls.maxAzimuthAngle = 1;
+      addEventListener('pagehide', () => world.dispose(), { once: true });
+
+      // The first row, played once the pistol is in its hand (its bones posed by the clip first).
+      describe(current());
+      tune(ui.tuning, ui.scale);
+      struckShown('—');
+      measuredShown('—');
+      eventsShown('—');
+      await after(0.3);
+      if (ui.pistol) takePistol();
+      play();
+    </script>
+  </body>
+</html>

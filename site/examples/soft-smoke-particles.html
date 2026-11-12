@@ -1,0 +1,405 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Soft smoke particles</title>
+    <meta name="thumbnail" content="4" />
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #3a4660;
+      }
+      canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+      }
+      p {
+        position: absolute;
+        bottom: 0;
+        margin: 0.5rem;
+        color: white;
+        font: 12px system-ui;
+      }
+      a {
+        color: inherit;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+    <p>
+      Hero © Alban Pasquelin —
+      <a href="https://polyformproject.org/licenses/noncommercial/1.0.0/">PolyForm Noncommercial 1.0.0</a>.
+    </p>
+    <script type="module">
+      import { animation, buffer, createWorld, effect, geometry, light, material, math, object } from '../runtime/engine.js';
+      import { controls, language, readout, seeded, valueNoise, words } from '../runtime/kit.js';
+      const say = words();
+
+      // Smoke drawn as soft particles: each puff is a flat card facing the eye, and where a card
+      // passes through the floor, a column or the robot, a hard one shows the straight line it
+      // cuts. The engine fades every particle as it nears the surface behind it, by the scene's
+      // depth at its pixel (`softness`, metres along the view: Unreal's depth fade, Unity's soft
+      // particles), so the fog lies on the floor and wraps the columns without a seam.
+      const world = createWorld('view', { controls: 'orbit' });
+      world.exposure = 1;
+      const dusk = math.color('#3a4660');
+      world.scene.background = dusk;
+      world.scene.sky = { atmosphere: false, sun: false, skyLight: false, clouds: false, heightFog: { color: dusk.toArray(), near: 18, far: 45 } };
+      world.effects.add(effect.bloom({ intensity: 0.08 }));
+
+      // A Doric colonnade at dusk, open to the sky: a floor of stone slabs with a dark strip down
+      // its middle, two rows of fluted columns under their entablatures, an ashlar wall at the
+      // far end, a bronze brazier, and Hero standing in the fog.
+      //
+      // Every squared stone — slab, plinth, abacus, beam, block — is one box of a single mesh,
+      // written face by face with its own normals, and a colour a vertex (`vertexColors`) that
+      // gives each stone its own shade. Each box: its centre, its size, its shade.
+      const stones = [];
+      const FACES = [
+        [[0, 1, 0], [0, 0, 1], [1, 0, 0]],
+        [[0, -1, 0], [1, 0, 0], [0, 0, 1]],
+        [[1, 0, 0], [0, 1, 0], [0, 0, 1]],
+        [[-1, 0, 0], [0, 0, 1], [0, 1, 0]],
+        [[0, 0, 1], [1, 0, 0], [0, 1, 0]],
+        [[0, 0, -1], [0, 1, 0], [1, 0, 0]],
+      ];
+      const masonry = () => {
+        const at = [],
+          normals = [],
+          shades = [],
+          cuts = [];
+        for (const [centre, size, shade] of stones)
+          for (const [n, u, v] of FACES) {
+            // The face's corners counterclockwise seen from outside: its two axes `u × v = n`.
+            const first = at.length / 3,
+              half = (axis) => axis.reduce((sum, x, k) => sum + Math.abs(x) * size[k], 0) / 2;
+            for (const [a, b] of [[-1, -1], [1, -1], [1, 1], [-1, 1]])
+              for (let k = 0; k < 3; k++) at.push(centre[k] + n[k] * half(n) + u[k] * a * half(u) + v[k] * b * half(v));
+            for (let corner = 0; corner < 4; corner++) normals.push(...n), shades.push(shade, shade, shade);
+            cuts.push(first, first + 1, first + 2, first, first + 2, first + 3);
+          }
+        return geometry.createBuffer({
+          position: buffer.float32(new Float32Array(at), 3),
+          normal: buffer.float32(new Float32Array(normals), 3),
+          color: buffer.float32(new Float32Array(shades), 3),
+          index: buffer.uint32(cuts),
+        });
+      };
+      // A surface turned about the upright from a profile of `[radius, height, fluted]` points,
+      // bottom to top, `around` vertices a ring; a fluted ring is cut by `FLUTES` hollows, each a
+      // half round meeting the next at a sharp edge (the arris). The last vertex of a ring is its
+      // first again (an index that wraps), so the surface closes without a seam — the engine's
+      // `geometry.lathe` writes its last column apart from its first, which can show a hairline
+      // crack there —, and the engine finds its normals (`computeVertexNormals`).
+      const FLUTES = 20,
+        AROUND = FLUTES * 6;
+      const turned = (profile, around = AROUND, depth = 0) => {
+        const at = [],
+          cuts = [];
+        for (const [r, y, fluted] of profile)
+          for (let j = 0; j < around; j++) {
+            const phi = (j / around) * Math.PI * 2,
+              u = ((j * FLUTES) / around) % 1;
+            const radius = r - (fluted ? depth * Math.sqrt(Math.max(0, 1 - (2 * u - 1) ** 2)) : 0);
+            at.push(radius * Math.sin(phi), y, radius * Math.cos(phi));
+          }
+        for (let i = 0; i + 1 < profile.length; i++)
+          for (let j = 0; j < around; j++) {
+            const a = i * around + j,
+              b = i * around + ((j + 1) % around);
+            cuts.push(a, b, b + around, a, b + around, a + around);
+          }
+        const shape = geometry.createBuffer({ position: buffer.float32(new Float32Array(at), 3), index: buffer.uint32(cuts) });
+        shape.computeVertexNormals();
+        return shape;
+      };
+      // A quarter or half round of a profile, from angle `from` to `to` about `[r, y]`.
+      const arc = (r, y, radius, from, to, steps = 6) =>
+        Array.from({ length: steps + 1 }, (_, k) => {
+          const a = from + ((to - from) * k) / steps;
+          return [r + radius * Math.cos(a), y + radius * Math.sin(a), false];
+        });
+
+      // The column, base to capital: two round mouldings on its plinth (the torus below, a smaller
+      // one above), a shaft of twenty flutes that narrows as it rises with a slight swell
+      // (entasis), a ring at its neck, and the echinus flaring out under the square abacus. A
+      // point given twice is a sharp crease: the normals are not averaged across it.
+      const SHAFT = [0.42, 4.82];
+      const columnShape = turned(
+        [
+          ...arc(0.47, 0.23, 0.07, -Math.PI / 2, Math.PI / 2),
+          [0.43, 0.3, false],
+          ...arc(0.43, 0.345, 0.045, -Math.PI / 2, Math.PI / 2),
+          ...Array.from({ length: 19 }, (_, k) => {
+            const t = k / 18;
+            return [0.4 - 0.06 * t + 0.012 * Math.sin(Math.PI * t), SHAFT[0] + (SHAFT[1] - SHAFT[0]) * t, true];
+          }),
+          [0.36, 4.86, false],
+          [0.36, 4.9, false],
+          [0.345, 4.93, false],
+          ...Array.from({ length: 9 }, (_, k) => {
+            const t = k / 8;
+            return [0.35 + 0.17 * (1 - (1 - t) ** 2), 4.94 + 0.24 * t, false];
+          }),
+          [0, 5.18, false],
+        ],
+        AROUND,
+        0.022,
+      );
+      const column = material.meshStandard({ color: '#c4bdb0', roughness: 0.75 });
+      const ROWS = [-3.2, 3.2],
+        ALONG = [-7, -3.5, 0, 3.5, 7],
+        LENGTH = 16;
+      for (const x of ROWS) {
+        for (const z of ALONG) {
+          const shaft = object.mesh(columnShape, column);
+          shaft.position.set(x, 0, z);
+          world.scene.add(shaft);
+          stones.push([[x, 0.08, z], [1.05, 0.16, 1.05], 0.92], [[x, 5.28, z], [1.15, 0.2, 1.15], 0.95]);
+        }
+        // The entablature: the architrave on the abaci, a fillet, the frieze set back with its
+        // triglyphs over every column and between them on both faces, and the cornice in two
+        // steps.
+        stones.push(
+          [[x, 5.63, 0], [1, 0.5, LENGTH], 0.97],
+          [[x, 5.91, 0], [1.06, 0.06, LENGTH + 0.1], 0.9],
+          [[x, 6.215, 0], [0.92, 0.55, LENGTH], 0.95],
+          [[x, 6.55, 0], [1.3, 0.12, LENGTH + 0.4], 0.92],
+          [[x, 6.66, 0], [1.2, 0.1, LENGTH + 0.3], 0.98],
+        );
+        for (let z = -7; z <= 7.01; z += 1.75) for (const face of [-1, 1]) stones.push([[x + face * 0.48, 6.215, z], [0.05, 0.55, 0.36], 0.82]);
+      }
+      // The floor: slabs of 1.55 m with thin joints, each a shade of its own, on a bed of mortar a
+      // little darker; down the middle of the hall, a strip of dark stone, where the hard and the
+      // soft halves meet.
+      const lay = seeded(31);
+      const SLAB = 1.55,
+        JOINT = 0.012,
+        STRIP = 0.25;
+      for (let z = -11.2; z < 11.2; z += SLAB) {
+        for (const side of [-1, 1])
+          for (let k = 0; k < 5; k++) {
+            const x = side * (STRIP + SLAB * (k + 0.5));
+            stones.push([[x, -0.02 + (lay() - 0.5) * 0.004, z + SLAB / 2], [SLAB - JOINT, 0.04, SLAB - JOINT], 0.82 + lay() * 0.14]);
+          }
+        stones.push([[0, -0.02, z + SLAB / 2], [STRIP * 2 - JOINT, 0.04, SLAB - JOINT], 0.42 + lay() * 0.06]);
+      }
+      // The far wall, in courses of squared blocks, each course's joints set off from the one
+      // below, on a moulded base, a band at its top.
+      const WALL = -9.2;
+      stones.push([[0, 0.2, WALL + 0.1], [10.6, 0.4, 1], 0.9]);
+      for (let course = 0, y = 0.4; course < 9; course++, y += 0.52) {
+        let x = -5 + (course % 2 ? 0.6 : 0);
+        if (course % 2) stones.push([[-4.7, y + 0.26, WALL], [0.6 - JOINT, 0.52 - JOINT, 0.8], 0.86 + lay() * 0.12]);
+        while (x < 5 - 0.01) {
+          const wide = Math.min(1 + lay() * 0.7, 5 - x);
+          stones.push([[x + wide / 2, y + 0.26, WALL], [wide - JOINT, 0.52 - JOINT, 0.8], 0.84 + lay() * 0.14]);
+          x += wide;
+        }
+      }
+      stones.push([[0, 5.15, WALL + 0.05], [10.4, 0.18, 0.95], 0.95]);
+      const ground = object.mesh(geometry.box(60, 0.2, 60), material.meshStandard({ color: '#7d766b', roughness: 0.95 }));
+      ground.position.y = -0.14;
+      world.scene.add(ground, object.mesh(masonry(), material.meshStandard({ color: '#c9c2b4', roughness: 0.8, vertexColors: true })));
+
+      // The brazier, a bronze bowl on a turned stand, on the right of the hall; its coals glow.
+      const BRAZIER = [1.7, 0, 1.4];
+      const bronze = material.meshStandard({ color: '#5a4030', metalness: 0.6, roughness: 0.45 });
+      const stand = object.mesh(
+        turned([[0.3, 0, false], [0.3, 0.05, false], [0.14, 0.1, false], [0.06, 0.16, false], [0.06, 1.0, false], [0.1, 1.06, false], [0.16, 1.12, false], [0, 1.14, false]], 32),
+        bronze,
+      );
+      const bowl = object.mesh(
+        turned([[0.05, 1.12, false], [0.25, 1.14, false], [0.42, 1.24, false], [0.5, 1.38, false], [0.52, 1.43, false], [0.46, 1.43, false], [0.4, 1.36, false], [0, 1.33, false]], 32),
+        bronze,
+      );
+      const coals = object.mesh(geometry.cylinder(0.4, 0.4, 0.02, 24), material.meshStandard({ color: '#000000', emissive: '#ff5a1a', emissiveIntensity: 3 }));
+      coals.position.y = 1.35;
+      for (const part of [stand, bowl, coals]) {
+        part.position.x += BRAZIER[0];
+        part.position.z += BRAZIER[2];
+        world.scene.add(part);
+      }
+
+      // A low sun from the front left, so the columns' long shadows fall across the floor where
+      // the fog lies; the sky's blue; the brazier's fire.
+      const sun = light.directional({ color: '#ffd8b0', intensity: 2.4, castShadow: true, position: [-4, 7, 13] });
+      const fireLight = light.point({ color: '#ff8a3d', intensity: 30, intensityUnits: 'candelas', distance: 12, castShadow: false, position: [BRAZIER[0], 2, BRAZIER[2]] });
+      world.scene.add(sun, fireLight, light.hemisphere({ color: '#8fa6d8', groundColor: '#3a3128', intensity: 0.6 }));
+
+      // Down the middle of the hall, low, the dark strip running up the middle of the view: the
+      // fog against the columns' bases on both sides, and against Hero's legs.
+      world.camera.position.set(0, 1.1, 8.8);
+      world.controls.target.set(0, 0.85, 0);
+      world.controls.minDistance = 2;
+      world.controls.maxDistance = 25;
+      world.controls.maxPolarAngle = Math.PI / 2 - 0.03;
+      addEventListener('pagehide', () => world.dispose(), { once: true });
+
+      // Hero loads while the page paints the puffs below: placed by the load itself (`position`),
+      // turned toward the reader and set idling as it lands, so it never shows out of place nor in
+      // its T pose. It stands on the left, the hard half when the hall is split.
+      const heroLanded = world.scene.load('../assets/examples/hero/cache/native/full/manifest.json', { position: [-1.4, 0, 2.6] }).then((hero) => {
+        const idle = hero.animations.find((clip) => clip.name === 'idle');
+        if (!idle) throw new Error('Hero must keep its idle');
+        hero.rotation.y = 0.22;
+        animation.createMixer(hero).clipAction(idle).play();
+      });
+
+      // The puffs' picture, painted here: four puffs in a 2 × 2 grid, each a round cloud frayed by
+      // three octaves of noise, white, its opacity straight; each particle draws one of the four
+      // at its birth (`mode: 'random'`) and takes its colour from its own.
+      const noise = valueNoise({ math });
+      const PUFF = 128;
+      const puffs = new Uint8ClampedArray(PUFF * 2 * PUFF * 2 * 4);
+      for (let frame = 0; frame < 4; frame++)
+        for (let y = 0; y < PUFF; y++)
+          for (let x = 0; x < PUFF; x++) {
+            const u = ((x + 0.5) / PUFF) * 2 - 1,
+              v = ((y + 0.5) / PUFF) * 2 - 1;
+            const fray = 0.6 * noise(u * 2.5 + frame * 7, v * 2.5, 4) + 0.3 * noise(u * 6, v * 6 + frame * 5, 5) + 0.1 * noise(u * 13, v * 13, frame);
+            const edge = Math.hypot(u, v) + 0.35 * (0.5 - fray);
+            const cover = Math.max(0, 1 - edge) ** 1.6 * (0.6 + 0.6 * fray);
+            const k = (((frame >> 1) * PUFF + y) * PUFF * 2 + (frame & 1) * PUFF + x) * 4;
+            puffs[k] = puffs[k + 1] = puffs[k + 2] = 255;
+            puffs[k + 3] = 255 * Math.min(1, Math.max(0, cover));
+          }
+      const [puffPicture] = await Promise.all([createImageBitmap(new ImageData(puffs, PUFF * 2, PUFF * 2), { premultiplyAlpha: 'none', colorSpaceConversion: 'none' }), heroLanded]);
+      const puff = { image: puffPicture, grid: [2, 2], mode: 'random' };
+
+      // The ground fog: large flat puffs born just over the floor, so each card stands half in
+      // it, drifting down the hall on a light wind and slow eddies, drawn far to near (`sort:
+      // 'viewDistance'`) with their cover (`premultiplied`). `warmup` steps the effect twelve
+      // seconds ahead when it is made: the hall is full from the first images. Two emitters, one
+      // each side of the dark strip, so the two halves can be drawn hard and soft side by side.
+      const SOFT = 0.8,
+        WIND = 0.24,
+        DENSITY = 0.5;
+      const fogColour = (density) => [
+        { at: 0, color: [0.62, 0.64, 0.7, 0] },
+        { at: 0.25, color: [0.62, 0.64, 0.7, density] },
+        { at: 0.75, color: [0.6, 0.62, 0.68, density] },
+        { at: 1, color: [0.6, 0.62, 0.68, 0] },
+      ];
+      const fogWind = (speed) => ({ velocity: [speed * 0.1, 0, -speed], resistance: 0.25 });
+      const fogSide = (side) =>
+        world.particles.add({
+          capacity: 280,
+          rate: 18,
+          lifetime: [11, 15],
+          shape: { kind: 'box', size: [5.8, 0.3, 14], offset: [side * 3.2, 0.3, -2] },
+          speed: [0.02, 0.12],
+          spread: Math.PI,
+          acceleration: [0, 0.004, 0],
+          drag: 0.5,
+          wind: fogWind(WIND),
+          curlNoise: { strength: 0.06, frequency: 0.3, pan: [0, 0, -0.2] },
+          blend: 'premultiplied',
+          sort: 'viewDistance',
+          flipbook: puff,
+          size: [1, 1.7],
+          aspect: 0.5,
+          rotation: [0, 6.28],
+          spin: [-0.05, 0.05],
+          sizeOverLife: [{ at: 0, value: 0.7 }, { at: 1, value: 1.2 }],
+          colorOverLife: fogColour(DENSITY),
+          softness: SOFT,
+          warmup: 12,
+          seed: side < 0 ? 1 : 4,
+        });
+      const fogLeft = fogSide(-1),
+        fogRight = fogSide(1);
+      // The brazier's smoke: a plume rising from the bowl, widening, bent by the wind toward the
+      // right-hand columns; under it, a little fire.
+      const plume = world.particles.add({
+        capacity: 220,
+        origin: [BRAZIER[0], 1.45, BRAZIER[2]],
+        rate: 30,
+        lifetime: [5, 7],
+        shape: { kind: 'disc', radius: 0.3 },
+        speed: [0.5, 0.9],
+        spread: 0.2,
+        acceleration: [0, 0.25, 0],
+        drag: 0.35,
+        wind: { velocity: [0.5, 0, -0.15], resistance: 0.3 },
+        curlNoise: { strength: 0.25, frequency: 0.6 },
+        blend: 'premultiplied',
+        sort: 'viewDistance',
+        flipbook: puff,
+        size: [0.35, 0.5],
+        rotation: [0, 6.28],
+        spin: [-0.3, 0.3],
+        sizeOverLife: [{ at: 0, value: 0.6 }, { at: 1, value: 4 }],
+        colorOverLife: [
+          { at: 0, color: [0.3, 0.27, 0.26, 0] },
+          { at: 0.1, color: [0.36, 0.34, 0.34, 0.6] },
+          { at: 1, color: [0.5, 0.52, 0.56, 0] },
+        ],
+        softness: SOFT,
+        warmup: 7,
+        seed: 2,
+      });
+      // The brazier's fire: little additive flames, drawn over the smoke whatever their distance
+      // (a higher `sortPriority`).
+      world.particles.add({
+        capacity: 50,
+        origin: [BRAZIER[0], 1.4, BRAZIER[2]],
+        rate: 50,
+        lifetime: [0.4, 0.8],
+        shape: { kind: 'disc', radius: 0.32 },
+        speed: [0.4, 0.9],
+        spread: 0.2,
+        acceleration: [0, 1.2, 0],
+        blend: 'additive',
+        size: [0.08, 0.15],
+        colorOverLife: [{ at: 0, color: [3, 1.6, 0.5, 1] }, { at: 1, color: [0.8, 0.15, 0.02, 0] }],
+        sortPriority: 1,
+        seed: 3,
+      });
+
+      // Soft or hard: `softness` is how far before the surface behind it a particle starts to
+      // fade, metres (left out, its largest size: every pool is soft unless told otherwise). The
+      // engine has no way to turn the fade off — it refuses a softness of 0 (`PARTICLE_SIZE`) —, so
+      // "hard" is the page's stand-in: a fade over a millimetre (`HARD`), the card cut by the
+      // surface as any card would be. Split, the left half of the hall is hard, the right half —
+      // the brazier's smoke with it — soft. Softness is read at every image: a change costs the GPU
+      // nothing. Drawn all hard, no pool takes the slider's softness, so the page greys the
+      // slider out in the panel the kit drew.
+      const HARD = 0.001;
+      let left = SOFT,
+        right = SOFT;
+      controls(
+        {
+          particles: ['soft', 'hard', 'split'],
+          softness: [0.05, 3, SOFT, 0.05],
+          density: [0.05, 1, DENSITY, 0.01],
+          wind: [0, 1, WIND, 0.01],
+        },
+        (values, key) => {
+          left = values.particles === 'soft' ? values.softness : HARD;
+          right = values.particles === 'hard' ? HARD : values.softness;
+          fogLeft.update({ softness: left });
+          for (const smoke of [fogRight, plume]) smoke.update({ softness: right });
+          if (key === 'density') for (const smoke of [fogLeft, fogRight]) smoke.update({ colorOverLife: fogColour(values.density) });
+          if (key === 'wind') for (const smoke of [fogLeft, fogRight]) smoke.update({ wind: fogWind(values.wind) });
+          const slider = document.querySelector('[data-example-overlay]')?.shadowRoot?.querySelector('details [data-rows] input[type=range]');
+          if (slider) slider.disabled = values.particles === 'hard';
+        },
+      );
+      const fade = readout('fade'),
+        alive = readout('alive');
+      const shown = (metres) => (metres === HARD ? say('hard') : `${metres.toFixed(2)} m`);
+      let since = 1;
+      world.onFrame(({ delta }) => {
+        if ((since += delta) < 0.25) return;
+        since = 0;
+        fade(left === right ? shown(left) : `${shown(left)} · ${shown(right)}`);
+        alive((fogLeft.alive + fogRight.alive + plume.alive).toLocaleString(language()));
+      });
+    </script>
+  </body>
+</html>

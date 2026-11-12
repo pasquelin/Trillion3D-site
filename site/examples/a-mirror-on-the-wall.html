@@ -1,0 +1,412 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>A mirror on the wall</title>
+    <meta name="thumbnail" content="4.4" />
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #2a2622;
+      }
+      canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+      }
+      p {
+        position: absolute;
+        bottom: 0;
+        margin: 0.5rem;
+        color: white;
+        font: 12px system-ui;
+        text-shadow: 0 1px 3px #000;
+      }
+      a {
+        color: inherit;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+    <p>
+      Hero © Alban Pasquelin —
+      <a href="https://polyformproject.org/licenses/noncommercial/1.0.0/">PolyForm Noncommercial 1.0.0</a>.
+    </p>
+    <script type="module">
+      import { animation, createWorld, effect, geometry, light, material, object, texture, wrap } from '../runtime/engine.js';
+      import { controls, readout, seeded, words } from '../runtime/kit.js';
+      const say = words();
+
+      // `cutClipPlane`: the project switch that lets a view cut what lies behind a plane (Unreal's
+      // "Support global clip plane for Planar Reflections"), read once when the world opens. The
+      // mirrored view needs it: its eye stands behind the wall, and without the cut the back of
+      // that wall would be all the mirror shows.
+      const world = createWorld('view', { controls: 'orbit', cutClipPlane: true });
+      // The room's reflection capture (below) holds 256 texels a face (`world.reflectionCapture`,
+      // 128 by default): what the bare glass shows of the room where neither the mirrored view nor
+      // the screen answers it.
+      world.reflectionCapture = { reflectionCaptureResolution: 256 };
+      world.exposure = 1.25;
+      world.effects.add(effect.bloom({ intensity: 0.04 }));
+      const next = seeded(7);
+
+      // A REHEARSAL ROOM, 8 m by 7, 3.4 m high: a mirror along the whole front wall, tall windows in
+      // the back wall the afternoon sun comes through. The windows are behind the viewer: the screen
+      // never draws them, and the mirror shows them all the same.
+      const W = 8, FRONT = -3, BACK = 4, H = 3.4;
+      const put = (mesh, x, y, z, parent = world.scene) => (mesh.position.set(x, y, z), parent.add(mesh), mesh);
+      const box = (w, h, d, look, x, y, z) => put(object.mesh(geometry.box(w, h, d), look), x, y, z);
+
+      // The floor: pale oak boards, each a little lighter or darker, painted once on a canvas and
+      // repeated (`wrap.repeat`).
+      const boards = document.createElement('canvas');
+      boards.width = 1024;
+      boards.height = 1024;
+      const pen = boards.getContext('2d');
+      for (let row = 0; row < 8; row++) {
+        let x = -next() * 600;
+        while (x < 1024) {
+          const length = 380 + next() * 420, tone = 0.86 + next() * 0.2;
+          pen.fillStyle = `rgb(${Math.round(196 * tone)}, ${Math.round(160 * tone)}, ${Math.round(118 * tone)})`;
+          pen.fillRect(x, row * 128, length, 128);
+          // Grain: thin lines along the board.
+          pen.globalAlpha = 0.08;
+          pen.fillStyle = '#5a3a1c';
+          for (let k = 0; k < 14; k++) pen.fillRect(x, row * 128 + next() * 128, length, 1 + next() * 2);
+          pen.globalAlpha = 1;
+          pen.fillStyle = '#6b4a2c';
+          pen.fillRect(x, row * 128, 2, 128);
+          x += length;
+        }
+        pen.fillStyle = '#6b4a2c';
+        pen.fillRect(0, row * 128, 1024, 2);
+      }
+      const oak = texture.canvas(boards);
+      oak.wrapS = oak.wrapT = wrap.repeat;
+      oak.repeat.set(W / 2.4, (BACK - FRONT) / 2.4);
+      oak.anisotropy = 8;
+      box(W, 0.1, BACK - FRONT, material.meshStandard({ map: oak, roughness: 0.42 }), 0, -0.05, (BACK + FRONT) / 2);
+
+      // Walls and ceiling: warm plaster, matt — a surface rougher than 0.3 reads nothing of the
+      // mirror's image, only the glass does.
+      const plaster = material.meshStandard({ color: '#e9e1d6', roughness: 0.92 });
+      box(W, H, 0.2, plaster, 0, H / 2, FRONT - 0.1);
+      box(0.2, H, BACK - FRONT, plaster, -W / 2 - 0.1, H / 2, (BACK + FRONT) / 2);
+      box(0.2, H, BACK - FRONT, plaster, W / 2 + 0.1, H / 2, (BACK + FRONT) / 2);
+      box(W + 0.4, 0.2, BACK - FRONT + 0.4, material.meshStandard({ color: '#f3efe8', roughness: 0.95 }), 0, H + 0.1, (BACK + FRONT) / 2);
+      // Skirting boards, dark, round the room.
+      const skirting = material.meshStandard({ color: '#3a3430', roughness: 0.6 });
+      box(W, 0.12, 0.03, skirting, 0, 0.06, BACK - 0.015);
+      box(W, 0.12, 0.03, skirting, 0, 0.06, FRONT + 0.015);
+      box(0.03, 0.12, BACK - FRONT, skirting, -W / 2 + 0.015, 0.06, (BACK + FRONT) / 2);
+      box(0.03, 0.12, BACK - FRONT, skirting, W / 2 - 0.015, 0.06, (BACK + FRONT) / 2);
+
+      // The back wall, built round three window openings 1.4 m wide, their sills at 0.6 m, each
+      // crossed by a mullion and a transom whose shadows the sun lays on the floor.
+      const SILL = 0.6, TOP = 2.9, WIDE = 1.4, WINDOWS = [-2.6, 0, 2.6];
+      box(W, SILL, 0.2, plaster, 0, SILL / 2, BACK + 0.1);
+      box(W, H - TOP, 0.2, plaster, 0, (H + TOP) / 2, BACK + 0.1);
+      const edges = [-W / 2, ...WINDOWS.flatMap((x) => [x - WIDE / 2, x + WIDE / 2]), W / 2];
+      for (let k = 0; k < edges.length; k += 2) box(edges[k + 1] - edges[k], TOP - SILL, 0.2, plaster, (edges[k] + edges[k + 1]) / 2, (SILL + TOP) / 2, BACK + 0.1);
+      const frame = material.meshStandard({ color: '#f6f4f0', roughness: 0.5 });
+      for (const x of WINDOWS) {
+        box(0.05, TOP - SILL, 0.08, frame, x, (SILL + TOP) / 2, BACK + 0.1);
+        box(WIDE, 0.05, 0.08, frame, x, 2.15, BACK + 0.1);
+        box(WIDE + 0.1, 0.04, 0.3, frame, x, SILL - 0.02, BACK);
+      }
+
+      // OUTSIDE: a lawn, a row of firs and the sky, seen through the windows — in the mirror. The
+      // sky is a great painted backdrop giving off its own light: the mirrored view draws meshes,
+      // not the world's background colour, so the sky it reflects must be one. Through windows a
+      // dozen metres from the mirrored eye only a band some ten degrees high shows, round the
+      // horizon: the backdrop, 90 m out, is painted for that band, pale blue at the horizon and
+      // deeper above, and gives off about the light of the sunlit room, so that it reads as a sky
+      // and not as a white glare.
+      const air = document.createElement('canvas');
+      air.width = 4;
+      air.height = 256;
+      const paint = air.getContext('2d'), fade = paint.createLinearGradient(0, 0, 0, 256);
+      fade.addColorStop(0, '#2f63b4');
+      fade.addColorStop(0.5, '#4f86cf');
+      fade.addColorStop(0.8, '#7eaadc');
+      fade.addColorStop(0.95, '#a9c6e6');
+      fade.addColorStop(1, '#c3d6ea');
+      paint.fillStyle = fade;
+      paint.fillRect(0, 0, 4, 256);
+      const SKY = 30, AWAY = 90;
+      const backdrop = box(260, SKY, 0.5, material.meshLambert({ color: '#000000', emissive: '#ffffff', emissiveMap: texture.canvas(air), emissiveIntensity: 1.1 }), 0, SKY / 2 - 0.4, BACK + AWAY);
+      backdrop.castShadow = false;
+      box(260, 0.2, AWAY + 10, material.meshStandard({ color: '#6f9a45', roughness: 0.95 }), 0, -0.4, BACK + (AWAY + 10) / 2 + 0.2).castShadow = false;
+      // The firs, 40 m to 70 m out and 3.5 m to 7 m tall, so that each fills the lower part of a
+      // pane and leaves sky above it: a trunk under three stacked cones, each fir in greens of its
+      // own. Two shapes of unit size serve them all, scaled. Every part keeps to a few sides (11 round
+      // a cone, 8 round a trunk): a mesh the page builds is cut into clusters of triangles, and
+      // these stay one cluster each.
+      const bark = material.meshStandard({ color: '#5b4632', roughness: 0.9 });
+      const greens = ['#4d7c39', '#5a8a43', '#679849', '#557d3e', '#70a051'].map((color) => material.meshStandard({ color, roughness: 0.85 }));
+      const trunk = geometry.cylinder(1, 1, 1, 8), cone = geometry.cone(1, 1, 11);
+      // Each tier: its radius, its height and the height of its base, as shares of the fir's.
+      const TIERS = [[0.32, 0.45, 0.12], [0.25, 0.38, 0.36], [0.17, 0.34, 0.6]];
+      for (let x = -50, k = 0; x < 40; x += 2.5 + next() * 3.5, k++) {
+        const tall = 3.5 + next() * 3.5, z = BACK + 40 + next() * 30, fir = object.group();
+        put(object.mesh(trunk, bark), 0, 0.1 * tall, 0, fir).scale.set(0.035 * tall, 0.2 * tall, 0.035 * tall);
+        TIERS.forEach(([radius, height, base], tier) =>
+          put(object.mesh(cone, greens[(k * 2 + tier) % greens.length]), 0, (base + height / 2) * tall, 0, fir).scale.set(radius * tall, height * tall, radius * tall),
+        );
+        fir.rotation.y = next() * Math.PI;
+        fir.traverse((part) => (part.castShadow = false));
+        put(fir, x, -0.3, z);
+      }
+
+      // On the left wall, a long canvas of bold colours; on the right, a bench. The mirror shows
+      // them from the other side.
+      const art = document.createElement('canvas');
+      art.width = 1200;
+      art.height = 600;
+      const brush = art.getContext('2d');
+      brush.fillStyle = '#f2ead8';
+      brush.fillRect(0, 0, 1200, 600);
+      for (const [x, y, r, colour] of [[260, 300, 210, '#e0523c'], [560, 220, 150, '#f2b134'], [820, 380, 230, '#2f6fd0'], [1040, 180, 110, '#2fa38f'], [420, 470, 90, '#1d2433']]) {
+        brush.fillStyle = colour;
+        brush.beginPath();
+        brush.arc(x, y, r, 0, Math.PI * 2);
+        brush.fill();
+      }
+      box(0.04, 1.4, 2.8, material.meshStandard({ map: texture.canvas(art), roughness: 0.7 }), -W / 2 + 0.03, 1.75, 0.6);
+      const oakBench = material.meshStandard({ color: '#7a5034', roughness: 0.55 });
+      box(0.45, 0.06, 2.4, oakBench, W / 2 - 0.35, 0.46, 1.3);
+      for (const z of [0.25, 2.35]) box(0.4, 0.43, 0.06, oakBench, W / 2 - 0.35, 0.215, z);
+      // Two towels folded on the bench, a water bottle.
+      box(0.34, 0.08, 0.42, material.meshStandard({ color: '#d9583f', roughness: 0.95 }), W / 2 - 0.36, 0.53, 0.75);
+      box(0.34, 0.06, 0.42, material.meshStandard({ color: '#f0ece4', roughness: 0.95 }), W / 2 - 0.36, 0.6, 0.78);
+      put(object.mesh(geometry.cylinder(0.035, 0.035, 0.24, 16), material.meshStandard({ color: '#2f8fd0', roughness: 0.3 })), W / 2 - 0.3, 0.61, 1.5);
+
+      // THE MIRROR: 6.4 m of silvered glass, 2.1 m high, in a thin dark frame, 4 cm off the wall.
+      // Its surface is a metal of no roughness: the colour of silver behind glass.
+      const MIRROR = { width: 6.4, height: 2.1, bottom: 0.35 }, GLASS_Z = FRONT + 0.04;
+      const silver = material.meshStandard({ color: '#eceef0', metalness: 1, roughness: 0 });
+      const glass = box(MIRROR.width, MIRROR.height, 0.012, silver, 0, MIRROR.bottom + MIRROR.height / 2, GLASS_Z - 0.006);
+      const bezel = material.meshStandard({ color: '#24221f', roughness: 0.45, metalness: 0.3 });
+      for (const y of [MIRROR.bottom - 0.03, MIRROR.bottom + MIRROR.height + 0.03]) box(MIRROR.width + 0.12, 0.06, 0.06, bezel, 0, y, GLASS_Z - 0.02);
+      for (const x of [-1, 1]) box(0.06, MIRROR.height + 0.12, 0.06, bezel, (x * (MIRROR.width + 0.06)) / 2, MIRROR.bottom + MIRROR.height / 2, GLASS_Z - 0.02);
+      // A barre in front of it, on three brackets.
+      const steel = material.meshStandard({ color: '#c9ccd1', metalness: 1, roughness: 0.35 });
+      const rail = put(object.mesh(geometry.cylinder(0.025, 0.025, MIRROR.width - 0.4, 24), material.meshStandard({ color: '#a8743e', roughness: 0.35 })), 0, 1.02, FRONT + 0.32);
+      rail.rotation.z = Math.PI / 2;
+      for (const x of [-2.8, 0, 2.8]) {
+        box(0.03, 0.03, 0.3, steel, x, 1.02, FRONT + 0.17);
+      }
+
+      // THE PLANAR REFLECTION (`object.planarReflection`, Unreal's Planar Reflection actor). The
+      // engine draws the whole scene a second time, before the main view, from the camera mirrored
+      // across a plane — the node's local XZ plane, facing its local +y —, cut to the room's side
+      // of it (`cutClipPlane`, above). Then each surface that lies within a metre of that plane
+      // (`distanceFromPlaneFadeoutStart` and `End`, 0.6 and 1 m), faces within 20° to 30° of it
+      // (`angleFromPlaneFadeStart` and `End`) and is smoother than 0.2 reads that image as its
+      // reflection, over the screen's and the room's capture (below). The node stands on the glass, turned to face
+      // the room (+z); its box reaches 20 m times its scale along its x and z, here just past the
+      // glass, and the mirrored view rests while that box is out of sight. The glass itself is
+      // left out of the mirrored view (`hidden`).
+      const planar = object.planarReflection({ hidden: [glass] });
+      planar.position.set(0, MIRROR.bottom + MIRROR.height / 2, GLASS_Z);
+      planar.rotation.x = Math.PI / 2;
+      planar.scale.set((MIRROR.width / 2 + 0.5) / 20, 1, (MIRROR.height / 2 + 0.5) / 20);
+      world.scene.add(planar);
+
+      // THE LIGHT: the low sun through the windows, its shadows the window bars; the sky's soft
+      // light from every side; two pendant lamps over the floor near the mirror, a glowing disc in a
+      // dark shade, each paired with its image in the glass.
+      const sun = light.directional({ color: '#ffe2b8', intensity: 5.5, position: [7, 6.5, 11], castShadow: true });
+      world.scene.add(sun, light.hemisphere({ color: '#dfe8f5', groundColor: '#a08770', intensity: 0.6 }));
+      const shade = material.meshStandard({ color: '#22252b', roughness: 0.5, metalness: 0.4 });
+      const glow = material.meshStandard({ color: '#000000', emissive: '#ffd6a0', emissiveIntensity: 6 });
+      const LAMP_Z = -1.2;
+      for (const x of [-1.6, 1.6]) {
+        const lamp = object.group();
+        put(object.mesh(geometry.cylinder(0.006, 0.006, 0.8, 6), shade), 0, 0.4, 0, lamp);
+        put(object.mesh(geometry.cylinder(0.04, 0.24, 0.22, 24, 1, true), shade), 0, -0.11, 0, lamp);
+        put(object.mesh(geometry.cylinder(0.2, 0.2, 0.01, 24), glow), 0, -0.2, 0, lamp);
+        // The spot's `target` is a node of its own, not under the lamp: a point of the world, the
+        // floor straight below.
+        lamp.add(light.spot({ color: '#ffd6a0', intensity: 60, intensityUnits: 'candelas', distance: 8, outerConeAngle: 1.1, innerConeAngle: 0.5, position: [0, -0.22, 0], target: [x, 0, LAMP_Z], castShadow: false }));
+        lamp.traverse((part) => (part.castShadow = false));
+        put(lamp, x, H - 0.8, LAMP_Z);
+      }
+
+      // HERO, the robot of Trillion3D, paces the room: up to the mirror, a long wave at itself,
+      // round and back, round again. An animation graph plays it, as Unreal's state machine:
+      // standing (`idle`), waving (its `wave` clip, the arm raised and swung) or walking, the walk's
+      // steps slowed with the body as it stops and starts (`speedFrom`), its root's move taken out
+      // of the pose (`rootMotion`) — the page carries it along its path at the walk's own pace,
+      // 0.8 m/s.
+      const hero = await world.scene.load('../assets/examples/hero/cache/native/full/manifest.json');
+      // Left out of the room's capture (`visibleInReflections` false, Unreal's "Visible in
+      // Reflection Captures"): the capture is drawn once, and a Hero drawn into it would stand in
+      // the glass where it stood then. The mirrored view still draws it.
+      hero.visibleInReflections = false;
+      const clips = Object.fromEntries(hero.animations.map((clip) => [clip.name, clip]));
+      for (const name of ['idle', 'walk', 'wave']) if (!clips[name]) throw new Error(`Hero must keep its ${name}`);
+      const mixer = animation.createMixer(hero);
+      mixer.rootBone = 'Root';
+      const PACE = 0.8;
+      let speed = PACE, waving = 0;
+      await animation.graph(mixer, {
+        parameters: { speed: () => speed, rate: () => Math.max(0.3, speed / PACE), waving: () => waving },
+        states: {
+          idle: { clip: clips.idle },
+          wave: { clip: clips.wave },
+          walk: { clip: clips.walk, rootMotion: true, speedFrom: 'rate' },
+        },
+        transitions: [
+          { from: 'idle', to: 'walk', when: [{ param: 'speed', op: '>', value: 0.15 }], blend: 0.3 },
+          { from: 'walk', to: 'idle', when: [{ param: 'speed', op: '<=', value: 0.15 }], blend: 0.3 },
+          { from: 'idle', to: 'wave', when: [{ param: 'waving', op: '>', value: 0.5 }], blend: 0.4 },
+          { from: 'wave', to: 'idle', when: [{ param: 'waving', op: '<', value: 0.5 }], blend: 0.4 },
+        ],
+      });
+
+      // The path: a loop of two straights and two half-turns round x = -0.5, its stop 1.2 m from
+      // the glass, its far end 2.6 m from it — out of the way of the camera's line to the mirror.
+      const MID = -0.5, R = 0.5, NEAR = -1.75, FAR = -0.9, STRAIGHT = FAR - NEAR, TURN = Math.PI * R, LOOP = 2 * (TURN + STRAIGHT);
+      // The point and the heading (Hero faces +z at 0) `s` metres along the loop from the stop.
+      function along(s) {
+        if (s < TURN) {
+          const a = s / R;
+          return [-R * Math.cos(a), NEAR - R * Math.sin(a), Math.atan2(Math.sin(a), -Math.cos(a))];
+        }
+        s -= TURN;
+        if (s < STRAIGHT) return [R, NEAR + s, 0];
+        s -= STRAIGHT;
+        if (s < TURN) {
+          const a = s / R;
+          return [R * Math.cos(a), FAR + R * Math.sin(a), Math.atan2(-Math.sin(a), Math.cos(a))];
+        }
+        return [-R, FAR - (s - TURN), Math.PI];
+      }
+      const place = (s) => {
+        const [x, z, heading] = along(Math.min(s, LOOP - 1e-6));
+        hero.position.set(MID + x, 0, z);
+        hero.rotation.set(0, heading, 0);
+      };
+      // It sets off 1.2 m before the stop, already walking; it slows into the stop and picks up
+      // again at 0.9 m/s², and stands 5 s at the stop, waving for 4 of them.
+      const BRAKE = 0.9, STAND = 5, WAVE = [0.3, 4.3];
+      let s = LOOP - 1.2, standing = 0, walking = true;
+      place(s);
+      // The routine runs on the images the reader sees: none while the engine holds the first ones
+      // back (shaders compiling, the first pages arriving — `metrics.frameVerdict`).
+      const SHOWN = new Set(['drawn', 'swapped', 'noiseFinal']);
+      world.onFrame(({ delta, metrics }) => {
+        const verdict = metrics?.frameVerdict;
+        if (verdict && !SHOWN.has(verdict)) return;
+        if (!walking) {
+          speed = waving = 0;
+          return;
+        }
+        // A hidden tab's long pause is not walked through at once.
+        const step = Math.min(delta, 0.25);
+        if (standing > 0) {
+          speed = 0;
+          standing -= step;
+          const stood = STAND - standing;
+          waving = stood > WAVE[0] && stood < WAVE[1] ? 1 : 0;
+          if (standing <= 0) s = 0;
+        } else {
+          const left = LOOP - s;
+          speed = Math.min(PACE, speed + BRAKE * step, Math.sqrt(2 * BRAKE * Math.max(left, 0)));
+          s += speed * step;
+          if (left < 0.004 || (left < 0.04 && speed < 0.03)) {
+            s = LOOP;
+            standing = STAND;
+          }
+        }
+        place(s);
+        world.invalidate();
+      });
+
+      // THE ROOM'S REFLECTION CAPTURE (`object.reflectionCapture`, Unreal's Box Reflection Capture):
+      // the room drawn once into a cube from its middle, which the surfaces inside read as their
+      // distant light where the screen's reflection finds nothing. A box reaches over its node's
+      // scale as half extents — the room and 10 cm more, so that its fade at the faces
+      // (`boxTransitionDistance`) ends before the walls — and reads the cube as if the room were
+      // that box: a reflected wall stands where it should. Unreal pairs a planar reflection with
+      // captures so: the mirrored view's sharp image where the glass is smooth, the capture's
+      // blurred room where it is rough or the mirrored view is off. Added once Hero is out of it.
+      const capture = object.reflectionCapture({ shape: 'box', boxTransitionDistance: 0.1 });
+      capture.position.set(0, H / 2, (BACK + FRONT) / 2);
+      capture.scale.set(W / 2 + 0.1, H / 2 + 0.1, (BACK - FRONT) / 2 + 0.1);
+      world.scene.add(capture);
+
+      // THE VIEW: from near the back corner, past Hero's shoulder, toward the glass. The limits
+      // keep the eye inside the room — under the ceiling, off the side walls and the windows —,
+      // the pivot held where it is (no pan).
+      world.camera.position.set(2.45, 1.5, 2.65);
+      world.controls.target.set(-0.8, 1.15, -2.3);
+      world.controls.enablePan = false;
+      world.controls.minDistance = 1.2;
+      world.controls.maxDistance = 6;
+      world.controls.minPolarAngle = 1.22;
+      world.controls.maxPolarAngle = Math.PI / 2 - 0.02;
+      world.controls.minAzimuthAngle = -0.5;
+      world.controls.maxAzimuthAngle = 0.84;
+      world.controls.update();
+
+      // THE CONTROLS. `mirror`: the planar reflection on (the node shown) or off — then the glass
+      // reflects what the screen holds, traced through the image (Hero's back, never its face),
+      // and, where that finds nothing, the room's capture: the room seen from its middle, Hero not
+      // in it — no mirror of the viewer's place, which is why the planar reflection exists.
+      // `roughness`: the glass's; the planar image is read up to 0.2 and faded out by 0.3, where
+      // the screen's reflection and the capture's blurred room take over. `resolution`: the
+      // mirrored view's size, a share of the main view's (`screenPercentage`, 50 by default; 75
+      // here, the mirror being the picture). `blur` and `blurAt`: the prefilter, a blur along the
+      // image's vertical alone that grows with how far the reflected surface lies behind the glass
+      // and reaches `prefilterRoughness` at `prefilterRoughnessDistance` — far things softened,
+      // Hero sharp; it hides the mirrored view's aliasing, drawn without the main view's temporal
+      // jitter. `inMirror`: Hero in the mirrored view's list of hidden objects or not (`hidden`):
+      // a vampire.
+      const ui = controls(
+        { mirror: true, roughness: [0, 0.4, 0, 0.01], resolution: [25, 100, 75, 5], blur: [0, 0.04, 0.012, 0.002], blurAt: [2, 100, 20, 1], inMirror: true, walk: true },
+        (values) => {
+          planar.visible = values.mirror;
+          silver.roughness = values.roughness;
+          // Settings are read at each frame: a new object applies from the next.
+          planar.settings = {
+            ...planar.settings,
+            screenPercentage: values.resolution,
+            prefilterRoughness: values.blur,
+            prefilterRoughnessDistance: values.blurAt,
+            hidden: values.inMirror ? [glass] : [glass, hero],
+          };
+          walking = values.walk;
+          world.invalidate();
+        },
+      );
+      const reads = readout('reads'),
+        gap = readout('gap'),
+        cost = readout('cost');
+      const timer = await world.diagnostic.time.open({ every: 4 });
+      let sampled = 0;
+      world.onFrame(({ delta }) => {
+        const r = ui.roughness;
+        reads(!ui.mirror ? say('screen') : r <= 0.2 ? say('planar') : r < 0.3 ? say('blend') : say('screen'));
+        gap(`${(hero.position.z - GLASS_Z).toFixed(1)} m`);
+        if ((sampled += delta) < 0.5) return;
+        sampled = 0;
+        const read = timer.read();
+        const view = read?.gpu.views['planarReflection 0'];
+        cost(ui.mirror && view ? `${view.mean.toFixed(2)} ms` : '—');
+      });
+      addEventListener(
+        'pagehide',
+        () => {
+          timer.close();
+          world.dispose();
+        },
+        { once: true },
+      );
+    </script>
+  </body>
+</html>

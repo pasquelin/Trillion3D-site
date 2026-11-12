@@ -1,0 +1,777 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>A ragdoll keeping its balance</title>
+    <meta name="thumbnail" content="6" />
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #a9c1d4;
+      }
+      canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+      }
+      body > p {
+        position: absolute;
+        bottom: 0;
+        margin: 0.5rem;
+        color: white;
+        font: 12px system-ui;
+      }
+      a {
+        color: inherit;
+      }
+      /* The row's promise and how it went, left of the frame, under the banner. */
+      #promise {
+        position: absolute;
+        top: 4.5rem;
+        left: 0.75rem;
+        width: min(20rem, calc(100% - 1.5rem));
+        box-sizing: border-box;
+        padding: 0.6rem 0.75rem;
+        border-radius: 8px;
+        background: rgb(12 17 24 / 0.76);
+        color: #e8edf5;
+        font: 12px/1.45 system-ui, sans-serif;
+        pointer-events: none;
+      }
+      #promise:empty {
+        display: none;
+      }
+      #promise .title {
+        font-weight: 600;
+        font-size: 14px;
+      }
+      #promise .summary {
+        opacity: 0.85;
+        margin: 0.15rem 0 0.35rem;
+      }
+      #promise code {
+        display: block;
+        margin-bottom: 0.45rem;
+        color: #9fd3ff;
+        font: 11px/1.4 ui-monospace, monospace;
+        white-space: pre-wrap;
+      }
+      #promise .label {
+        opacity: 0.7;
+        font-size: 11px;
+      }
+      #promise ol {
+        margin: 0.15rem 0 0.35rem;
+        padding: 0;
+        list-style: none;
+      }
+      #promise li {
+        display: flex;
+        justify-content: space-between;
+        gap: 0.5rem;
+      }
+      #promise li::before {
+        content: '○';
+        width: 1.1em;
+        flex: none;
+      }
+      #promise li > :first-child {
+        flex: 1;
+      }
+      #promise li.heard::before {
+        content: '●';
+        color: #59d18a;
+      }
+      #promise li.missed {
+        color: #ff8a7a;
+      }
+      #promise li.missed::before {
+        content: '✗';
+      }
+      #promise .time {
+        font-variant-numeric: tabular-nums;
+        opacity: 0.85;
+      }
+      #promise .extra {
+        opacity: 0.7;
+        font-size: 11px;
+      }
+      #promise .verdict {
+        margin-top: 0.35rem;
+        font-weight: 600;
+      }
+      #promise .verdict.kept {
+        color: #59d18a;
+      }
+      #promise .verdict.broken {
+        color: #ff8a7a;
+      }
+      #promise .verdict.watching {
+        color: #f4c56a;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+    <section id="promise" data-example-overlay></section>
+    <p>
+      Hero © Alban Pasquelin —
+      <a href="https://polyformproject.org/licenses/noncommercial/1.0.0/">PolyForm Noncommercial 1.0.0</a>.
+    </p>
+    <script type="module">
+      import { RAGDOLL_BEHAVIOURS, RAGDOLL_EVENTS, RAGDOLL_REFLEXES, RAGDOLL_STATES, RAGDOLL_TUNING, animation, createWorld, geometry, helper, light, material, math, object, texture, wrap } from '../runtime/engine.js';
+      import { controls, language, onClick, readout, seeded, words } from '../runtime/kit.js';
+      const say = words();
+
+      // THE BALANCE OF THE ENGINE'S RAGDOLL, row by row of its catalogue (`RAGDOLL_BEHAVIOURS`, the
+      // rows of the family 'balance'): staying upright by its hold (`ragdoll.hold`, Unreal's
+      // world-space physical animation), the balance reflex — ankles, hips, then a step to where a
+      // push carries it —, the stagger under a blow, and the teeter at a drop's edge, where no step
+      // lands past it. Each row says what its scene holds (`needs`), what is done to the body
+      // (`stimulus`), what it then tells (`events`) and the state it is in `within` seconds
+      // (`ends`). The page builds that scene on a harbour quay at low tide, stands Hero on it,
+      // plays the row whole (`ragdoll.show`) and checks the promise. Its params and the tuning
+      // that fits it to a body (`ragdoll.tuning`, `RAGDOLL_TUNING`) are the panel's.
+      //
+      // The family's rows as the catalogue holds them today: a row the engine adds to the family is
+      // listed, built and judged here as these are.
+      const ROWS = RAGDOLL_BEHAVIOURS.filter((row) => row.family === 'balance');
+      const BY_ID = new Map(ROWS.map((row) => [row.id, row]));
+
+      const world = createWorld('view', { controls: 'orbit', physics: true });
+      world.exposure = 1.2;
+      world.camera.far = 1200;
+      // Hero is asked for first, so that it loads while the quay is built; it is awaited after.
+      const heroLoading = world.scene.load('../assets/examples/hero/cache/native/full/manifest.json');
+
+      // The engine's sky: the air lit by the page's sun (the directional light set as the air's
+      // first sun), and that sky's light on the harbour.
+      world.scene.sky = { atmosphere: true, sun: false, skyLight: true, clouds: false, heightFog: false };
+      const sun = light.directional({ color: '#fff0da', intensity: 6.5, castShadow: true, atmosphereSunIndex: 0 });
+      sun.position.set(-22, 30, 6);
+      world.scene.add(sun);
+
+      // ── THE WORLD'S CLOCK. Every wait of the page is counted in the world's own seconds (`onFrame`'s
+      // `time`), the ones its physics lived: a slow frame or a hidden tab never cuts a row short.
+      let now = 0;
+      const waits = new Set();
+      world.onFrame(({ time }) => {
+        now = time;
+        for (const wait of waits) {
+          const held = wait.test?.() ?? false;
+          if (!held && now < wait.at) continue;
+          waits.delete(wait);
+          wait.done(held);
+        }
+      });
+      // `seconds` of the world's; or until `test` holds, `seconds` at most (whether it held).
+      const after = (seconds, test = null) => new Promise((done) => waits.add({ at: now + seconds, test, done }));
+
+      // ── THE QUAY. Granite flagstones, a granite coping along the edge, the quay wall down to the
+      // harbour's bed, wet sand at low tide, the sea beyond. Every part Hero may meet is a static body
+      // of the world's physics (`mesh.physics`), its shape the box or the surface it is drawn as.
+      const paint = (color, roughness = 0.85, metalness = 0) => material.meshStandard({ color, roughness, metalness });
+      const put = (shape, look, [x, y, z], { solid = false, shadow = true, into = null } = {}) => {
+        const mesh = object.mesh(shape, look);
+        mesh.position.set(x, y, z);
+        mesh.castShadow = shadow;
+        if (solid) mesh.physics = solid === true ? 'static' : solid;
+        world.scene.add(mesh);
+        into?.push(mesh);
+        return mesh;
+      };
+      // A texture painted texel by texel (`texture.data`): `colour(x, y)` gives each texel's
+      // [r, g, b], 0 to 255, repeated `repeat` times across the face it covers.
+      const painted = (width, height, colour, repeat) => {
+        const texels = new Uint8Array(width * height * 4);
+        for (let y = 0; y < height; y++)
+          for (let x = 0; x < width; x++) {
+            const rgb = colour(x, y).map((value) => Math.max(0, Math.min(255, value)));
+            texels.set([...rgb, 255], (y * width + x) * 4);
+          }
+        const map = texture.data(texels, width, height, 'rgba');
+        map.colorSpace = 'srgb';
+        map.wrap = wrap.repeat;
+        map.repeat.set(...repeat);
+        return map;
+      };
+      const grain = seeded(11);
+      // Flagstones of a metre by half a metre, each row a half stone along from the last, each stone
+      // its own grey, speckled as granite is: one texture two metres a side.
+      const stoneTone = Array.from({ length: 8 }, () => 0.86 + grain() * 0.22);
+      const flagstones = painted(
+        256,
+        256,
+        (x, y) => {
+          const row = y >> 6,
+            along = (x + (row & 1) * 64) & 255;
+          if ((y & 63) < 2 || (along & 127) < 2) return [74, 75, 77];
+          const tone = stoneTone[row * 2 + (along >> 7)] * (0.9 + grain() * 0.2) * (grain() < 0.04 ? 0.62 : 1);
+          return [152 * tone, 152 * tone, 147 * tone];
+        },
+        [60, 17],
+      );
+      const QUAY = { half: 60, back: 34, coping: 0.42 };
+      put(geometry.box(QUAY.half * 2, 0.3, QUAY.back - QUAY.coping), material.meshStandard({ map: flagstones, roughness: 0.82 }), [0, -0.15, -(QUAY.back + QUAY.coping) / 2], { solid: true, shadow: false });
+      // The coping: long blocks of a paler granite along the edge, worn round on their top.
+      const copingStones = painted(
+        256,
+        64,
+        (x, y) => {
+          if ((x & 127) < 2) return [88, 88, 86];
+          const worn = y < 6 ? 1.12 : 1;
+          const tone = (0.95 + grain() * 0.12) * worn;
+          return [178 * tone, 175 * tone, 166 * tone];
+        },
+        [QUAY.half / 1.2, 1],
+      );
+      put(geometry.box(QUAY.half * 2, 0.3, QUAY.coping), material.meshStandard({ map: copingStones, roughness: 0.7 }), [0, -0.15, -QUAY.coping / 2], { solid: true, shadow: false });
+
+      // What stands on the quay: iron bollards along the edge, a lamp, a lifebuoy on its post,
+      // crates and a coil of rope by the sheds. None near the spots Hero stands on.
+      const iron = paint('#23272c', 0.45, 0.6);
+      for (const x of [-9.5, 3.4, 12]) {
+        put(geometry.cylinder(0.14, 0.17, 0.56, 24), iron, [x, 0.28, -0.5], { solid: true });
+        put(geometry.cylinder(0.21, 0.19, 0.08, 24), iron, [x, 0.6, -0.5]);
+      }
+      put(geometry.cylinder(0.07, 0.09, 4.2, 16), iron, [-7.5, 2.1, -1.4]);
+      put(geometry.box(0.32, 0.42, 0.32), paint('#2b3138', 0.4, 0.5), [-7.5, 4.35, -1.4]);
+      put(geometry.box(0.08, 1.3, 0.08), paint('#e8e3d6', 0.6), [-12.5, 0.65, -0.7], { solid: true });
+      put(geometry.torus(0.3, 0.075, 12, 32), paint('#e0551f', 0.55), [-12.5, 1.05, -0.62]);
+      const crate = paint('#8a6a45', 0.8);
+      for (const [x, y, z, turn] of [[5.2, 0.35, -10.6, 0.1], [6.0, 0.35, -10.4, -0.2], [5.6, 1.05, -10.5, 0.3], [-11, 0.35, -9.8, 0.4]])
+        put(geometry.box(0.7, 0.7, 0.7), crate, [x, y, z], { solid: true }).rotation.y = turn;
+      put(geometry.torus(0.32, 0.06, 10, 40).rotateX(Math.PI / 2), paint('#b9a37a', 0.9), [2.2, 0.06, -1.6], { shadow: false });
+
+      // The sheds at the back of the quay: walls in harbour colours, windows, a door, a pitched roof
+      // of two slabs meeting at the ridge.
+      const glass = paint('#2a3640', 0.2, 0.3);
+      const frameWhite = paint('#ece8de', 0.6);
+      const shedRoof = paint('#5a5f66', 0.7, 0.2);
+      for (const { x, width, height: tall, wall } of [
+        { x: -16, width: 10, height: 6.5, wall: '#c9b48a' },
+        { x: -4.5, width: 11, height: 7.4, wall: '#7f97a8' },
+        { x: 6.5, width: 9, height: 6, wall: '#d8d2c4' },
+        { x: 17, width: 10, height: 7, wall: '#a8543e' },
+      ]) {
+        const depth = 9,
+          front = -13,
+          pitch = 0.42;
+        put(geometry.box(width, tall, depth), paint(wall, 0.9), [x, tall / 2, front - depth / 2], { solid: true });
+        const slab = depth / 2 / Math.cos(pitch) + 0.35;
+        for (const side of [-1, 1]) {
+          const roof = put(geometry.box(width + 0.5, 0.18, slab), shedRoof, [x, tall + Math.tan(pitch) * (depth / 4), front - depth / 2 + side * (depth / 4)]);
+          roof.rotation.x = side * pitch;
+        }
+        for (let k = 0; k < Math.floor(width / 2.6); k++) {
+          const along = x - width / 2 + 1.3 + k * 2.6;
+          for (const y of [tall - 1.6, tall - 3.6]) {
+            if (y < 3.2 && Math.abs(along - x) < 1.6) continue;
+            put(geometry.box(1.3, 1.5, 0.05), frameWhite, [along, y, front + 0.02], { shadow: false });
+            put(geometry.box(1.1, 1.3, 0.06), glass, [along, y, front + 0.03], { shadow: false });
+          }
+        }
+        put(geometry.box(2.6, 3, 0.08), paint('#4b3a2c', 0.75), [x, 1.5, front + 0.04], { shadow: false });
+      }
+
+      // ── HERO, the robot of Trillion3D: its ragdoll the one the compiler fitted to its skin, a capsule
+      // a bone that counts and a swing-twist joint to the part above it (`model.ragdoll()`).
+      const model = await heroLoading;
+      const clip = (name) => model.animations.find((each) => each.name === name);
+      // Its animation: a standing breath, which an active ragdoll's muscles drive each part toward.
+      animation.createMixer(model).clipAction(clip('idle')).play();
+      model.position.set(-4.5, 0, -6);
+      const ragdoll = await model.ragdoll();
+      // The clips its get-up plays, by the side it lies on, when a row lets it get up.
+      ragdoll.getUpClips = { faceUp: clip('getUpFaceUp'), faceDown: clip('getUpFaceDown') };
+      // Its capsules and joint cones, as Unreal's Physics Asset editor draws them, on demand.
+      const guides = helper.ragdoll(ragdoll);
+      guides.visible = false;
+      world.scene.add(guides);
+
+      // The body's own measures (`ragdoll.measures`, metres): every length of a row is counted in
+      // them — a height in its heights, a distance along the ground in its legs —, so a row shows the
+      // same on any body. Its mass, for a shove counted as the catalogue counts one.
+      const { height, leg } = ragdoll.measures;
+      const MASS = ragdoll.asset.parts.reduce((sum, part) => sum + part.mass, 0);
+
+      // Where the front of its soles stands ahead of its model, facing +z: each foot's capsule end
+      // (`asset.parts[k]`: its middle, axis and radius in its bone's frame, turned by where its part
+      // stands, `ragdoll.parts[k]`), the way the engine finds it for a tip; its shins' ends with no
+      // feet. A row's ledge is measured from there. Its hips' place, for a row's wall. Measured once
+      // the made ragdoll shows its parts where the clip holds them (its pelvis off the ground).
+      await after(5, () => ragdoll.parts[0].position.y > height * 0.3);
+      await after(0.1);
+      const SOLE = ragdoll.parts.some((part) => part.role === 'foot') ? 'foot' : 'calf';
+      let soles = -Infinity;
+      ragdoll.asset.parts.forEach((part, k) => {
+        if (part.role !== SOLE) return;
+        const { position, quaternion } = ragdoll.parts[k];
+        const middle = math.vector3().fromArray(part.center).applyQuaternion(quaternion).add(position);
+        const axis = math.vector3(0, part.halfHeight, 0).applyQuaternion(math.quaternion(...part.rotation)).applyQuaternion(quaternion);
+        soles = Math.max(soles, middle.z + Math.abs(axis.z) + part.radius);
+      });
+      const SOLES_AHEAD = soles - model.position.z;
+      const HIPS_AHEAD = ragdoll.parts[0].position.z - model.position.z;
+
+      // ── THE HARBOUR UNDER THE QUAY, as deep as a row's ledge asks (`need.height` of the body's
+      // heights): the quay wall of large blocks, wet and weeded low down; the bed of sand the tide
+      // left, solid where a body may land, sloping under the sea further out; a ladder, two boats
+      // aground and rocks. Built again only for a ledge of another depth.
+      let harbour = { drop: null, meshes: [] };
+      function buildHarbour(drop) {
+        if (harbour.drop === drop) return;
+        for (const mesh of harbour.meshes) world.scene.remove(mesh);
+        const meshes = [];
+        harbour = { drop, meshes };
+        const courses = Math.max(2, Math.round((drop + 0.4) / 0.5));
+        const blockTone = Array.from({ length: courses * 2 }, () => 0.85 + grain() * 0.25);
+        const wallStones = painted(
+          256,
+          256,
+          (x, y) => {
+            const course = Math.floor((y * courses) / 256),
+              along = (x + (course & 1) * 64) & 255;
+            if ((y * courses) % 256 < courses * 2 || (along & 127) < 2) return [58, 58, 56];
+            // Wet below the tide's mark, a third of the way up, green with weed under it (a data
+            // texture's first row is a face's foot: v = 0).
+            const wet = y < 256 * 0.38,
+              weed = y < 256 * 0.22;
+            const tone = blockTone[course * 2 + (along >> 7)] * (0.9 + grain() * 0.2) * (wet ? 0.62 : 1);
+            return weed ? [70 * tone, 84 * tone, 52 * tone] : [138 * tone, 134 * tone, 124 * tone];
+          },
+          [QUAY.half / 1.2, 1],
+        );
+        put(geometry.box(QUAY.half * 2, drop + 0.4, 0.8), material.meshStandard({ map: wallStones, roughness: 0.78 }), [0, -0.3 - (drop + 0.4) / 2, -0.4], { solid: true, shadow: false, into: meshes });
+
+        // The bed: wet sand in ripples, flat for ten metres from the wall, then sinking under the
+        // sea. Its surface is its body: a static mesh's shape is its triangles.
+        const sand = painted(
+          256,
+          256,
+          (x, y) => {
+            const ripple = 0.5 + 0.5 * Math.sin((y / 256) * Math.PI * 2 * 9 + Math.sin((x / 256) * Math.PI * 2 * 2) * 1.4);
+            const tone = (0.86 + ripple * 0.14) * (0.94 + grain() * 0.12);
+            return [118 * tone, 101 * tone, 77 * tone];
+          },
+          [30, 15],
+        );
+        const bed = geometry.plane(QUAY.half * 2, 60, 120, 60).rotateX(-Math.PI / 2);
+        const points = bed.attributes.position.array;
+        for (let at = 0; at < points.length; at += 3) {
+          const z = points[at + 2] + 30;
+          points[at + 1] = -Math.max(0, z - 10) * 0.09 + 0.012 * Math.sin(points[at] * 1.7 + z * 2.3);
+        }
+        bed.computeVertexNormals();
+        put(bed, material.meshStandard({ map: sand, roughness: 0.42 }), [0, -drop, 30], { solid: true, shadow: false, into: meshes });
+        // The sea, a still sheet further out: glossy, so it holds the sky.
+        put(geometry.plane(1200, 1200).rotateX(-Math.PI / 2), paint('#2c4c58', 0.07), [0, -drop - 0.3, 600], { shadow: false, into: meshes });
+
+        // An iron ladder down the wall.
+        const rust = paint('#6b4128', 0.7, 0.55);
+        for (const x of [4.6, 5.05]) put(geometry.box(0.05, drop + 1.2, 0.05), rust, [x, (0.85 - drop) / 2 + 0.05, 0.13], { into: meshes });
+        for (let y = -drop + 0.3; y < 0.8; y += 0.3) put(geometry.cylinder(0.016, 0.016, 0.45, 8).rotateZ(Math.PI / 2), rust, [4.825, y, 0.13], { into: meshes });
+
+        // Two boats aground: a hull is the lower half of a sphere stretched long (`geometry.sphere`'s
+        // band from the equator down), its deck a disc stretched the same, a wheelhouse on the
+        // fishing boat. Drawn only.
+        const boat = (x, z, turn, lean, size, hull, deck, wheelhouse) => {
+          const group = object.group();
+          const body = object.mesh(geometry.sphere(1, 32, 12, 0, Math.PI * 2, Math.PI / 2, Math.PI / 2), paint(hull, 0.55));
+          body.scale.set(size[0], size[1], size[2]);
+          const top = object.mesh(geometry.circle(1, 32).rotateX(-Math.PI / 2), paint(deck, 0.8));
+          top.scale.set(size[0], 1, size[2]);
+          group.add(body, top);
+          if (wheelhouse) {
+            const house = object.mesh(geometry.box(1.2, 1.1, 1.3), paint('#eeeae0', 0.6));
+            house.position.set(0, 0.55, -0.6);
+            const windows = object.mesh(geometry.box(1.22, 0.32, 1.1), glass);
+            windows.position.set(0, 0.78, -0.55);
+            const mast = object.mesh(geometry.cylinder(0.05, 0.05, 3.2, 8), paint('#d9d3c4', 0.6));
+            mast.position.set(0, 1.6, 0.9);
+            group.add(house, windows, mast);
+          }
+          for (const part of group.children) part.castShadow = true;
+          group.position.set(x, -drop + size[1] * 0.45, z);
+          group.rotation.set(0, turn, lean);
+          world.scene.add(group);
+          meshes.push(group);
+        };
+        boat(6.5, 8, 0.35, 0.16, [1.2, 0.75, 3.2], '#9e2f25', '#7a6650', true);
+        boat(-7.5, 5, -0.6, -0.1, [0.65, 0.38, 1.7], '#2f5d8a', '#a8865a', false);
+        // Rocks at the wall's foot, dark and weeded, away from where a body may land.
+        const rock = paint('#3f4536', 0.75);
+        for (const [x, z, size] of [[-14, 0.6, 0.6], [-12.6, 1.1, 0.4], [-5.2, 0.5, 0.5], [8.8, 0.7, 0.7], [10.1, 1.4, 0.45], [15, 0.5, 0.55]]) {
+          const stone = put(geometry.sphere(size, 16, 10), rock, [x, -drop, z], { into: meshes });
+          stone.scale.set(1.3, 0.55, 1);
+        }
+      }
+
+      // A low wall of granite on the quay, for a row that asks for one (`need.kind === 'wall'`): as
+      // high as it asks, its near face as far ahead of the hips. Built again for another.
+      let parapet = { need: null, meshes: [] };
+      const WALL_SPOT = { x: 9, z: -6.5 };
+      function buildWall(need) {
+        if (parapet.need && parapet.need.height === need.height && parapet.need.ahead === need.ahead) return;
+        for (const mesh of parapet.meshes) world.scene.remove(mesh);
+        parapet = { need, meshes: [] };
+        const tall = need.height * height,
+          near = WALL_SPOT.z + HIPS_AHEAD + need.ahead * leg;
+        put(geometry.box(5, tall, 0.4), material.meshStandard({ map: copingStones, roughness: 0.7 }), [WALL_SPOT.x, tall / 2, near + 0.2], { solid: true, into: parapet.meshes });
+      }
+
+      // ── WHERE A ROW STANDS, by what its scene holds: at the quay's edge, its toes the row's own
+      // distance from it, the harbour as deep below as it asks; before a low wall; or on the
+      // flagstones well back from the edge, facing along the quay. Each spot with its camera.
+      const needOf = (row, kind) => row.needs.find((need) => need.kind === kind);
+      function spotOf(row) {
+        const ledge = needOf(row, 'ledge'),
+          wall = needOf(row, 'wall');
+        if (ledge) {
+          const z = -(SOLES_AHEAD + ledge.ahead * leg);
+          return { key: `ledge ${ledge.height} ${ledge.ahead}`, x: 0, z, yaw: 0, eye: [-4.6, 0.9, z - 0.3], look: [0, -0.25, 0.2] };
+        }
+        if (wall) return { key: `wall ${wall.height} ${wall.ahead}`, x: WALL_SPOT.x, z: WALL_SPOT.z, yaw: 0, eye: [WALL_SPOT.x - 4.2, 1.5, WALL_SPOT.z + 0.4], look: [WALL_SPOT.x, 0.6, WALL_SPOT.z + 0.5] };
+        // Facing along the quay (+x), the sea at its right hand three metres off.
+        return { key: 'floor', x: -4.5, z: -3.4, yaw: Math.PI / 2, eye: [-3.6, 1.45, -7.7], look: [-4.1, 0.9, -3.4] };
+      }
+      // The scenery the row's needs ask for, built (or kept) before it is shown.
+      function build(row) {
+        const ledge = needOf(row, 'ledge'),
+          wall = needOf(row, 'wall');
+        if (ledge) buildHarbour(ledge.height * height);
+        if (wall) buildWall(wall);
+      }
+      // The harbour at the depth of the family's first ledge, there from the start.
+      buildHarbour((ROWS.map((row) => needOf(row, 'ledge')).find(Boolean)?.height ?? 1.1) * height);
+
+      // ── WHAT THE RAGDOLL STARTS AS, kept to give back before each row: a row's settings and
+      // reflexes stay on the ragdoll after it (`ragdoll.reflexes = row.reflexes` sets only those it
+      // names), so the next row would inherit them.
+      const REST = {
+        strength: ragdoll.strength,
+        hold: ragdoll.hold,
+        damping: Object.fromEntries(['linear', 'angular', 'tumble', 'tumbleAbove'].map((name) => [name, ragdoll.damping[name]])),
+        reflexes: Object.fromEntries(Object.keys(RAGDOLL_REFLEXES).map((name) => [name, ragdoll.reflexes[name]])),
+      };
+
+      // ── THE PANEL, from the rows: each param they take (`row.params`) — a number a slider within its
+      // bounds, a list a choice —, the shove a click gives, and every tuning value of the groups they
+      // name (`row.tuning`), under a line naming its group. A row shows its own and hides the others.
+      const isPoint = (spec) => typeof spec.default === 'object';
+      const PARAMS = new Map();
+      for (const row of ROWS) for (const [name, spec] of Object.entries(row.params)) if (!PARAMS.has(name) && !isPoint(spec)) PARAMS.set(name, spec);
+      const GROUPS = Object.keys(RAGDOLL_TUNING).filter((group) => ROWS.some((row) => row.tuning.includes(group)));
+      const TUNING = GROUPS.flatMap((group) => Object.keys(RAGDOLL_TUNING[group]).map((name) => ({ key: `${group}-${name}`, group, name })));
+      // The tuning the ragdoll was made with (its asset's over the engine's defaults), to go back to.
+      const START = Object.fromEntries(GROUPS.map((group) => [group, Object.fromEntries(Object.keys(RAGDOLL_TUNING[group]).map((name) => [name, ragdoll.tuning[group][name]]))]));
+      const SPECS = {
+        behaviour: ROWS.map((row) => row.id),
+        play: () => play(),
+        reset: () => reset(),
+        ...Object.fromEntries(
+          [...PARAMS].map(([name, spec]) => [name, 'options' in spec ? [spec.default, ...spec.options.filter((option) => option !== spec.default)] : [spec.minimum, spec.maximum, spec.default]]),
+        ),
+        shove: [0, 6, 1, 0.05],
+        capsules: false,
+        ...Object.fromEntries(
+          GROUPS.flatMap((group) => [
+            [`about-${group}`, `about-${group}`],
+            ...Object.entries(RAGDOLL_TUNING[group]).map(([name, spec]) => [`${group}-${name}`, [spec.minimum, spec.maximum, START[group][name]]]),
+          ]),
+        ),
+      };
+      let current = ROWS[0];
+      const ui = controls(SPECS, (values, key) => {
+        if (key === undefined) return;
+        if (key === 'behaviour') return pick(BY_ID.get(values.behaviour));
+        if (key === 'capsules') return void (guides.visible = values.capsules);
+        // A param of the row, live: its trigger again with the new value (a reflex's weight, the hold).
+        if (PARAMS.has(key)) return arm(current);
+        const tuned = TUNING.find((each) => each.key === key);
+        // A tuning value, live (`ragdoll.tuning = { group: { name: value } }`): the module takes it
+        // in the body's metres at once.
+        if (tuned) ragdoll.tuning = { [tuned.group]: { [tuned.name]: values[key] } };
+      });
+
+      // The panel's rows, one a declared control in their order (the kit's overlay): shown or hidden
+      // for the row picked, and set to its values without running the change again.
+      const kit = [...document.querySelectorAll('[data-example-overlay]')].find((element) => element.shadowRoot)?.shadowRoot;
+      const fields = kit?.querySelector('[data-rows]');
+      const KEYS = Object.keys(SPECS);
+      const field = (key) => fields?.children[KEYS.indexOf(key)];
+      const showField = (key, shown) => {
+        const row = field(key);
+        if (row) row.style.display = shown ? '' : 'none';
+      };
+      const setField = (key, value) => {
+        ui[key] = value;
+        const input = field(key)?.querySelector('input, select');
+        if (!input) return;
+        input.value = String(value);
+        const output = field(key).querySelector('output');
+        if (output) output.textContent = input.valueAsNumber.toFixed(Math.min(3, Math.max(0, -Math.floor(Math.log10(Number(input.step) || 1)))));
+      };
+      // A long row of tuning values scrolls inside the panel, never past the frame.
+      const panel = fields?.closest('details');
+      if (panel) Object.assign(panel.style, { maxHeight: 'calc(100% - 1.5rem)', overflowY: 'auto' });
+      const titleOf = (row) => [...(field('behaviour')?.querySelector('select')?.options ?? [])].find((option) => option.value === row.id)?.textContent ?? row.id;
+
+      // The row's params as the panel holds them: a choice's value back to its option's own type.
+      const params = (row) =>
+        Object.fromEntries(
+          Object.entries(row.params)
+            .filter(([, spec]) => !isPoint(spec))
+            .map(([name, spec]) => [name, 'options' in spec ? (spec.options.find((option) => String(option) === String(ui[name])) ?? spec.default) : ui[name]]),
+        );
+      const atDefaults = (row) => Object.entries(params(row)).every(([name, value]) => value === row.params[name].default) && TUNING.every(({ key, group, name }) => ui[key] === START[group][name]);
+
+      // The ragdoll as a row wants it before anything is done to it: its own settings back, the
+      // row's reflexes over them (`row.reflexes`: those that let it show alone), then its trigger
+      // with the panel's values (`ragdoll.perform`) — a reflex's weight, a setting —, which starts
+      // nothing but that. A shove clicked then meets the row as it is set.
+      function arm(row) {
+        ragdoll.strength = REST.strength;
+        ragdoll.hold = REST.hold;
+        ragdoll.damping = REST.damping;
+        ragdoll.reflexes = REST.reflexes;
+        ragdoll.reflexes = row.reflexes;
+        if (row.trigger.kind === 'reflex' || row.trigger.kind === 'setting') ragdoll.perform(row.id, params(row));
+      }
+
+      // Hero on the row's spot, on its feet: moved there at once from another spot (`mode =
+      // 'animated'` puts its bodies on the clip's pose where its model now stands), or eased from
+      // where it lies back onto its clip (`recover`); then armed, `'active'`, and given a moment in
+      // its breath — the state a row starts from (`from: 'standing'`). `turn` tells a later play.
+      const EASE = 0.45,
+        SETTLE = 0.9;
+      let here = null,
+        playing = 0;
+      async function stand(row, turn) {
+        const spot = spotOf(row);
+        build(row);
+        const moved = here?.key !== spot.key;
+        here = spot;
+        model.position.set(spot.x, 0, spot.z);
+        model.rotation.set(0, spot.yaw, 0);
+        if (moved) {
+          ragdoll.mode = 'animated';
+          world.camera.position.set(...spot.eye);
+          world.controls.target.set(...spot.look);
+        } else ragdoll.recover(EASE);
+        await after(moved ? 0.15 : EASE + 0.05);
+        if (turn !== playing) return false;
+        arm(row);
+        ragdoll.mode = 'active';
+        await after(SETTLE);
+        return turn === playing;
+      }
+
+      // ── THE PROMISE, on the card at the left: the row's events in order and the state it ends in,
+      // each ticked as it comes (`ragdoll.on`), then judged at `within` seconds (`ragdoll.is`).
+      const card = document.getElementById('promise');
+      const el = (tag, className = '', text = '') => {
+        const node = document.createElement(tag);
+        node.className = className;
+        node.textContent = text;
+        return node;
+      };
+      const number = (value, digits = 2) => value.toLocaleString(language(), { maximumFractionDigits: digits });
+      const seconds = (value) => say('seconds', { value: value.toLocaleString(language(), { minimumFractionDigits: 2, maximumFractionDigits: 2 }) });
+      const step = (text) => {
+        const item = el('li');
+        item.append(el('span', '', text), el('span', 'time'));
+        return item;
+      };
+      const mark = (item, how, time = '') => {
+        item.className = how;
+        item.lastChild.textContent = time;
+      };
+      // What the row does, in the reader's words; a row the words do not hold yet says the
+      // catalogue's own sentence (`row.summary`).
+      const summaryOf = (row) => {
+        const said = say(`summary-${row.id}`);
+        return said === `summary-${row.id}` ? row.summary : said;
+      };
+      // The call the row is shown by, as a page writes it.
+      const callOf = (row) => {
+        const given = Object.entries(params(row)).map(([name, value]) => `${name}: ${typeof value === 'string' ? `'${value}'` : +value.toFixed(3)}`);
+        return `ragdoll.show('${row.id}'${given.length ? `, { ${given.join(', ')} }` : ''})`;
+      };
+      let shown = { row: null, steps: [], end: null, extra: null, verdict: null, matched: 0, others: [] };
+      function promise(row) {
+        const list = el('ol');
+        const steps = row.events.map((event) => list.appendChild(step(say(`event-${event}`))));
+        const end = list.appendChild(step(say('ends', { state: say(`state-${row.ends}`), seconds: number(row.within) })));
+        shown = { row, steps, end, extra: el('div', 'extra'), verdict: el('div', 'verdict watching', say('gettingReady')), matched: 0, others: [] };
+        card.replaceChildren(el('div', 'title', titleOf(row)), el('div', 'summary', summaryOf(row)), el('code', '', callOf(row)), el('div', 'label', say('promise')), list, shown.extra, shown.verdict);
+      }
+      // A shove clicked: no promise, the events told as they come.
+      function freeCard(speed) {
+        const list = el('ol');
+        shown = { row: null, steps: [], end: null, extra: list, verdict: el('div', 'verdict watching', say('yourShoveWatch')), matched: 0, others: [] };
+        card.replaceChildren(el('div', 'title', say('yourShove')), el('div', 'summary', say('yourShoveLine', { speed: number(speed), row: titleOf(current) })), el('div', 'label', say('told')), list, shown.verdict);
+      }
+
+      // Every event the ragdoll tells, timed from the moment the row was shown (or the shove given).
+      let started = 0,
+        judging = null;
+      for (const event of RAGDOLL_EVENTS)
+        ragdoll.on(event, () => {
+          const time = seconds(now - started);
+          if (!shown.row) {
+            if (shown.extra) mark(shown.extra.appendChild(step(say(`event-${event}`))), 'heard', time);
+            return;
+          }
+          if (judging !== shown.row) return;
+          const { row } = shown;
+          // The next event the row names, in its order; any other is told beside.
+          if (shown.matched < row.events.length && event === row.events[shown.matched]) mark(shown.steps[shown.matched++], 'heard', time);
+          else {
+            shown.others.push(`${say(`event-${event}`)} ${time}`);
+            shown.extra.textContent = say('also', { events: shown.others.join(' · ') });
+          }
+        });
+      function judge(row) {
+        judging = null;
+        shown.steps.forEach((item, k) => k >= shown.matched && mark(item, 'missed'));
+        const ends = ragdoll.is(row.ends);
+        mark(shown.end, ends ? 'heard' : 'missed', seconds(row.within));
+        const kept = shown.matched === row.events.length && ends;
+        shown.verdict.className = `verdict ${kept ? 'kept' : 'broken'}`;
+        shown.verdict.textContent = `${say(kept ? 'kept' : 'broken')} — ${say(atDefaults(row) ? 'atDefaults' : 'withYours')}`;
+      }
+
+      // ── PLAY: the row's scene and start, then the row shown whole (`ragdoll.show(id, params)`: the
+      // reflexes it sets, its trigger, then what it does to the body — a shove, a tip sized to carry
+      // its weight past its toes, a blow on a part), watched for `within` seconds and judged.
+      const LATE = 0.15;
+      async function play() {
+        const turn = ++playing,
+          row = current;
+        judging = null;
+        promise(row);
+        if (!(await stand(row, turn))) return;
+        // A row that starts lying is laid down first: a fall of its own, at rest (none here yet).
+        if (row.from === 'lying') {
+          shown.verdict.textContent = say('lyingFirst');
+          ragdoll.reflexes = { getUp: 0 };
+          ragdoll.fall();
+          await after(10, () => ragdoll.is('settled'));
+          if (turn !== playing) return;
+        }
+        started = now;
+        judging = row;
+        ragdoll.show(row.id, params(row));
+        while (now - started < row.within + LATE) {
+          await after(0.1);
+          if (turn !== playing) return;
+          shown.verdict.textContent = say('watching', { time: seconds(Math.min(now - started, row.within)), within: seconds(row.within) });
+        }
+        judge(row);
+      }
+
+      // Reset: the row's params and every tuning value back to what the ragdoll was made with, and
+      // Hero back on its spot, standing.
+      function reset() {
+        for (const [name, spec] of PARAMS) setField(name, Object.hasOwn(current.params, name) ? current.params[name].default : spec.default);
+        for (const { key, group, name } of TUNING) setField(key, START[group][name]);
+        ragdoll.tuning = START;
+        promise(current);
+        stand(current, ++playing).then((stood) => stood && (shown.verdict.textContent = say('ready')));
+      }
+
+      // A click on Hero shoves it as a row's stimulus does (`stimulus: 'shove'`): `ui.shove` legs a
+      // second given the whole body — `speed × leg × mass` N·s —, shared by the parts of its trunk
+      // and struck at each one's capsule (`ragdoll.hit(point, impulse)` pushes the part whose capsule
+      // is nearest the point), level, the way the click looks. The physics answers the ray on the
+      // capsules themselves, the bodies of its object type.
+      const TRUNK = ['pelvis', 'spine', 'chest'];
+      onClick(document.getElementById('view'), async (event) => {
+        const hit = await world.raycast({ x: event.offsetX, y: event.offsetY }, { exact: true, objectTypes: ['physicsBody'] });
+        if (hit?.object !== model || ragdoll.mode === 'animated') return;
+        const way = math.vector3().subVectors(hit.point, world.camera.position);
+        way.y = 0;
+        way.normalize();
+        const trunk = ragdoll.parts.filter((part) => TRUNK.includes(part.role));
+        const each = (ui.shove * leg * MASS) / trunk.length;
+        for (const part of trunk) {
+          const middle = math.vector3().fromArray(ragdoll.asset.parts[part.index].center).applyQuaternion(part.quaternion).add(part.position);
+          ragdoll.hit(middle, math.vector3().copy(way).multiplyScalar(each));
+        }
+        playing++;
+        judging = null;
+        started = now;
+        freeCard(ui.shove);
+      });
+
+      // ── WHAT THE PANEL TELLS of the row: how it is started, what its scene holds, what is done to
+      // the body, and the states it is in now.
+      const triggerShown = readout('trigger'),
+        sceneShown = readout('scene'),
+        stimulusShown = readout('stimulus'),
+        stateShown = readout('state');
+      const triggerOf = ({ trigger: t }) =>
+        t.kind === 'reflex' ? `ragdoll.reflexes.${t.key}` : t.kind === 'setting' ? `ragdoll.${t.path}` : t.kind === 'call' ? `ragdoll.${t.method}()` : t.kind === 'shot' ? `ragdoll.shot(…, { ${t.key} })` : say('joint');
+      const sceneOf = (row) =>
+        row.needs
+          .map((need) =>
+            need.kind === 'ledge'
+              ? say('scene-ledge', { drop: number(need.height * height), edge: number(need.ahead * leg * 100, 0) })
+              : need.kind === 'wall'
+                ? say('scene-wall', { height: number(need.height * height), ahead: number(need.ahead * leg) })
+                : say(`scene-${need.kind}`),
+          )
+          .join(' + ');
+      const stimulusOf = ({ stimulus: s }) =>
+        s.kind === 'none' ? say('stimulus-none') : say(`stimulus-${s.kind}`, { way: say(`way-${s.toward}`), speed: number(s.speed ?? 0), metres: number((s.speed ?? 0) * leg), past: number(s.past ?? 0), role: say(`role-${s.role}`) });
+
+      // A row picked: its own controls shown at its defaults, the others hidden, the shove set to
+      // its stimulus's, its words told, and it plays.
+      function pick(row) {
+        current = row;
+        for (const [name] of PARAMS) {
+          const has = Object.hasOwn(row.params, name);
+          showField(name, has);
+          if (has) setField(name, row.params[name].default);
+        }
+        for (const group of GROUPS) showField(`about-${group}`, row.tuning.includes(group));
+        for (const { key, group } of TUNING) showField(key, row.tuning.includes(group));
+        if (row.stimulus.speed !== undefined) setField('shove', row.stimulus.speed);
+        triggerShown(triggerOf(row));
+        sceneShown(sceneOf(row));
+        stimulusShown(stimulusOf(row));
+        play();
+      }
+
+      // Space plays the row again, R resets it.
+      addEventListener('keydown', (event) => {
+        if (event.repeat) return;
+        if (event.code === 'Space') {
+          event.preventDefault();
+          play();
+        } else if (event.code === 'KeyR') reset();
+      });
+
+      let since = 0;
+      world.onFrame(({ delta }) => {
+        if (guides.visible) guides.update();
+        if ((since += delta) < 0.1) return;
+        since = 0;
+        stateShown(
+          RAGDOLL_STATES.filter((state) => ragdoll.is(state))
+            .map((state) => say(`state-${state}`))
+            .join(' · '),
+        );
+      });
+
+      world.controls.minDistance = 1.5;
+      world.controls.maxDistance = 18;
+      world.controls.maxPolarAngle = Math.PI / 2 - 0.02;
+      pick(current);
+      addEventListener('pagehide', () => world.dispose(), { once: true });
+    </script>
+  </body>
+</html>

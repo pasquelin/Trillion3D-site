@@ -1,0 +1,243 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Sliced by angle</title>
+    <meta name="thumbnail" content="4" />
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        overflow: hidden;
+        background: #04060b;
+      }
+      canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+    <script type="module">
+      import { buffer, createWorld, geometry, light, material, math, object, side } from '../runtime/engine.js';
+      import { controls, readout, seeded } from '../runtime/kit.js';
+
+      // A PLANET CUT OPEN BY ANGLE, as a textbook's cutaway shows the Earth: a wedge of it taken
+      // away, its layers seen on the faces of the cut. Nothing is cut in the spheres' geometry:
+      // four spheres one inside the other — crust, mantle, outer core, inner core — each wear a
+      // graph whose `opacityMask` output drops the pixels of its wedge. Each layer's wedge is a
+      // little narrower than the one around it, so the cut steps down: in the crust's wedge the
+      // mantle's own round surface shows, in the mantle's the outer core's, and so on. The faces
+      // of the cut are two flat half rings a layer, lying in the planes the wedge is cut along:
+      // surfaces as any other, lit by the sun, shadowed by the layers around them.
+      const world = createWorld('view', { controls: 'orbit' });
+      world.exposure = 1;
+      world.scene.background = math.color('#04060b');
+
+      // The cut is two numbers every layer reads from one parameter collection (Unreal's Material
+      // Parameter Collection, `material.parameterCollection`): the wedge's middle round the axis
+      // and the crust's wedge, both in turns. A write of the collection (`slice.set`) reaches the
+      // four graphs at the next image, as a parameter's value: no program is compiled again.
+      const slice = material.parameterCollection('Slice', { middle: 0.21, width: 0.25 });
+
+      // One graph a layer. The mask: the sphere's first texture coordinate `u` is its longitude,
+      // 0 to 1 round the vertical axis, so a pixel lies in the wedge where its `u` less the
+      // wedge's start, taken round (`frac`), is under the wedge's width. A mask is read by the
+      // passes that decide what a surface covers — the image's and the shadows' — which read the
+      // first texture set, the textures, the time and the parameters, never a world position:
+      // the angle is the longitude the sphere carries. `share` narrows the layer's wedge from the
+      // crust's.
+      function cutBy(g, share) {
+        const width = g.multiply(g.collectionParameter(slice, 'width'), share);
+        const start = g.subtract(g.collectionParameter(slice, 'middle'), g.multiply(width, 0.5));
+        const into = g.frac(g.subtract(g.componentMask(g.texCoord(0), 'r'), start));
+        g.output('opacityMask', g.if(into, width, g.constant(1), undefined, g.constant(0)));
+      }
+
+      // The layers, outside in: each its radius, its wedge's share of the crust's, its outside
+      // (a graph of its own) and the colour of its rock on the cut, from its outer edge to its
+      // inner one — its fourth number how much it glows: the cores are molten.
+      const noise = (g, scale, levels) => g.noise({ position: g.worldPosition(), scale, levels, turbulence: false, outputMin: 0, outputMax: 1 });
+      const LAYERS = [
+        {
+          radius: 1,
+          share: 1,
+          // Oceans and lands from one noise of the world position, ice toward the poles.
+          outside: (g) => {
+            const p = g.worldPosition();
+            const land = g.saturate(g.multiply(g.subtract(noise(g, 1.6, 6), 0.53), 14));
+            const relief = noise(g, 7, 4);
+            const ground = g.lerp(g.constant(0.07, 0.16, 0.04), g.constant(0.32, 0.25, 0.13), relief);
+            const lat = g.abs(g.componentMask(p, 'g'));
+            const ice = g.saturate(g.multiply(g.subtract(g.add(lat, g.multiply(relief, 0.12)), 0.83), 12));
+            const sea = g.lerp(g.constant(0.01, 0.05, 0.16), g.constant(0.02, 0.12, 0.25), relief);
+            g.output('baseColor', g.lerp(g.lerp(sea, ground, land), g.constant(0.85, 0.88, 0.92), ice));
+            g.output('roughness', g.lerp(g.lerp(g.constant(0.22), g.constant(0.85), land), g.constant(0.5), ice));
+          },
+          cut: { outer: [0.16, 0.1, 0.06, 0], inner: [0.24, 0.13, 0.06, 0] },
+        },
+        {
+          radius: 0.95,
+          share: 0.8,
+          // Hot rock, dark red, its upwellings a little brighter.
+          outside: (g) => {
+            const plumes = noise(g, 4, 4);
+            g.output('baseColor', g.lerp(g.constant(0.3, 0.05, 0.015), g.constant(0.55, 0.12, 0.02), plumes));
+            g.output('roughness', g.constant(0.8));
+            g.output('emissive', g.multiply(g.constant(0.5, 0.08, 0.01), g.multiply(g.power(plumes, 3), 0.8)));
+          },
+          cut: { outer: [0.42, 0.1, 0.025, 0], inner: [0.7, 0.2, 0.03, 0.3] },
+        },
+        {
+          radius: 0.55,
+          share: 0.6,
+          // Liquid iron: it glows by itself, swirled.
+          outside: (g) => {
+            const swirl = noise(g, 6, 3);
+            const hot = g.lerp(g.constant(0.9, 0.3, 0.03), g.constant(1, 0.5, 0.08), swirl);
+            g.output('baseColor', hot);
+            g.output('roughness', g.constant(0.35));
+            g.output('emissive', g.multiply(hot, 1.4));
+          },
+          cut: { outer: [0.9, 0.36, 0.04, 0.55], inner: [1, 0.52, 0.09, 0.8] },
+        },
+        {
+          radius: 0.22,
+          share: 0.4,
+          // Solid iron, white hot.
+          outside: (g) => {
+            g.output('baseColor', g.constant(1, 0.82, 0.45));
+            g.output('roughness', g.constant(0.4));
+            g.output('emissive', g.constant(2.6, 1.9, 0.9));
+          },
+          cut: { outer: [1, 0.74, 0.3, 1.1], inner: [1, 0.9, 0.62, 1.5] },
+        },
+      ];
+
+      // The faces of the cut: half rings in their own plane, from the layer's inner radius (the
+      // next layer's) to its own, towards +x — the way the spheres' longitude 0 points; their
+      // vertex colour runs from the layer's outer rock to its inner one (`color`, four numbers,
+      // the fourth its glow), and their texture coordinates are their points in metres in the
+      // plane, which the grain of the rock reads, so that it turns with the face.
+      const ROUND = 96, ACROSS = 6;
+      function halfRing(inner, outer, { outer: outside, inner: inside }) {
+        const positions = [], normals = [], uvs = [], tints = [], index = [];
+        for (let j = 0; j <= ACROSS; j++) {
+          const t = j / ACROSS, r = inner + (outer - inner) * t;
+          for (let i = 0; i <= ROUND; i++) {
+            const a = -Math.PI / 2 + (i / ROUND) * Math.PI, x = r * Math.cos(a), y = r * Math.sin(a);
+            positions.push(x, y, 0);
+            normals.push(0, 0, 1);
+            uvs.push(x, y);
+            tints.push(...inside.map((value, k) => value + (outside[k] - value) * t));
+          }
+        }
+        // Counter-clockwise seen from +z; a ring with no hole leaves out the triangles its middle
+        // folds to nothing.
+        for (let j = 0; j < ACROSS; j++)
+          for (let i = 0; i < ROUND; i++) {
+            const a = j * (ROUND + 1) + i, b = a + 1, c = b + ROUND + 1, d = a + ROUND + 1;
+            if (j > 0 || inner > 0) index.push(a, c, b);
+            index.push(a, d, c);
+          }
+        return geometry.createBuffer({
+          position: buffer.float32(positions, 3),
+          normal: buffer.float32(normals, 3),
+          uv: buffer.float32(uvs, 2),
+          color: buffer.float32(tints, 4),
+          index: buffer.uint32(index, 1),
+        });
+      }
+
+      // The rock of the cut, one graph for every face: the vertex colour, broken by a grain in the
+      // face's own plane, and as much glow as its fourth number asks. Lit by the engine as any
+      // surface — the default lit model —, both its sides (`side.double`).
+      const rock = material.graph('surface');
+      const tint = rock.vertexColor();
+      const grain = rock.noise({ position: rock.appendVector(rock.multiply(rock.texCoord(0), 9), rock.constant(0)), levels: 4, turbulence: false, outputMin: 0.72, outputMax: 1.12 });
+      const stone = rock.multiply(rock.channel(tint, 'rgb'), grain);
+      rock.output('baseColor', stone);
+      rock.output('roughness', rock.constant(0.85));
+      rock.output('emissive', rock.multiply(stone, rock.multiply(rock.channel(tint, 'a'), 2.4)));
+      const cutFace = material.meshStandard({ graph: rock, side: side.double });
+
+      const planet = object.group();
+      const graphs = [];
+      const faces = [];
+      LAYERS.forEach(({ radius, share, outside, cut }, rank) => {
+        const g = material.graph('surface');
+        outside(g);
+        cutBy(g, share);
+        graphs.push(g);
+        planet.add(object.mesh(geometry.sphere(radius, 192, 96), material.meshStandard({ graph: g })));
+        const shape = halfRing(LAYERS[rank + 1]?.radius ?? 0, radius, cut);
+        for (const end of [-1, 1]) {
+          const face = object.mesh(shape, cutFace);
+          planet.add(face);
+          faces.push({ face, share, end });
+        }
+      });
+      // A tilt of the Earth's axis, 23.4°, so the poles lean.
+      planet.rotation.z = math.degToRad(23.4);
+      world.scene.add(planet);
+
+      // The sun, off to one side: it lights one face of the cut and leaves the other to the fill,
+      // and the walls of the cut cast their shadows into it. A faint fill from the dark.
+      world.scene.add(light.directional({ color: '#fff5e8', intensity: 3.2, position: [-6, 3, 5], castShadow: true }));
+      world.scene.add(light.hemisphere({ color: '#30405c', groundColor: '#0a0c12', intensity: 0.45 }));
+
+      // Stars: two thousand points on a far sphere, each its own brightness.
+      const random = seeded(7);
+      const stars = new Float32Array(2000 * 3), tints = new Float32Array(2000 * 3);
+      for (let k = 0; k < 2000; k++) {
+        const z = random() * 2 - 1, a = random() * Math.PI * 2, r = Math.sqrt(1 - z * z);
+        stars.set([Math.cos(a) * r * 60, z * 60, Math.sin(a) * r * 60], k * 3);
+        const b = 0.25 + random() ** 4 * 2;
+        tints.set([b, b, b * (0.9 + random() * 0.2)], k * 3);
+      }
+      const sky = geometry.createBuffer({ position: buffer.float32(stars, 3), color: buffer.float32(tints, 3) });
+      world.scene.add(object.points(sky, material.points({ size: 0.16, vertexColors: true })));
+
+      // The panel: how wide the crust's wedge is, whether the cut turns round the axis; O opens
+      // or closes it.
+      let middle = 0.21, open = true, width = 0.25;
+      const ui = controls({ wedge: [0, 180, 90, 1], turnTheCut: false, openOrClose: () => (open = !open) }, (values) => {
+        width = values.wedge / 360;
+        world.invalidate();
+      });
+      addEventListener('keydown', (event) => event.code === 'KeyO' && !event.repeat && (open = !open));
+
+      // What the engine makes of the cut: each layer's wedge as the graphs read it; what the
+      // crust's program costs a pixel, read as the masked surface it is (`material.cost`,
+      // `blend: 'mask'`); the refusals compiling the five graphs met (`material.check`): none.
+      const wedges = readout('wedges'), cost = readout('pixelInstructions'), refusals = readout('refusals');
+      material.cost(graphs[0], { blend: 'mask' }).then(({ pixel }) => cost(String(pixel.instructions)));
+      Promise.all([...graphs.map((g) => material.check(g, { blend: 'mask' })), material.check(rock)]).then((found) => refusals(String(found.flat().length)));
+
+      // Each frame: the wedge eased toward its goal, written to the collection, and each face of
+      // the cut turned to the plane of its layer's wedge — a longitude φ lies along
+      // (cos φ, 0, sin φ) on the spheres, which a turn of −φ about y brings the half ring's +x to.
+      let shown = width;
+      world.onFrame(({ delta }) => {
+        const goal = open ? width : 0;
+        shown += (goal - shown) * (1 - Math.exp(-4 * delta));
+        if (Math.abs(goal - shown) < 0.0005) shown = goal;
+        if (ui.turnTheCut) middle = (middle + delta * 0.02) % 1;
+        slice.set('middle', middle);
+        slice.set('width', shown);
+        for (const { face, share, end } of faces) face.rotation.y = -Math.PI * 2 * (middle + (end * shown * share) / 2);
+        wedges(LAYERS.map(({ share }) => `${Math.round(shown * share * 360)}°`).join(' · '));
+        world.invalidate();
+      });
+
+      world.camera.position.set(0.9, 1.05, 2.7);
+      world.controls.target.set(0, 0, 0);
+      world.controls.minDistance = 1.6;
+      world.controls.maxDistance = 8;
+      addEventListener('pagehide', () => world.dispose(), { once: true });
+    </script>
+  </body>
+</html>

@@ -1,0 +1,402 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>A million particles</title>
+    <meta name="thumbnail" content="7" />
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #070b18;
+      }
+      canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+    <script type="module">
+      import { createWorld, effect, geometry, light, material, math, object } from '../runtime/engine.js';
+      import { controls, language, readout, seeded, words } from '../runtime/kit.js';
+      const say = words();
+
+      // A waterfall firework: a curtain of sparks pouring from a footbridge, and willow shells
+      // bursting behind it, a million particles at once. None of them is touched by the page: each
+      // effect is a pool on the GPU (`world.particles.add`, as a Niagara GPU emitter), which
+      // spawns, moves, collides and draws its particles in compute and draw passes of its own;
+      // the page only says how many, and when and where a shell bursts.
+      const world = createWorld('view', { controls: 'orbit' });
+      world.exposure = 1;
+      const night = math.color('#070b18');
+      world.scene.background = night;
+      world.scene.sky = { atmosphere: false, sun: false, skyLight: false, clouds: false, heightFog: { color: night.toArray(), near: 50, far: 190 } };
+      world.effects.add(effect.bloom({ intensity: 0.14 }));
+
+      // The set: a stone plaza running out into the night's haze, a steel truss footbridge on two
+      // stone piers, a city on the far bank, a cold moon high behind the reader, two lamp posts,
+      // and the glow of the sparks on the plaza — a lamp, since particles light nothing.
+      const ground = object.mesh(geometry.box(400, 0.2, 400), material.meshStandard({ color: '#403f42', roughness: 0.5 }));
+      ground.position.y = -0.1;
+      world.scene.add(ground);
+      // Painted steel, not bare metal: a metal reflects only what is round it, and this night
+      // has nothing round it to reflect, so the bridge would draw black.
+      const steel = material.meshStandard({ color: '#4a4f58', metalness: 0.2, roughness: 0.55 });
+      const masonry = material.meshStandard({ color: '#6a655e', roughness: 0.85 });
+      const SPAN = 28,
+        HEIGHT = 11,
+        PANELS = 10,
+        RISE = 2.4;
+      const PANEL = SPAN / PANELS,
+        DECK_TOP = HEIGHT + 0.7;
+      const part = (shape, look, [x, y, z], turn = 0) => {
+        const mesh = object.mesh(shape, look);
+        mesh.position.set(x, y, z);
+        mesh.rotation.z = turn;
+        world.scene.add(mesh);
+        return mesh;
+      };
+      // A member from one point to another in the bridge's side plane, at depth `z`: a box along
+      // its own y, turned about z onto the line.
+      const member = ([x0, y0], [x1, y1], z, thickness) => {
+        const dx = x1 - x0,
+          dy = y1 - y0;
+        part(geometry.box(thickness, Math.hypot(dx, dy), thickness), steel, [(x0 + x1) / 2, (y0 + y1) / 2, z], Math.atan2(-dx, dy));
+      };
+      part(geometry.box(SPAN + 1.6, 0.7, 2.8), steel, [0, HEIGHT + 0.35, 0]);
+      // Two Warren trusses, one each side of the deck: a bottom and a top chord, and diagonals
+      // zigzagging between their nodes; a cross beam ties the top chords at each top node.
+      for (const z of [-1.25, 1.25]) {
+        part(geometry.box(SPAN, 0.32, 0.22), steel, [0, DECK_TOP + 0.16, z]);
+        part(geometry.box(SPAN - PANEL, 0.28, 0.22), steel, [0, DECK_TOP + RISE, z]);
+        for (let k = 0; k < PANELS; k++) {
+          const left = [-SPAN / 2 + k * PANEL, DECK_TOP + 0.16],
+            top = [-SPAN / 2 + (k + 0.5) * PANEL, DECK_TOP + RISE],
+            right = [-SPAN / 2 + (k + 1) * PANEL, DECK_TOP + 0.16];
+          member(left, top, z, 0.18);
+          member(top, right, z, 0.18);
+        }
+      }
+      for (let k = 0; k < PANELS; k++) part(geometry.box(0.14, 0.14, 2.5), steel, [-SPAN / 2 + (k + 0.5) * PANEL, DECK_TOP + RISE, 0]);
+      for (const side of [-1, 1]) {
+        part(geometry.box(2.4, HEIGHT - 0.3, 3.4), masonry, [side * (SPAN / 2 + 0.2), (HEIGHT - 0.3) / 2, 0]);
+        part(geometry.box(2.8, 0.3, 3.8), masonry, [side * (SPAN / 2 + 0.2), HEIGHT - 0.15, 0]);
+      }
+      // The far bank: blocks of a city, and their lit windows — one instanced mesh, every window
+      // a copy of one small glowing box.
+      const town = seeded(17),
+        block = material.meshStandard({ color: '#262b35', roughness: 0.9 });
+      const windows = [];
+      for (let x = -140; x < 140; ) {
+        const wide = 6 + town() * 9,
+          tall = 8 + town() ** 1.6 * 34,
+          z = -84 - town() * 16;
+        part(geometry.box(wide, tall, 12), block, [x + wide / 2, tall / 2, z]);
+        for (let row = 3; row < tall - 1; row += 3.2)
+          for (let col = x + 1.2; col < x + wide - 1; col += 2.2) if (town() < 0.22) windows.push([col, row, z + 6.05]);
+        x += wide + town() * 3;
+      }
+      const lit = object.instanced(geometry.box(0.9, 1.3, 0.1), material.meshStandard({ color: '#000000', emissive: '#ffc982', emissiveIntensity: 1.2 }), windows.length);
+      const placed = math.matrix4();
+      windows.forEach(([x, y, z], k) => lit.setMatrixAt(k, placed.makeTranslation(x, y, z)));
+      lit.instanceMatrix.needsUpdate = true;
+      world.scene.add(lit);
+      // The lamp posts, one at each end of the bridge on the reader's side: a globe that glows,
+      // and a lamp in it that lights the plaza and the piers when every spark is out.
+      const post = material.meshStandard({ color: '#24272c', metalness: 0.2, roughness: 0.6 }),
+        globe = material.meshStandard({ color: '#000000', emissive: '#ffd9a0', emissiveIntensity: 4 });
+      for (const x of [-19, 19]) {
+        part(geometry.cylinder(0.07, 0.1, 4.2, 12), post, [x, 2.1, 7]);
+        part(geometry.sphere(0.24, 16, 12), globe, [x, 4.4, 7]);
+        world.scene.add(light.point({ color: '#ffcf96', intensity: 60, intensityUnits: 'candelas', distance: 26, castShadow: false, position: [x, 4.4, 7] }));
+      }
+      const GLOW = 900;
+      const glow = light.point({ color: '#ff9a4a', intensity: GLOW, intensityUnits: 'candelas', distance: 45, castShadow: false, position: [0, 4, 3] });
+      const moon = light.directional({ color: '#8ea6ff', intensity: 0.4, castShadow: false, position: [-14, 22, 26] });
+      world.scene.add(glow, moon, light.hemisphere({ color: '#22305a', groundColor: '#0c0a08', intensity: 0.6 }));
+
+      // A speck of a triangle at `place`, its face turned to `aim` (a unit vector), `reach` its
+      // size: a `mesh` spawn shape gives a particle born on a triangle the triangle's normal
+      // (`normalSpeed` flings it along it), and picks the triangles by their area. The normal is
+      // the engine's `cross(b − a, c − a)`: the corners go round counterclockwise seen from `aim`.
+      const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+      const unit = (v) => v.map((x) => x / Math.hypot(...v));
+      const speck = (into, place, aim, reach) => {
+        const across = unit(cross(Math.abs(aim[0]) < 0.9 ? [1, 0, 0] : [0, 1, 0], aim)),
+          up = cross(aim, across);
+        for (const turn of [0, (2 * Math.PI) / 3, (4 * Math.PI) / 3])
+          for (let k = 0; k < 3; k++) into.push(place[k] + reach * (Math.cos(turn) * across[k] + Math.sin(turn) * up[k]));
+      };
+
+      // The gerbs: 48 nozzles under the deck's front edge, each a speck aimed down, tipped a
+      // little out and to a side, its strength its area. Every spark is born at one nozzle and
+      // flung along its aim at a speed drawn from a wide range (`normalSpeed`): the fast and the
+      // slow ones of a nozzle fall on one line, which a small jitter in every direction (the
+      // cone's `speed`, `spread` π) fans out as they fall — a stream, narrow at the bridge and
+      // spreading toward the plaza.
+      const NOZZLES = 48,
+        nozzles = [],
+        jet = seeded(9);
+      for (let k = 0; k < NOZZLES; k++) {
+        const x = -12 + (k + 0.5 + (jet() - 0.5) * 0.7) * (24 / NOZZLES);
+        speck(nozzles, [x, 0, 1.15 + (jet() - 0.5) * 0.12], unit([(jet() - 0.5) * 0.35, -1, 0.08 + jet() * 0.22]), 0.012 * Math.sqrt(0.5 + jet() * 1.1));
+      }
+
+      // Willow shells: each shell's stars are specks on a small sphere (spread evenly by the
+      // golden angle), each aimed outward. A burst flings every spark of a star along that one
+      // aim at its own speed, so a star's sparks stretch into a spoke; the air brakes them
+      // (`drag`) and gravity drapes the spokes down like a willow's branches, each spark drawn
+      // as a streak along its velocity. A shell's stars are as many as its sparks hold well.
+      const starMesh = (stars) => {
+        const positions = [],
+          golden = Math.PI * (3 - Math.sqrt(5));
+        for (let k = 0; k < stars; k++) {
+          const y = 1 - (2 * (k + 0.5)) / stars,
+            r = Math.sqrt(1 - y * y),
+            aim = [Math.cos(k * golden) * r, y, Math.sin(k * golden) * r];
+          speck(positions, aim.map((x) => x * 0.3), aim, 0.02);
+        }
+        return { kind: 'mesh', positions };
+      };
+
+      // One lifetime a pool. A pool's `capacity` is how many it holds, a ring where each birth
+      // takes the oldest slot: births a little faster than its capacity over a lifetime reuse
+      // every slot `MARGIN` seconds before its spark would die, so the pool stays full — the
+      // count asked is the count alive. Those last moments, the spark already faded out, are
+      // what gives.
+      const CURTAIN_LIFE = 2,
+        SHELL_LIFE = 4.6,
+        MARGIN = 0.15;
+
+      // The count, a million at most: a fifth in the shells, the rest in the curtain. The shells'
+      // share is cut into `flying` bursts in the sky at once — up to 16, of 400 sparks at least,
+      // 12,500 at a million —, one fired every `(SHELL_LIFE − MARGIN) / flying` seconds, so the
+      // newest takes the slots of the oldest just before it fades; a shell has a star for every
+      // sixty of its sparks, 12 to 120.
+      const MOST = 1000000,
+        SHELL_SHARE = 0.2;
+      const plan = (count) => {
+        const share = Math.round(count * SHELL_SHARE),
+          flying = Math.min(16, Math.max(2, Math.round(share / 400))),
+          shellSize = Math.floor(share / flying),
+          inCurtain = count - shellSize * flying;
+        return {
+          inCurtain,
+          curtainRate: inCurtain / (CURTAIN_LIFE - MARGIN),
+          inShells: shellSize * flying,
+          shellSize,
+          shellEvery: (SHELL_LIFE - MARGIN) / flying,
+          stars: Math.min(120, Math.max(12, Math.round(shellSize / 60))),
+        };
+      };
+      let now = plan(MOST);
+
+      // The curtain: drawn as streaks along their velocity (`align: 'velocity'`, `stretch`
+      // seconds of travel: a stretched billboard), white-hot, then gold, then red as they cool;
+      // they bounce where the view sees the plaza (`collision`, the scene's depth). Dim each, for
+      // they are many: tens of them add up in every pixel of a stream.
+      const curtain = world.particles.add({
+        capacity: now.inCurtain,
+        origin: [0, HEIGHT - 0.03, 0],
+        shape: { kind: 'mesh', positions: nozzles },
+        rate: now.curtainRate,
+        lifetime: CURTAIN_LIFE,
+        direction: [0, -1, 0],
+        spread: Math.PI,
+        speed: [0, 0.35],
+        normalSpeed: [0.4, 3.6],
+        acceleration: [0, -9.81, 0],
+        drag: 0.6,
+        curlNoise: { strength: 0.7, frequency: 0.3 },
+        align: 'velocity',
+        stretch: 0.04,
+        size: [0.006, 0.012],
+        color: [[1, 0.8, 0.5, 1], [1, 0.62, 0.3, 1]],
+        colorOverLife: [
+          { at: 0, color: [1.8, 1.6, 1.3, 0.16] },
+          { at: 0.15, color: [1.1, 0.85, 0.55, 0.14] },
+          { at: 0.6, color: [0.8, 0.4, 0.12, 0.12] },
+          { at: 1, color: [0.4, 0.08, 0.01, 0] },
+        ],
+        collision: { restitution: 0.3, friction: 0.35 },
+        seed: 1,
+      });
+
+      // The shells: bursts (`burst(count)`) on the stars' specks, none of the cone's speed
+      // (`speed: 0`), all of it along each star's aim (`normalSpeed`).
+      const shells = world.particles.add({
+        capacity: now.inShells,
+        rate: 0,
+        lifetime: SHELL_LIFE,
+        shape: starMesh(now.stars),
+        speed: 0,
+        normalSpeed: [1, 7],
+        acceleration: [0, -5, 0],
+        drag: 1.2,
+        align: 'velocity',
+        stretch: 0.18,
+        size: [0.025, 0.04],
+        color: [1, 0.8, 0.5, 1],
+        colorOverLife: [
+          { at: 0, color: [1.6, 1.5, 1.35, 0.6] },
+          { at: 0.08, color: [1, 0.85, 0.6, 0.5] },
+          { at: 0.45, color: [0.75, 0.5, 0.22, 0.4] },
+          { at: 0.8, color: [0.45, 0.2, 0.06, 0.2] },
+          { at: 1, color: [0.25, 0.06, 0.01, 0] },
+        ],
+        seed: 2,
+      });
+      // The shells' colours, one drawn at each burst: gold twice as often as silver, rose or a
+      // pale green.
+      const GOLD = [1, 0.78, 0.45, 1];
+      const TINTS = [GOLD, [0.95, 0.95, 1, 1], [1, 0.55, 0.6, 1], [0.7, 1, 0.75, 1], GOLD];
+
+      // Another count: each pool takes its new capacity and rate, the shells their stars (`update`).
+      // A change of capacity keeps the newest live sparks that fit: the effect never leaves the
+      // screen. It is a reallocation on the GPU, though — the pools' buffers made again at the new
+      // size and the live sparks copied over, some 64 MB at a million —, so the slider's drag only
+      // shows the number, and the pools take it once the slider rests (`SETTLE` seconds unmoved).
+      const SETTLE = 0.25;
+      let settling = 0;
+      const resize = (count) => {
+        const was = now;
+        now = plan(count);
+        curtain.update({ capacity: now.inCurtain, rate: now.curtainRate });
+        shells.update(now.stars === was.stars ? { capacity: now.inShells } : { capacity: now.inShells, shape: starMesh(now.stars) });
+      };
+
+      // A shell, in one step: the pool moved to its place in the sky, turned at random so no two
+      // shells show the same stars (`orientation`, a unit quaternion, turns its shape), and a
+      // burst asked there. A world-space pool's births of an image spread from where its emitter
+      // stood at the frame before to where it stands (a moving torch leaves a trail), but a move
+      // made between two frames is a jump that spreads nothing: the shells are fired once the
+      // frame is drawn (`world.onFrame`), so each burst is born whole at its place. The sparks
+      // already flying stay where they are.
+      const next = seeded(5);
+      const turn = () => {
+        const [u, v, w] = [next(), next() * 2 * Math.PI, next() * 2 * Math.PI];
+        return [Math.sqrt(1 - u) * Math.sin(v), Math.sqrt(1 - u) * Math.cos(v), Math.sqrt(u) * Math.sin(w), Math.sqrt(u) * Math.cos(w)];
+      };
+      const launch = () => {
+        shells.update({
+          origin: [2 + (next() - 0.5) * 44, 19 + next() * 8, -20 - next() * 12],
+          orientation: turn(),
+          color: TINTS[Math.floor(next() * TINTS.length)],
+        });
+        shells.burst(now.shellSize);
+      };
+      let asked = false;
+      const fireShell = () => {
+        asked = true;
+        world.invalidate();
+      };
+
+      const ui = controls(
+        {
+          count: [10000, MOST, MOST, 10000],
+          streak: [0, 0.1, 0.04, 0.005],
+          shellsOverhead: true,
+          curtain: true,
+          fireShell,
+        },
+        (values, key) => {
+          if (key === 'count') {
+            clearTimeout(settling);
+            settling = setTimeout(() => resize(values.count), SETTLE * 1000);
+            return;
+          }
+          // `stretch` and `active` are read at every image: a change costs the GPU nothing. The
+          // shells' sparks fly slower than the curtain falls: their streaks take more time.
+          curtain.update({ stretch: values.streak, active: values.curtain });
+          shells.update({ stretch: values.streak * 4.5 });
+        },
+      );
+
+      world.camera.position.set(-5, 2.5, 38);
+      world.controls.target.set(0, 13.5, -6);
+      world.controls.minDistance = 8;
+      world.controls.maxDistance = 90;
+      world.controls.maxPolarAngle = Math.PI / 2 - 0.03;
+      let timer = null;
+      addEventListener(
+        'pagehide',
+        () => {
+          clearTimeout(settling);
+          timer?.close();
+          world.dispose();
+        },
+        { once: true },
+      );
+
+      // The cost, live, read from the frame's metrics alone. Opening a reader of the frame's time
+      // (`world.diagnostic.time.open`, here one image in four) is what asks the device to time its
+      // passes; each sampled image's passes then come with the frame's metrics (`gpuPassMs`, a
+      // few images late), and its whole time (`gpuFrameMs`). The particles have two passes of
+      // their own, their compute step (`Trillion3D particles`) and their draw (`Trillion3D
+      // particle draw`); the engine files them under its physics and transparents stages, no
+      // stage of their own, so the page finds them by those labels and adds their own shares
+      // (`ownMs`: a pass's time less what a pass begun before it covered). The pools' memory is
+      // the device's own ledger of what it allocated, by label (`gpuAllocatedByLabel`): the pools'
+      // buffers are named after the particles' passes. The births are the page's own sum: what
+      // it asks a second of the curtain's rate and of the shells' bursts.
+      const alive = readout('alive'),
+        born = readout('born'),
+        memory = readout('memory'),
+        particleTime = readout('particleTime'),
+        imageTime = readout('imageTime');
+      const PARTICLE_PASSES = ['Trillion3D particles', 'Trillion3D particle draw'];
+      // Three figures, in microseconds under a millisecond: ten thousand sparks cost little, not
+      // nothing.
+      const time = (ms) => (ms == null ? say('notMeasured') : ms < 0.9995 ? `${(ms * 1000).toPrecision(3)} µs` : `${ms.toPrecision(3)} ms`);
+      // Until the device's first timings come back — or ever, where the browser times no pass.
+      particleTime(time(null));
+      imageTime(time(null));
+      let since = 1,
+        nextShell = 0,
+        clock = 0;
+      world.beforeFrame(({ delta }) => {
+        clock += delta;
+        // The plaza's glow follows how many sparks fall, and flickers: its intensity is written
+        // at every frame.
+        glow.intensity = ((GLOW * curtain.alive) / now.inCurtain) * (0.9 + 0.1 * Math.sin(clock * 23) * Math.sin(clock * 7));
+        // The pools draw on by themselves while their sparks move; the page asks the frames that
+        // fire the shells, and those until the sparks' count is back to 0, which puts the glow out.
+        // Then, nothing emitting, the world holds its image.
+        if (ui.shellsOverhead || ui.curtain || curtain.alive + shells.alive > 0) world.invalidate();
+      });
+      world.onFrame(({ delta, metrics }) => {
+        // The shells keep their beat: each due `shellEvery` after the one before, never more
+        // than one an image, and a late one does not crowd the next.
+        if (asked) {
+          asked = false;
+          launch();
+        } else if (ui.shellsOverhead && clock >= nextShell) {
+          nextShell = Math.max(nextShell + now.shellEvery, clock + now.shellEvery * 0.5);
+          launch();
+        }
+        // Every quarter of a second, and at once when the last spark is out.
+        const count = curtain.alive + shells.alive;
+        if ((since += delta) < 0.25 && count > 0) return;
+        since = 0;
+        alive(count.toLocaleString(language()));
+        born(Math.round((ui.curtain ? now.curtainRate : 0) + (ui.shellsOverhead ? now.shellSize / now.shellEvery : 0)).toLocaleString(language()));
+        const held = Object.entries(metrics.gpuAllocatedByLabel ?? {}).filter(([label]) => label.startsWith('Trillion3D particle'));
+        memory(held.length ? `${(held.reduce((sum, [, bytes]) => sum + bytes, 0) / 2 ** 20).toFixed(1)} MiB` : say('notMeasured'));
+        // A frame that carries no timing changes nothing; an image with no particle pass, every
+        // spark out, cost them nothing.
+        if (!metrics.gpuPassMs) return;
+        const passes = metrics.gpuPassMs.passes.filter((pass) => PARTICLE_PASSES.includes(pass.name));
+        particleTime(time(passes.every((pass) => pass.gpuMs != null) ? passes.reduce((sum, pass) => sum + (pass.ownMs ?? pass.gpuMs), 0) : null));
+        imageTime(time(metrics.gpuFrameMs));
+      });
+
+      // The reader arrives with the engine's diagnostics code, loaded on demand: the page is
+      // placed, running and disposable before it lands, its times "not measured" until then.
+      timer = await world.diagnostic.time.open({ every: 4 });
+    </script>
+  </body>
+</html>

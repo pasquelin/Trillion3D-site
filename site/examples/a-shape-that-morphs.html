@@ -3,13 +3,13 @@
   <head>
     <meta charset="utf-8" />
     <title>A shape that morphs</title>
-    <meta name="thumbnail" content="3" />
+    <meta name="thumbnail" content="5" />
     <style>
       html,
       body {
         margin: 0;
         height: 100%;
-        background: #27324f;
+        background: #2a2420;
       }
       canvas {
         display: block;
@@ -30,99 +30,167 @@
   </head>
   <body>
     <canvas id="view"></canvas>
-    <p>
+    <p id="credit" hidden>
       AnimatedMorphCube © 2017 Public —
       <a href="https://creativecommons.org/publicdomain/zero/1.0/">CC0</a>.
     </p>
     <script type="module">
-      import {
-        createWorld,
-        animation,
-        effect,
-        geometry,
-        light,
-        material,
-        math,
-        object,
-      } from '../runtime/engine.js';
-      import { controls } from '../runtime/kit.js';
+      import { createWorld, animation, effect, geometry, light, material, math, object } from '../runtime/engine.js';
+      import { controls, readout } from '../runtime/kit.js';
 
+      // MORPH TARGETS: a mesh that keeps, beside its own shape, other places for its vertices — its
+      // targets —, and draws its shape plus each target's offset times that target's weight
+      // (`mesh.morphTargetInfluences`, glTF's `weights`, Unreal's morph targets and Blender's
+      // shape keys); the GPU blends the vertices, and their normals with them. The cushion here is
+      // one glTF mesh written in code (`scripts/docs/examples/cushion.ts`) with two targets —
+      // pressed in its middle by a hand, and wrung about the vertical — and a clip in the same
+      // file that moves both weights: pressed and let go, wrung and let go, then both. On either
+      // side, a copy holds one target at its full weight: the two shapes the middle one mixes.
       const world = createWorld('view', { controls: 'orbit' });
       world.exposure = 1;
-      const sky = math.color('#27324f');
-      world.scene.background = sky;
-      // The cube keeps its own pale paint: the light colours it, a warm key on one side and a
-      // cool fill on the other, so each face its morph turns reads by its tint.
-      const sun = light.directional({ intensity: 3.6, color: '#ffb47a', castShadow: true });
-      sun.position.set(5, 6, -2);
-      const fill = light.directional({ intensity: 1.6, color: '#7fb0ff', castShadow: false });
-      fill.position.set(-5, 3, 4);
-      world.scene.add(
-        sun,
-        fill,
-        light.hemisphere({ intensity: 0.6, color: '#cfe0ff', groundColor: '#5a3c2c' }),
-      );
-      const requested = Number(new URL(location.href).searchParams.get('count') ?? 1);
-      const count = [1, 10, 100].includes(requested) ? requested : 1;
+      world.effects.add(effect.bloom({ intensity: 0.04 }));
+      const requested = new URL(location.href).searchParams.get('count');
+      // `?count=1`, `10` or `100` sets out the field of Khronos cubes the deformation witness
+      // compares with their public file, as this page always did; without it, the cushions.
+      const witness = requested !== null;
+      const count = [1, 10, 100].includes(Number(requested)) ? Number(requested) : 1;
       const columns = Math.ceil(Math.sqrt(count));
       const middle = Math.ceil(count / columns) - 1;
-      // A stage under the models: a wide disc that takes the sun's shadows, its rim lost in fog.
-      const radius = columns * 2 + 6;
-      const stage = object.mesh(
-        geometry.cylinder(radius, radius, 0.1, 96),
-        material.meshStandard({ color: '#7a6a62', roughness: 0.95 }),
-      );
-      stage.position.set(0, -0.05, middle);
-      // It takes shadows and casts none.
-      stage.castShadow = false;
-      world.scene.add(stage);
-      const reach = columns * 2.7 + 3;
-      world.scene.sky = { atmosphere: false, sun: false, skyLight: false, clouds: false, heightFog: { color: sky.toArray(), near: reach, far: reach + radius } };
-      world.effects.add(effect.bloom({ intensity: 0.06 }));
-      const actions = [];
-      for (let i = 0; i < count; i++) {
-        const model = await world.scene.load(
-          '../assets/examples/animated-morph-cube/cache/native/full/manifest.json',
+      const source = witness ? '../assets/examples/animated-morph-cube/source/AnimatedMorphCube.glb' : '../assets/examples/cushion/source/cushion.gltf';
+      const load = () => world.scene.load(witness ? '../assets/examples/animated-morph-cube/cache/native/full/manifest.json' : '../assets/examples/cushion/cache/native/full/manifest.json');
+      document.getElementById('credit').hidden = !witness;
+
+      // The node of a loaded model that holds the weights: the one the clip's weights track names
+      // (`<node>.morphTargetInfluences`), as the file's mesh node carries glTF's `weights`.
+      const weightsOf = (model, clip) => {
+        const node = model.getObjectByName(clip.tracks[0].name.split('.')[0]);
+        if (!node) throw new Error('The compiled model must keep its morph targets');
+        node.morphTargetInfluences ??= [0, 0];
+        return node;
+      };
+
+      const shapes = [];
+      if (!witness) {
+        // A window-lit corner: an oak floor, a plaster wall, a low walnut bench under the three
+        // cushions; the window's light from the left, a soft fill, and a cool light from behind
+        // that velvet's sheen catches along the edges.
+        world.scene.background = math.color('#2a2420');
+        world.scene.sky = { atmosphere: false, sun: false, skyLight: false, clouds: false, heightFog: false };
+        const box = (size, at, look) => {
+          const mesh = object.mesh(geometry.box(...size), look);
+          mesh.position.set(...at);
+          world.scene.add(mesh);
+          return mesh;
+        };
+        box([8, 0.1, 6], [0, -0.05, 1.3], material.meshStandard({ color: '#8a6446', roughness: 0.55 })).castShadow = false;
+        box([8, 3.2, 0.1], [0, 1.6, -0.75], material.meshStandard({ color: '#d6c6b0', roughness: 0.95 })).castShadow = false;
+        const walnut = material.meshStandard({ color: '#4a2e1e', roughness: 0.4 });
+        const TOP = 0.44;
+        box([2.5, 0.05, 0.72], [0, TOP - 0.025, -0.08], walnut);
+        for (const x of [-1.15, 1.15]) for (const z of [-0.38, 0.22]) box([0.06, TOP - 0.05, 0.06], [x, (TOP - 0.05) / 2, z], walnut);
+        world.scene.add(
+          light.directional({ color: '#ffe2c0', intensity: 3.2, castShadow: true, position: [-3, 4, 2.5] }),
+          light.directional({ color: '#c8d8ff', intensity: 1.6, castShadow: false, position: [2.5, 2, -3] }),
+          light.hemisphere({ color: '#d4dcea', groundColor: '#6a5038', intensity: 0.6 }),
         );
-        // The cube is two units wide about its centre: lifted by one, it rests on the stage.
-        model.position.set(((i % columns) - (columns - 1) / 2) * 2, 1, Math.floor(i / columns) * 2);
+
+        // The middle cushion plays the clip from its start; the two beside it hold one target
+        // each. Every target leaves the middle of the cushion's underside where it rests, so a
+        // cushion morphed, by the clip or by hand, stays on the bench.
+        const model = await load();
+        model.position.set(0, TOP, -0.05);
         const clip = model.animations[0];
-        if (!clip) throw new Error('The compiled sample must retain its animation');
-        actions.push(
-          animation
-            .createMixer(model)
-            .clipAction(clip)
-            .play()
-            // Started part way into its loop, the cube opens mid-morph, already leaning.
-            .seek(0.4 + i * 0.071),
+        if (!clip) throw new Error('The compiled cushion must keep its clip');
+        const action = animation.createMixer(model).clipAction(clip).play();
+        shapes.push({ action, mesh: weightsOf(model, clip), held: 0 });
+        for (const [side, weights] of [[-1, [1, 0]], [1, [0, 1]]]) {
+          const copy = await load();
+          copy.position.set(side * 0.8, TOP, -0.1);
+          copy.rotation.y = side * 0.12;
+          weightsOf(copy, copy.animations[0]).morphTargetInfluences = weights;
+        }
+        world.camera.position.set(0.35, 1.3, 2.1);
+        world.controls.target.set(0, 0.5, -0.05);
+        world.controls.maxDistance = 7;
+      } else {
+        // The witness's field: the cubes on a stage, a warm key on one side and a cool fill on the
+        // other, so each face the morph turns reads by its tint.
+        const sky = math.color('#27324f');
+        world.scene.background = sky;
+        world.scene.add(
+          light.directional({ intensity: 3.6, color: '#ffb47a', castShadow: true, position: [5, 6, -2] }),
+          light.directional({ intensity: 1.6, color: '#7fb0ff', castShadow: false, position: [-5, 3, 4] }),
+          light.hemisphere({ intensity: 0.6, color: '#cfe0ff', groundColor: '#5a3c2c' }),
         );
+        const radius = columns * 2 + 6;
+        const stage = object.mesh(geometry.cylinder(radius, radius, 0.1, 96), material.meshStandard({ color: '#7a6a62', roughness: 0.95 }));
+        stage.position.set(0, -0.05, middle);
+        stage.castShadow = false;
+        world.scene.add(stage);
+        const reach = columns * 2.7 + 3;
+        world.scene.sky = { atmosphere: false, sun: false, skyLight: false, clouds: false, heightFog: { color: sky.toArray(), near: reach, far: reach + radius } };
+        for (let i = 0; i < count; i++) {
+          const model = await load();
+          // The cube is two units wide about its centre: lifted by one, it rests on the stage.
+          model.position.set(((i % columns) - (columns - 1) / 2) * 2, 1, Math.floor(i / columns) * 2);
+          const clip = model.animations[0];
+          if (!clip) throw new Error('The compiled sample must retain its animation');
+          const action = animation.createMixer(model).clipAction(clip).play().seek(0.4 + i * 0.071);
+          shapes.push({ action, mesh: weightsOf(model, clip), held: 0 });
+        }
+        world.camera.position.set(columns * 1.9 + 1.1, columns * 1.1 + 1.8, columns * 1.2 + 1.7);
+        world.controls.target.set(0, 1, middle);
       }
-      world.camera.position.set(columns * 1.9 + 1.1, columns * 1.1 + 1.8, columns * 1.2 + 1.7);
-      world.controls.target.set(0, 1, middle);
-      controls(
-        { playing: true },
-        ({ playing }) => {
-          for (const action of actions) {
-            if (playing) action.play();
-            else {
-              const time = action.time;
-              action.stop().seek(time);
-            }
+      world.controls.maxPolarAngle = Math.PI / 2 - 0.05;
+      const lead = shapes[0];
+
+      // The panel: the clip plays, or is paused and the weights set by hand — below 0 and past 1
+      // too, where the shape goes beyond its targets: pressed in turns to plumped up, wrung one
+      // way to wrung the other. Paused, each action is stopped where it stands — a stopped
+      // action's pose stays until a playing one writes over it, so the hand's weights are not
+      // undone —, and played again from there.
+      let playing = true;
+      const play = (on) => {
+        if (on === playing) return;
+        playing = on;
+        for (const shape of shapes) {
+          if (on) shape.action.play().time = shape.held;
+          else {
+            shape.held = shape.action.time;
+            shape.action.stop();
           }
+        }
+        world.invalidate();
+      };
+      const ui = controls(
+        { play: () => play(true), pause: () => play(false), first: [-0.5, 1.5, 0, 0.01], second: [-0.5, 1.5, 0, 0.01] },
+        (values, changed) => {
+          if (changed !== 'first' && changed !== 'second') return;
+          play(false);
+          for (const { mesh } of shapes) mesh.morphTargetInfluences.splice(0, 2, values.first, values.second);
           world.invalidate();
         },
       );
+      const first = readout('firstWeight'), second = readout('secondWeight'), time = readout('clipTime');
+      world.beforeFrame(() => {
+        const [a, b] = lead.mesh.morphTargetInfluences;
+        first(a.toFixed(2));
+        second(b.toFixed(2));
+        time(`${(playing ? lead.action.clipTime() : lead.held % lead.action.clip.duration).toFixed(2)} / ${lead.action.clip.duration.toFixed(2)} s`);
+      });
+
       // The witness fixes every pose before comparing with this public source.
       // This hook reports inputs only; it does not claim any timing or pixel result.
       globalThis.deformationCase = {
         world,
         count,
-        source: '../assets/examples/animated-morph-cube/source/AnimatedMorphCube.glb',
+        source,
         setTime(seconds) {
-          for (const action of actions) action.stop().seek(seconds);
+          for (const { action } of shapes) action.stop().seek(seconds);
           world.invalidate();
         },
       };
+      addEventListener('pagehide', () => world.dispose(), { once: true });
     </script>
   </body>
 </html>

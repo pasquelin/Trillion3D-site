@@ -9,7 +9,7 @@
       body {
         margin: 0;
         height: 100%;
-        background: #1a1830;
+        background: #2c3348;
       }
       canvas {
         display: block;
@@ -21,12 +21,20 @@
   <body>
     <canvas id="view"></canvas>
     <script type="module">
-      import { createWorld, effect, geometry, light, material, math, object, texture, buffer } from '../runtime/engine.js';
-      import { controls, latestOnly, readout, opening, ease, mix, valueNoise } from '../runtime/kit.js';
+      import { createWorld, geometry, light, material, math, object, texture, wrap } from '../runtime/engine.js';
+      import { controls, latestOnly, readout, opening, ease, mix, seeded, valueNoise } from '../runtime/kit.js';
 
+      // A low sun over a ridge of wind turbines, and the flare a lens makes of it, in two parts
+      // made two ways. The star on the sun and its streak are the engine's: its bloom made by a
+      // convolution with a picture of how this lens spreads a point of light (below), so the
+      // image spreads itself and a blade that crosses the sun takes its star away. The ghosts
+      // strung along the line from the sun through the middle of the picture, and the faint ring,
+      // ARE THIS PAGE'S OWN: the engine has no lens-flare pass — none of the ghosts Unreal's
+      // image-based Lens Flares draw from the bloom —, so the page paints them on canvases and
+      // lays them as sprites, each frame, where a lens would throw them, dimmed by how much of the
+      // sun the engine's raycasts find showing.
       const world = createWorld('view', { controls: 'orbit' });
       world.exposure = 1;
-      world.scene.background = math.color('#1a1830');
       world.camera.near = 0.1;
       world.camera.far = 4000;
 
@@ -39,32 +47,10 @@
       };
       placeSun(7);
 
-      // The sky: a dome of vertex colours, deep violet overhead, amber at the horizon and a warm
-      // glow round the sun, painted again whenever the sun moves. It follows the camera, so its
-      // horizon never comes nearer.
-      const dome = geometry.sphere(1500, 64, 32);
-      const domeColours = buffer.float32(new Float32Array(dome.attributes.position.count * 3), 3);
-      dome.setAttribute('color', domeColours);
-      const sky = object.mesh(dome, material.meshBasic({ vertexColors: true, side: 'back', depthWrite: false }));
-      world.scene.add(sky);
-      const ZENITH = math.color('#231d4a'), MIDDLE = math.color('#8a4f86'), HORIZON = math.color('#ffab5e'), HALO = math.color('#fff0c8');
-      const paintSky = () => {
-        const p = dome.attributes.position, c = math.color();
-        for (let v = 0; v < p.count; v++) {
-          const x = p.getX(v) / 1500, y = p.getY(v) / 1500, z = p.getZ(v) / 1500;
-          const up = Math.max(y, 0);
-          c.copy(HORIZON).lerp(MIDDLE, Math.min(1, up / 0.22)).lerp(ZENITH, math.clamp((up - 0.22) / 0.5, 0, 1));
-          const toSun = Math.max(0, x * sunDir.x + y * sunDir.y + z * sunDir.z);
-          c.lerp(HALO, Math.pow(toSun, 24) * 0.85 + Math.pow(toSun, 4) * 0.12);
-          if (y < 0) c.lerp(HORIZON, 0.4);
-          domeColours.setXYZ(v, c.r, c.g, c.b);
-        }
-        domeColours.needsUpdate = true;
-      };
-
-      // The sun's disc: far brighter than white, so the bloom spreads it into the haze round it.
-      const sunDisc = object.mesh(geometry.sphere(16, 32, 16), material.meshStandard({ color: '#000000', emissive: '#ffe2a8', emissiveIntensity: 40 }));
-      world.scene.add(sunDisc);
+      // The sky is the engine's: its atmosphere (`world.scene.sky`, Unreal's Sky Atmosphere) scatters
+      // the light of the sun below — a directional light it takes as its own — into the evening's
+      // colours, and draws the sun's disc, far brighter than white, which the bloom spreads.
+      world.scene.sky = { atmosphere: true, sun: false, skyLight: true, heightFog: false, clouds: false };
 
       // The land: rolling hills of value noise, a long ridge where the turbines stand.
       const noise = valueNoise({ math });
@@ -83,7 +69,42 @@
         p.needsUpdate = true;
         land.computeVertexNormals();
       }
-      const ground = object.mesh(land, material.meshLambert({ color: '#9a7a48' }));
+      // Its cover, dry grass at the end of summer: a tile painted here texel by texel — straw of
+      // every tone, patches of bare earth, a few greener clumps — for its colour (`map`) and its
+      // roughness (`roughnessMap`, a grey that scales the material's `roughness`: the earth a
+      // little smoother than the straw), laid every 12 m. Its noise wraps at the tile's edges, so
+      // the tiles meet with no seam.
+      const TILE = 256, LAID = 12;
+      const wrapped = (cells, seed) => {
+        const draw = seeded(seed), lattice = Float32Array.from({ length: cells * cells }, () => draw());
+        const at = (i, j) => lattice[(j % cells) * cells + (i % cells)];
+        return (u, v) => {
+          const x = u * cells, y = v * cells, i = Math.floor(x), j = Math.floor(y), a = ease.smooth(x - i), b = ease.smooth(y - j);
+          return math.lerp(math.lerp(at(i, j), at(i + 1, j), a), math.lerp(at(i, j + 1), at(i + 1, j + 1), a), b);
+        };
+      };
+      const patches = wrapped(3, 11), clumps = wrapped(12, 23), tufts = wrapped(48, 37), speck = seeded(41);
+      const cover = new Uint8Array(TILE * TILE * 4), rough = new Uint8Array(TILE * TILE * 4);
+      for (let y = 0; y < TILE; y++)
+        for (let x = 0; x < TILE; x++) {
+          const u = x / TILE, v = y / TILE, k = (y * TILE + x) * 4;
+          const earth = ease.smooth((patches(u, v) * 0.65 + clumps(u, v) * 0.35 - 0.52) / 0.14);
+          const green = ease.smooth((clumps((u + 0.37) % 1, (v + 0.61) % 1) - 0.68) / 0.15) * (1 - earth);
+          const straw = 0.68 + tufts(u, v) * 0.32 + speck() * 0.22;
+          const dirt = 0.8 + speck() * 0.3;
+          const colour = [0, 1, 2].map((c) => [176, 146, 94][c] * straw * (1 - green * 0.6) + [104, 116, 62][c] * green * 0.6);
+          for (let c = 0; c < 3; c++) cover[k + c] = Math.min(255, colour[c] * (1 - earth) + [108, 82, 58][c] * dirt * earth);
+          rough[k] = rough[k + 1] = rough[k + 2] = 242 - earth * 40 - speck() * 14;
+          cover[k + 3] = rough[k + 3] = 255;
+        }
+      const tiled = (texels, colour) => {
+        const map = texture.data(texels, TILE, TILE, 'rgba');
+        if (colour) map.colorSpace = 'srgb';
+        map.wrap = wrap.repeat;
+        map.repeat.set(1400 / LAID, 1400 / LAID);
+        return map;
+      };
+      const ground = object.mesh(land, material.meshStandard({ map: tiled(cover, true), roughnessMap: tiled(rough), roughness: 1 }));
       // The plane is laid in x–y; its y is written as −z, so the quarter turn lays it flat as drawn.
       ground.rotation.set(-Math.PI / 2, 0, 0);
       world.scene.add(ground);
@@ -140,16 +161,78 @@
       ];
 
       // The light the sun gives the land, and the sky's fill from above.
-      const sunLight = light.directional({ color: '#ffc58a', intensity: 2.4, castShadow: false });
-      world.scene.add(sunLight, light.hemisphere({ color: '#b28fd0', groundColor: '#3a2a22', intensity: 0.75 }));
+      const sunLight = light.directional({ color: '#ffffff', intensity: 6, castShadow: false });
+      world.scene.add(sunLight);
 
-      // The glow: a bloom pass spreads the sun's disc. The flare itself is no image pass — it is
-      // sprites, laid along the line from the sun through the middle of the picture.
-      world.effects.add(effect.bloom({ intensity: 0.1, sizeScale: 5.6 }));
+      // THE STAR AND THE STREAK, THE ENGINE'S. The bloom the world's effect chain starts with
+      // (`world.effects`), its glow made by a convolution (`method: 'convolution'`, Unreal's
+      // Convolution Bloom): the image is spread by a kernel, a picture of how this lens spreads one
+      // point of light, made here. A sharp centre, a haze round it, six diffraction spikes from
+      // the straight edges of the aperture's six blades — the hexagon its ghosts show —, the red
+      // reaching farther than the blue as longer waves diffract wider, and a streak along the
+      // horizontal: short and warm through the spherical lens, long and blue through the
+      // anamorphic one, whose squeezed glass spreads light sideways. The engine draws no kernel
+      // of its own; it takes this one (`convolution.kernel`, linear light, its brightest texel
+      // its centre), resizes it to the image and multiplies their Fourier transforms on the GPU.
+      const KERNEL = 512, MIDDLE = KERNEL / 2, REACH = [1, 0.88, 0.76];
+      const SPIKES = Array.from({ length: 6 }, (_, k) => (k / 6) * Math.PI * 2 + Math.PI / 6 + 0.26).map((way) => [Math.cos(way), Math.sin(way)]);
+      // Everything fades out over the kernel's outer edge, so the glow ends with no seam.
+      const edge = (distance) => ease.smooth((1 - distance / MIDDLE) / 0.3);
+      // The haze and the spikes, the same for both lenses, worked out once.
+      const haze = new Float32Array(KERNEL * KERNEL * 3);
+      for (let y = 0; y < KERNEL; y++)
+        for (let x = 0; x < KERNEL; x++) {
+          const dx = x + 0.5 - MIDDLE, dy = MIDDLE - (y + 0.5), fade = edge(Math.hypot(dx, dy));
+          for (let channel = 0; channel < 3; channel++) {
+            const r = Math.hypot(dx, dy) / REACH[channel];
+            let value = 0.004 / (1 + (r / 1.5) ** 2) ** 1.5 + 0.00006 / (1 + (r / 40) ** 2) ** 1.4;
+            for (const [cos, sin] of SPIKES) {
+              const along = dx * cos + dy * sin, across = dy * cos - dx * sin;
+              if (along > 0 && Math.abs(across) < 4) value += (0.0016 * Math.exp(-((across / 0.75) ** 2))) / (1 + along / (14 * REACH[channel])) ** 2;
+            }
+            haze[(y * KERNEL + x) * 3 + channel] = value * fade;
+          }
+        }
+      const sunKernel = ({ length, colour, strength }) => {
+        const pixels = new Float32Array(KERNEL * KERNEL * 4);
+        for (let at = 0; at < KERNEL * KERNEL; at++) {
+          pixels.set(haze.subarray(at * 3, at * 3 + 3), at * 4);
+          pixels[at * 4 + 3] = 1;
+        }
+        // The streak, on the rows next to the middle one.
+        for (let y = MIDDLE - 4; y < MIDDLE + 4; y++)
+          for (let x = 0; x < KERNEL; x++) {
+            const along = Math.abs(x + 0.5 - MIDDLE), across = MIDDLE - (y + 0.5), at = (y * KERNEL + x) * 4;
+            const streak = (strength * Math.exp(-((across / 0.8) ** 2)) * edge(along)) / (1 + along / length) ** 1.6;
+            for (let channel = 0; channel < 3; channel++) pixels[at + channel] += streak * colour[channel];
+          }
+        // The centre: the light a perfect lens keeps where it fell. The kernel's colour, summed,
+        // stays white — the centre outweighs the rest —, so the convolution tints nothing.
+        const centre = (MIDDLE * KERNEL + MIDDLE) * 4;
+        pixels.fill(10, centre, centre + 3);
+        return { width: KERNEL, height: KERNEL, pixels };
+      };
 
-      // The flare's pictures, drawn once in white on canvases: a starburst with its halo, the
-      // hexagon the aperture's six blades leave in each ghost, a soft disc, a rainbow ring and a
-      // thin streak.
+      // Two lenses: a spherical one gives round ghosts and a short streak; an anamorphic one
+      // squeezes the picture, so its ghosts are ovals and its streak a long blue line.
+      const LENSES = {
+        spherical: { stretch: 1, tint: null, kernel: sunKernel({ length: 18, colour: [1, 0.85, 0.65], strength: 0.00022 }) },
+        anamorphic: { stretch: 1.7, tint: '#8fc4ff', kernel: sunKernel({ length: 160, colour: [0.35, 0.62, 1], strength: 0.00011 }) },
+      };
+
+      // The bloom the world starts with: the page sets its kernel and its method, never adds a
+      // second one. The kernel spans the image's width (`size` 1), and the image is padded by half
+      // of it (`bufferScale`), so the long streak never wraps from one edge to the other. Before
+      // the transform, a pixel over 50 in exposed light — the sun's disc, nothing else here — is
+      // boosted fourfold (`preFilterMin`, `preFilterMult`, held under `preFilterMax`): the sun
+      // throws its star, and the lit land and turbines barely spread. With the flare off, the
+      // glow is the engine's ordinary one, six Gaussian blurs, widened round the sun.
+      const bloom = world.effects.passes.find((pass) => pass.kind === 'bloom');
+      bloom.sizeScale = 5.6;
+      bloom.convolution = { kernel: LENSES.spherical.kernel, size: 1, bufferScale: 0.5, preFilterMin: 50, preFilterMult: 4, preFilterMax: 90000 };
+
+      // THE PAGE'S GHOSTS. Their pictures, drawn once in white on canvases: the hexagon the
+      // aperture's six blades leave in each ghost, a soft disc, and a faint rainbow ring.
       const picture = (size, draw) => {
         const canvas = document.createElement('canvas');
         canvas.width = canvas.height = size;
@@ -164,24 +247,6 @@
         context.fillStyle = fill;
         context.fillRect(-radius, -radius, radius * 2, radius * 2);
       };
-      const STAR = picture(256, (context, r) => {
-        radial(context, r, [[0, 'rgba(255,255,255,1)'], [0.08, 'rgba(255,255,255,0.8)'], [0.25, 'rgba(255,255,255,0.18)'], [1, 'rgba(255,255,255,0)']]);
-        context.globalCompositeOperation = 'lighter';
-        for (let k = 0; k < 12; k++) {
-          context.save();
-          context.rotate((k / 12) * Math.PI * 2 + (k % 2) * 0.13);
-          const long = k % 2 ? 0.6 : 0.98, beam = context.createLinearGradient(0, 0, r * long, 0);
-          beam.addColorStop(0, 'rgba(255,255,255,0.55)');
-          beam.addColorStop(1, 'rgba(255,255,255,0)');
-          context.fillStyle = beam;
-          context.beginPath();
-          context.moveTo(0, -r * 0.018);
-          context.lineTo(r * long, 0);
-          context.lineTo(0, r * 0.018);
-          context.fill();
-          context.restore();
-        }
-      });
       const HEXAGON = picture(128, (context, r) => {
         const path = (scale) => {
           context.beginPath();
@@ -197,40 +262,26 @@
         context.stroke();
       });
       const DISC = picture(128, (context, r) => radial(context, r, [[0, 'rgba(255,255,255,0.9)'], [0.55, 'rgba(255,255,255,0.45)'], [0.8, 'rgba(255,255,255,0.12)'], [1, 'rgba(255,255,255,0)']]));
+      // The ring, as faint as a real lens's: five hues in a narrow band.
       const RING = picture(256, (context, r) => {
         const hues = ['255,60,60', '255,190,40', '120,255,90', '60,190,255', '160,90,255'];
+        context.filter = 'blur(2px)';
+        context.lineWidth = r * 0.03;
         hues.forEach((hue, k) => {
           context.beginPath();
-          context.arc(0, 0, r * (0.62 + k * 0.06), 0, Math.PI * 2);
-          context.lineWidth = r * 0.07;
-          context.filter = 'blur(3px)';
-          context.strokeStyle = `rgba(${hue},0.32)`;
+          context.arc(0, 0, r * (0.78 + k * 0.025), 0, Math.PI * 2);
+          context.strokeStyle = `rgba(${hue},0.12)`;
           context.stroke();
         });
       });
-      const STREAK = picture(256, (context, r) => {
-        const across = context.createLinearGradient(-r, 0, r, 0);
-        across.addColorStop(0, 'rgba(255,255,255,0)');
-        across.addColorStop(0.5, 'rgba(255,255,255,1)');
-        across.addColorStop(1, 'rgba(255,255,255,0)');
-        context.fillStyle = across;
-        context.filter = 'blur(6px)';
-        context.globalAlpha = 0.5;
-        context.fillRect(-r, -r * 0.1, r * 2, r * 0.2);
-        context.filter = 'blur(1.5px)';
-        context.globalAlpha = 1;
-        context.fillRect(-r, -r * 0.02, r * 2, r * 0.04);
-      });
 
-      // The elements: `along` 0 sits on the sun, 1 at the middle of the picture, 2 as far again
-      // on the other side; `size` is a share of the picture's height; `glow` its brightness.
-      // Each is a sprite with an additive material, so it adds its light to the scene's like
-      // light bouncing inside the lens. A transparent material is laid out once, when the world
-      // opens: what changes every frame — how bright, what tint — is painted into the element's
-      // own canvas texture instead, whose new picture the world uploads in place.
-      const ELEMENTS = [
-        { base: STAR, along: 0, size: 0.6, colour: '#ffe9c8', glow: 1 },
-        { base: STREAK, along: 0, size: 1.6, colour: '#ffd9b0', glow: 1.6, streak: true },
+      // The ghosts: `along` 0 would sit on the sun, 1 at the middle of the picture, 2 as far again
+      // on the other side; `size` is a share of the picture's height; `glow` its brightness. Each
+      // is a sprite with an additive material, so it adds its light to the scene's like light
+      // bouncing inside the lens. A transparent material is laid out once, when the world opens:
+      // what changes every frame — how bright, what tint — is painted into the ghost's own canvas
+      // texture instead, whose new picture the world uploads in place.
+      const GHOSTS = [
         { base: DISC, along: 0.22, size: 0.05, colour: '#ffb46a', glow: 0.6 },
         { base: HEXAGON, along: 0.42, size: 0.07, colour: '#ffcf7a', glow: 0.7 },
         { base: HEXAGON, along: 0.66, size: 0.1, colour: '#6cf0c2', glow: 0.35 },
@@ -240,49 +291,43 @@
         { base: HEXAGON, along: 1.55, size: 0.15, colour: '#5ea2ff', glow: 0.32 },
         { base: DISC, along: 1.78, size: 0.09, colour: '#ff8a5c', glow: 0.55 },
         { base: HEXAGON, along: 2.05, size: 0.24, colour: '#ffb25a', glow: 0.22 },
-      ].map((element) => {
+      ].map((ghost) => {
         const canvas = document.createElement('canvas');
-        canvas.width = canvas.height = element.base.width;
+        canvas.width = canvas.height = ghost.base.width;
         const map = texture.canvas(canvas);
-        const sprite = object.sprite(material.sprite({ map, blending: 'additive', transparent: true, depthWrite: false, rotation: element.base === HEXAGON ? 0.26 : 0 }));
+        const sprite = object.sprite(material.sprite({ map, blending: 'additive', transparent: true, depthWrite: false, rotation: ghost.base === HEXAGON ? 0.26 : 0 }));
         world.scene.add(sprite);
-        return { ...element, canvas, map, sprite, painted: '' };
+        return { ...ghost, canvas, map, sprite, painted: '' };
       });
-      // Paints an element at `level` (0 to 1) in `colour`: its white picture faded, then tinted
+      // Paints a ghost at `level` (0 to 1) in `colour`: its white picture faded, then tinted
       // where it is drawn. Only a level that moved by a step is painted again.
-      const paint = (element, level, colour) => {
+      const paint = (ghost, level, colour) => {
         const step = Math.round(Math.min(1, level) * 48), key = `${step}${colour}`;
-        if (key === element.painted) return;
-        element.painted = key;
-        const context = element.canvas.getContext('2d'), side = element.canvas.width;
+        if (key === ghost.painted) return;
+        ghost.painted = key;
+        const context = ghost.canvas.getContext('2d'), side = ghost.canvas.width;
         context.globalCompositeOperation = 'source-over';
         context.clearRect(0, 0, side, side);
         context.globalAlpha = step / 48;
-        context.drawImage(element.base, 0, 0);
+        context.drawImage(ghost.base, 0, 0);
         context.globalAlpha = 1;
         if (colour) {
           context.globalCompositeOperation = 'source-atop';
           context.fillStyle = colour;
           context.fillRect(0, 0, side, side);
         }
-        element.map.needsUpdate = true;
+        ghost.map.needsUpdate = true;
       };
 
-      // Two lenses: a spherical one gives round ghosts and a short streak; an anamorphic one
-      // squeezes the picture, so its ghosts are ovals and its streak a long blue line.
-      const LENSES = {
-        spherical: { stretch: 1, streak: 1, streakColour: '#ffd9b0', tint: null },
-        anamorphic: { stretch: 1.7, streak: 2.6, streakColour: '#6fb6ff', tint: '#8fc4ff' },
-      };
-
-      // How much of the sun shows: rays from the eye to sixteen points spread over its disc,
+      // How much of the sun shows: rays from the eye to sixteen points spread over its disc — the
+      // disc the engine draws, 0.27° in radius, a directional light's own (`sunAngularRadius`) —,
       // each tested against the hills, whose height is known, and against the turbines
-      // (`world.raycast`). The share that reaches the sun dims the flare, so a blade crossing it
-      // flickers it. The hills stand still: their answer is kept until the eye or the sun moves;
-      // the blades turn, so they are asked again as soon as the last answer has landed, and the
-      // frames take the share of the last batch.
+      // (`world.raycast`). The share that reaches the sun dims the ghosts, so a blade crossing it
+      // flickers them, as the image itself dims the star. The hills stand still: their answer is
+      // kept until the eye or the sun moves; the blades turn, so they are asked again as soon as
+      // the last answer has landed, and the frames take the share of the last batch.
       const SAMPLES = Array.from({ length: 16 }, (_, k) => {
-        const angle = k * 2.39996, reach = Math.sqrt((k + 0.5) / 16) * 0.0105;
+        const angle = k * 2.39996, reach = Math.sqrt((k + 0.5) / 16) * 0.0047;
         return { a: Math.cos(angle) * reach, b: Math.sin(angle) * reach, direction: math.vector3(), behindHill: false };
       });
       // Whether the hills stand between the eye and the sun along `direction`: the ray is marched
@@ -327,24 +372,31 @@
       };
 
       // The settings: the flare on or off, the lens it comes from, its strength and the sun's
-      // height. A drag of the view slides the flare: its ghosts always run through the middle.
+      // height. On, the bloom is the convolution with the lens's kernel, its scatter at the
+      // strength chosen (`convolution.intensity`; 0 spreads nothing); off, the Gaussian glow.
+      // A new kernel has the engine make its transform again, once. A drag of the view slides
+      // the ghosts: they always run through the middle.
       const ui = controls(
         { flare: true, lens: Object.keys(LENSES), strength: [0, 2, 1], sunHeight: [1, 20, 7] },
         (values, key) => {
-          if (key === undefined || key === 'sunHeight') {
-            placeSun(values.sunHeight);
-            paintSky();
-          }
+          if (key === undefined || key === 'sunHeight') placeSun(values.sunHeight);
+          if (key === undefined || key === 'lens') bloom.convolution = { kernel: LENSES[values.lens].kernel };
+          bloom.convolution = { intensity: values.strength };
+          bloom.method = values.flare ? 'convolution' : 'gaussian';
+          bloom.intensity = values.flare ? 1 : 0.675;
           world.invalidate();
         },
       );
       const counter = readout('sunShowing');
 
+      // The first view looks a little up, so the horizon sits low and the sky and the turbines
+      // fill the picture; the polar limit lets the orbit look up past the level, and its reach
+      // keeps the eye clear of the ground.
       world.camera.position.set(...VIEW);
-      world.controls.target.set(-2, 5, 0);
+      world.controls.target.set(4.5, 10.6, 0);
       world.controls.minDistance = 10;
-      world.controls.maxDistance = 140;
-      world.controls.maxPolarAngle = Math.PI / 2 - 0.02;
+      world.controls.maxDistance = 80;
+      world.controls.maxPolarAngle = Math.PI / 2 + 0.11;
 
       // The opening: the camera rises from behind the hill until the sun comes out from behind
       // the nearest rotor.
@@ -364,18 +416,16 @@
         const camera = world.camera;
         camera.updateWorldMatrix(true, false);
         eye.setFromMatrixPosition(camera.matrixWorld);
-        sky.position.copy(eye);
-        sunDisc.position.copy(eye).addScaledVector(sunDir, 1200);
         sunLight.position.copy(sunDir).multiplyScalar(120);
 
         // Where the sun falls in the picture: its direction in the camera's frame, divided by
-        // the depth, over the slope of the lens; the flare runs from there through the middle.
+        // the depth, over the slope of the lens; the ghosts run from there through the middle.
         const canvas = world.canvas, aspect = canvas.clientWidth / Math.max(1, canvas.clientHeight);
         const slope = Math.tan((camera.fov * Math.PI) / 360) / (camera.zoom || 1);
         local.copy(sunDir).transformDirection(camera.matrixWorldInverse);
         const ahead = -local.z;
         const sx = local.x / Math.max(ahead, 1e-4) / (slope * aspect), sy = local.y / Math.max(ahead, 1e-4) / slope;
-        // Off the picture, or behind the camera, the flare fades: a lens sees no sun it cannot see.
+        // Off the picture, or behind the camera, the ghosts fade: a lens sees no sun it cannot see.
         const inside = ahead <= 0 ? 0 : Math.max(0, 1 - Math.max(Math.abs(sx), Math.abs(sy) * 1.1) ** 4 * 0.7);
         const target = inside > 0 ? sunShows(eye) : 0;
         shows += (target - shows) * (1 - Math.exp(-step * 18));
@@ -385,22 +435,19 @@
         const strength = ui.flare ? ui.strength * shows * inside : 0;
         // The nearer the sun to the middle, the brighter the ghosts: the light bounces straighter.
         const centred = 1 - Math.min(1, Math.hypot(sx, sy) * 0.45);
-        for (const element of ELEMENTS) {
-          const x = sx * (1 - element.along), y = sy * (1 - element.along);
+        for (const ghost of GHOSTS) {
+          const x = sx * (1 - ghost.along), y = sy * (1 - ghost.along);
           at.set(x * slope * aspect * depth, y * slope * depth, -depth).applyMatrix4(camera.matrixWorld);
-          element.sprite.position.copy(at);
-          const ghost = element.along > 0;
-          const wide = element.streak ? lens.streak : ghost ? lens.stretch : 1;
-          const tall = element.streak ? (lens.stretch > 1 ? 0.5 : 1) : 1;
-          element.sprite.scale.set(element.size * size * wide, element.size * size * tall, 1);
-          const colour = element.streak ? lens.streakColour : ghost && lens.tint && element.colour ? lens.tint : element.colour;
-          paint(element, element.glow * strength * (ghost ? 0.4 + 0.6 * centred : 1), colour);
+          ghost.sprite.position.copy(at);
+          ghost.sprite.scale.set(ghost.size * size * lens.stretch, ghost.size * size, 1);
+          paint(ghost, ghost.glow * strength * (0.4 + 0.6 * centred), lens.tint && ghost.colour ? lens.tint : ghost.colour);
         }
         world.invalidate();
       };
       // The first picture is placed before the world's loop runs, so it already shows the sun.
       frame(0);
       world.beforeFrame(({ delta }) => frame(delta));
+      addEventListener('pagehide', () => world.dispose(), { once: true });
     </script>
   </body>
 </html>

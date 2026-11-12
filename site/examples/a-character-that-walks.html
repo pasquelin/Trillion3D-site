@@ -9,7 +9,7 @@
       body {
         margin: 0;
         height: 100%;
-        background: #2b3b55;
+        background: #1c252e;
       }
       canvas {
         display: block;
@@ -35,79 +35,159 @@
       <a href="https://polyformproject.org/licenses/noncommercial/1.0.0/">PolyForm Noncommercial 1.0.0</a>.
     </p>
     <script type="module">
-      import {
-        createWorld,
-        animation,
-        effect,
-        geometry,
-        light,
-        material,
-        math,
-        object,
-      } from '../runtime/engine.js';
-      import { controls } from '../runtime/kit.js';
+      import { createWorld, animation, effect, geometry, light, material, math, object } from '../runtime/engine.js';
+      import { controls, readout } from '../runtime/kit.js';
 
+      // ONE CLIP ON ONE SKINNED CHARACTER: Hero, its walk read from its file (`model.animations`),
+      // played by a mixer (`animation.createMixer`) through one action (`mixer.clipAction`) — the
+      // action is the clip's playhead: its speed (`timeScale`, negative plays it backwards), where
+      // it stands (`time`), and what it does at the end (`loop`: again from the start, or back and
+      // forth). Its bones are posed on the CPU each frame and its skin bent on the GPU. The walk
+      // carries Hero forward at its feet (its `Root` joint); taken out of the pose
+      // (`action.rootMotion`), it walks on the spot — on a treadmill, whose belt runs at the pace
+      // the clip's feet go back.
       const world = createWorld('view', { controls: 'orbit' });
       world.exposure = 1;
-      const sky = math.color('#2b3b55');
-      world.scene.background = sky;
-      const sun = light.directional({ intensity: 3, color: '#fff1dc', castShadow: true });
-      sun.position.set(5, 8, 4);
-      world.scene.add(
-        sun,
-        light.hemisphere({ intensity: 1.3, color: '#cfe0ff', groundColor: '#5a4a3c' }),
-      );
+      const room = math.color('#1c252e');
+      world.scene.background = room;
+      world.scene.sky = { atmosphere: false, sun: false, skyLight: false, clouds: false, heightFog: { color: room.toArray(), near: 8, far: 24 } };
+      world.effects.add(effect.bloom({ intensity: 0.06 }));
       const requested = Number(new URL(location.href).searchParams.get('count') ?? 1);
       const count = [1, 10, 100].includes(requested) ? requested : 1;
       const columns = Math.ceil(Math.sqrt(count));
-      const middle = Math.ceil(count / columns) - 1;
-      // A stage under the models: a wide disc that takes the sun's shadows, its rim lost in fog.
-      const radius = columns * 2 + 6;
-      const stage = object.mesh(
-        geometry.cylinder(radius, radius, 0.1, 96),
-        material.meshStandard({ color: '#5d6b80', roughness: 0.95 }),
-      );
-      stage.position.set(0, -0.05, middle);
-      // It takes shadows and casts none.
-      stage.castShadow = false;
-      world.scene.add(stage);
-      const reach = columns * 2.7 + 3;
-      world.scene.sky = { atmosphere: false, sun: false, skyLight: false, clouds: false, heightFog: { color: sky.toArray(), near: reach, far: reach + radius } };
-      world.effects.add(effect.bloom({ intensity: 0.06 }));
-      // Hero's walk carries it forward at its feet (`Root`): its root motion taken out of the pose
-      // (`Action.rootMotion`), it walks on the spot.
-      const walkOnTheSpot = (model) => {
+      const rows = Math.ceil(count / columns);
+
+      // The room: a matte floor, a warm key from above the front, a faint cool rim from behind
+      // that edges the robot's shell without mirroring in the floor.
+      const floor = object.mesh(geometry.cylinder(40, 40, 0.2, 96), material.meshStandard({ color: '#39414a', roughness: 0.85 }));
+      floor.position.y = -0.1;
+      floor.castShadow = false;
+      const key = light.spot({ color: '#ffe7c7', intensity: 200 + 60 * columns, intensityUnits: 'candelas', distance: 30, outerConeAngle: 0.6, innerConeAngle: 0.3, castShadow: true, position: [0.6, 6.5 + rows, (rows - 1) * 1.4 + 1.2], target: [0, 0.4, (rows - 1) * 1.4] });
+      const rim = light.directional({ color: '#8fb8ff', intensity: 0.7, castShadow: false, position: [-3, 4, -6] });
+      world.scene.add(floor, key, rim, light.hemisphere({ color: '#a8bedc', groundColor: '#2a241e', intensity: 0.6 }));
+
+      // A treadmill: a deck, a black belt between two rails, slats on the belt that run back
+      // under the feet, the uprights, and a console at the front whose screen faces the walker.
+      const BELT = 1.9, TOP = 0.166;
+      const steel = material.meshStandard({ color: '#2a2e35', metalness: 0.6, roughness: 0.4 });
+      const alloy = material.meshStandard({ color: '#b8bec8', metalness: 1, roughness: 0.25 });
+      const rubber = material.meshStandard({ color: '#121316', roughness: 0.8 });
+      const slatMatter = material.meshStandard({ color: '#2b2e33', roughness: 0.7 });
+      const screen = material.meshStandard({ color: '#000000', emissive: '#37d2ff', emissiveIntensity: 3 });
+      const slatShape = geometry.box(0.6, 0.004, 0.03);
+      const SLATS = 16;
+      function treadmill(x, z) {
+        const rig = object.group();
+        rig.position.set(x, 0, z);
+        const deck = object.mesh(geometry.box(0.86, 0.14, 2.15), steel);
+        deck.position.y = 0.07;
+        const belt = object.mesh(geometry.box(0.62, 0.02, BELT), rubber);
+        belt.position.y = 0.152;
+        rig.add(deck, belt);
+        for (const side of [-1, 1]) {
+          const rail = object.mesh(geometry.box(0.1, 0.05, BELT + 0.1), alloy);
+          rail.position.set(side * 0.37, 0.17, 0);
+          const upright = object.mesh(geometry.cylinder(0.028, 0.034, 1.12, 20), alloy);
+          upright.position.set(side * 0.37, 0.7, 0.98);
+          upright.rotation.x = -0.12;
+          rig.add(rail, upright);
+        }
+        const bar = object.mesh(geometry.cylinder(0.026, 0.026, 0.8, 20), alloy);
+        bar.rotation.z = Math.PI / 2;
+        bar.position.set(0, 1.18, 1.04);
+        const console = object.mesh(geometry.box(0.62, 0.3, 0.06), steel);
+        console.position.set(0, 1.32, 1.08);
+        console.rotation.x = 0.5;
+        const display = object.mesh(geometry.plane(0.42, 0.14), screen);
+        display.position.set(0, 1.335, 1.05);
+        display.rotation.x = Math.PI + 0.5;
+        display.castShadow = false;
+        rig.add(bar, console, display);
+        const slats = Array.from({ length: SLATS }, () => {
+          const slat = object.mesh(slatShape, slatMatter);
+          slat.castShadow = false;
+          rig.add(slat);
+          return slat;
+        });
+        world.scene.add(rig);
+        return slats;
+      }
+
+      // The walkers, each on its treadmill: its mixer names `Root` the joint whose motion is the
+      // walk's own (`mixer.rootBone`), and its action takes that motion out of the pose.
+      const walkers = [];
+      for (let i = 0; i < count; i++) {
+        const x = ((i % columns) - (columns - 1) / 2) * 1.5, z = Math.floor(i / columns) * 2.8;
+        const slats = treadmill(x, z);
+        const model = await world.scene.load('../assets/examples/hero/cache/native/full/manifest.json');
         const walk = model.animations.find(({ name }) => name === 'walk');
         if (!walk) throw new Error('Hero must keep its walk');
+        model.position.set(x, TOP, z);
         const mixer = animation.createMixer(model);
         mixer.rootBone = 'Root';
         const action = mixer.clipAction(walk);
         action.rootMotion = true;
-        return action.play();
-      };
-      const actions = [];
-      for (let i = 0; i < count; i++) {
-        const model = await world.scene.load(
-          '../assets/examples/hero/cache/native/full/manifest.json',
-        );
-        model.position.set(((i % columns) - (columns - 1) / 2) * 2, 0, Math.floor(i / columns) * 2);
-        actions.push(walkOnTheSpot(model).seek(i * 0.071));
+        // Started a little later each, so a crowd of them do not step as one.
+        action.play().seek(i * 0.071);
+        walkers.push({ action, slats, last: action.clipTime(), belt: 0 });
       }
-      world.camera.position.set(columns * 1.4, columns * 0.8 + 1.5, columns * 2.2 + 2);
-      world.controls.target.set(0, 0.8, middle);
-      controls(
-        { playing: true },
-        ({ playing }) => {
-          for (const action of actions) {
-            if (playing) action.play();
-            else {
-              const time = action.time;
-              action.stop().seek(time);
+      const lead = walkers[0].action, LENGTH = lead.clip.duration;
+
+      // The playhead's controls: play or pause, its speed, a scrub through one stride (it pauses),
+      // and its loop mode.
+      let playing = true;
+      const ui = controls(
+        { play: () => setPlaying(true), pause: () => setPlaying(false), speed: [-1, 2, 1, 0.05], stride: [0, 1, 0, 0.01], loop: ['repeat', 'pingpong'] },
+        (values, key) => {
+          for (const [i, { action }] of walkers.entries()) {
+            action.loop = values.loop;
+            action.timeScale = playing ? values.speed : 0;
+            if (key === 'stride') {
+              setPlaying(false);
+              action.time = values.stride * LENGTH + i * 0.071;
             }
           }
           world.invalidate();
         },
       );
+      function setPlaying(on) {
+        playing = on;
+        for (const { action } of walkers) action.timeScale = on ? ui.speed : 0;
+        world.invalidate();
+      }
+      const clockOut = readout('clipTime'), beltOut = readout('belt');
+
+      // The pace the walk carries Hero at, read from the clip itself: how far its `Root` joint goes
+      // from the first key of its position track (`Root.position`) to the last, over that time —
+      // the move root motion takes out of the pose, so the belt takes it back.
+      const root = lead.clip.tracks.find((track) => track.name === 'Root.position');
+      if (!root) throw new Error('Hero must keep the move of its walk on its Root joint');
+      const ends = root.times.length - 1, width = root.values.length / root.times.length;
+      const WALK = (root.values[ends * width + 2] - root.values[2]) / (root.times[ends] - root.times[0]);
+
+      // After the clips of each frame: each belt moves back as far as the walk's feet went back,
+      // whichever way and at whatever speed the clip plays.
+      world.beforeFrame(({ delta }) => {
+        for (const walker of walkers) {
+          const now = walker.action.clipTime();
+          let step = now - walker.last;
+          if (step > LENGTH / 2) step -= LENGTH;
+          else if (step < -LENGTH / 2) step += LENGTH;
+          walker.last = now;
+          walker.belt = (walker.belt - WALK * step) % BELT;
+          walker.slats.forEach((slat, k) => {
+            const z = ((((k / SLATS) * BELT + walker.belt) % BELT) + BELT) % BELT - BELT / 2;
+            slat.position.set(0, TOP - 0.002, z);
+          });
+          if (walker === walkers[0]) beltOut(delta > 0 ? `${((WALK * step) / delta).toFixed(2)} m/s` : '—');
+        }
+        clockOut(`${lead.clipTime().toFixed(2)} / ${LENGTH.toFixed(2)} s`);
+      });
+
+      // From the side and a little ahead: the stride in profile, the belt running back under it.
+      world.camera.position.set(2.6 + columns * 1.1, 1.4 + columns * 0.5, 0.9 + rows * 1.8);
+      world.controls.target.set(0, 0.8, (rows - 1) * 1.4 + 0.15);
+      world.controls.maxPolarAngle = Math.PI / 2 - 0.05;
       // The witness fixes every pose before comparing with this public source.
       // This hook reports inputs only; it does not claim any timing or pixel result.
       globalThis.deformationCase = {
@@ -115,10 +195,11 @@
         count,
         source: '../assets/examples/hero/source/hero.gltf',
         setTime(seconds) {
-          for (const action of actions) action.stop().seek(seconds);
+          for (const { action } of walkers) action.stop().seek(seconds);
           world.invalidate();
         },
       };
+      addEventListener('pagehide', () => world.dispose(), { once: true });
     </script>
   </body>
 </html>

@@ -1,0 +1,588 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>A ragdoll that takes blows</title>
+    <meta name="thumbnail" content="3" />
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #14171b;
+      }
+      canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+      }
+      p {
+        position: absolute;
+        bottom: 0;
+        margin: 0.5rem;
+        color: white;
+        font: 12px system-ui;
+      }
+      a {
+        color: inherit;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+    <p>
+      Hero © Alban Pasquelin —
+      <a href="https://polyformproject.org/licenses/noncommercial/1.0.0/">PolyForm Noncommercial 1.0.0</a>.
+    </p>
+    <script type="module">
+      import { RAGDOLL_BEHAVIOURS, RAGDOLL_EVENTS, RAGDOLL_REFLEXES, RAGDOLL_STATES, RAGDOLL_TUNING, animation, createWorld, geometry, helper, light, material, math, object, texture, wrap } from '../runtime/engine.js';
+      import { announce, controls, language, readout, seeded, words } from '../runtime/kit.js';
+      const say = words();
+      const shown = (value, digits = 2) => value.toLocaleString(language(), { minimumFractionDigits: digits, maximumFractionDigits: digits });
+
+      // HOW THE ENGINE'S RAGDOLL TAKES A BLOW, read from its catalogue: the rows of the family
+      // 'reaction' of `RAGDOLL_BEHAVIOURS` — guarding the head (a reflex of `ragdoll.reflexes`,
+      // Euphoria-style, which Unreal lacks) and the plain hit (`ragdoll.hit(point, impulse)`, an
+      // impulse at a point, as Unreal's `AddImpulseAtLocation` on a body) —, a row the engine
+      // adds to the family listed here with its own params. Play (Space) shows the row as the
+      // engine plays it (`ragdoll.show(id, params)`: its trigger, then the blow its row deals);
+      // Throw (T) sends a medicine ball at the chosen part instead: a moving body striking a part
+      // is a hit for the ragdoll too, once its blow is hard enough. The page judges both against
+      // the row's promise: the events it tells, in their order, and the state it is in `within`
+      // seconds.
+      const ROWS = RAGDOLL_BEHAVIOURS.filter((row) => row.family === 'reaction');
+      const BY_ID = new Map(ROWS.map((row) => [row.id, row]));
+
+      const world = createWorld('view', { controls: 'orbit', physics: true });
+      world.exposure = 1;
+      world.scene.background = math.color('#14171b');
+      world.scene.sky = { atmosphere: false, sun: false, skyLight: false, clouds: false };
+
+      // THE GYM, built in the page: a rubber floor, a blue sparring mat where Hero stands, padded
+      // block walls behind it and to its right, steel beams overhead with two pendant lamps, a
+      // heavy bag on its chain, a rack of medicine balls, and the ball launcher that throws them.
+      const BACK = -4.6, LEFT = -6, RIGHT = 6, FRONT = 6.8, BEAMS = 3.6;
+      const random = seeded(41);
+      const put = (mesh, x, y, z, parent = world.scene) => (mesh.position.set(x, y, z), parent.add(mesh), mesh);
+      const slab = (w, h, d, look, x, y, z, parent) => put(object.mesh(geometry.box(w, h, d), look), x, y, z, parent);
+      const painting = (width, height, draw, across = 1, down = 1) => {
+        const canvas = document.createElement('canvas');
+        canvas.width = width;
+        canvas.height = height;
+        draw(canvas.getContext('2d'), width, height);
+        const map = texture.canvas(canvas);
+        map.wrapS = map.wrapT = wrap.repeat;
+        map.repeat.set(across, down);
+        return map;
+      };
+      // Rubber tiles of 1 m, flecked with coloured granules, their seams darker.
+      const width = RIGHT - LEFT, length = FRONT - BACK;
+      const tiles = painting(
+        512,
+        512,
+        (pen, w, h) => {
+          pen.fillStyle = '#2c2e32';
+          pen.fillRect(0, 0, w, h);
+          const flecks = ['rgba(90,120,170,0.55)', 'rgba(150,150,150,0.45)', 'rgba(60,60,64,0.8)', 'rgba(200,200,190,0.25)'];
+          for (let k = 0; k < 14000; k++) {
+            pen.fillStyle = flecks[k % flecks.length];
+            pen.fillRect(random() * w, random() * h, 1 + random() * 2, 1 + random() * 2);
+          }
+          pen.fillStyle = 'rgba(12,12,14,0.9)';
+          pen.fillRect(0, 0, w, 3);
+          pen.fillRect(0, 0, 3, h);
+        },
+        width,
+        length,
+      );
+      const floor = slab(width, 0.2, length, material.meshStandard({ map: tiles, roughness: 0.9 }), (LEFT + RIGHT) / 2, -0.1, (FRONT + BACK) / 2);
+      // A dead floor: a ball lands and rolls, it does not bounce about.
+      floor.physics = { type: 'static', friction: 0.9, restitution: 0.1 };
+      // The sparring mat, flush on the floor.
+      slab(3.2, 0.008, 3.2, material.meshStandard({ color: '#22508c', roughness: 0.6 }), 0, 0.004, 0).castShadow = false;
+      for (const [w, d, x, z] of [[3.2, 0.06, 0, 1.57], [3.2, 0.06, 0, -1.57], [0.06, 3.2, 1.57, 0], [0.06, 3.2, -1.57, 0]]) slab(w, 0.009, d, material.meshStandard({ color: '#d8dade', roughness: 0.6 }), x, 0.0045, z).castShadow = false;
+
+      // Block walls painted a pale grey-blue, a tile of 1.6 m, padded where a body may land.
+      const blockWall = (w, h) =>
+        material.meshStandard({
+          roughness: 0.9,
+          map: painting(
+            512,
+            512,
+            (pen, cw, ch) => {
+              pen.fillStyle = '#7d8590';
+              pen.fillRect(0, 0, cw, ch);
+              for (let row = 0; row < 8; row++)
+                for (let col = -1; col < 4; col++) {
+                  const g = Math.round(178 + random() * 12);
+                  pen.fillStyle = `rgb(${g - 8},${g},${g + 8})`;
+                  pen.fillRect((col + (row % 2) * 0.5) * 128 + 3, row * 64 + 3, 122, 58);
+                }
+            },
+            w / 1.6,
+            h / 1.6,
+          ),
+        });
+      slab(width, 4, 0.2, blockWall(width, 4), (LEFT + RIGHT) / 2, 2, BACK - 0.1).physics = 'static';
+      slab(0.2, 4, length, blockWall(length, 4), LEFT - 0.1, 2, (FRONT + BACK) / 2).physics = 'static';
+      const vinyl = material.meshStandard({ color: '#1f4f8a', roughness: 0.45 });
+      for (let x = -4.5; x <= 4.5; x += 1) slab(0.96, 1.5, 0.08, vinyl, x, 0.9, BACK + 0.04).physics = 'static';
+      for (let z = -3.5; z <= 3.5; z += 1) slab(0.08, 1.5, 0.96, vinyl, LEFT + 0.04, 0.9, z).physics = 'static';
+
+      // Steel beams overhead, and the heavy bag on its chain from one of them.
+      const steel = material.meshStandard({ color: '#3a3e44', metalness: 0.75, roughness: 0.45 });
+      for (let z = -3.6; z <= 4.8; z += 2.4) slab(width, 0.26, 0.12, steel, (LEFT + RIGHT) / 2, BEAMS + 0.13, z).castShadow = false;
+      const leather = material.meshStandard({ color: '#6e2a22', roughness: 0.55 });
+      const BAG = [-3.4, -3.6];
+      put(object.mesh(geometry.cylinder(0.012, 0.012, 1.11, 8), steel), BAG[0], 3.05, BAG[1]);
+      put(object.mesh(geometry.cylinder(0.2, 0.2, 0.06, 28), steel), BAG[0], 2.49, BAG[1]);
+      put(object.mesh(geometry.capsule(0.19, 0.8, 8, 28), leather), BAG[0], 1.9, BAG[1]);
+
+      // The medicine balls: black rubber, a red band round the middle; a rack of them on the back
+      // wall, and those the launcher throws.
+      const ballSkin = painting(512, 256, (pen, w, h) => {
+        pen.fillStyle = '#26272b';
+        pen.fillRect(0, 0, w, h);
+        for (let k = 0; k < 9000; k++) {
+          pen.fillStyle = `rgba(80,80,86,${0.2 + random() * 0.3})`;
+          pen.fillRect(random() * w, random() * h, 1, 1);
+        }
+        pen.fillStyle = '#b8322a';
+        pen.fillRect(0, h / 2 - 16, w, 32);
+        pen.fillStyle = '#e8e2d0';
+        pen.fillRect(0, h / 2 - 18, w, 2);
+        pen.fillRect(0, h / 2 + 16, w, 2);
+      });
+      const rubberBall = material.meshStandard({ map: ballSkin, roughness: 0.65 });
+      const BALL = 0.115;
+      const ballShape = geometry.sphere(BALL, 32, 16);
+      for (const y of [0.45, 0.95]) slab(2.4, 0.04, 0.42, steel, 3.3, y, BACK + 0.3);
+      for (const x of [2.15, 4.45]) for (const z of [BACK + 0.12, BACK + 0.48]) slab(0.04, 1.0, 0.04, steel, x, 0.5, z);
+      for (let k = 0; k < 5; k++) for (const y of [0.47, 0.97]) put(object.mesh(ballShape, rubberBall), 2.4 + k * 0.46, y + BALL, BACK + 0.3).rotation.y = random() * 6;
+
+      // THE LIGHT: two pendant lamps over the mat, the warm key casting the shadows, a cool day
+      // from the open side, a faint bounce.
+      const enamel = material.meshStandard({ color: '#2f4a3c', metalness: 0.3, roughness: 0.5 });
+      const glowing = material.meshStandard({ color: '#000000', emissive: '#ffe2b0', emissiveIntensity: 10 });
+      const pendant = (x, z, candelas, shadow) => {
+        put(object.mesh(geometry.cylinder(0.006, 0.006, BEAMS - 3.05, 6), steel), x, (BEAMS + 3.05) / 2, z).castShadow = false;
+        put(object.mesh(geometry.cylinder(0.06, 0.27, 0.2, 28), enamel), x, 2.98, z).castShadow = false;
+        put(object.mesh(geometry.circle(0.25, 28), glowing), x, 2.876, z).rotation.x = Math.PI / 2;
+        world.scene.add(light.spot({ color: '#ffe4bd', intensity: candelas, intensityUnits: 'candelas', distance: 12, outerConeAngle: 0.8, innerConeAngle: 0.4, castShadow: shadow, position: [x, 2.85, z], target: [x * 0.2, 0.9, z * 0.2] }));
+      };
+      // Each hangs from a beam: the key in front of Hero and to its left, a fill behind it.
+      pendant(0.9, 1.2, 38, true);
+      pendant(-1.0, -1.2, 16, false);
+      world.scene.add(light.directional({ color: '#cfdcff', intensity: 0.8, castShadow: false, position: [8, 6, 3] }), light.hemisphere({ color: '#b6c4d8', groundColor: '#35302b', intensity: 0.35 }));
+
+      // THE LAUNCHER: a pitching machine on a tripod — its two wheels either side of the barrel,
+      // a hopper of balls on top —, its head turned along the throw it is about to make.
+      const paintwork = material.meshStandard({ color: '#d9622b', roughness: 0.45, metalness: 0.2 });
+      const black = material.meshStandard({ color: '#151618', roughness: 0.85 });
+      const UP = math.vector3(0, 1, 0);
+      const launcher = object.group();
+      const HUB = 0.82, HEAD = 1.08, MUZZLE = 0.42;
+      for (let k = 0; k < 3; k++) {
+        const turn = (k * 2 * Math.PI) / 3;
+        const foot = math.vector3(0.42 * Math.sin(turn), 0, 0.42 * Math.cos(turn));
+        const along = math.vector3(0, HUB, 0).sub(foot);
+        const strut = put(object.mesh(geometry.cylinder(0.016, 0.016, along.length(), 8), steel), 0, 0, 0, launcher);
+        strut.position.copy(foot).addScaledVector(along, 0.5);
+        strut.quaternion.setFromUnitVectors(UP, along.normalize());
+        put(object.mesh(geometry.sphere(0.03, 10, 8), black), foot.x, 0.02, foot.z, launcher);
+      }
+      put(object.mesh(geometry.cylinder(0.03, 0.03, 0.3, 12), steel), 0, HUB + 0.1, 0, launcher);
+      const head = put(object.group(), 0, HEAD, 0, launcher);
+      slab(0.3, 0.24, 0.34, paintwork, 0, 0, 0, head);
+      for (const x of [-0.17, 0.17]) put(object.mesh(geometry.cylinder(0.12, 0.12, 0.05, 28), black), x, 0, 0.12, head).rotation.z = Math.PI / 2;
+      put(object.mesh(geometry.cylinder(0.07, 0.07, 0.24, 24), steel), 0, 0, 0.29, head).rotation.x = Math.PI / 2;
+      put(object.mesh(geometry.cylinder(0.17, 0.08, 0.2, 24), paintwork), 0, 0.22, -0.04, head);
+      put(object.mesh(ballShape, rubberBall), 0, 0.33, -0.04, head);
+      world.scene.add(launcher);
+
+      // The blow of a Play, drawn a moment where it lands: an arrow along the push.
+      const flare = material.meshStandard({ color: '#000000', emissive: '#ff9b3d', emissiveIntensity: 12 });
+      const arrow = object.group();
+      put(object.mesh(geometry.cylinder(0.012, 0.012, 0.36, 10), flare), 0, 0.18, 0, arrow).castShadow = false;
+      put(object.mesh(geometry.cone(0.035, 0.1, 16), flare), 0, 0.41, 0, arrow).castShadow = false;
+      arrow.visible = false;
+      world.scene.add(arrow);
+      let flaring = 0;
+      const showBlow = (at, way) => {
+        arrow.quaternion.setFromUnitVectors(UP, way);
+        arrow.position.copy(at).addScaledVector(way, -0.46);
+        arrow.visible = true;
+        flaring = 0.8;
+      };
+
+      // HERO, the robot of Trillion3D, breathing in its idle clip; its ragdoll the one the
+      // compiler fitted to its skin (`model.ragdoll()`), active: its muscles drive each part toward
+      // the clip, its reflexes keep its balance, step under a blow, guard its head, brace as it
+      // falls, and get it up by the clip of the side it lies on.
+      const model = await world.scene.load('../assets/examples/hero/cache/native/full/manifest.json');
+      const clip = (name) => model.animations.find((each) => each.name === name);
+      animation.createMixer(model).clipAction(clip('idle')).play();
+      const ragdoll = await model.ragdoll();
+      ragdoll.mode = 'active';
+      ragdoll.getUpClips = { faceUp: clip('getUpFaceUp'), faceDown: clip('getUpFaceDown') };
+      const OWN_REFLEXES = Object.fromEntries(Object.keys(RAGDOLL_REFLEXES).map((name) => [name, ragdoll.reflexes[name]]));
+      // A row counts a push in the body's legs a second (`ragdoll.measures.leg`): `speed × leg ×
+      // mass` N·s, the same push on any body.
+      const { leg } = ragdoll.measures;
+      const mass = ragdoll.asset.parts.reduce((sum, part) => sum + part.mass, 0);
+      const pushOf = (speed) => speed * leg * mass;
+
+      // Its capsules and joint cones, as Unreal's Physics Asset editor draws them, on demand.
+      const guides = helper.ragdoll(ragdoll);
+      guides.visible = false;
+      world.scene.add(guides);
+
+      // THE BODY'S FRAME AND PARTS, as the engine finds them (`ragdollPerform.ts`): its right from
+      // its left hip to its right one, level; its front, up across it. A part's capsule is its
+      // asset's (`ragdoll.asset.parts`: centre and turn in the bone's frame, radius, half height),
+      // placed where the part stands (`part.position`, `part.quaternion`); Hero is unscaled. Lying
+      // on its side, its hips one over the other, its right is the model's (−X at rest).
+      const SPEC = ragdoll.asset.parts;
+      const TURNS = SPEC.map((part) => math.quaternion().fromArray(part.rotation));
+      const right = math.vector3(),
+        front = math.vector3(),
+        centre = math.vector3(),
+        axis = math.vector3(),
+        offset = math.vector3();
+      const frameNow = () => {
+        right.subVectors(ragdoll.part('thigh', 1).position, ragdoll.part('thigh', -1).position);
+        right.addScaledVector(UP, -right.dot(UP));
+        if (right.length() < 0.05) right.set(-1, 0, 0).applyQuaternion(model.quaternion);
+        right.normalize();
+        front.crossVectors(UP, right);
+      };
+      const wayOf = (toward) => {
+        frameNow();
+        const way = math.vector3().copy(toward === 'front' || toward === 'back' ? front : right);
+        return toward === 'back' || toward === 'left' ? way.negate() : way;
+      };
+      const centreOf = (k, into) => into.fromArray(SPEC[k].center).applyQuaternion(ragdoll.parts[k].quaternion).add(ragdoll.parts[k].position);
+      const surfaceTo = (k, at) => {
+        centreOf(k, centre);
+        axis.set(0, 1, 0).applyQuaternion(TURNS[k]).applyQuaternion(ragdoll.parts[k].quaternion);
+        offset.subVectors(at, centre);
+        const half = SPEC[k].halfHeight;
+        return offset.addScaledVector(axis, -Math.max(-half, Math.min(half, offset.dot(axis)))).length() - SPEC[k].radius;
+      };
+      // The part a contact touched: the one whose capsule is nearest its point, as the engine
+      // finds the part a hit strikes (`ragdollStrikes.ts`).
+      const nearestPart = (at) => ragdoll.parts.reduce((best, part) => (surfaceTo(part.index, at) < surfaceTo(best.index, at) ? part : best));
+      const partOf = (role, side) => ragdoll.part(role, ragdoll.parts.some((part) => part.role === role && part.side !== 0) ? (side ?? 1) : undefined);
+      const partName = (part) => (part.side ? say('sided', { side: say(part.side > 0 ? 'right' : 'left'), part: say(`role-${part.role}`) }) : say(`role-${part.role}`));
+
+      // THE PANEL, from the table: each param of the family's rows once, as the first row naming it
+      // gives it — a number a slider within its bounds, an option a choice, the first choice the
+      // row's own, then those the body has (a role it lacks is no part to strike); then every
+      // tuning value of the rows' groups, a slider within its bounds from Hero's own value; and the
+      // ball the launcher throws.
+      const PARAMS = {};
+      for (const row of ROWS) for (const [name, param] of Object.entries(row.params)) PARAMS[name] ??= param;
+      const hasRole = (role) => ragdoll.parts.some((part) => part.role === role);
+      const paramControls = {};
+      for (const [name, param] of Object.entries(PARAMS)) {
+        if ('options' in param) paramControls[name] = ['row', ...param.options.filter((option) => name !== 'role' || hasRole(option)).map(String)];
+        else if ('minimum' in param) paramControls[name] = [param.minimum, param.maximum, param.default];
+      }
+      const GROUPS = [...new Set(ROWS.flatMap((row) => row.tuning))];
+      const TUNED = GROUPS.flatMap((group) => Object.keys(RAGDOLL_TUNING[group]).map((name) => `${group}.${name}`));
+      const tuningControls = {};
+      for (const key of TUNED) {
+        const [group, name] = key.split('.'),
+          spec = RAGDOLL_TUNING[group][name];
+        tuningControls[key] = [spec.minimum, spec.maximum, ragdoll.tuning[group][name]];
+      }
+      // A row takes its own params alone (`ragdoll.show` refuses a param the row lacks).
+      const optionOf = (param, value) => (value === 'row' ? param.default : (param.options.find((option) => String(option) === value) ?? param.default));
+      const givenFor = (row) => {
+        const given = {};
+        for (const [name, param] of Object.entries(row.params)) {
+          if ('options' in param) given[name] = optionOf(param, ui[name]);
+          else if ('minimum' in param) given[name] = Math.min(param.maximum, Math.max(param.minimum, ui[name]));
+        }
+        return given;
+      };
+      // Whether a row's trigger is itself a blow (`ragdoll.hit`, a shot), and the blow a row deals:
+      // its own params' when its trigger is one, else its showing's (`row.stimulus`).
+      const strikes = ({ trigger }) => trigger.kind === 'shot' || (trigger.kind === 'call' && (trigger.method === 'hit' || trigger.method === 'shot'));
+      const rowBlow = (row, given) => (strikes(row) ? given : row.stimulus.kind === 'hit' ? row.stimulus : null);
+      // The blow the launcher aims: the row's, each of its part, side and way the panel names
+      // instead; a row that deals none, at the chest from in front.
+      const aimedBlow = (row) => {
+        const blow = rowBlow(row, givenFor(row)) ?? { role: 'chest', side: 1, toward: 'back' };
+        const pick = (name, fallback) => (PARAMS[name] && ui[name] !== 'row' ? optionOf(PARAMS[name], ui[name]) : fallback);
+        return { role: pick('role', blow.role), side: pick('side', blow.side ?? 1), toward: pick('toward', blow.toward) };
+      };
+
+      const ui = controls(
+        {
+          behaviour: ROWS.map((row) => row.id),
+          play: () => play(),
+          throw: () => throwBall(),
+          stand: () => standUp(),
+          ...paramControls,
+          ...tuningControls,
+          ballMass: [1, 12, 4, 0.5],
+          ballSpeed: [3, 25, 9, 0.5],
+          capsules: false,
+        },
+        (values, key) => {
+          guides.visible = values.capsules;
+          if (key === 'behaviour') {
+            announce('', say(`summary-${values.behaviour}`));
+            play();
+          }
+          if (key in tuningControls) {
+            const [group, name] = key.split('.');
+            ragdoll.tuning = { [group]: { [name]: values[key] } };
+          }
+          if (key === 'behaviour' || key === 'role' || key === 'side' || key === 'toward') aimLauncher();
+        },
+      );
+      const current = () => BY_ID.get(ui.behaviour);
+
+      // What the row is and promises, what it told, how it ended; where the last blow landed and
+      // what the body did after it.
+      const triggerShown = readout('trigger'),
+        promiseShown = readout('promise'),
+        eventsShown = readout('events'),
+        verdictShown = readout('verdict'),
+        stateShown = readout('state'),
+        struckShown = readout('struck'),
+        measuredShown = readout('measured');
+      const describe = (row) => {
+        const { kind, key, method, path } = row.trigger;
+        triggerShown(kind === 'reflex' ? `ragdoll.reflexes.${key}` : kind === 'shot' ? `ragdoll.shot(…, { ${key} })` : kind === 'call' ? `ragdoll.${method}(…)` : kind === 'setting' ? `ragdoll.${path}` : say('joint'));
+        const told = row.events.map((event) => say(`event-${event}`)).join(' → ');
+        promiseShown(say(told ? 'promiseTold' : 'promiseQuiet', { events: told, ends: say(`state-${row.ends}`), within: shown(row.within, 1) }));
+      };
+      const statesNow = () => [say(`mode-${ragdoll.mode}`), ...RAGDOLL_STATES.filter((state) => ragdoll.is(state)).map((state) => say(`state-${state}`))].join(' · ');
+
+      // THE WORLD'S CLOCK: every wait counts the seconds the world lives (`frame.delta`), as the
+      // simulation does, so a row's `within` is its time.
+      let clock = 0;
+      const waits = [];
+      const after = (seconds) => new Promise((done) => waits.push({ at: clock + seconds, done }));
+
+      // Every event the ragdoll tells (`ragdoll.on`), timed from the blow.
+      let heard = [],
+        since = 0;
+      for (const event of RAGDOLL_EVENTS)
+        ragdoll.on(event, () => {
+          heard.push({ event, at: clock - since });
+          eventsShown(heard.slice(-4).map(({ event: name, at }) => say('eventAt', { event: say(`event-${name}`), at: shown(at, 1) })).join(' → '));
+        });
+      const listen = () => {
+        heard = [];
+        since = clock;
+        eventsShown('—');
+      };
+
+      // Its promise kept or not: `within` seconds after the blow, every event it names told in its
+      // order (others may come between), and `ragdoll.is(row.ends)`.
+      let running = 0;
+      const judge = async (row, turn) => {
+        const start = clock;
+        while (clock - start < row.within) {
+          verdictShown(say('watching', { left: shown(Math.max(0, row.within - (clock - start)), 1) }));
+          await after(0.1);
+          if (turn !== running) return;
+        }
+        let next = 0;
+        for (const { event } of heard) if (event === row.events[next]) next++;
+        const kept = next === row.events.length && ragdoll.is(row.ends);
+        const told = `${kept ? 'kept' : 'broken'}${row.events.length ? 'Told' : 'Quiet'}`;
+        verdictShown(say(told, { ends: say(`state-${row.ends}`), now: statesNow(), within: shown(row.within, 1), told: next, count: row.events.length }));
+      };
+
+      // WHAT THE BODY DID after a blow, measured from its parts: how near its hands came to its
+      // head (the guard: each hand's capsule to the head's), and how far its hips were carried
+      // (the steps the blow made it take).
+      const hips = math.vector3();
+      let watch = null;
+      const watchFrom = () => {
+        hips.copy(ragdoll.part('pelvis').position);
+        watch = { guard: Infinity, moved: 0, until: clock + 4 };
+      };
+      const measure = () => {
+        if (!watch || clock > watch.until) return;
+        const skull = ragdoll.part('head').index;
+        for (const hand of ragdoll.parts) if (hand.role === 'hand') watch.guard = Math.min(watch.guard, Math.max(0, surfaceTo(skull, centreOf(hand.index, math.vector3())) - SPEC[hand.index].radius));
+        const pelvis = ragdoll.part('pelvis').position;
+        watch.moved = Math.max(watch.moved, Math.hypot(pelvis.x - hips.x, pelvis.z - hips.z));
+        measuredShown(say('measured', { guard: shown(watch.guard), moved: shown(watch.moved) }));
+      };
+
+      // Back on its mark: the model put there, facing the room, the pose it lies in eased onto
+      // the clip (`ragdoll.recover`, 'animated' while it eases), then active again and given a
+      // moment to settle on its feet — the start every row of the family asks (`from:
+      // 'standing'`). A throw during the rise does not keep it 'animated': the last rise asked
+      // ends active.
+      const RISE = 0.5,
+        SETTLE = 0.6;
+      let rising = 0;
+      const stand = async (turn) => {
+        const rise = ++rising;
+        ragdoll.reflexes = OWN_REFLEXES;
+        model.position.set(0, 0, 0);
+        model.quaternion.identity();
+        ragdoll.recover(RISE);
+        await after(RISE + 0.05);
+        if (rise === rising) ragdoll.mode = 'active';
+        if (turn !== running) return;
+        await after(SETTLE);
+        aimLauncher();
+      };
+      const standUp = () => {
+        const turn = ++running;
+        verdictShown('—');
+        stand(turn);
+      };
+
+      // PLAY: the row as the engine shows it (`ragdoll.show(id, params)`: the reflexes its row
+      // sets, its trigger — the guard's weight, or the hit on its part of `role`, on the capsule's
+      // side the push comes from, of `speed` legs a second —, then its row's own blow: for the
+      // guard, a hit on the head). The blow is drawn where it lands.
+      async function play() {
+        const turn = ++running,
+          row = current();
+        describe(row);
+        verdictShown(say('ready'));
+        await stand(turn);
+        if (turn !== running) return;
+        const given = givenFor(row);
+        ragdoll.reflexes = { ...OWN_REFLEXES, ...row.reflexes };
+        listen();
+        try {
+          ragdoll.show(row.id, given);
+        } catch (error) {
+          verdictShown(say('refused', { reason: error.message }));
+          return;
+        }
+        const blow = rowBlow(row, given);
+        if (blow) {
+          const part = partOf(blow.role, blow.side),
+            way = wayOf(blow.toward);
+          showBlow(centreOf(part.index, math.vector3()).addScaledVector(way, -SPEC[part.index].radius), way);
+          struckShown(say('struckAt', { part: partName(part), push: shown(pushOf(blow.speed), 1) }));
+          watchFrom();
+        }
+        judge(row, turn);
+      }
+
+      // THROW: a medicine ball of the panel's mass and speed from the launcher at the part the
+      // panel names, on the side its way comes from. A row that is no blow of its own is started
+      // first (`ragdoll.perform(id, params)`: the guard's weight), and the ball is its blow; a row
+      // whose trigger is a blow — the hit — is that ball. The ball is a body of the simulation: what
+      // strikes the ragdoll is its contact, which the physics answers, and which the ragdoll's
+      // reflexes take as a hit once it would move the part struck fast enough
+      // (`tuning.stagger.struck`). Judged from its first touch, when Hero was on its feet.
+      const G = 9.81;
+      const goal = math.vector3(),
+        spot = math.vector3(),
+        pivot = math.vector3(),
+        flight = math.vector3();
+      let aimed = { role: 'chest', side: 1, toward: 'back' };
+      const aimLauncher = () => {
+        aimed = aimedBlow(current());
+        const way = wayOf(aimed.toward),
+          pelvis = ragdoll.part('pelvis').position;
+        spot.set(pelvis.x, 0, pelvis.z).addScaledVector(way, -3);
+      };
+      // The launch velocity that carries the ball from `from` to the part in `t` seconds, `t` its
+      // straight distance at the panel's speed, gravity made up for: `(goal − from) / t + ½ g t` up.
+      const launch = (from) => {
+        centreOf(partOf(aimed.role, aimed.side).index, goal);
+        const t = from.distanceTo(goal) / ui.ballSpeed;
+        return flight.subVectors(goal, from).multiplyScalar(1 / t).addScaledVector(UP, 0.5 * G * t);
+      };
+      const turnHead = () => {
+        pivot.set(launcher.position.x, HEAD, launcher.position.z);
+        head.lookAt(math.vector3().addVectors(pivot, launch(pivot)));
+      };
+      const thrown = [];
+      const throwBall = () => {
+        const row = current(),
+          given = givenFor(row);
+        ragdoll.reflexes = { ...OWN_REFLEXES, ...row.reflexes };
+        if (!strikes(row))
+          try {
+            ragdoll.perform(row.id, given);
+          } catch (error) {
+            verdictShown(say('refused', { reason: error.message }));
+            return;
+          }
+        aimLauncher();
+        launcher.position.copy(spot);
+        turnHead();
+        const muzzle = math.vector3(0, 0, MUZZLE).applyQuaternion(head.quaternion).add(pivot);
+        const ball = object.mesh(ballShape, rubberBall);
+        ball.position.copy(muzzle);
+        ball.physics = { type: 'dynamic', mass: ui.ballMass, ccd: true, friction: 0.8, restitution: 0.15 };
+        world.scene.add(ball);
+        ball.physics.velocity.copy(launch(muzzle));
+        const sent = { mass: ui.ballMass, speed: ui.ballSpeed, touched: false };
+        ball.physics.on('contact', ({ other, impulse, point: at }) => {
+          if (sent.touched || other !== model) return;
+          sent.touched = true;
+          const turn = ++running,
+            standing = ragdoll.mode === 'active' && ragdoll.is('standing');
+          describe(row);
+          listen();
+          struckShown(say('struckBall', { part: partName(nearestPart(at)), impulse: shown(impulse, 1), mass: shown(sent.mass, 1), speed: shown(sent.speed, 1) }));
+          watchFrom();
+          if (standing) judge(row, turn);
+          else verdictShown(say('notJudged'));
+        });
+        thrown.push(ball);
+        if (thrown.length > 6) world.scene.remove(thrown.shift());
+      };
+      // The keys the banner names: Space plays the row, T throws, R stands it up.
+      addEventListener('keydown', (event) => {
+        if (event.repeat) return;
+        if (event.code === 'Space') {
+          event.preventDefault();
+          play();
+        } else if (event.code === 'KeyT') throwBall();
+        else if (event.code === 'KeyR') standUp();
+      });
+
+      world.onFrame(({ delta }) => {
+        clock += delta;
+        for (let k = waits.length - 1; k >= 0; k--) if (waits[k].at <= clock) waits.splice(k, 1)[0].done();
+        if (flaring > 0 && (flaring -= delta) <= 0) arrow.visible = false;
+        // The launcher rolls to its spot and keeps its head on the part it will throw at.
+        launcher.position.lerp(spot, 1 - Math.exp(-4 * delta));
+        turnHead();
+        stateShown(statesNow());
+        measure();
+        if (guides.visible) guides.update();
+      });
+
+      // The mat seen from the front and a little to its side, the launcher in the foreground.
+      world.camera.position.set(2.4, 1.6, 4.6);
+      world.controls.target.set(0, 1.0, 0.6);
+      world.controls.minDistance = 1.4;
+      world.controls.maxDistance = 6;
+      world.controls.maxPolarAngle = Math.PI / 2 - 0.05;
+      world.controls.minAzimuthAngle = -1.25;
+      world.controls.maxAzimuthAngle = 1.9;
+      addEventListener('pagehide', () => world.dispose(), { once: true });
+
+      // The first row, played once the clip has posed it, the launcher already on its spot.
+      describe(current());
+      struckShown('—');
+      measuredShown('—');
+      eventsShown('—');
+      verdictShown('—');
+      aimLauncher();
+      launcher.position.copy(spot);
+      await after(0.3);
+      play();
+    </script>
+  </body>
+</html>

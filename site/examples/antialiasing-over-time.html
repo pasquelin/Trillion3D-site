@@ -1,0 +1,543 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Antialiasing over time</title>
+    <meta name="thumbnail" content="6" />
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #8fa6c4;
+      }
+      canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+    <script type="module">
+      import { createWorld, geometry, light, material, math, object, texture, wrap } from '../runtime/engine.js';
+      import { announce, controls, language, readout, seeded, words } from '../runtime/kit.js';
+      const say = words();
+
+      // TEMPORAL ANTIALIASING, Unreal's Temporal Super Resolution: each image is drawn a fraction
+      // of a pixel aside (the jitter), then blended into a history the engine keeps from the
+      // images before it, moved along by each pixel's motion. A wire thinner than a pixel, which
+      // one image catches and the next misses, adds up over the frames into a steady line.
+      // The level (`world.temporalAntialiasing`, `'off'` to `'max'`) sets how the history is
+      // kept; `world.temporal` holds the pass's finer settings, read again at every image.
+      // A material can also ask the pass to trust its history less (`responsive`, Unreal's
+      // Responsive AA, for sparks and animated pictures): a compile setting of the material, which
+      // a cooked asset carries in its glTF `extras` and a material made in a page cannot — the
+      // example `particles-responsive` shows it.
+      const world = createWorld('view', { controls: 'orbit', temporalAntialiasing: 'max' });
+      world.camera.near = 0.2;
+      world.camera.far = 4000;
+      world.camera.fov = 42;
+      const random = seeded(7);
+
+      // A double-track railway at the end of the day, under the engine's own sky: a sun low over
+      // the line, the air that reddens it and the sky light it sheds (`world.scene.sky`). The sun
+      // is the page's directional light, which the air takes for its own.
+      world.scene.sky = { atmosphere: true, sun: false, skyLight: true, clouds: false, heightFog: false };
+      const sun = light.directional({ intensity: 10, color: '#ffffff', castShadow: true });
+      const SUN = [0.97, 0.06, 0.24];
+      sun.position.set(SUN[0] * 100, SUN[1] * 100, SUN[2] * 100);
+      world.scene.add(sun);
+
+      const paint = (color, roughness = 0.8, metalness = 0) => material.meshStandard({ color, roughness, metalness });
+      const put = (shape, look, [x, y, z], parent = world.scene) => {
+        const mesh = object.mesh(shape, look);
+        mesh.position.set(x, y, z);
+        parent.add(mesh);
+        return mesh;
+      };
+      // One unit box and one unit rod for every block and every bar: the blocks of a material are
+      // instances of one shape.
+      const BOX = geometry.box(1, 1, 1), ROD = geometry.cylinder(1, 1, 1, 6);
+      const block = (look, at, [sx, sy, sz], parent) => {
+        const mesh = put(BOX, look, at, parent);
+        mesh.scale.set(sx, sy, sz);
+        return mesh;
+      };
+      // A bar of `radius` from one point to another: a rod stood along the line between them.
+      function bar(from, to, radius, look, parent = world.scene) {
+        const d = to.map((value, axis) => value - from[axis]), length = Math.hypot(...d);
+        const mesh = object.mesh(ROD, look);
+        mesh.rotation.order = 'YXZ';
+        mesh.position.set(...from.map((value, axis) => value + d[axis] / 2));
+        mesh.rotation.set(Math.acos(d[1] / length), Math.atan2(d[0], d[2]), 0);
+        mesh.scale.set(radius, length, radius);
+        parent.add(mesh);
+        return mesh;
+      }
+      // The things repeated by the thousand — sleepers, pales, bushes, trees — are one shape drawn
+      // at many placements as one object (`object.instanced`), each placement a matrix: `[x, y, z,
+      // sx, sy, sz, turn]`, turned by `turn` about the vertical. One shadow switch for them all.
+      const placing = math.matrix4(), turning = math.quaternion(), UP = math.vector3(0, 1, 0), spot = math.vector3(), sized = math.vector3();
+      function many(shape, look, placements, castShadow = true) {
+        const mesh = object.instanced(shape, look, placements.length);
+        placements.forEach(([x, y, z, sx = 1, sy = 1, sz = 1, turn = 0], k) =>
+          mesh.setMatrixAt(k, placing.compose(spot.set(x, y, z), turning.setFromAxisAngle(UP, turn), sized.set(sx, sy, sz))));
+        mesh.instanceMatrix.needsUpdate = true;
+        mesh.castShadow = castShadow;
+        world.scene.add(mesh);
+        return mesh;
+      }
+      // A picture drawn on a canvas by the page, repeated `across` × `up` times over a surface.
+      const drawn = (size, draw, across = 1, up = 1) => {
+        const canvas = document.createElement('canvas');
+        Object.assign(canvas, { width: size, height: size });
+        draw(canvas.getContext('2d'), size);
+        const picture = texture.canvas(canvas);
+        picture.wrap = wrap.repeat;
+        picture.repeat.set(across, up);
+        return picture;
+      };
+
+      // THE LINE runs along x, from far behind the camera to a tunnel under a wooded hill 1.2 km
+      // ahead, where the train comes from.
+      const FROM = -1200, PORTAL = 1188, LENGTH = PORTAL - FROM, MIDDLE = (FROM + PORTAL) / 2;
+
+      // THE FIELDS: a patchwork either side of the line, each field its crop — ploughed earth,
+      // stubble, young wheat, fallow, pasture —, its rows along the line or across it, every 20
+      // to 60 cm: fine detail that shimmers on its own when nothing holds the images together.
+      // Each crop is one picture over a 3.2 m tile, laid on a field with its texture coordinates
+      // scaled to the field's size.
+      const crop = (base, trough, ridge, pitch, specks) => (pen, size) => {
+        pen.fillStyle = base;
+        pen.fillRect(0, 0, size, size);
+        if (pitch)
+          for (let y = 0; y < size; y += pitch) {
+            pen.fillStyle = trough;
+            pen.fillRect(0, y, size, pitch * 0.34);
+            pen.fillStyle = ridge;
+            pen.fillRect(0, y + pitch * 0.53, size, pitch * 0.22);
+          }
+        for (let k = 0; k < 12000; k++) {
+          const [r, g, b] = specks, shade = 0.55 + random() * 0.9;
+          pen.fillStyle = `rgb(${r * shade},${g * shade},${b * shade})`;
+          pen.fillRect(random() * size, random() * size, 1 + random() * 3, 1 + random() * 2);
+        }
+      };
+      const CROPS = {
+        ploughed: crop('#5a4a33', '#46382a', '#6b573b', 64, [104, 88, 64]),
+        stubble: crop('#a88d55', '#8b7342', '#c4a96b', 32, [176, 150, 98]),
+        wheat: crop('#4f6a2c', '#3c5422', '#65823b', 42, [92, 122, 58]),
+        fallow: crop('#77684a', '#6a5c40', '#86775a', 128, [128, 114, 84]),
+        pasture: crop('#58713a', '#58713a', '#58713a', 0, [104, 128, 66]),
+      };
+      const ORDER = Object.keys(CROPS);
+      const looks = Object.fromEntries(ORDER.map((name) => [name, material.meshStandard({ map: drawn(512, CROPS[name]), roughness: 0.95 })]));
+      const TILE = 3.2;
+      function field(name, [x0, x1], [z0, z1], across = false) {
+        const wide = x1 - x0, deep = Math.abs(z1 - z0), shape = geometry.plane(wide, deep), uv = shape.attributes.uv;
+        for (let k = 0; k < uv.count; k++) {
+          const u = (uv.getX(k) * wide) / TILE, v = (uv.getY(k) * deep) / TILE;
+          if (across) uv.setXY(k, v, u);
+          else uv.setXY(k, u, v);
+        }
+        put(shape, looks[name], [(x0 + x1) / 2, 0, (z0 + z1) / 2]).rotation.x = -Math.PI / 2;
+      }
+      // Under it all, ploughed land to the horizon, a hand's breadth below the fields.
+      put(geometry.plane(8000, 8000), material.meshStandard({ map: drawn(512, CROPS.ploughed, 8000 / TILE, 8000 / TILE), roughness: 0.95 }), [0, -0.05, 0]).rotation.x = -Math.PI / 2;
+      // A grass verge each side of the ballast, then the fields: their edges along the line (z),
+      // and across it (x), where the hedges run.
+      for (const side of [1, -1]) field('pasture', [FROM, PORTAL], side > 0 ? [4.7, 14] : [-14, -4.7]);
+      const ACROSS = [FROM, 140, 560, 1200];
+      const ALONG = { near: [14, 40, 85, 170, 420, 1000], far: [-14, -45, -140, -300, -560] };
+      Object.values(ALONG).forEach((edges, side) => {
+        for (let i = 0; i + 1 < ACROSS.length; i++)
+          for (let j = 0; j + 1 < edges.length; j++) field(ORDER[(i * 3 + j * 2 + side) % ORDER.length], [ACROSS[i], ACROSS[i + 1]], [edges[j], edges[j + 1]], (i + j + side) % 2 === 1);
+      });
+
+      // HEDGES on the fields' edges, tall across the line, lower along it, and an oak in them now
+      // and then: what breaks the land into bands as it runs to the horizon.
+      const bush = geometry.sphere(1, 9, 6), hedge = paint('#2e4322', 0.9);
+      const crown = geometry.sphere(1, 12, 8), oak = paint('#394f27', 0.9), wood = paint('#5b4532', 0.85);
+      const trunkShape = geometry.cylinder(0.25, 0.35, 1, 8);
+      const bushes = [], oaks = [], trunks = [];
+      function hedgeRow(from, to, tall) {
+        const length = Math.hypot(to[0] - from[0], to[1] - from[1]);
+        for (let s = 0; s < length; s += 2.3) {
+          const t = s / length, x = from[0] + (to[0] - from[0]) * t + (random() - 0.5), z = from[1] + (to[1] - from[1]) * t + (random() - 0.5);
+          const high = tall * (0.75 + random() * 0.45);
+          bushes.push([x, high * 0.45, z, 1.3 + random() * 0.8, high * 0.55, 1.3 + random() * 0.8, random() * 6.3]);
+          if (random() < 0.035) {
+            const size = 4 + random() * 2.5, stem = 4 + random() * 2;
+            trunks.push([x, stem / 2, z, 1, stem, 1]);
+            oaks.push([x, stem + size * 0.55, z, size, size * 0.75, size * (0.9 + random() * 0.2), random() * 6.3]);
+          }
+        }
+      }
+      for (const x of [140, 560]) {
+        hedgeRow([x - 3, 14], [x - 3, 1000], 2.8);
+        hedgeRow([x, -14], [x, -560], 2.8);
+      }
+      for (const z of [85, 420, -140]) hedgeRow([FROM, z], [1200, z], 1.8);
+      many(bush, hedge, bushes);
+      many(crown, oak, oaks);
+      many(trunkShape, wood, trunks);
+
+      // A LANE runs from the line out across the fields, two ruts in the gravel and grass between,
+      // and beside it a farm's power line: wooden poles every 50 m, three wires sagging from each.
+      const lane = drawn(128, (pen, size) => {
+        pen.fillStyle = '#5f6b3b';
+        pen.fillRect(0, 0, size, size);
+        pen.fillStyle = '#8d806a';
+        for (const at of [0.12, 0.62]) pen.fillRect(at * size, 0, 0.26 * size, size);
+        for (let k = 0; k < 900; k++) {
+          const shade = 90 + random() * 90;
+          pen.fillStyle = `rgb(${shade},${shade * 0.92},${shade * 0.78})`;
+          pen.fillRect(random() * size, random() * size, 1 + random() * 2, 1 + random() * 2);
+        }
+      }, 1, 986 / 4);
+      block(material.meshStandard({ map: lane, roughness: 0.95 }), [146, 0.02, 507], [3.5, 0.04, 986]);
+      const cable = paint('#25272a', 0.6, 0.5);
+      // A wire 50 m long sagging 60 cm, laid along x: turned a quarter about the vertical, it runs along z.
+      const sagging = (span, sag, radius) => geometry.tube(math.curve(Array.from({ length: 17 }, (_, k) => [(k / 16) * span, -sag * 4 * (k / 16) * (1 - k / 16), 0])), 48, radius, 4);
+      const farmWire = sagging(50, 0.6, 0.006).rotateY(-Math.PI / 2);
+      for (let z = 20; z < 1000; z += 50) {
+        bar([149.5, 0, z], [149.5, 7.6, z], 0.11, wood);
+        block(wood, [149.5, 7.3, z], [1.6, 0.1, 0.1]);
+        for (const dx of [-0.7, 0, 0.7]) if (z + 50 < 1000) put(farmWire, cable, [149.5 + dx, 7.4, z]);
+      }
+
+      // THE TRACKS, 4.5 m apart, on their ballast of grey stones: sleepers every 65 cm and two
+      // steel rails 1.435 m apart. A kilometre away a rail is under a tenth of a pixel wide.
+      const gravel = drawn(512, (pen, size) => {
+        pen.fillStyle = '#7d766c';
+        pen.fillRect(0, 0, size, size);
+        for (let k = 0; k < 9000; k++) {
+          const shade = 70 + random() * 110;
+          pen.fillStyle = `rgb(${shade},${shade * 0.96},${shade * 0.9})`;
+          pen.fillRect(random() * size, random() * size, 1 + random() * 3, 1 + random() * 3);
+        }
+      }, LENGTH / 3, 3.4);
+      block(material.meshStandard({ map: gravel, roughness: 0.95 }), [MIDDLE, 0.15, 0], [LENGTH, 0.3, 9.4]);
+      const TRACKS = [-2.25, 2.25];
+      const concrete = paint('#9a958c', 0.9), steel = paint('#c9ccd0', 0.35, 1), rust = paint('#5e4130', 0.7, 0.3);
+      const sleepers = [];
+      for (const track of TRACKS) {
+        for (let x = FROM; x < PORTAL; x += 0.65) sleepers.push([x, 0.36, track, 0.24, 0.14, 2.5]);
+        for (const z of [-0.7175, 0.7175]) {
+          block(rust, [MIDDLE, 0.47, track + z], [LENGTH, 0.1, 0.07]);
+          block(steel, [MIDDLE, 0.535, track + z], [LENGTH, 0.03, 0.075]);
+        }
+      }
+      many(BOX, concrete, sleepers);
+
+      // THE OVERHEAD LINE: a mast every 45 m each side, its arm reaching over its track; on it a
+      // messenger wire hangs in a curve, and droppers every 4.5 m hold the contact wire level
+      // under it, 5.5 m up. The wires are 12 mm thick: past twenty metres, under a pixel.
+      const SPAN = 45, CONTACT = 5.5, MESSENGER = 6.9, SAG = 0.9;
+      const mast = paint('#7d8186', 0.5, 0.7), copper = paint('#b46f3d', 0.4, 1), wire = paint('#2b2d31', 0.5, 0.6);
+      const sag = (t) => MESSENGER - SAG * 4 * t * (1 - t);
+      const messengerShape = geometry.tube(math.curve(Array.from({ length: 17 }, (_, k) => [(k / 16) * SPAN, sag(k / 16), 0])), 48, 0.008, 5);
+      const contactShape = geometry.cylinder(0.006, 0.006, SPAN, 5).rotateZ(Math.PI / 2).translate(SPAN / 2, CONTACT, 0);
+      for (const [track, side] of [[TRACKS[0], -1], [TRACKS[1], 1]]) {
+        const foot = track + side * 3;
+        for (let x = FROM; x + SPAN <= PORTAL; x += SPAN) {
+          block(mast, [x, 3.8, foot], [0.26, 7.6, 0.2]);
+          bar([x, MESSENGER + 0.15, foot], [x, MESSENGER + 0.15, track - side * 0.4], 0.035, mast);
+          bar([x, 5.8, foot], [x, CONTACT + 0.05, track - side * 0.1], 0.03, mast);
+          bar([x, MESSENGER + 0.15, track + side * 1.8], [x, 5.85, track + side * 1.8], 0.02, mast);
+          put(messengerShape, wire, [x, 0, track]);
+          put(contactShape, copper, [x, 0, track]);
+          for (let k = 1; k < 10; k++) bar([x + k * 4.5, CONTACT, track], [x + k * 4.5, sag((k * 4.5) / SPAN), track], 0.003, wire);
+        }
+      }
+
+      // THE HILL the line runs into: a wooded rise, its foot just behind a stone portal whose dark
+      // mouth swallows both tracks. The train starts each run inside it, out of sight.
+      const HILL = { x: 1450, y: -10, z: -60, wide: 262, high: 38, deep: 230 };
+      put(geometry.sphere(1, 96, 48), paint('#34412a', 0.95), [HILL.x, HILL.y, HILL.z]).scale.set(HILL.wide, HILL.high, HILL.deep);
+      const hillAt = (x, z) => HILL.y + HILL.high * Math.sqrt(Math.max(0, 1 - ((x - HILL.x) / HILL.wide) ** 2 - ((z - HILL.z) / HILL.deep) ** 2));
+      block(paint('#8a8478', 0.9), [PORTAL + 0.6, 4.5, 0], [1.2, 9, 30]);
+      block(paint('#050505', 1), [PORTAL - 0.04, 3.4, 0], [0.04, 6.8, 10.5]);
+      // Firs on its slopes, and a band of them far off across the fields, under the air's haze:
+      // each its own height, close enough together to read as one dark edge with a ragged top.
+      const cone = geometry.cone(1, 1, 7), fir = paint('#26361f', 0.9), firs = [];
+      for (let k = 0; firs.length < 700 && k < 4000; k++) {
+        const x = HILL.x + (random() * 2 - 1) * HILL.wide, z = HILL.z + (random() * 2 - 1) * HILL.deep, ground = hillAt(x, z), tall = 9 + random() * 8;
+        if (ground > 2 && x > PORTAL + 25) firs.push([x, ground + tall / 2 - 1, z, 2.6 + random() * 2, tall, 2.6 + random() * 2]);
+      }
+      for (let k = 0; k < 1600; k++) {
+        const tall = 11 + random() * 13;
+        firs.push([-1400 + random() * 2800, tall / 2, -520 - random() * 320, 3 + random() * 2.5, tall, 3 + random() * 2.5]);
+      }
+      many(cone, fir, firs);
+
+      // A PALISADE behind the line: painted pales 2 cm wide every 12 cm, two rails, a post
+      // every 2.4 m. Seen from the side its gaps are narrower than a pixel. The pales cast no
+      // shadow: in a sun this low, each one's shadow would fall along the line on the next ones,
+      // finer than any shadow map holds.
+      const pale = paint('#b4bab8', 0.7, 0.1), FENCE = -10, pales = [], posts = [];
+      for (let x = -200; x < 200; x += 0.12) pales.push([x, 1.05, FENCE, 0.02, 2.1, 0.02]);
+      for (let x = -200; x < 200; x += 2.4) posts.push([x, 1.1, FENCE - 0.02, 0.07, 2.2, 0.07]);
+      many(BOX, pale, pales, false);
+      many(BOX, pale, posts);
+      for (const y of [0.35, 1.75]) block(pale, [0, y, FENCE + 0.03], [400, 0.05, 0.04]);
+
+      // POWER LINES across the fields: lattice towers 220 m apart, and three wires hanging from
+      // each arm — threads against the sky.
+      const lattice = paint('#8b8f94', 0.6, 0.6), line = paint('#3a3c40', 0.6, 0.6);
+      const TOWER = 30, TOWERS = [-330, -110, 110, 330], RANK = -95;
+      const tower = (x, z) => {
+        const footing = (k, y) => {
+          const half = 3.2 * (1 - y / (TOWER * 1.15));
+          return [x + (k & 1 ? half : -half), y, z + (k & 2 ? half : -half)];
+        };
+        const corners = [0, 1, 3, 2];
+        for (const k of corners) bar(footing(k, 0), footing(k, TOWER), 0.09, lattice);
+        for (let y = 0; y < TOWER; y += 3)
+          for (let side = 0; side < 4; side++) {
+            const [a, b] = [corners[side], corners[(side + 1) % 4]];
+            bar(footing(a, y), footing(b, y + 3), 0.035, lattice);
+            bar(footing(b, y), footing(a, y + 3), 0.035, lattice);
+          }
+        for (const y of [TOWER - 6, TOWER - 1]) {
+          bar([x, y, z - 9], [x, y, z + 9], 0.12, lattice);
+          bar([x, y + 1.6, z - 1.5], [x, y, z - 9], 0.05, lattice);
+          bar([x, y + 1.6, z + 1.5], [x, y, z + 9], 0.05, lattice);
+        }
+      };
+      for (const x of TOWERS) tower(x, RANK);
+      const reach = TOWERS[1] - TOWERS[0];
+      const hanging = (y) => geometry.tube(math.curve(Array.from({ length: 25 }, (_, k) => {
+        const t = k / 24;
+        return [t * reach, y - 7 * 4 * t * (1 - t), 0];
+      })), 96, 0.03, 4);
+      for (const y of [TOWER - 6.6, TOWER - 1.6]) {
+        const span = hanging(y);
+        for (let k = 0; k + 1 < TOWERS.length; k++) for (const dz of [-8.4, 0, 8.4]) put(span, line, [TOWERS[k], 0, RANK + dz]);
+      }
+
+      // ON THE NEAR SIDE, an old telegraph line: a wooden pole every 50 m, a crossarm and six
+      // wires sagging between them; and a farm fence of four wires on posts every 3 m.
+      const POLE = 50, POLE_TOP = 8.2, POLES = 12.5;
+      const strung = sagging(POLE, 0.55, 0.005);
+      for (let x = FROM; x < PORTAL; x += POLE) {
+        bar([x, 0, POLES], [x, POLE_TOP + 0.4, POLES], 0.13, wood);
+        block(wood, [x, POLE_TOP, POLES], [0.12, 0.12, 2.4]);
+        // Each span runs to the next pole; the last pole before the portal ends the line.
+        if (x + POLE < PORTAL) for (const dz of [-1.05, -0.65, -0.25, 0.25, 0.65, 1.05]) put(strung, cable, [x, POLE_TOP + 0.12, POLES + dz]);
+      }
+      const FIELD = 9.2, rail = geometry.cylinder(0.003, 0.003, 3, 4).rotateZ(Math.PI / 2);
+      for (let x = -150; x < 150; x += 3) {
+        bar([x, 0, FIELD], [x, 1.25, FIELD], 0.05, wood);
+        for (const y of [0.3, 0.6, 0.9, 1.18]) put(rail, cable, [x + 1.5, y, FIELD]);
+      }
+
+      // A SIGNAL between the tracks' masts: a small red lamp, bright enough to flicker on its own.
+      block(mast, [24, 2.2, 5.6], [0.14, 4.4, 0.14]);
+      block(paint('#1d1f22', 0.6), [24, 4.7, 5.6], [0.45, 0.9, 0.3]);
+      put(geometry.sphere(0.09, 16, 12), material.meshStandard({ color: '#000000', emissive: '#ff2a1a', emissiveIntensity: 80 }), [24, 4.9, 5.76]);
+
+      // THE TRAIN on the far track: three white coaches, a blue band, dark windows, a cab with its
+      // headlights, and a pantograph whose thin arms touch the contact wire. Each coach rides on
+      // two bogies of two axles, their wheels on the rails' tops. It comes out of the tunnel at
+      // 120 km/h and passes behind the near line's wires — what moves fast across the images, and
+      // uncovers the palisade behind it as it goes.
+      const train = object.group();
+      const body = paint('#eef0f2', 0.35, 0.1), band = paint('#1f5fae', 0.4), glass = paint('#2a3644', 0.06, 0.4), under = paint('#26282b', 0.7, 0.3), iron = paint('#3b3d40', 0.5, 0.8);
+      const COACH = 22, RAIL_TOP = 0.55, WHEEL = 0.42;
+      const wheel = geometry.cylinder(WHEEL, WHEEL, 0.11, 18).rotateX(Math.PI / 2);
+      for (let c = 0; c < 3; c++) {
+        const x = c * (COACH + 0.8) + COACH / 2;
+        block(body, [x, 2.45, 0], [COACH, 2.9, 2.85], train);
+        block(band, [x, 1.55, 0], [COACH + 0.02, 0.32, 2.88], train);
+        for (let w = -COACH / 2 + 3.4; w < COACH / 2 - 1.5; w += 1.9) block(glass, [x + w, 2.75, 0], [1.4, 0.95, 2.9], train);
+        for (const end of [-1, 1]) {
+          const at = x + end * (COACH / 2 - 3.2);
+          for (const z of [-0.86, 0.86]) block(under, [at, 1.0, z], [3.1, 0.3, 0.1], train);
+          block(under, [at, 1.18, 0], [0.6, 0.24, 1.8], train);
+          for (const axle of [-1.25, 1.25]) for (const z of [-0.7175, 0.7175]) put(wheel, iron, [at + axle, RAIL_TOP + WHEEL, z], train);
+        }
+      }
+      // The cab's face: a windscreen, a dark skirt and two headlights.
+      block(glass, [-0.02, 3.05, 0], [0.06, 1.1, 2.4], train);
+      block(under, [-0.02, 1.15, 0], [0.06, 0.4, 2.6], train);
+      const headlight = material.meshStandard({ color: '#000000', emissive: '#fff1d6', emissiveIntensity: 60 });
+      for (const z of [-0.9, 0.9]) put(geometry.sphere(0.1, 16, 12), headlight, [-0.05, 1.7, z], train);
+      // The pantograph on the first coach's roof: two folding arms and the bow that rubs the wire.
+      for (const side of [-0.45, 0.45]) {
+        bar([5.4, 3.95, side], [4.0, 4.75, side], 0.025, mast, train);
+        bar([4.0, 4.75, side], [4.8, CONTACT - 0.04, side * 0.4], 0.02, mast, train);
+      }
+      block(mast, [4.8, CONTACT - 0.03, 0], [0.06, 0.04, 1.6], train);
+      train.position.z = TRACKS[0];
+      world.scene.add(train);
+      // Its run: from inside the tunnel to 170 m behind the camera, then round again from inside
+      // the tunnel — out of sight at both ends.
+      const TRAIN_SPEED = 33, RUN_FROM = PORTAL + 40, RUN_TO = -200, TRAIN_ROUND = (RUN_FROM - RUN_TO) / TRAIN_SPEED;
+      const trainAt = (time) => RUN_FROM - TRAIN_SPEED * (time % TRAIN_ROUND);
+
+      // THE CAMERA: low beside the line, between the telegraph poles and the masts, looking down
+      // it toward the sunset.
+      const EYE = [-30, 2.5, 7.6], LOOK = [40, 5.2, -0.8];
+      world.camera.position.set(...EYE);
+      world.controls.target.set(...LOOK);
+      world.controls.minDistance = 3;
+      world.controls.maxDistance = 120;
+      world.controls.maxPolarAngle = Math.PI / 2 - 0.03;
+      world.controls.update();
+      // The drift: while `Camera drift` is on, the camera and the point it turns round slide
+      // slowly sideways and back, so every wire crosses the pixels a little each image. The page
+      // moves both by the same step each frame, over whatever pose the reader dragged to.
+      let driftTime = 0, swayed = [0, 0, 0];
+      const sway = (time) => [3 * Math.sin(time * 0.25), 0.2 * Math.sin(time * 0.4), -0.8 * Math.sin(time * 0.25)];
+
+      // ── The temporal pass's settings, the panel, and what the engine says ───────────────────
+      // `world.temporal` takes the pass's settings by field, each applied from the next image
+      // over the quality preset; one written as `null` goes back to the preset's.
+      // The views of the pass's own work (`world.diagnostic.mode`). The analysis views
+      // (`taa-reprojection`, `taa-thin`, `taa-flicker` here) run every analysis of the pass —
+      // the flicker measure, the thin geometry detection — whatever the level and the settings
+      // ask, to show it: the settings' effect is to be compared in the image itself.
+      const VIEWS = ['beauty', 'taa-input', 'no-temporal-aa', 'taa-validity', 'taa-rejection', 'taa-reprojection', 'taa-thin', 'taa-flicker'];
+      const ANALYSIS_VIEWS = ['taa-reprojection', 'taa-thin', 'taa-flicker'];
+      // The views the pass draws: at level `off` it does not run, and they have nothing to show.
+      const PASS_VIEWS = ['taa-input', 'taa-validity', 'taa-rejection', ...ANALYSIS_VIEWS];
+      let trainTime = 29.3, holding = false, shownView = 'beauty';
+      const showView = (view) => {
+        shownView = view;
+        world.diagnostic.mode = view;
+        // Named in the banner with what it shows.
+        if (view === 'beauty') announce('');
+        else announce(say(`view.${view}`), say(ui.level === 'off' && PASS_VIEWS.includes(view) ? 'hint.passOff' : `hint.${view}`));
+        world.invalidate();
+      };
+      const ui = controls({
+        level: ['max', 'high', 'medium', 'low', 'off'],
+        view: VIEWS,
+        thinGeometry: true,
+        resurrection: ['level', 'on', 'off'],
+        flickerRejection: ['level', 'on', 'off'],
+        rejectionMode: ['stability', 'responsive'],
+        historySamples: [8, 32, 16, 1],
+        movingSamples: [1, 16, 4, 1],
+        train: true,
+        drift: true,
+      }, (values, key) => {
+        // The level (`world.temporalAntialiasing`): `off` draws each pixel at its centre and keeps
+        // no history; `low` blends the history alone; `medium` adds the spatial antialiaser and
+        // the resurrection; `high` the flicker rejection and the reprojection field; `max` a
+        // spatial antialiaser of eight samples a side and a history twice the display's size.
+        world.temporalAntialiasing = values.level;
+        world.temporal = {
+          // Thin geometry: the pass looks for geometry thinner than a pixel and relaxes the clamp
+          // of its history there, so a wire one image missed is not clamped away. Off by default
+          // in the engine — it costs the finding every image —; this page, all wires, turns it on.
+          temporalThinGeometry: values.thinGeometry,
+          // Resurrection: the history keeps older images for good, one every 31, so what the
+          // train uncovers comes back from them at once instead of starting over. `level` leaves
+          // it, and the next one, to the level.
+          temporalResurrection: values.resurrection,
+          // The flicker measure: pixels whose brightness swings from image to image are found,
+          // and the shading rejection widened there so they hold still. Its mode, which acts only
+          // where the measure runs: `stability`, steadier, with more ghosting; `responsive`, less
+          // ghosting, blockier artefacts.
+          temporalShadingRejectionFlickering: values.flickerRejection,
+          temporalShadingRejectionMode: values.rejectionMode,
+          // The samples a pixel's history may hold standing still (8 to 32): more is steadier on
+          // highlights and slower to forget. And those it keeps once its pixel moves at
+          // `temporalVelocityWeightClampingPixelSpeed` (1 by default: half a display pixel an
+          // image): more is smoother on the train, and blurrier.
+          temporalHistorySampleCount: values.historySamples,
+          temporalVelocityWeightClampingSampleCount: values.movingSamples,
+        };
+        if (key === 'view' || key === 'level') showView(holding ? 'no-temporal-aa' : values.view);
+        world.invalidate();
+      });
+      // H, held: the image with the pass bypassed, the raw image of each frame; let go, back.
+      addEventListener('keydown', (event) => {
+        if (event.code !== 'KeyH' || event.repeat || holding) return;
+        holding = true;
+        showView('no-temporal-aa');
+      });
+      addEventListener('keyup', (event) => {
+        if (event.code !== 'KeyH' || !holding) return;
+        holding = false;
+        showView(ui.view);
+      });
+
+      // What the engine does, measured, not what the panel asked: every half second, the GPU's
+      // time on the temporal pass (its compute passes, `Trillion3D temporal …`, from the frame's
+      // metrics, `gpuPassMs`) and on its thin geometry detection alone (the coverage measure, the
+      // detection and the weight relaxation), so switching it on shows its cost; the history the
+      // device holds for it (`gpuAllocatedByLabel`: each frame's colour and validity, at `max`
+      // twice the display's width and height — four times its pixels —, more frames with the
+      // resurrection); whether the flicker
+      // measure runs, from the level, the setting and the view; and why the engine drew the last
+      // image (`metrics.drawnBecause`) — something moved, the history is still converging, or
+      // none: the image is held, its history settled. The device times its passes only for a
+      // reader of the frame's time (`world.diagnostic.time.open`, one image in four here), whose
+      // code arrives on demand: until it has, and where the browser times no GPU pass, they read —.
+      const passTime = readout('pass'), thinTime = readout('thinCost'), flicker = readout('flicker'), memory = readout('historyMemory'), state = readout('image');
+      const THIN = ['Trillion3D temporal measure thin geometry coverage', 'Trillion3D temporal detect thin geometry', 'Trillion3D temporal thin geometry weight relaxation'];
+      let timer = null, sampled = 0;
+      world.diagnostic.time.open({ every: 4 }).then((opened) => (timer = opened));
+      const shownMs = (ms) => `${ms.toLocaleString(language(), { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ms`;
+      // The flicker measure runs where the rejection widens by it — its setting, or the level's
+      // (`high` and `max`) —, and in an analysis view whatever they say; never with the pass off
+      // or bypassed.
+      const flickerState = () => {
+        if (ui.level === 'off' || shownView === 'no-temporal-aa') return 'flicker.noPass';
+        const rejects = ui.flickerRejection === 'level' ? ui.level === 'high' || ui.level === 'max' : ui.flickerRejection === 'on';
+        if (rejects) return 'flicker.running';
+        if (ANALYSIS_VIEWS.includes(shownView)) return 'flicker.view';
+        return ui.flickerRejection === 'off' ? 'flicker.setting' : 'flicker.level';
+      };
+      world.onFrame(({ delta, metrics }) => {
+        if (ui.train) {
+          trainTime += Math.min(delta, 0.25);
+          world.invalidate();
+        }
+        train.position.x = trainAt(trainTime);
+        if (ui.drift) {
+          driftTime += Math.min(delta, 0.05);
+          const now = sway(driftTime);
+          world.camera.position.add(spot.set(now[0] - swayed[0], now[1] - swayed[1], now[2] - swayed[2]));
+          world.controls.target.add(spot);
+          swayed = now;
+          world.controls.update();
+          world.invalidate();
+        }
+        const why = metrics.drawnBecause;
+        state(say(why == null ? 'held' : why === 'taaConverging' ? 'converging' : 'drawn'));
+        flicker(say(flickerState()));
+        if ((sampled += delta) < 0.5) return;
+        sampled = 0;
+        const sample = metrics.gpuPassMs;
+        if (sample?.passes) {
+          // A pass the driver skipped, empty, wrote no time: it cost none.
+          const timed = sample.passes.filter((pass) => pass.name.startsWith('Trillion3D temporal') && pass.gpuMs != null);
+          const thin = timed.filter((pass) => THIN.includes(pass.name));
+          passTime(timed.length ? shownMs(timed.reduce((sum, pass) => sum + pass.gpuMs, 0)) : say('notRun'));
+          thinTime(thin.length ? shownMs(thin.reduce((sum, pass) => sum + pass.gpuMs, 0)) : say('notRun'));
+        } else {
+          passTime('—');
+          thinTime('—');
+        }
+        const held = Object.entries(metrics.gpuAllocatedByLabel ?? {}).filter(([label]) => /^Trillion3D TAA (history|validity) \d+$/.test(label));
+        const frames = held.filter(([label]) => label.startsWith('Trillion3D TAA history')).length;
+        const mib = held.reduce((sum, [, bytes]) => sum + bytes, 0) / 2 ** 20;
+        memory(frames ? say('memory', { frames, mib: mib.toLocaleString(language(), { maximumFractionDigits: 1 }) }) : say('noHistory'));
+      });
+      addEventListener(
+        'pagehide',
+        () => {
+          timer?.close();
+          world.dispose();
+        },
+        { once: true },
+      );
+    </script>
+  </body>
+</html>

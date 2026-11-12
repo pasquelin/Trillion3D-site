@@ -1,0 +1,395 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Shadow pages kept between frames</title>
+    <meta name="thumbnail" content="6" />
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #9fb8d6;
+      }
+      canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+      }
+      p {
+        position: absolute;
+        bottom: 0;
+        right: 0;
+        margin: 0.5rem;
+        color: white;
+        font: 12px system-ui;
+        text-shadow: 0 1px 2px rgb(0 0 0 / 0.6);
+      }
+      a {
+        color: inherit;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+    <p>
+      Hero © Alban Pasquelin —
+      <a href="https://polyformproject.org/licenses/noncommercial/1.0.0/">PolyForm Noncommercial 1.0.0</a>.
+    </p>
+    <script type="module">
+      import { createWorld, animation, geometry, light, material, math, metric, object, texture, wrap } from '../runtime/engine.js';
+      import { controls, readout, language, sineHash } from '../runtime/kit.js';
+
+      // THE SUN'S SHADOW IS ONE HUGE TEXTURE CUT INTO PAGES, Unreal's Virtual Shadow Maps. A sun
+      // lights the pebble at your feet and the hill a kilometre away, and one shadow map would need
+      // millions of texels a side to keep both sharp. So the engine lays a clipmap round the eye:
+      // levels each twice as wide as the one inside it, level n spanning 2^(n+3) cm, each a virtual
+      // texture 16,384 texels a side cut into 128 × 128 pages of 128 × 128 texels. Every image it
+      // marks the pages the pixels on the screen read, gives them room in a pool of physical pages
+      // and draws the casters into those pages alone. And it keeps them: each page holds two layers,
+      // a static one for what stands still and a dynamic one for what moves, and a layer nothing
+      // touched is read from the pool again the next image, never drawn again. The cloister's walls
+      // cost their shadow once; Hero costs only the dynamic layers its own shadow crosses.
+      const world = createWorld('view', { controls: 'orbit' });
+      world.exposure = 1.25;
+      // The engine's sky (`world.scene.sky`, set below with the fields): air that scatters the page's
+      // sun, and the sky's light captured into the shade. No clouds: nothing in the courtyard's
+      // light changes but what the page moves.
+
+      // THE SUN, the one light that casts. A directional light that casts shadows draws them into
+      // virtual pages (`world.shadows.shadowVirtualEnable`, on by default).
+      const sun = light.directional({ color: '#ffe6c4', intensity: 7, castShadow: true, atmosphereSunIndex: 0 });
+      world.scene.add(sun);
+
+      // A CLOISTER: a square courtyard of flagstones, an arcade on each side under a tiled roof, a
+      // fountain in the middle, benches and four orange trees. All of it stands still: its shadow is
+      // drawn once into the pages' static layers and read from them every image after.
+      const paving = (() => {
+        const SIZE = 512, bytes = new Uint8Array(SIZE * SIZE * 4);
+        // Four by four flagstones a tile, each its own shade of limestone, a darker joint round it.
+        for (let y = 0; y < SIZE; y++)
+          for (let x = 0; x < SIZE; x++) {
+            const u = x % 128, v = y % 128, edge = Math.min(u, v, 127 - u, 127 - v);
+            const stone = 0.86 + 0.14 * sineHash(Math.floor(x / 128) * 7 + Math.floor(y / 128) * 31, 1) + 0.04 * sineHash(x * 13 + y * 7919, 2);
+            const shade = stone * (edge < 3 ? 0.55 + (0.1 * edge) / 3 : 1), at = (y * SIZE + x) * 4;
+            bytes[at] = Math.min(255, 208 * shade);
+            bytes[at + 1] = Math.min(255, 192 * shade);
+            bytes[at + 2] = Math.min(255, 166 * shade);
+            bytes[at + 3] = 255;
+          }
+        const tile = texture.data(bytes, SIZE, SIZE, 'rgba');
+        tile.colorSpace = 'srgb';
+        tile.wrap = wrap.repeat;
+        tile.repeat.set(8, 8);
+        return tile;
+      })();
+      const ground = object.mesh(geometry.box(32, 0.2, 32), material.meshStandard({ color: '#ffffff', map: paving, roughness: 0.82 }));
+      ground.position.y = -0.1;
+      // Dry fields round the cloister, 20 km out, so they reach the horizon from any height the
+      // orbit allows (the camera's far plane goes past them, below), and a light haze over them. They
+      // cast no shadow (`castShadow = false`): nothing stands under them for one to fall on.
+      const fields = object.mesh(geometry.cylinder(20000, 20000, 0.2, 96), material.meshStandard({ color: '#8f8a62', roughness: 0.95 }));
+      fields.position.y = -0.12;
+      fields.castShadow = false;
+      world.scene.sky = { atmosphere: true, sun: false, skyLight: true, clouds: false, heightFog: { baseDensity: 0.002, falloff: 0.02 } };
+      world.scene.add(fields);
+      const limestone = material.meshStandard({ color: '#dccbb0', roughness: 0.78 });
+      const plaster = material.meshStandard({ color: '#d6ad80', roughness: 0.9 });
+      // Barrel tiles: a shade across each channel, a darker line at each course, laid along the slope.
+      const tiling = (() => {
+        const W = 64, H = 64, bytes = new Uint8Array(W * H * 4);
+        for (let y = 0; y < H; y++)
+          for (let x = 0; x < W; x++) {
+            const across = 0.62 + 0.38 * Math.sin((Math.PI * (x % 16)) / 16) ** 0.6;
+            const shade = across * (y % 16 < 2 ? 0.6 : 1) * (0.94 + 0.06 * sineHash(Math.floor(x / 16) * 5 + Math.floor(y / 16) * 17, 3)), at = (y * W + x) * 4;
+            bytes[at] = 255 * shade;
+            bytes[at + 1] = 255 * shade;
+            bytes[at + 2] = 255 * shade;
+            bytes[at + 3] = 255;
+          }
+        const map = texture.data(bytes, W, H, 'rgba');
+        map.colorSpace = 'srgb';
+        map.wrap = wrap.repeat;
+        map.repeat.set(12, 1.2);
+        return map;
+      })();
+      const tiles = material.meshStandard({ color: '#b5603c', map: tiling, roughness: 0.7 });
+      world.scene.add(ground);
+
+      // An arcade: a wall of six round arches, one flat outline extruded 60 cm deep
+      // (`geometry.extrude`): its piers, the arches' heads and the wall over them in one solid. The
+      // courtyard's inner side is 17.4 m: six openings of 2.2 m and seven piers of 60 cm, the two
+      // at the corners as wide as the others.
+      const BAY = 2.8, OPENING = 2.2, SPRING = 2.7, HEIGHT = 5, DEPTH = 0.6, INNER = 9;
+      function arcadeWall(half) {
+        const outline = math.shape().moveTo(-half, 0);
+        for (let k = 0; k < 6; k++) {
+          const centre = (k - 2.5) * BAY, r = OPENING / 2;
+          outline.lineTo(centre - r, 0);
+          for (let step = 0; step <= 24; step++) {
+            const a = Math.PI * (1 - step / 24);
+            outline.lineTo(centre + r * Math.cos(a), SPRING + r * Math.sin(a));
+          }
+          outline.lineTo(centre + r, 0);
+        }
+        outline.lineTo(half, 0).lineTo(half, HEIGHT).lineTo(-half, HEIGHT).lineTo(-half, 0);
+        const wall = geometry.extrude(outline, { depth: DEPTH, bevelEnabled: false });
+        wall.translate(0, 0, -DEPTH / 2);
+        return wall;
+      }
+      // Each side: the arcade, a cornice along its top, the walk's back wall 3.9 m behind and a roof
+      // of tiles sloping from the back wall down to the cornice. The north and south arcades run
+      // past the corners; the east and west ones meet them.
+      for (const [turn, half] of [[0, INNER + DEPTH / 2], [Math.PI / 2, INNER - DEPTH / 2], [Math.PI, INNER + DEPTH / 2], [-Math.PI / 2, INNER - DEPTH / 2]]) {
+        const side = object.group();
+        const face = object.mesh(arcadeWall(half), limestone);
+        face.position.z = -INNER;
+        const cornice = object.mesh(geometry.box(half * 2 + 0.3, 0.3, DEPTH + 0.3), limestone);
+        cornice.position.set(0, HEIGHT + 0.15, -INNER);
+        const back = object.mesh(geometry.box(half * 2 + 7.2, 6.4, 0.5), plaster);
+        back.position.set(0, 3.2, -INNER - 3.9);
+        const roof = object.mesh(geometry.box(half * 2 + 7.4, 0.22, 4.6), tiles);
+        roof.position.set(0, 5.95, -INNER - 2.05);
+        roof.rotation.x = 0.27;
+        side.add(face, cornice, back, roof);
+        side.rotation.y = turn;
+        world.scene.add(side);
+      }
+      // The fountain: an octagonal kerb of eight stones round a dark still pool, a column in the
+      // pool and a bowl on the column. The pool is an octagon too, turned to the kerb's corners, its
+      // sides under the middle of the stones so no gap shows between the water and the kerb.
+      const KERB = 3.1, SIDE = 2 * KERB * Math.tan(Math.PI / 8);
+      for (let k = 0; k < 8; k++) {
+        const a = (k / 8) * Math.PI * 2;
+        const stone = object.mesh(geometry.box(SIDE + 0.32, 0.55, 0.32), limestone);
+        stone.position.set(KERB * Math.sin(a), 0.275, KERB * Math.cos(a));
+        stone.rotation.y = a;
+        world.scene.add(stone);
+      }
+      const POOL = KERB / Math.cos(Math.PI / 8);
+      const pool = object.mesh(geometry.cylinder(POOL, POOL, 0.05, 8), material.meshStandard({ color: '#22424a', roughness: 0.05 }));
+      pool.position.y = 0.4;
+      pool.rotation.y = Math.PI / 8;
+      const column = object.mesh(geometry.cylinder(0.22, 0.3, 1.9, 24), limestone);
+      column.position.y = 0.95;
+      const bowl = object.mesh(geometry.cylinder(1.15, 0.45, 0.4, 32), limestone);
+      bowl.position.y = 2.05;
+      const finial = object.mesh(geometry.sphere(0.2, 24, 12), limestone);
+      finial.position.y = 2.45;
+      world.scene.add(pool, column, bowl, finial);
+      // Four stone benches facing the fountain, and an orange tree in a terracotta tub in each
+      // corner, its round crown hung with fruit: low enough (3.2 m) that the one under the eye stays
+      // out of the opening view.
+      for (let k = 0; k < 4; k++) {
+        const a = (k / 4) * Math.PI * 2;
+        const bench = object.group();
+        const seat = object.mesh(geometry.box(2.2, 0.12, 0.6), limestone);
+        seat.position.y = 0.46;
+        bench.add(seat);
+        for (const x of [-0.8, 0.8]) {
+          const leg = object.mesh(geometry.box(0.16, 0.4, 0.5), limestone);
+          leg.position.set(x, 0.2, 0);
+          bench.add(leg);
+        }
+        bench.position.set(7.6 * Math.sin(a), 0, 7.6 * Math.cos(a));
+        bench.rotation.y = a;
+        world.scene.add(bench);
+      }
+      const terracotta = material.meshStandard({ color: '#9c5638', roughness: 0.75 });
+      const bark = material.meshStandard({ color: '#4a3a2a', roughness: 0.9 });
+      const leaves = material.meshStandard({ color: '#2c5022', roughness: 0.6 });
+      const peel = material.meshStandard({ color: '#e8892a', roughness: 0.45 });
+      const fruit = geometry.sphere(0.07, 12, 8);
+      for (const [x, z] of [[-6.8, -6.8], [6.8, -6.8], [6.8, 6.8], [-6.8, 6.8]]) {
+        const tree = object.group();
+        const tub = object.mesh(geometry.cylinder(0.55, 0.42, 0.8, 24), terracotta);
+        tub.position.y = 0.4;
+        const trunk = object.mesh(geometry.cylinder(0.06, 0.08, 1, 10), bark);
+        trunk.position.y = 1.3;
+        const crown = object.mesh(geometry.sphere(0.9, 24, 16), leaves);
+        crown.position.y = 2.3;
+        tree.add(tub, trunk, crown);
+        // Fourteen oranges spread over the crown by the golden angle, a little into the leaves.
+        for (let k = 0; k < 14; k++) {
+          const up = 1 - (2 * (k + 0.5)) / 14, round = Math.sqrt(1 - up * up), turn = k * 2.39996;
+          const orange = object.mesh(fruit, peel);
+          orange.position.set(0.88 * round * Math.cos(turn), 2.3 + 0.88 * up, 0.88 * round * Math.sin(turn));
+          tree.add(orange);
+        }
+        tree.position.set(x, 0, z);
+        world.scene.add(tree);
+      }
+
+      // HERO walks round the fountain: the one thing in the courtyard that moves, so while the sun
+      // stands still the only layers drawn again are those its shadow crosses. An object that moves
+      // has its shadow drawn into the pages' dynamic layer (`Object3D.mobility`: a `'static'` one
+      // goes there at its first move and back once it has stood still a while), drawn again over the
+      // static layer, which is kept.
+      const hero = await world.scene.load('../assets/examples/hero/cache/native/full/manifest.json');
+      const clip = (name) => hero.animations.find((each) => each.name === name);
+      const mixer = animation.createMixer(hero);
+      mixer.rootBone = 'Root';
+      const walk = mixer.clipAction(clip('walk')), idle = mixer.clipAction(clip('idle'));
+      walk.rootMotion = idle.rootMotion = true;
+      walk.play();
+      // Hero starts on the west of the ring and, by the sixth second, walks its near half, between
+      // the eye and the fountain, where the pages are finest.
+      const RING = 5.2, PACE = 0.8, FADE = 0.4;
+      let angle = -1.45, stride = 1;
+      const place = () => {
+        hero.position.set(RING * Math.sin(angle), 0, RING * Math.cos(angle));
+        // Hero faces +Z; the walk round the ring heads along (cos, 0, −sin).
+        hero.rotation.y = Math.atan2(Math.cos(angle), -Math.sin(angle));
+      };
+      place();
+
+      // THE SUN'S COURSE: from the south at noon round to the west at dusk, higher at midday.
+      const aim = (hour) => {
+        const bearing = ((hour - 12) * Math.PI) / 12;
+        const height = Math.max(0.1, (Math.PI / 3) * Math.sin((Math.PI * (hour - 6)) / 12));
+        sun.position.set(-Math.sin(bearing) * Math.cos(height) * 100, Math.sin(height) * 100, Math.cos(bearing) * Math.cos(height) * 100);
+      };
+      // The hour the sun stands at: the slider's, or, while the sun moves, the page's own clock.
+      let hour = 15;
+
+      // THE PAGES ON THE GROUND. `world.diagnostic.inspect()` hands back what the next image computed
+      // (`FrameInspection`), the sun's shadow among it: one record a clipmap level, with every page
+      // that level mapped for the image as four world corners on a plane facing the sun. Each corner
+      // is slid along the sun's direction down to the flagstones, and each page's outline is drawn
+      // there as an engine guide (`world.guides.lines`), one colour a level: small pages under the
+      // eye, twice as wide at each level out — every level, or one alone counted from the finest.
+      // Levels whose pages are wider than six metres are left out. Under a low sun a square page lies
+      // on the ground as a long quadrilateral.
+      // The colour of level n: a hue 50° further round the wheel at each level, orange at level 8.
+      const tintOf = (level) => {
+        const hue = ((((level - 8) * 50 + 20) % 360) + 360) % 360;
+        return [0, 8, 4].map((n) => {
+          const k = (n + hue / 30) % 12;
+          return 0.5 - 0.5 * Math.max(-1, Math.min(k - 3, 9 - k, 1));
+        });
+      };
+      const SHOWN = ['all', 'finest', 'second', 'third'];
+      let pagesGuide = null;
+      function showPages(seen) {
+        const positions = [], colours = [];
+        // A page of level n is 2^(n+3) cm over 128 pages.
+        const sideOf = (level) => 2 ** (level + 3) / 100 / 128;
+        const maps = seen.shadows.filter(({ kind, level, pages, direction }) => kind === 'directional' && pages.length && direction[1] < 0 && sideOf(level) <= 6);
+        if (!maps.length) return;
+        const levels = [...new Set(maps.map(({ level }) => level))].sort((a, b) => a - b);
+        const only = levels[SHOWN.indexOf(ui.levels) - 1];
+        for (const { level, pages, direction } of maps) {
+          if (ui.levels !== 'all' && level !== only) continue;
+          const tint = tintOf(level);
+          for (let page = 0; page < pages.length / 12; page++) {
+            const corners = [];
+            for (let corner = 0; corner < 4; corner++) {
+              const p = 12 * page + 3 * corner, t = (0.03 - pages[p + 1]) / direction[1];
+              corners.push([pages[p] + direction[0] * t, 0.03, pages[p + 2] + direction[2] * t]);
+            }
+            for (const [a, b] of [[0, 1], [1, 2], [2, 3], [3, 0]]) {
+              positions.push(...corners[a], ...corners[b]);
+              colours.push(...tint, ...tint);
+            }
+          }
+        }
+        finestShown(`${(sideOf(levels[0]) * 100).toLocaleString(language(), { maximumFractionDigits: 0 })} cm`);
+        if (!positions.length) return pagesGuide?.setVisible(false);
+        if (!pagesGuide) pagesGuide = world.guides.lines({ positions, colors: colours, width: 2 });
+        else pagesGuide.setPositions(positions).setColors(colours);
+        pagesGuide.setVisible(ui.levels !== 'none');
+      }
+
+      // THE CONTROLS. `keepPages` is the shadow maps' own setting (`world.shadows.shadowCache`): off,
+      // every page asked is drawn again every image, as a shadow map without a cache would be. Each
+      // setting is written only when its own control changes.
+      const ui = controls(
+        { levels: [...SHOWN, 'none'], walking: true, hour: [11, 18.5, 15, 0.05], sunMoves: false, keepPages: true },
+        (values, key) => {
+          if (key === undefined || key === 'keepPages') world.shadows = { shadowCache: values.keepPages };
+          if (key === 'levels') pagesGuide?.setVisible(values.levels !== 'none');
+          // Hero's walk and its idle cross-faded (`Action.crossFadeTo`): the one coming in starts
+          // from nothing and the other fades out, both over 0.4 s.
+          if (key === 'walking') {
+            if (values.walking) idle.crossFadeTo(walk, FADE);
+            else walk.crossFadeTo(idle, FADE);
+          }
+          // The slider sets the hour; when the sun stops moving, it goes back to the slider's hour.
+          if (key === undefined || key === 'hour' || (key === 'sunMoves' && !values.sunMoves)) {
+            hour = values.hour;
+            aim(hour);
+          }
+          world.invalidate();
+        },
+      );
+
+      // THE COUNTS, as the frame's metrics publish them (`metric.frame`), read back from the GPU a
+      // few images late. The engine counts the pages the image asked for, then, one a layer — a page
+      // holds a static layer and a dynamic one —, the layers found in the pool still good, and the
+      // layers cleared then drawn into again. With pages kept and only Hero moving, a few dozen
+      // layers are drawn; turn the sun, or stop keeping pages, and every page asked is drawn. A
+      // dynamic layer nothing moved over and already empty is neither kept nor drawn: it is left as
+      // it is. Then the GPU time of drawing the casters into the pages (`shadowVsmRenderMs`), what
+      // keeping them saves; the GPU time of the whole shadow stage (`gpuShadowsMs`: marking the
+      // pages, giving them room, drawing them and reading them back onto the image), most of which
+      // is paid kept or not; the memory of the pool of physical pages; the side of the finest page
+      // the last inspection mapped, which halves each time the eye comes twice as close; and the
+      // hour the sun stands at.
+      const asked = readout('pagesAsked'), kept = readout('layersKept'), drawn = readout('layersDrawn');
+      const drawing = readout('drawingTime'), time = readout('shadowTime'), poolSize = readout('pool'), finestShown = readout('finestPage');
+      const clock = readout('sunHour');
+      const count = (value) => (value == null ? '—' : value.toLocaleString(language()));
+      const ms = (value) => (value == null ? '—' : `${value.toFixed(2)} ms`);
+      const timeOfDay = new Intl.DateTimeFormat(language(), { hour: 'numeric', minute: '2-digit' });
+      let shown = 0, inspecting = false;
+      world.onFrame(({ time: now }) => {
+        if (now - shown < 0.25) return;
+        shown = now;
+        const m = metric.frame(world);
+        asked(count(m.shadowVsmPagesRequested));
+        kept(count(m.shadowVsmPagesCached));
+        drawn(count(m.shadowVsmPagesRendered));
+        drawing(ms(m.shadowVsmRenderMs));
+        time(ms(m.gpuShadowsMs));
+        poolSize(m.shadowPoolBytes == null ? '—' : `${(m.shadowPoolBytes / 2 ** 20).toFixed(0)} MB`);
+        clock(timeOfDay.format(new Date(2000, 5, 21, Math.floor(hour), Math.floor((hour % 1) * 60))));
+        // One inspection at a time, four a second: each reads the next image.
+        if (ui.levels === 'none' || inspecting) return;
+        inspecting = true;
+        world.diagnostic
+          .inspect()
+          .then((seen) => seen && showPages(seen))
+          .finally(() => (inspecting = false));
+      });
+
+      // Each frame: Hero goes round the ring at the walk's pace, its stride ramped over the same
+      // 0.4 s as the cross-fade, so it slows to a stop as the walk fades into the idle and sets off
+      // as it fades back; the sun, when asked, crosses the sky an hour every three seconds.
+      world.beforeFrame(({ delta }) => {
+        const step = Math.min(delta, 0.05);
+        stride = ui.walking ? Math.min(1, stride + step / FADE) : Math.max(0, stride - step / FADE);
+        if (stride > 0) {
+          angle += (PACE * stride * step) / RING;
+          place();
+        }
+        if (ui.sunMoves) {
+          hour = hour >= 18.5 ? 11 : hour + step / 3;
+          aim(hour);
+        }
+        // Every image is drawn, still or not: what the pages cost is read on each.
+        world.invalidate();
+      });
+
+      // From above the cloister's north-west corner, over its orange tree, down across the fountain
+      // to the far arcades and a strip of sky.
+      world.camera.fov = 55;
+      world.camera.far = 25000;
+      world.camera.position.set(-8.2, 7.2, 8.6);
+      world.controls.target.set(0.6, 0.5, -3.4);
+      world.controls.minDistance = 2;
+      world.controls.maxDistance = 40;
+      world.controls.maxPolarAngle = Math.PI / 2 - 0.04;
+      addEventListener('pagehide', () => world.dispose(), { once: true });
+    </script>
+  </body>
+</html>

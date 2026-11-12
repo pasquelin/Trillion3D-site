@@ -1,0 +1,545 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>An eye that looks</title>
+    <meta name="thumbnail" content="4" />
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #0e0b0d;
+      }
+      canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+    <script type="module">
+      import { buffer, camera, createWorld, geometry, light, material, math, object } from '../runtime/engine.js';
+      import { controls, pointerRay, readout, words } from '../runtime/kit.js';
+
+      // Two eyes in close-up, wearing the engine's eye shading model and following the pointer,
+      // set in a face of skin sculpted in the page, with lids that blink, lashes and brows.
+      const world = createWorld('view', { controls: 'orbit' });
+      world.exposure = 1;
+      world.scene.background = math.color('#0e0b0d');
+
+      // ---- sculpting helpers ----
+      // Shapes are signed distance functions — rounded cones, ellipsoids and shells blended by a
+      // smooth minimum — closed into meshes by surface nets (`polygonize`): a vertex in each cell
+      // of a grid the surface crosses, a quad across each edge of the grid the surface cuts, the
+      // grid sampled finely only near the surface a coarse pass finds. Each vertex is then pulled
+      // onto the surface along the function's gradient, three times so that it lands on a thin
+      // edge too, and the gradient there is its normal. `keep` chooses the quads kept, by their
+      // centre. The meshes are page geometry (`geometry.createBuffer`).
+      const smin = (a, b, k) => {
+        const h = Math.max(k - Math.abs(a - b), 0) / k;
+        return Math.min(a, b) - h * h * k * 0.25;
+      };
+      const smax = (a, b, k) => -smin(-a, -b, k);
+      function roundCone([ax, ay, az], [bx, by, bz], ra, rb) {
+        const bax = bx - ax, bay = by - ay, baz = bz - az;
+        const l2 = bax * bax + bay * bay + baz * baz;
+        return (x, y, z) => {
+          const pax = x - ax, pay = y - ay, paz = z - az;
+          let h = (pax * bax + pay * bay + paz * baz) / l2;
+          h = h < 0 ? 0 : h > 1 ? 1 : h;
+          const dx = pax - bax * h, dy = pay - bay * h, dz = paz - baz * h;
+          return Math.sqrt(dx * dx + dy * dy + dz * dz) - (ra + (rb - ra) * h);
+        };
+      }
+      function ellipsoid([cx, cy, cz], [rx, ry, rz]) {
+        return (x, y, z) => {
+          const u = (x - cx) / rx, v = (y - cy) / ry, w = (z - cz) / rz;
+          const k0 = Math.sqrt(u * u + v * v + w * w);
+          const k1 = Math.sqrt((u / rx) ** 2 + (v / ry) ** 2 + (w / rz) ** 2);
+          return k1 > 0 ? (k0 * (k0 - 1)) / k1 : -Math.min(rx, ry, rz);
+        };
+      }
+      function polygonize(sdf, min, max, step, keep = () => true) {
+        const n = [0, 1, 2].map((a) => Math.ceil((max[a] - min[a]) / step) + 1);
+        const [nx, ny, nz] = n;
+        const C = 4, coarse = step * C;
+        const cn = n.map((v) => Math.ceil((v - 1) / C) + 1);
+        const cfield = new Float32Array(cn[0] * cn[1] * cn[2]);
+        for (let k = 0, at = 0; k < cn[2]; k++)
+          for (let j = 0; j < cn[1]; j++)
+            for (let i = 0; i < cn[0]; i++, at++) cfield[at] = sdf(min[0] + i * coarse, min[1] + j * coarse, min[2] + k * coarse);
+        // Farther from the surface than half a coarse cell's diagonal and a fine one's, with room
+        // to spare, a coarse sample stands in for the fine ones round it.
+        const band = (coarse * 0.87 + step * 1.73) * 1.5;
+        const field = new Float32Array(nx * ny * nz);
+        for (let k = 0, at = 0; k < nz; k++)
+          for (let j = 0; j < ny; j++)
+            for (let i = 0; i < nx; i++, at++) {
+              const near = cfield[Math.round(i / C) + cn[0] * (Math.round(j / C) + cn[1] * Math.round(k / C))];
+              field[at] = Math.abs(near) > band ? near : sdf(min[0] + i * step, min[1] + j * step, min[2] + k * step);
+            }
+        const id = (i, j, k) => i + nx * (j + ny * k);
+        const cells = new Int32Array(nx * ny * nz).fill(-1);
+        const position = [];
+        const corners = [[0, 0, 0], [1, 0, 0], [0, 1, 0], [1, 1, 0], [0, 0, 1], [1, 0, 1], [0, 1, 1], [1, 1, 1]];
+        const edges = [[0, 1], [2, 3], [4, 5], [6, 7], [0, 2], [1, 3], [4, 6], [5, 7], [0, 4], [1, 5], [2, 6], [3, 7]];
+        const value = new Float32Array(8);
+        for (let k = 0; k < nz - 1; k++)
+          for (let j = 0; j < ny - 1; j++)
+            for (let i = 0; i < nx - 1; i++) {
+              let inside = 0;
+              for (let c = 0; c < 8; c++) {
+                value[c] = field[id(i + corners[c][0], j + corners[c][1], k + corners[c][2])];
+                if (value[c] < 0) inside++;
+              }
+              if (inside === 0 || inside === 8) continue;
+              let sx = 0, sy = 0, sz = 0, count = 0;
+              for (const [a, b] of edges) {
+                if (value[a] < 0 === value[b] < 0) continue;
+                const t = value[a] / (value[a] - value[b]);
+                sx += corners[a][0] + (corners[b][0] - corners[a][0]) * t;
+                sy += corners[a][1] + (corners[b][1] - corners[a][1]) * t;
+                sz += corners[a][2] + (corners[b][2] - corners[a][2]) * t;
+                count++;
+              }
+              cells[id(i, j, k)] = position.length / 3;
+              position.push(min[0] + (i + sx / count) * step, min[1] + (j + sy / count) * step, min[2] + (k + sz / count) * step);
+            }
+        const index = [];
+        const quad = (a, b, c, d, flip) => {
+          if (a < 0 || b < 0 || c < 0 || d < 0) return;
+          const at = (q) => (position[3 * a + q] + position[3 * b + q] + position[3 * c + q] + position[3 * d + q]) / 4;
+          if (!keep(at(0), at(1), at(2))) return;
+          if (flip) index.push(a, c, b, a, d, c);
+          else index.push(a, b, c, a, c, d);
+        };
+        for (let k = 1; k < nz - 1; k++)
+          for (let j = 1; j < ny - 1; j++)
+            for (let i = 1; i < nx - 1; i++) {
+              const here = field[id(i, j, k)] < 0;
+              if (here !== field[id(i + 1, j, k)] < 0) quad(cells[id(i, j - 1, k - 1)], cells[id(i, j, k - 1)], cells[id(i, j, k)], cells[id(i, j - 1, k)], !here);
+              if (here !== field[id(i, j + 1, k)] < 0) quad(cells[id(i - 1, j, k - 1)], cells[id(i - 1, j, k)], cells[id(i, j, k)], cells[id(i, j, k - 1)], !here);
+              if (here !== field[id(i, j, k + 1)] < 0) quad(cells[id(i - 1, j - 1, k)], cells[id(i, j - 1, k)], cells[id(i, j, k)], cells[id(i - 1, j, k)], !here);
+            }
+        // Only the vertices of kept quads are handed on, each pulled onto the surface.
+        const renumber = new Int32Array(position.length / 3).fill(-1);
+        const kept = [], normal = [];
+        const e = step * 0.25;
+        for (let q = 0; q < index.length; q++) {
+          const v = index[q];
+          if (renumber[v] < 0) {
+            renumber[v] = kept.length / 3;
+            let x = position[3 * v], y = position[3 * v + 1], z = position[3 * v + 2], gx = 0, gy = 0, gz = 0, len = 1;
+            for (let pass = 0; pass < 4; pass++) {
+              const d = sdf(x, y, z);
+              gx = sdf(x + e, y, z) - d;
+              gy = sdf(x, y + e, z) - d;
+              gz = sdf(x, y, z + e) - d;
+              len = Math.sqrt(gx * gx + gy * gy + gz * gz) || 1;
+              if (pass === 3) break;
+              const pull = Math.max(-step, Math.min(step, (d * e) / len));
+              x -= (gx / len) * pull;
+              y -= (gy / len) * pull;
+              z -= (gz / len) * pull;
+            }
+            kept.push(x, y, z);
+            normal.push(gx / len, gy / len, gz / len);
+          }
+          index[q] = renumber[v];
+        }
+        return { position: kept, normal, index };
+      }
+      const meshOf = ({ position, normal, index }) =>
+        geometry.createBuffer({ position: buffer.float32(position, 3), normal: buffer.float32(normal, 3), index: buffer.uint32(index, 1) });
+
+      // ---- the face around the eyes ----
+      // Sizes are a person's: an eyeball of 24 mm, the eyes 63 mm apart. Round each eye, places
+      // are named by two angles from its centre: `alpha` sideways (toward the temple) and `beta`
+      // round the eye's horizontal axis (up), the axis its upper lid turns about.
+      const EYE = 0.012;
+      const EYES = [[0.0315, 0, 0], [-0.0315, 0, 0]];
+      const anglesAt = (dx, dy, dz, side) => {
+        const r = Math.sqrt(dx * dx + dy * dy + dz * dz) || 1e-9;
+        return { r, alpha: Math.asin(Math.max(-1, Math.min(1, (dx * side) / r))), beta: Math.atan2(dy, dz) };
+      };
+      // The opening, an almond 2 × 0.86 rad across: the margin of the upper lid, of the lower one
+      // and the fold of skin above the upper lid, each a height `beta` for each `alpha`; the outer
+      // corner a little higher than the inner one.
+      const W = 0.86;
+      const spanOf = (alpha) => Math.max(0, 1 - (alpha / W) ** 2);
+      const upperOf = (alpha) => 0.36 * spanOf(alpha) ** 0.55 + 0.045 * (alpha / W);
+      const lowerOf = (alpha) => -0.42 * spanOf(alpha) ** 0.75 + 0.045 * (alpha / W);
+      const foldOf = (alpha) => upperOf(alpha) + 0.3 * spanOf(alpha) ** 0.6 + 0.05;
+      // Angles become lengths over a sphere of 13.5 mm, about the lids' own.
+      const ARC = 0.0135;
+      // The lining of each socket, part of the skin: the lower lid, a shell 2.1 mm thick round the
+      // eyeball, open above its margin between the corners; and above the eye the fold, a shell
+      // farther out, open below the crease. Between the two the upper lid moves (below).
+      const linings = EYES.map(([ex, ey, ez]) => {
+        const side = Math.sign(ex);
+        return (x, y, z) => {
+          const { r, alpha, beta } = anglesAt(x - ex, y - ey, z - ez, side);
+          const across = ARC * Math.cos(alpha);
+          const lower = smax(Math.abs(r - 0.0132) - 0.00105, Math.min((beta - lowerOf(alpha)) * across, (W - Math.abs(alpha)) * ARC), 0.0006);
+          const fold = smax(Math.abs(r - 0.0148) - 0.0009, (foldOf(alpha) - beta) * across, 0.0009);
+          return Math.min(lower, fold);
+        };
+      });
+      const head = ellipsoid([0, 0, -0.06], [0.075, 0.1, 0.086]);
+      // The sockets are pressed in shallowly, their rims blended wide, so the brow shades the eye
+      // softly rather than walling it in.
+      const sockets = EYES.map(([x, y, z]) => ellipsoid([x + Math.sign(x) * 0.001, y + 0.003, z + 0.0155], [0.0185, 0.0115, 0.009]));
+      const brows = EYES.map(([x]) => roundCone([Math.sign(x) * 0.012, 0.019, 0.02], [Math.sign(x) * 0.05, 0.021, -0.003], 0.0048, 0.003));
+      const cheeks = EYES.map(([x]) => ellipsoid([x * 1.15, -0.031, 0.006], [0.022, 0.016, 0.016]));
+      const bridge = roundCone([0, 0.012, 0.016], [0, -0.045, 0.038], 0.0048, 0.0085);
+      // A socket reaches no farther than 34 mm from its eye's centre, a lining 19 mm, blends
+      // included: farther, they are skipped, which keeps the sculpting quick.
+      const reaches = (x, y, z, rank, reach) => {
+        const [ex, ey, ez] = EYES[rank];
+        return (x - ex) ** 2 + (y - ey) ** 2 + (z - ez) ** 2 < reach * reach;
+      };
+      const faceShape = (x, y, z) => {
+        let d = head(x, y, z);
+        for (const brow of brows) d = smin(d, brow(x, y, z), 0.016);
+        for (const cheek of cheeks) d = smin(d, cheek(x, y, z), 0.018);
+        d = smin(d, bridge(x, y, z), 0.014);
+        for (let rank = 0; rank < 2; rank++) if (reaches(x, y, z, rank, 0.034)) d = smax(d, -sockets[rank](x, y, z), 0.006);
+        for (let rank = 0; rank < 2; rank++) if (reaches(x, y, z, rank, 0.019)) d = smin(d, linings[rank](x, y, z), 0.002);
+        return d;
+      };
+      // The skin is closed at a 1.2 mm grid, and round each eye, where the lids' margins are
+      // thin, at 0.33 mm: the fine patch reaches 2 mm past where the coarse mesh stops, so the two
+      // overlap on the smooth skin there and leave no crack. Building every mesh of the page
+      // holds it for some 0.8 s before the first image.
+      const NEAR = 0.0185;
+      const nearEye = (x, y, z, reach) => EYES.some(([ex, ey, ez]) => Math.hypot(x - ex, y - ey, z - ez) < reach);
+      const skin = material.meshStandard({
+        color: '#d4a08a',
+        roughness: 0.5,
+        shadingModel: 'subsurfaceProfile',
+        subsurfaceProfile: { scatterRadius: 1.2, falloffColor: [1, 0.37, 0.3] },
+      });
+      world.scene.add(object.mesh(meshOf(polygonize(faceShape, [-0.085, -0.058, -0.014], [0.085, 0.052, 0.05], 0.0012, (x, y, z) => !nearEye(x, y, z, NEAR))), skin));
+      for (const [ex, ey, ez] of EYES) {
+        const R = NEAR + 0.002;
+        const patch = polygonize(faceShape, [ex - R - 0.0005, ey - R - 0.0005, -0.014], [ex + R + 0.0005, ey + R + 0.0005, ez + R + 0.0005], 0.00033, (x, y, z) => Math.hypot(x - ex, y - ey, z - ez) < R);
+        world.scene.add(object.mesh(meshOf(patch), skin));
+      }
+      // The skin wears the subsurface profile (`shadingModel: 'subsurfaceProfile'`), the model the
+      // eye's own scattering shares: both are spread by the same screen-space pass. The pass runs
+      // here with its checkerboard on (`subsurfaceCheckerboard: 1`, Unreal's r.SSS.Checkerboard):
+      // without it, the engine draws the eye model's iris white.
+      world.subsurfaceScattering = { subsurfaceCheckerboard: 1 };
+
+      // ---- the upper lids ----
+      // Each upper lid is a mesh of its own, a shell 1.3 mm thick between the eyeball and the
+      // fold, from its margin up over the top of the eye, its far edges hidden in the skin. It
+      // turns about the eye's horizontal axis (`rotation.x`, down as it grows): 0.84 rad closes
+      // it onto the lower lid, and it follows the eye's pitch by a third, as real lids do.
+      const upperLids = EYES.map(([ex, ey, ez]) => {
+        const side = Math.sign(ex);
+        const shape = (x, y, z) => {
+          const { r, alpha, beta } = anglesAt(x, y, z, side);
+          const across = ARC * Math.cos(alpha), margin = upperOf(alpha);
+          return smax(Math.abs(r - 0.01295) - 0.00065, Math.max((margin - beta) * across, (beta - margin - 1.45) * across, (Math.abs(alpha) - 1.12) * ARC), 0.0005);
+        };
+        const pivot = object.group();
+        pivot.position.set(ex, ey, ez);
+        // Its inner side is kept only near the margin, where it shows.
+        const seen = (x, y, z) => {
+          const { r, alpha, beta } = anglesAt(x, y, z, side);
+          return r > 0.0126 || beta < upperOf(alpha) + 0.2;
+        };
+        pivot.add(object.mesh(meshOf(polygonize(shape, [-0.0152, -0.0035, -0.004], [0.0152, 0.0146, 0.0146], 0.00025, seen)), skin));
+        world.scene.add(pivot);
+        return pivot;
+      });
+
+      // ---- the eye ----
+      // The eye shading model (`shadingModel: 'eye'`), Unreal's Eye: the eyeball's surface keeps a
+      // wet highlight (a specular lobe whose grazing reflectance is one), and in place of a
+      // diffuse lobe the sclera is lit by the light's angle to the surface and the iris by its
+      // angle to the iris's own direction, plus a caustic: the light the cornea bends onto the
+      // side of the iris away from the light, the stronger the deeper the iris sits. Without a
+      // graph a material gives the whole surface one `irisMask` and one `irisDistance`, and the
+      // iris a fixed direction; this graph gives each pixel its own, in the outputs the model reads
+      // them from, as Unreal's eye material does: `clearCoat` the iris mask (0 sclera, 1 iris),
+      // `clearCoatRoughness` the iris distance, `tangent` the iris's direction in the world.
+      const APEX = EYE + 0.0006, IRIS = 0.006;
+      const g = material.graph('surface');
+      // The gaze, which the page writes each frame (`gaze`), and where the pixel lies on the
+      // eyeball: its offset from the centre (`worldPosition` less `objectPosition`), its angle off
+      // the gaze, which places the limbus, the iris's rim on the surface.
+      const gaze = g.channel(g.vectorParameter('gaze', [0, 0, 1, 0]), 'rgb');
+      const fromCentre = g.subtract(g.worldPosition(), g.objectPosition());
+      const out = g.normalize(fromCentre);
+      const offAxis = g.arctangent2(g.length(g.cross(out, gaze)), g.dot(out, gaze));
+      const irisMask = g.saturate(g.divide(g.subtract(0.527, offAxis), 0.031));
+      // The iris lies on a plane behind the cornea, seen through it, as Unreal's eye refraction
+      // draws it: the view (`cameraVector`) bent by the cornea's normal (`vertexNormal`) at the
+      // index of the eye's water, 1.336, and followed down to the plane. The deeper the plane
+      // (`irisDistance`, 0.6 to 3.4 mm under the cornea's tip), the farther the iris shifts against
+      // the eyeball as the eye or the camera turns.
+      const depth = g.scalarParameter('irisDistance', 0.4);
+      const N = g.vertexNormal(), V = g.cameraVector(), ETA = 1 / 1.336;
+      const cosine = g.dot(N, V);
+      const k = g.max(g.oneMinus(g.multiply(ETA * ETA, g.oneMinus(g.multiply(cosine, cosine)))), 0);
+      const bent = g.subtract(g.multiply(N, g.subtract(g.multiply(cosine, ETA), g.sqrt(k))), g.multiply(V, ETA));
+      const plane = g.subtract(APEX, g.lerp(0.0006, 0.0034, depth));
+      const travel = g.divide(g.max(g.subtract(g.dot(fromCentre, gaze), plane), 0), g.max(g.subtract(0, g.dot(bent, gaze)), 0.2));
+      const onIris = g.add(fromCentre, g.multiply(bent, travel));
+      const across = g.length(g.cross(onIris, gaze));
+      // r: 0 at the pupil's centre, 1 at the iris's rim, 6 mm out.
+      const r = g.divide(across, IRIS);
+      // The direction round the axis, as a point on a unit circle: the fibres of the iris run
+      // outward, so its noise is stretched round the circle and long along r.
+      const up = g.normalize(g.subtract(g.constant(0, 1, 0), g.multiply(gaze, g.componentMask(gaze, 'g'))));
+      const side = g.cross(up, gaze);
+      const round = (scale, along, z) =>
+        g.appendVector(g.appendVector(g.multiply(g.divide(g.dot(onIris, side), g.max(across, 0.00001)), scale), g.multiply(g.divide(g.dot(onIris, up), g.max(across, 0.00001)), scale)), g.add(g.multiply(r, along), z));
+      const fibres = g.noise({ position: round(11, 2.5, 0), levels: 4, turbulence: false, outputMin: 0, outputMax: 1 });
+      const crypts = g.noise({ position: round(2.6, 5, 7), levels: 2, turbulence: true, outputMin: 0, outputMax: 1 });
+      const pupil = g.scalarParameter('pupil', 0.34);
+      const shade = g.lerp(g.channel(g.vectorParameter('irisDark', [0.03, 0.08, 0.14, 1]), 'rgb'), g.channel(g.vectorParameter('irisLight', [0.22, 0.42, 0.55, 1]), 'rgb'), g.multiply(fibres, g.lerp(1, 0.55, crypts)));
+      // Round the pupil a warmer ring (the collarette), at the rim a darker one (the limbus).
+      const inner = g.saturate(g.oneMinus(g.divide(g.subtract(r, pupil), 0.22)));
+      const ringed = g.lerp(shade, g.channel(g.vectorParameter('irisCentre', [0.35, 0.3, 0.18, 1]), 'rgb'), g.multiply(inner, 0.55));
+      const limbus = g.saturate(g.divide(g.subtract(r, 0.72), 0.3));
+      const iris = g.multiply(g.multiply(ringed, g.lerp(1, 0.35, limbus)), g.saturate(g.divide(g.subtract(r, pupil), 0.025)));
+      // The sclera: white, warmer and redder toward the corners.
+      const sclera = g.lerp(g.constant(0.86, 0.84, 0.8), g.constant(0.8, 0.6, 0.56), g.saturate(g.divide(g.subtract(offAxis, 0.75), 0.9)));
+      g.output('baseColor', g.lerp(sclera, iris, irisMask));
+      g.output('roughness', g.constant(0.035));
+      g.output('clearCoat', irisMask);
+      g.output('clearCoatRoughness', depth);
+      g.output('tangent', gaze);
+      const eyeMaterial = material.meshStandard({
+        graph: g,
+        shadingModel: 'eye',
+        subsurfaceProfile: { scatterRadius: 0.3, falloffColor: [1, 0.7, 0.6] },
+      });
+      // The eyeball: a sphere whose front swells into a cornea, 0.6 mm proud, so its highlight
+      // slides over the bulge as the eye turns.
+      const ballShape = geometry.sphere(EYE, 128, 96);
+      const at = ballShape.getAttribute('position');
+      for (let v = 0; v < at.count; v++) {
+        const x = at.getX(v), y = at.getY(v), z = at.getZ(v);
+        const off = Math.acos(Math.min(1, y / EYE));
+        const swell = off < 0.62 ? 1 + (0.0006 / EYE) * Math.cos((off / 0.62) * (Math.PI / 2)) ** 2 : 1;
+        at.setXYZ(v, x * swell, y * swell, z * swell);
+      }
+      ballShape.computeVertexNormals();
+      // Each eye wears an instance of the material (`material.instance`), its own gaze written
+      // into it every frame; the other parameters are the parent's, which the panel writes.
+      const eyes = EYES.map((centre, rank) => {
+        const pivot = object.group();
+        pivot.position.set(...centre);
+        const worn = material.instance(eyeMaterial, { gaze: [0, 0, 1, 0] });
+        const ball = object.mesh(ballShape, worn);
+        // The sphere's pole, the cornea, turned to +z: the way the pivot looks (`lookAt`).
+        ball.rotation.x = Math.PI / 2;
+        pivot.add(ball);
+        world.scene.add(pivot);
+        return { pivot, worn, centre: math.vector3(...centre), lid: upperLids[rank] };
+      });
+
+      // ---- the lashes and the brows ----
+      // Thin tapered tubes. The upper lashes are rooted in the upper lid's margin and turn with
+      // it; the lower ones, short and fine, in the lower lid's.
+      const tubes = () => ({ position: [], normal: [], index: [] });
+      const tube = (into, points, r0, r1) => {
+        const first = into.position.length / 3, SIDES = 4;
+        points.forEach((p, k) => {
+          const q = points[Math.min(k + 1, points.length - 1)], o = points[Math.max(k - 1, 0)];
+          const t = [q[0] - o[0], q[1] - o[1], q[2] - o[2]], tl = Math.hypot(...t);
+          const a = Math.abs(t[1]) < 0.9 * tl ? [0, 1, 0] : [1, 0, 0];
+          let n = [t[1] * a[2] - t[2] * a[1], t[2] * a[0] - t[0] * a[2], t[0] * a[1] - t[1] * a[0]];
+          const nl = Math.hypot(...n);
+          n = n.map((c) => c / nl);
+          const b = [(t[1] * n[2] - t[2] * n[1]) / tl, (t[2] * n[0] - t[0] * n[2]) / tl, (t[0] * n[1] - t[1] * n[0]) / tl];
+          const radius = r0 + (r1 - r0) * (k / (points.length - 1));
+          for (let j = 0; j < SIDES; j++) {
+            const turn = (j / SIDES) * Math.PI * 2, c = Math.cos(turn), sn = Math.sin(turn);
+            const d = [n[0] * c + b[0] * sn, n[1] * c + b[1] * sn, n[2] * c + b[2] * sn];
+            into.position.push(p[0] + d[0] * radius, p[1] + d[1] * radius, p[2] + d[2] * radius);
+            into.normal.push(...d);
+            if (k) {
+              const at = first + k * SIDES + j, prev = at - SIDES, nextJ = (j + 1) % SIDES;
+              into.index.push(prev, first + (k - 1) * SIDES + nextJ, at, at, first + (k - 1) * SIDES + nextJ, first + k * SIDES + nextJ);
+            }
+          }
+        });
+      };
+      // A point round an eye (its centre at the origin) by its two angles and its distance, and
+      // the directions there: out from the centre, up the lid (`beta`) and toward the temple.
+      const frameAt = (alpha, beta, radius, side) => {
+        const out = [side * Math.sin(alpha), Math.cos(alpha) * Math.sin(beta), Math.cos(alpha) * Math.cos(beta)];
+        return { at: out.map((c) => c * radius), out, up: [0, Math.cos(beta), -Math.sin(beta)], temple: [side * Math.cos(alpha), -Math.sin(alpha) * Math.sin(beta), -Math.sin(alpha) * Math.cos(beta)] };
+      };
+      const curl = ({ at, out, up, temple }, length, lift, splay) =>
+        [0, 0.25, 0.5, 0.75, 1].map((f) => [0, 1, 2].map((i) => at[i] + length * (out[i] * f * 0.95 + up[i] * lift * (-0.1 * f + 0.5 * f * f) + temple[i] * splay * f)));
+      const still = tubes();
+      const lashPaint = material.meshStandard({ color: '#1c1210', roughness: 0.45 });
+      EYES.forEach(([ex, ey, ez], rank) => {
+        const sideOf = Math.sign(ex), upper = tubes();
+        // Upper: 110 lashes in two staggered rows over the middle 85 % of the margin, longest at
+        // the middle, fanning out toward the corners; rooted inside the lid's front edge so no
+        // root floats.
+        for (let k = 0; k < 110; k++) {
+          const s = -0.85 + (1.7 * (k + 0.5)) / 110, alpha = s * W, span = spanOf(alpha);
+          const length = 0.006 * (0.5 + 0.5 * span) * (0.85 + 0.3 * (((k * 37) % 11) / 11));
+          const frame = frameAt(alpha, upperOf(alpha) + 0.02 + 0.015 * (k % 2), 0.0133, sideOf);
+          tube(upper, curl(frame, length, 1, 0.22 * s + 0.08 * (((k * 13) % 7) / 6 - 0.5)), 0.0001, 0.00002);
+        }
+        upperLids[rank].add(object.mesh(meshOf(upper), lashPaint));
+        // Lower: 60 short, fine lashes over the middle 80 %, curving down and out.
+        for (let k = 0; k < 60; k++) {
+          const s = -0.8 + (1.6 * (k + 0.5)) / 60, alpha = s * W, span = spanOf(alpha);
+          const length = (0.0015 + 0.001 * (((k * 29) % 7) / 6)) * (0.6 + 0.4 * span);
+          const frame = frameAt(alpha, lowerOf(alpha) - 0.025, 0.0139, sideOf);
+          const points = curl(frame, length, -1, 0.3 * Math.max(0, s) + 0.1).map(([x, y, z]) => [x + ex, y + ey, z + ez]);
+          tube(still, points, 0.00006, 0.000015);
+        }
+      });
+      // The brows: short hairs rooted on the brow's skin — found by marching the distance
+      // function in from the front —, laid along it toward the temple, the inner ones rising.
+      const surfaceAt = (x, y) => {
+        let z = 0.06;
+        for (let k = 0; k < 60; k++) {
+          const d = faceShape(x, y, z);
+          if (d < 0.00005) break;
+          z -= d;
+        }
+        const e = 0.0002, d0 = faceShape(x, y, z);
+        const n = [faceShape(x + e, y, z) - d0, faceShape(x, y + e, z) - d0, faceShape(x, y, z + e) - d0];
+        const nl = Math.hypot(...n);
+        return { at: [x, y, z], n: n.map((c) => c / nl) };
+      };
+      EYES.forEach(([ex]) => {
+        const sideOf = Math.sign(ex);
+        for (let k = 0; k < 420; k++) {
+          const f = (k + 0.5) / 420, jitter = (((k * 53) % 17) / 17 - 0.5) * 2;
+          const x = sideOf * (0.013 + 0.039 * f);
+          const y = 0.0215 + 0.0035 * Math.sin(Math.min(1, f * 1.4) * Math.PI * 0.9) - 0.002 * f + jitter * 0.0022 * (1 - 0.5 * f);
+          const { at, n } = surfaceAt(x, y);
+          const rising = Math.max(0, 1 - f * 2.8), sway = (((k * 31) % 13) / 13 - 0.5) * 0.5;
+          const want = [sideOf * (1 - 0.55 * rising), 0.3 + 0.75 * rising + sway, 0];
+          const dot = want[0] * n[0] + want[1] * n[1] + want[2] * n[2];
+          let dir = want.map((c, i) => c - n[i] * dot + n[i] * 0.12);
+          const dl = Math.hypot(...dir);
+          dir = dir.map((c) => c / dl);
+          const length = 0.0042 + 0.0025 * (((k * 29) % 7) / 7);
+          const points = [0, 0.33, 0.66, 1].map((t) => [0, 1, 2].map((i) => at[i] + dir[i] * length * t - n[i] * 0.0006 * t * t));
+          tube(still, points, 0.00005, 0.00002);
+        }
+      });
+      world.scene.add(object.mesh(meshOf(still), lashPaint));
+
+      // ---- the light ----
+      // The key light is a sun to the side (`light.directional`), whose shadow lays the brow's and
+      // the lids' shade on the eyes, soft as a studio key's: its disk is 0.03 rad across
+      // (`angularRadius`). A softbox beside it (`light.rectArea`, no shadow) is the bright
+      // rectangle each cornea mirrors; the sun gives a quarter of its highlight (`specularShare`,
+      // Unreal's Specular Scale), so the softbox is the catchlight. A dim fill all round.
+      const sun = light.directional({ color: '#fff1e2', intensity: 4, castShadow: true, angularRadius: 0.03, specularShare: 0.25 });
+      const softbox = light.rectArea({ color: '#fff1e2', intensity: 16, intensityUnits: 'nits', width: 0.1, height: 0.07, castShadow: false });
+      world.scene.add(sun, softbox, light.hemisphere({ color: '#8a90a8', groundColor: '#2a1c18', intensity: 0.35 }));
+      const placeLamp = (degrees) => {
+        const turn = math.degToRad(degrees);
+        sun.position.set(Math.sin(turn) * 0.26, 0.09, Math.cos(turn) * 0.26);
+        softbox.position.set(Math.sin(turn) * 0.26, 0.07, Math.cos(turn) * 0.26);
+        softbox.lookAt(0, 0, 0);
+      };
+
+      // A portrait lens (a field of view of 30°) 15 cm from the face, its near plane at 4 mm.
+      world.camera = camera.perspective({ fov: 30, near: 0.004 });
+      world.camera.position.set(0, 0.008, 0.15);
+      world.controls.target.set(0, 0.006, 0);
+      Object.assign(world.controls, { minDistance: 0.05, maxDistance: 0.25, minAzimuthAngle: -0.7, maxAzimuthAngle: 0.7, minPolarAngle: 1.1, maxPolarAngle: 2 });
+
+      // ---- the panel ----
+      const IRISES = {
+        blue: [[0.03, 0.08, 0.14], [0.22, 0.42, 0.55], [0.35, 0.3, 0.18]],
+        green: [[0.04, 0.08, 0.04], [0.26, 0.42, 0.24], [0.45, 0.32, 0.12]],
+        hazel: [[0.07, 0.05, 0.02], [0.36, 0.3, 0.13], [0.42, 0.24, 0.07]],
+        brown: [[0.03, 0.015, 0.008], [0.2, 0.1, 0.04], [0.28, 0.14, 0.05]],
+      };
+      const say = words();
+      const ui = controls(
+        { iris: Object.keys(IRISES), irisDepth: [0, 1, 0.4, 0.01], pupil: [0.2, 0.6, 0.34, 0.01], lamp: [-80, 80, 40, 1], eyeModel: true, follow: true },
+        (values) => {
+          const [dark, bright, centre] = IRISES[values.iris];
+          eyeMaterial.graph.set('irisDark', [...dark, 1]);
+          eyeMaterial.graph.set('irisLight', [...bright, 1]);
+          eyeMaterial.graph.set('irisCentre', [...centre, 1]);
+          eyeMaterial.graph.set('irisDistance', values.irisDepth);
+          eyeMaterial.graph.set('pupil', values.pupil);
+          // The model is the parent's: its instances are drawn by its program.
+          eyeMaterial.shadingModel = values.eyeModel ? 'eye' : 'defaultLit';
+          placeLamp(values.lamp);
+          world.invalidate();
+        },
+      );
+      // Where the eyes look, in degrees from straight ahead (left and right as the camera sees
+      // them), and where the caustic falls on the iris now: on the side away from the lamp, read
+      // as a clock face seen from the front.
+      const gazeReadout = readout('gaze'), causticReadout = readout('caustic');
+      // ---- the gaze ----
+      // The eyes look where the pointer is: its ray meets the plane of the face, and the eyes aim
+      // at that point carried three times farther out and 30 cm ahead, so a pointer at the edge of
+      // the picture turns them some 25°. Two seconds after it stops they look round by
+      // themselves. Each pivot turns toward the point (`lookAt`), eased so the eyes travel, and the
+      // iris direction its material reads follows the eyeball's axis.
+      const looked = math.vector3(0, 0, 0.3), aim = math.vector3(0, 0, 0.3);
+      let pointed = -Infinity, wander = 0;
+      world.canvas.addEventListener('pointermove', (event) => {
+        if (!ui.follow) return;
+        const ray = pointerRay(world, event);
+        if (!ray || Math.abs(ray.direction.z) < 1e-4) return;
+        const travel = (0.02 - ray.origin.z) / ray.direction.z;
+        if (!(travel > 0)) return;
+        const x = ray.origin.x + ray.direction.x * travel, y = ray.origin.y + ray.direction.y * travel;
+        aim.set(Math.max(-0.15, Math.min(0.15, 3 * x)), Math.max(-0.1, Math.min(0.1, 3 * (y - 0.003))), 0.3);
+        pointed = performance.now();
+      });
+      // A blink every three to five seconds: 80 ms to close, 50 ms shut, 160 ms to open.
+      const BLINK_GAPS = [3.4, 4.6, 3.1, 4.2, 3.7, 4.9];
+      let nextBlink = 1.6, blinks = 0;
+      const shut = (since) => (since < 0 ? 0 : since < 0.08 ? (since / 0.08) ** 2 : since < 0.13 ? 1 : since < 0.29 ? 1 - ((since - 0.13) / 0.16) ** 0.7 : 0);
+      const forward = math.vector3(), lampAt = math.vector3();
+      world.onFrame(({ delta, time }) => {
+        const step = Math.min(delta, 0.1);
+        if (performance.now() - pointed > 2000) {
+          wander += step;
+          aim.set(0.09 * Math.sin(wander * 0.7) + 0.03 * Math.sin(wander * 2.3), 0.05 * Math.sin(wander * 0.53 + 1), 0.3);
+        }
+        looked.lerp(aim, 1 - Math.exp(-12 * step));
+        if (time > nextBlink + 0.3) nextBlink += BLINK_GAPS[blinks++ % BLINK_GAPS.length];
+        const closing = shut(time - nextBlink);
+        lampAt.copy(sun.position).normalize();
+        let cx = 0, cy = 0;
+        for (const { pivot, worn, centre, lid } of eyes) {
+          pivot.lookAt(looked.x, looked.y, looked.z);
+          forward.copy(looked).sub(centre).normalize();
+          worn.graph.set('gaze', [forward.x, forward.y, forward.z, 0]);
+          const follow = -Math.asin(forward.y) / 3;
+          lid.rotation.x = follow + (0.84 - follow) * closing;
+          // The caustic's side: the lamp's direction across the iris, reversed.
+          const along = lampAt.dot(forward);
+          cx -= lampAt.x - forward.x * along;
+          cy -= lampAt.y - forward.y * along;
+        }
+        const yaw = math.radToDeg(Math.atan2(looked.x, looked.z)), pitch = math.radToDeg(Math.atan2(looked.y, looked.z));
+        gazeReadout(say('gazeAt', { yaw: Math.abs(yaw).toFixed(0), across: say(yaw >= 0 ? 'right' : 'left'), pitch: Math.abs(pitch).toFixed(0), upDown: say(pitch >= 0 ? 'up' : 'down') }));
+        const hour = ((Math.round(3 - math.radToDeg(Math.atan2(cy, cx)) / 30) % 12) + 12) % 12 || 12;
+        causticReadout(!ui.eyeModel ? say('noCaustic') : Math.hypot(cx, cy) < 0.3 ? say('causticRound') : say('causticAt', { hour }));
+        world.invalidate();
+      });
+
+      addEventListener('pagehide', () => world.dispose(), { once: true });
+    </script>
+  </body>
+</html>

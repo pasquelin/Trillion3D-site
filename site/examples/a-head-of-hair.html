@@ -1,0 +1,137 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>A head of hair</title>
+    <meta name="thumbnail" content="4" />
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #0e0d10;
+      }
+      canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+    <script type="module">
+      import { createWorld, geometry, light, material, math, object } from '../runtime/engine.js';
+      import { circling, controls, readout, language } from '../runtime/kit.js';
+
+      // The hair strands are off in a new world (`hairStrands`, false): this one asks for them, the
+      // curves of the scene file then drawn as ribbons that face the camera, sampled four times a
+      // pixel by their own visibility buffer — Unreal's Groom component and its hair strands
+      // rendering.
+      const world = createWorld('view', { controls: 'orbit', hairStrands: true, hairVisibilitySamplesPerPixel: 4 });
+      world.exposure = 1;
+      world.scene.background = math.color('#0e0d10');
+
+      // The scene is one USD layer written in code (`scripts/docs/examples/head-of-hair.ts`): a
+      // mannequin's bust as a `Mesh`, and its long hair as a `BasisCurves` of some fifty thousand
+      // curves — each guide of the groom spread into a clump of two dozen strands gathered at their
+      // tips, and short fine hairs along the hairline, in a group of their own. The compiler cuts the
+      // bust into clusters and packs the curves into `hairStrands.bin`, eight bytes a point; the
+      // manifest's `hairStrands` section names it, and the world reads it from the first model it
+      // loads. The strands lie where the compiler put them: the bust stays where it is.
+      const bust = await world.scene.load('../assets/examples/a-head-of-hair/cache/native/full/manifest.json');
+      const plinth = object.mesh(geometry.cylinder(0.13, 0.15, 0.6, 64), material.meshStandard({ color: '#1b1a1d', roughness: 0.35 }));
+      plinth.position.y = -0.23;
+      world.scene.add(plinth);
+
+      // A studio, as on a turntable: the lights keep their place about the camera however it turns.
+      // The key, beside the camera and a little above, casts the surfaces' shadow maps and the
+      // strands' own shadow: a deep opacity map (`castHairDeepShadow`: four layers of the hair's
+      // depth seen from the light, Unreal's deep shadows) or, without it, the voxels, a sparse volume
+      // that counts the strands a ray toward the light crosses. A strong cool light stands almost
+      // straight behind the bust, above it, for the rim the hair glows in: the light through the
+      // fibres (TT) at the silhouette. It casts no deep shadow, so the strands' shadow from it is
+      // always the voxels'.
+      const key = light.directional({ color: '#ffe1c2', intensity: 6, castShadow: true, castHairDeepShadow: true });
+      const back = light.directional({ color: '#e2ebff', intensity: 10, castShadow: true });
+      world.scene.add(key, back, light.hemisphere({ color: '#8f9bbb', groundColor: '#2a221c', intensity: 0.4 }));
+      let backTurn = 0;
+      const place = (lamp, azimuth, height) => lamp.position.set(Math.sin(azimuth) * 1.6, height, Math.cos(azimuth) * 1.6);
+      let placed = NaN;
+      world.beforeFrame(() => {
+        const { position } = world.camera, { target } = world.controls;
+        const facing = Math.atan2(position.x - target.x, position.z - target.z);
+        // Moved only when the camera has turned, so a still view keeps its shadow maps.
+        if (!(Math.abs(facing + backTurn - placed) <= 1e-4)) {
+          place(key, facing + 0.3, 0.9);
+          place(back, facing + Math.PI + backTurn, 0.7);
+          placed = facing + backTurn;
+        }
+      });
+
+      // The camera opens close on the head, on the side of the parting, and circles the bust toward
+      // its face until the first drag; a few seconds after the groom has loaded (the thumbnail, at
+      // four) it sees the head in a three-quarter profile, the hair in the back light's rim. The same
+      // lights and camera as the cards' page (`hair-cards.html`), which grows the same groom.
+      world.camera.near = 0.02;
+      world.camera.far = 20;
+      world.controls.target.set(0, 0.43, 0);
+      world.controls.minDistance = 0.25;
+      world.controls.maxDistance = 2.2;
+      world.camera.position.set(0.766, 0.5, 0.149);
+      const turn = circling(world, -0.12);
+
+      // The fibre's lobes, each a setting of the strands' lighting: the reflection off the fibre (R,
+      // white), the light through it (TT, the hair's colour, bright from behind) and the light that
+      // reflects inside it once (TRT, the coloured second highlight) — the Marschner model.
+      const LOBES = {
+        all: { hairComponentR: true, hairComponentTT: true, hairComponentTRT: true },
+        R: { hairComponentR: true, hairComponentTT: false, hairComponentTRT: false },
+        TT: { hairComponentR: false, hairComponentTT: true, hairComponentTRT: false },
+        TRT: { hairComponentR: false, hairComponentTT: false, hairComponentTRT: true },
+      };
+      // What the engine's hair views (`world.diagnostic.mode`) draw over the image: the strands'
+      // count along each pixel's ray through the voxels, the key's deep opacity map, the deep
+      // shadows' bounds, the pixels each macro group of strands covers. The setter refuses a name
+      // the engine does not know and keeps a known one until the world's session opens.
+      const VIEWS = ['beauty', 'hair-voxels-density', 'hair-deep-opacity-maps', 'hair-light-bounds', 'hair-macro-group-screen-rect'];
+      controls(
+        {
+          hairShadow: ['deepOpacityMaps', 'voxels'],
+          samples: ['4', '8', '2'],
+          stableWidth: false,
+          lobes: Object.keys(LOBES),
+          backLight: [-120, 120, 8, 1],
+          view: VIEWS,
+          turn: true,
+        },
+        (values, changed) => {
+          if (changed === 'turn') return values.turn ? turn.restart() : turn.stop();
+          // The deep opacity map's view draws the key's map: while it is chosen, the key casts one
+          // whatever the shadow chosen, or the view would show nothing.
+          key.castHairDeepShadow = values.hairShadow === 'deepOpacityMaps' || values.view === 'hair-deep-opacity-maps';
+          // `world.hairStrands` writes the settings it names and keeps the others: the samples a
+          // pixel holds, the width a strand is drawn at (`hairStableRasterization`: never thinner
+          // than a pixel, which does not alias but looks thicker), the lobes.
+          world.hairStrands = {
+            hairVisibilitySamplesPerPixel: Number(values.samples),
+            hairStableRasterization: values.stableWidth,
+            ...LOBES[values.lobes],
+          };
+          backTurn = (values.backLight * Math.PI) / 180;
+          // Written only when chosen here, so that a view picked in the stats panel stays.
+          if (changed === 'view') world.diagnostic.mode = values.view;
+          world.invalidate();
+        },
+      );
+
+      // Read from the manifest's `hairStrands` section: what the compiler built.
+      const groom = bust.metadata.hairStrands;
+      readout('strands')(groom.curves.toLocaleString(language()));
+      readout('points')(groom.points.toLocaleString(language()));
+      readout('groups')(String(groom.groups.length));
+      readout('file')((groom.bytes / 2 ** 20).toLocaleString(language(), { maximumFractionDigits: 1 }));
+      addEventListener('pagehide', () => world.dispose(), { once: true });
+    </script>
+  </body>
+</html>

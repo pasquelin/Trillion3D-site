@@ -1,0 +1,440 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>A robot arm on joints</title>
+    <meta name="thumbnail" content="5.5" />
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #262b33;
+      }
+      canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+        touch-action: none;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+    <script type="module">
+      import { createWorld, geometry, joint, light, material, math, object, texture, wrap } from '../runtime/engine.js';
+      import { controls, onClick, readout, words } from '../runtime/kit.js';
+      const say = words();
+
+      // AN INDUSTRIAL ARM BUILT OF THE ENGINE'S JOINTS. Every part is a dynamic body; what holds
+      // them together is a joint of Jolt, the engine's physics, each with its limits and a motor.
+      // Nothing here sets a pose: the page only writes the motors (`joint.motor`), and the
+      // simulation moves the arm — its weight, its inertia, what it carries and what it bumps
+      // into included. `world.physics.add(joint)` puts each joint in the simulation.
+      //
+      //  · the carriage rides its rail on a six-DOF joint (`joint.sixDof`, Unreal's Physics
+      //    Constraint with its six axes, Unity's ConfigurableJoint): `x` open along the rail, `y` open
+      //    a few millimetres, and springs past those limits — what a slider cannot do: the carriage
+      //    rides on sprung shoes and bobs when the arm brakes; its motor drives `x`;
+      //  · the turret turns on the carriage: a second six-DOF, opened on `turnY` alone;
+      //  · the shoulder, the elbow and the hand's pitch are hinges (`joint.hinge`);
+      //  · the magnet hangs from the hand on a swing-twist (`joint.swingTwist`, a shoulder joint):
+      //    its axis swings freely within a cone, and its motor turns it about itself;
+      //  · a crate picked up is welded to the magnet (`joint.fixed`) until it lets go.
+      // Beside the arm, beads run on a wire: a path joint each (`joint.path`), a bead turning as it
+      // likes, a cart turning with the track, driven by its motor, pushing the beads round.
+      const world = createWorld('view', { controls: 'orbit', physics: true });
+      world.exposure = 1;
+      const backdrop = math.color('#262b33');
+      world.scene.background = backdrop;
+      world.scene.sky = { atmosphere: false, sun: false, skyLight: false, clouds: false, heightFog: { color: backdrop.toArray(), near: 16, far: 40 } };
+      world.camera.position.set(2.0, 2.9, 5.6);
+      world.controls.target.set(0.2, 0.75, -0.3);
+      world.controls.maxPolarAngle = 1.48;
+      world.controls.minDistance = 3;
+      world.controls.maxDistance = 22;
+
+      // ---- The cell: a floor of sealed concrete with its safety lines, lit by a warm key and a
+      // cool fill.
+      const sheet = document.createElement('canvas');
+      sheet.width = sheet.height = 512;
+      const pen = sheet.getContext('2d');
+      pen.fillStyle = '#5c6067';
+      pen.fillRect(0, 0, 512, 512);
+      for (let k = 0; k < 900; k++) {
+        const shade = 84 + ((k * 37) % 30);
+        pen.fillStyle = `rgba(${shade}, ${shade + 2}, ${shade + 6}, 0.25)`;
+        pen.fillRect((k * 151) % 512, (k * 97) % 512, 3, 3);
+      }
+      const concrete = texture.canvas(sheet);
+      concrete.wrap = wrap.repeat;
+      concrete.repeat.set(8, 8);
+      const floor = object.mesh(geometry.box(30, 0.2, 30), material.meshStandard({ map: concrete, roughness: 0.45, physics: 'stone' }));
+      floor.position.y = -0.1;
+      floor.physics = 'static';
+      floor.castShadow = false;
+      world.scene.add(floor);
+      const stripe = material.meshStandard({ color: '#e8b423', roughness: 0.6 });
+      for (const [w, d, x, z] of [[6.8, 0.1, 0, 2.6], [6.8, 0.1, 0, -2.6], [0.1, 5.3, 3.35, 0], [0.1, 5.3, -3.35, 0]]) {
+        const line = object.mesh(geometry.box(w, 0.004, d), stripe);
+        line.position.set(x, 0.002, z);
+        line.castShadow = false;
+        world.scene.add(line);
+      }
+      // A wall of dark panels behind the cell, edge to edge.
+      const panels = [material.meshStandard({ color: '#33383f', roughness: 0.7 }), material.meshStandard({ color: '#2f343b', roughness: 0.72 })];
+      for (let k = -4; k <= 4; k++) {
+        const slab = object.mesh(geometry.box(2, 4, 0.12), panels[(k + 4) % 2]);
+        slab.position.set(k * 2, 2, -3.6);
+        slab.castShadow = false;
+        world.scene.add(slab);
+      }
+      const key = light.directional({ intensity: 3.2, color: '#fff0dc', position: [5, 10, 6], castShadow: true });
+      const rim = light.directional({ intensity: 1.2, color: '#9cc0ff', position: [-6, 5, -8] });
+      world.scene.add(key, rim, light.hemisphere({ intensity: 0.8, color: '#c3d4f0', groundColor: '#3a342e' }));
+
+      // ---- Paint and parts.
+      const orange = material.meshPhysical({ color: '#f07f1e', roughness: 0.32, clearcoat: 0.8, clearcoatRoughness: 0.12, physics: 'metal' });
+      const graphite = material.meshStandard({ color: '#2b2e33', roughness: 0.45, metalness: 0.6, physics: 'metal' });
+      // Satin steel: a bare metal would mirror the dark cell, which has no sky to show it.
+      const steel = material.meshStandard({ color: '#d9dde2', roughness: 0.35, metalness: 0.6, physics: 'metal' });
+      const part = (shape, look, at, options) => {
+        const mesh = object.mesh(shape, look);
+        mesh.position.set(...at);
+        if (options) mesh.physics = options;
+        world.scene.add(mesh);
+        return mesh;
+      };
+      const trim = (parent, shape, look, at, turn = [0, 0, 0]) => {
+        const mesh = object.mesh(shape, look);
+        mesh.position.set(...at);
+        mesh.rotation.set(...turn);
+        parent.add(mesh);
+        return mesh;
+      };
+      // The arm's parts are on a channel of the game's (`gameTrace2`) that ignores itself: its
+      // parts pass through each other where they meet at a joint, as Unreal's constraint turns
+      // off the collision of the two bodies it holds, and still meet the floor, the crates and
+      // the beads.
+      const ARM = { objectType: 'gameTrace2', responses: { gameTrace2: 'ignore' } };
+      const body = (mass, shape) => ({ type: 'dynamic', mass, shape, collision: ARM });
+
+      // The rail, along x: two steel bars on sleepers. Static, they hold nothing: the carriage
+      // rides 4 cm above them on its joint, whose springs give one or two centimetres under the arm.
+      for (const z of [-0.26, 0.26]) part(geometry.box(5.8, 0.05, 0.08), steel, [0, 0.065, z], 'static');
+      for (let k = -5; k <= 5; k++) part(geometry.box(0.16, 0.04, 0.8), graphite, [k * 0.55, 0.02, 0], 'static');
+
+      // The arm, built straight up, its hand folded down along the forearm — the pose every joint
+      // measures its angles from — and then driven to work by its motors.
+      const L1 = 1.15, L2 = 1.0, SHOULDER = 0.66, HAND = 0.3, HANG = 0.3;
+      const WRIST = SHOULDER + L1 + L2;
+      // The carriage's body is its box alone (`shape`): the shoes drawn under it over the rails
+      // never touch them.
+      const carriage = part(geometry.box(0.8, 0.16, 0.7), graphite, [0, 0.21, 0], body(150, { type: 'box', halfExtents: [0.4, 0.08, 0.35] }));
+      for (const x of [-0.3, 0.3]) for (const z of [-0.26, 0.26]) trim(carriage, geometry.box(0.14, 0.03, 0.1), steel, [x, -0.095, z]);
+      const turret = part(geometry.cylinder(0.32, 0.36, 0.3, 48), orange, [0, 0.44, 0], body(60));
+      trim(turret, geometry.cylinder(0.16, 0.16, 0.5, 32), graphite, [0, SHOULDER - 0.44, 0], [Math.PI / 2, 0, 0]);
+      const upper = part(geometry.box(0.22, L1, 0.24), orange, [0, SHOULDER + L1 / 2, 0], body(26, { type: 'box', halfExtents: [0.11, L1 / 2 - 0.06, 0.12] }));
+      trim(upper, geometry.cylinder(0.13, 0.13, 0.36, 32), graphite, [0, L1 / 2, 0], [Math.PI / 2, 0, 0]);
+      const fore = part(geometry.box(0.16, L2, 0.17), orange, [0, SHOULDER + L1 + L2 / 2, 0], body(14, { type: 'box', halfExtents: [0.08, L2 / 2 - 0.05, 0.085] }));
+      trim(fore, geometry.cylinder(0.09, 0.09, 0.26, 24), graphite, [0, L2 / 2, 0], [Math.PI / 2, 0, 0]);
+      const hand = part(geometry.box(0.11, HAND, 0.12), orange, [0, WRIST - HAND / 2, 0], body(4, { type: 'box', halfExtents: [0.055, HAND / 2 - 0.04, 0.06] }));
+      // The magnet ignores the crates' channel too: a crate it holds is welded right against its face,
+      // and the two would otherwise push each other apart through the weld.
+      // Its turns are damped (`damping.angular`, as Unreal's Angular Damping): it hangs plumb
+      // again soon after the arm stops, and a crate's weight does not swing it past its cone.
+      const magnet = part(geometry.cylinder(0.19, 0.19, 0.12, 40), graphite, [0, WRIST - HAND - HANG, 0], {
+        ...body(5),
+        damping: { angular: 2 },
+        collision: { objectType: 'gameTrace2', responses: { gameTrace2: 'ignore', gameTrace1: 'ignore' } },
+      });
+      trim(magnet, geometry.cylinder(0.03, 0.03, HANG, 12), steel, [0, HANG / 2, 0]);
+      // Two pole pieces across its top, so that its twist shows.
+      trim(magnet, geometry.box(0.4, 0.05, 0.08), orange, [0, 0.07, 0]);
+      const face = trim(magnet, geometry.cylinder(0.17, 0.17, 0.02, 40), material.meshStandard({ color: '#3d4148', roughness: 0.3, metalness: 0.8, emissive: '#000000' }), [0, -0.065, 0]);
+
+      // Each joint's motor works with at most its strength — N for a slide, N·m for a turn —,
+      // which the panel scales: a weak shoulder gives way under the arm's weight.
+      const STRENGTH = { rail: 6000, turret: 2500, shoulder: 1500, elbow: 600, hand: 300, twist: 40 };
+      // The rail's six-DOF: `x` open between the rail's ends, `y` open ±6 mm, every other axis
+      // locked. Its `spring` (6 Hz, damping 0.4) takes the place of a wall past each limit: the
+      // carriage settles one or two centimetres under the arm's weight and bobs when the arm brakes.
+      // Jolt springs a six-DOF's slides alone, every one of them: the rail's ends are soft, and
+      // the locked `z` gives a little too, across the rail.
+      const rail = joint.sixDof(carriage, null, {
+        axis: [1, 0, 0],
+        axes: { x: { min: -2.2, max: 2.2 }, y: { min: -0.006, max: 0.006 } },
+        spring: { frequency: 6, damping: 0.4 },
+        motor: { mode: 'velocity', axis: 'x', target: 0, maxForce: STRENGTH.rail },
+      });
+      // The turret's six-DOF opens one turn, `turnY`, between stops. Its turns could take no
+      // spring: Jolt's six-DOF springs act on its slides only.
+      const swivel = joint.sixDof(turret, carriage, {
+        axis: [1, 0, 0],
+        axes: { turnY: { min: -2.8, max: 2.8 } },
+        motor: { mode: 'velocity', axis: 'turnY', target: 0, maxForce: STRENGTH.turret },
+      });
+      // A hinge's angle is its `a` turned about `axis` from where it was made: about −z, a positive
+      // angle leans the arm toward the turret's front (+x).
+      const hinge = (a, b, y, limits, strength) =>
+        joint.hinge(a, b, { anchor: [0, y, 0], axis: [0, 0, -1], limits, motor: { mode: 'velocity', target: 0, maxForce: strength } });
+      const shoulder = hinge(upper, turret, SHOULDER, { min: -1.9, max: 1.9 }, STRENGTH.shoulder);
+      const elbow = hinge(fore, upper, SHOULDER + L1, { min: -2.6, max: 2.6 }, STRENGTH.elbow);
+      // The hand turns at the wrist to hang plumb whatever the arm's pose, as a palletising
+      // robot keeps its tool level.
+      const pitch = hinge(hand, fore, WRIST, { min: -3.1, max: 0.6 }, STRENGTH.hand);
+      // The magnet hangs from the hand on a swing-twist: its axis, plumb when made, swings freely
+      // within a cone of 35° — a pendulum when the arm stops short — and twists between ±150°;
+      // the motor drives the twist alone.
+      const wrist = joint.swingTwist(magnet, hand, {
+        anchor: [0, WRIST - HAND, 0],
+        axis: [0, -1, 0],
+        limits: { swing: (35 * Math.PI) / 180, min: -2.6, max: 2.6 },
+        motor: { mode: 'position', target: 0, maxForce: STRENGTH.twist },
+      });
+      for (const j of [rail, swivel, shoulder, elbow, pitch, wrist]) world.physics.add(j);
+
+      // ---- Crates on the game's own channel `gameTrace1`, which the magnet's overlap seeks.
+      const crateLook = material.meshStandard({ color: '#c79a5b', roughness: 0.75, physics: 'wood' });
+      const crateShape = geometry.box(0.36, 0.36, 0.36);
+      const CRATES = [[-1.5, 1.25], [-0.6, 1.4], [1.3, 1.3], [0.4, 1.55]];
+      const crates = CRATES.map(([x, z], k) => {
+        const crate = part(crateShape, crateLook, [x, 0.18, z], { type: 'dynamic', mass: 9, collision: { objectType: 'gameTrace1' } });
+        crate.rotation.y = k * 0.4;
+        return crate;
+      });
+      // A pallet to set them down on.
+      part(geometry.box(1.3, 0.12, 1.0), material.meshStandard({ color: '#8a6a45', roughness: 0.85, physics: 'wood' }), [-1.2, 0.06, -1.5], 'static');
+
+      // ---- The wire: a loop through the air on a post, the beads threaded on it. Its track is the
+      // smooth curve through the points, the one `math.curve` draws: the tube is the wire as the
+      // simulation holds it.
+      const WIRE = Array.from({ length: 14 }, (_, k) => {
+        const t = (k / 14) * Math.PI * 2;
+        return [2.15 + 0.9 * Math.cos(t), 0.95 + 0.42 * Math.sin(2 * t + 0.6) + 0.12 * Math.cos(3 * t), -1.45 + 0.6 * Math.sin(t)];
+      });
+      const track = math.curve(WIRE, true);
+      part(geometry.tube(track, 280, 0.012, 8, true), steel, [0, 0, 0]);
+      // Its board, and three rods from the board up to the wire: drawn only, they hold nothing.
+      part(geometry.box(2.1, 0.05, 1.5), material.meshStandard({ color: '#6b4a2f', roughness: 0.7, physics: 'wood' }), [2.15, 0.025, -1.45], 'static');
+      for (const k of [2, 6, 11]) {
+        const [x, y, z] = WIRE[k];
+        part(geometry.cylinder(0.012, 0.012, y - 0.05, 8), steel, [x, 0.05 + (y - 0.05) / 2, z]);
+      }
+      const beadLooks = ['#d8413a', '#2f7fd6', '#3fae5a', '#f2c230'].map((color) => material.meshStandard({ color, roughness: 0.35, physics: 'wood' }));
+      const beadShape = geometry.sphere(0.07, 32, 16);
+      [0, 3, 7, 10].forEach((k, rank) => {
+        const bead = part(beadShape, beadLooks[rank], WIRE[k], { type: 'dynamic', mass: 0.4 });
+        // A bead: it starts at the point of the track nearest it, and turns as it likes
+        // (`follow: false`).
+        world.physics.add(joint.path(bead, null, { path: WIRE, loop: true, follow: false }));
+      });
+      // A cart: it turns with the track (`follow`, the default), as a roller coaster's car; its
+      // motor drives it along (`'velocity'`, metres a second along the track), and it pushes the
+      // free beads before it, which collide with it and with each other.
+      const cart = part(geometry.box(0.16, 0.07, 0.11), steel, WIRE[5], { type: 'dynamic', mass: 0.8 });
+      trim(cart, geometry.box(0.1, 0.04, 0.12), material.meshStandard({ color: '#e8eaee', roughness: 0.4, emissive: '#57b6ff', emissiveIntensity: 1.2 }), [0, 0.05, 0]);
+      const cartRide = joint.path(cart, null, { path: WIRE, loop: true });
+      world.physics.add(cartRide);
+
+      // ---- The target: where the magnet goes. A click on the floor, a crate or a bead puts it
+      // there, read by an exact ray of the physics on a channel that passes through the arm, and a
+      // ring marks the spot clicked.
+      const goal = math.vector3(1.2, 0.36, 1.2);
+      const marker = part(geometry.torus(0.2, 0.012, 8, 48), material.meshBasic({ color: '#7fe3ff' }), [0, 0, 0]);
+      marker.rotation.x = Math.PI / 2;
+      marker.castShadow = false;
+      marker.visible = false;
+      let piloting = true;
+      onClick(world.canvas, async (event) => {
+        const hit = await world.raycast({ x: event.offsetX, y: event.offsetY }, { exact: true, channel: { responses: { gameTrace2: 'ignore' } } });
+        if (!hit) return;
+        piloting = false;
+        goal.copy(hit.point);
+        marker.position.set(goal.x, goal.y + 0.01, goal.z);
+        marker.visible = true;
+      });
+
+      // ---- The motors' targets, worked out from the goal each frame: the carriage under it, the
+      // turret toward it, and the shoulder and the elbow by the two lengths of the arm, the elbow
+      // up. The magnet's centre goes 10 cm above the goal.
+      const wish = { x: 0, yaw: 0, shoulder: 0, elbow: 0 };
+      function aim() {
+        const wristY = goal.y + 0.1 + HANG + HAND;
+        wish.x = Math.max(-2.2, Math.min(2.2, goal.x * 0.8));
+        const dx = goal.x - wish.x, dz = goal.z;
+        wish.yaw = Math.max(-2.7, Math.min(2.7, Math.atan2(-dz, dx)));
+        const reach = Math.hypot(dx, dz), rise = wristY - SHOULDER;
+        const d = Math.min(L1 + L2 - 0.02, Math.max(0.25, Math.hypot(reach, rise)));
+        const toward = Math.atan2(reach, rise);
+        const inner = Math.acos((L1 * L1 + d * d - L2 * L2) / (2 * L1 * d));
+        wish.shoulder = toward - inner;
+        wish.elbow = Math.PI - Math.acos((L1 * L1 + L2 * L2 - d * d) / (2 * L1 * L2));
+      }
+
+      // Each joint's angle, read back from its two bodies: the turn of `a` from `b` about the
+      // joint's axis since it was made (all were made unturned, the arm straight up). A joint
+      // tells no angle of its own.
+      const rel = math.quaternion();
+      const turnAbout = (a, b, axis) => {
+        rel.copy(b.quaternion).invert().multiply(a.quaternion);
+        const turn = 2 * Math.atan2(rel.x * axis[0] + rel.y * axis[1] + rel.z * axis[2], rel.w);
+        return Math.atan2(Math.sin(turn), Math.cos(turn));
+      };
+      const now = () => ({
+        x: carriage.position.x,
+        yaw: turnAbout(turret, carriage, [0, 1, 0]),
+        shoulder: turnAbout(upper, turret, [0, 0, -1]),
+        elbow: turnAbout(fore, upper, [0, 0, -1]),
+        hand: turnAbout(hand, fore, [0, 0, -1]),
+      });
+
+      // A motor driven to a position (`mode: 'position'`) pulls like a spring of Jolt's own, whose
+      // stiffness follows the two bodies it joins: a light turret holding a long arm sags far
+      // below its target, whatever its strength. So each joint is driven as a servo: the page reads its
+      // angle and asks its motor for the speed that closes the gap (`mode: 'velocity'`), and the
+      // motor holds that speed against the arm's weight with at most its strength — past it, the
+      // arm gives way. The wrist, which carries no weight about its twist, keeps a position motor.
+      const SPEED = { x: 0.9, yaw: 1.3, shoulder: 0.9, elbow: 1.2 };
+      const servo = (j, error, top, strength, axis) => {
+        const speed = Math.max(-top, Math.min(top, error * 4));
+        j.motor = { mode: 'velocity', target: speed, maxForce: strength * ui.strength, ...(axis && { axis }) };
+      };
+      let angles = now();
+      function writeMotors() {
+        angles = now();
+        servo(rail, wish.x - angles.x, SPEED.x, STRENGTH.rail, 'x');
+        // The turret turns the way its limits leave open, never across its stop behind.
+        servo(swivel, wish.yaw - angles.yaw, SPEED.yaw, STRENGTH.turret, 'turnY');
+        servo(shoulder, wish.shoulder - angles.shoulder, SPEED.shoulder, STRENGTH.shoulder);
+        servo(elbow, wish.elbow - angles.elbow, SPEED.elbow, STRENGTH.elbow);
+        // Plumb: the hand turned back by as much as the shoulder and the elbow lean.
+        servo(pitch, -(angles.shoulder + angles.elbow) - angles.hand, 3, STRENGTH.hand);
+        wrist.motor = { mode: 'position', target: (ui.twist * Math.PI) / 180, maxForce: STRENGTH.twist };
+      }
+
+      // ---- The magnet: on, it asks the physics what lies right under its face
+      // (`world.physics.overlap`, Unreal's OverlapMultiByObjectType): a sphere of 10 cm, 12 cm below
+      // the face, seeking the crates' object type alone, so that it finds a crate under it and never
+      // one beside it. It welds the crate met (`joint.fixed`); off, the weld is taken out and the
+      // crate falls. Answers whether it holds a crate.
+      const FACE = 0.075;
+      let held = null, weld = null, magnetOn = false;
+      const faceAt = math.vector3(), down = math.vector3();
+      async function toggleMagnet(on = !magnetOn) {
+        magnetOn = on;
+        face.material.emissive.set(on ? '#2a7dff' : '#000000');
+        if (!on) {
+          if (weld) world.physics.remove(weld);
+          weld = held = null;
+          return false;
+        }
+        if (held) return true;
+        down.set(0, -1, 0).applyQuaternion(magnet.quaternion);
+        faceAt.copy(magnet.position).addScaledVector(down, FACE + 0.12);
+        const { hits } = await world.physics.overlap({ type: 'sphere', radius: 0.1 }, { at: faceAt, objectTypes: ['gameTrace1'] });
+        const crate = hits.map((hit) => hit.object).find((o) => crates.includes(o));
+        if (!crate || !magnetOn || held) return Boolean(held);
+        held = crate;
+        weld = joint.fixed(crate, magnet);
+        world.physics.add(weld);
+        return true;
+      }
+
+      const ui = controls(
+        {
+          strength: [0.1, 1, 1, 0.05],
+          twist: [-150, 150, 0, 5],
+          magnet: () => ((piloting = false), toggleMagnet()),
+          driveCart: true,
+          autopilot: () => {
+            piloting = true;
+            marker.visible = false;
+            toggleMagnet(false);
+            phase = 0;
+            wait = 0;
+          },
+        },
+        (values, key) => {
+          if (key === 'driveCart' || key === undefined) cartRide.motor = values.driveCart ? { mode: 'velocity', target: 1.2, maxForce: 30 } : null;
+        },
+      );
+      addEventListener('keydown', (event) => {
+        if (event.code === 'KeyM' && !event.repeat) (piloting = false), toggleMagnet();
+      });
+      const lines = {
+        carriage: readout('carriage'),
+        turret: readout('turret'),
+        shoulder: readout('shoulder'),
+        elbow: readout('elbow'),
+        swing: readout('swing'),
+        magnet: readout('magnet'),
+      };
+
+      // ---- The autopilot until the first click: it moves two crates onto the pallet and back, as a
+      // palletising robot does — up to a clear height, across, down. Over a crate, the magnet is
+      // switched on only once it hangs still on the spot; nothing found, that crate is skipped. Over
+      // the drop, the magnet lets go once it hangs still, a few centimetres above where the crate
+      // lands. The driven cart meanwhile pushes the beads round their wire.
+      const CLEAR = 1.0;
+      const PLAN = [
+        { pick: 1 }, { drop: [-1.0, 0.52, -1.45] },
+        { pick: 0 }, { drop: [-1.45, 0.52, -1.4] },
+        { pick: 1 }, { drop: [-0.6, 0.4, 1.4] },
+        { pick: 0 }, { drop: [-1.5, 0.4, 1.25] },
+      ];
+      // Each step in three moves: over the spot, down onto it (and the magnet switched), up again.
+      const PHASES = PLAN.flatMap(({ pick, drop }) => {
+        const spot = () => (pick === undefined ? { x: drop[0], y: drop[1], z: drop[2] } : { x: crates[pick].position.x, y: crates[pick].position.y + 0.18, z: crates[pick].position.z });
+        const above = () => ({ ...spot(), y: CLEAR });
+        return [{ at: above, near: 0.15 }, { at: spot, near: 0.06, still: true, magnet: pick !== undefined }, { at: above, near: 0.15 }];
+      });
+      let phase = 0, wait = 0, asking = false;
+      const arrived = math.vector3();
+      function pilot(delta) {
+        if (asking) return;
+        const step = PHASES[phase % PHASES.length];
+        const { x, y, z } = step.at();
+        goal.set(x, y, z);
+        arrived.copy(magnet.position);
+        arrived.y -= 0.1;
+        wait += delta;
+        const there = arrived.distanceTo(goal) < step.near && (!step.still || magnet.physics.velocity.length() < 0.2);
+        // A move that cannot end — a crate knocked out of reach — gives up after 7 s.
+        if (!there && wait < 7) return;
+        wait = 0;
+        if (step.magnet === undefined) return void phase++;
+        if (!step.magnet) return toggleMagnet(false), void phase++;
+        // Over a crate: on once there; nothing held, on to the next pick.
+        if (!there) return void (phase = (Math.floor(phase / 6) + 1) * 6);
+        asking = true;
+        toggleMagnet(true).then((holding) => {
+          asking = false;
+          if (!piloting) return;
+          if (holding) phase++;
+          else toggleMagnet(false), (phase = (Math.floor(phase / 6) + 1) * 6);
+        });
+      }
+
+      // The angles the bodies stand at, and how far the magnet swings from the hand's axis.
+      const axisOf = (mesh, v) => v.set(0, 1, 0).applyQuaternion(mesh.quaternion);
+      const va = math.vector3(), vb = math.vector3();
+      const degrees = (radians) => say('degrees', { d: Math.round((radians * 180) / Math.PI) });
+      // The autopilot starts with the first image drawn, so its first pick is seen.
+      let started = false;
+      world.onFrame(({ delta, metrics }) => {
+        started ||= metrics.frameVerdict === 'drawn';
+        if (piloting && started) pilot(Math.min(delta, 0.1));
+        aim();
+        writeMotors();
+        lines.carriage(say('metres', { m: angles.x.toFixed(2) }));
+        lines.turret(degrees(angles.yaw));
+        lines.shoulder(degrees(angles.shoulder));
+        lines.elbow(degrees(angles.elbow));
+        lines.swing(degrees(Math.acos(Math.max(-1, Math.min(1, axisOf(magnet, va).dot(axisOf(hand, vb)))))));
+        lines.magnet(held ? say('holding') : magnetOn ? say('on') : say('off'));
+      });
+      addEventListener('pagehide', () => world.dispose(), { once: true });
+    </script>
+  </body>
+</html>

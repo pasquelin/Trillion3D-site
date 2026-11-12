@@ -3,7 +3,7 @@
   <head>
     <meta charset="utf-8" />
     <title>A crowd of characters</title>
-    <meta name="thumbnail" content="3" />
+    <meta name="thumbnail" content="5.2" />
     <style>
       html,
       body {
@@ -20,7 +20,7 @@
         position: absolute;
         bottom: 0;
         margin: 0.5rem;
-        color: white;
+        color: #2a1a10;
         font: 12px system-ui;
       }
       a {
@@ -35,81 +35,108 @@
       <a href="https://polyformproject.org/licenses/noncommercial/1.0.0/">PolyForm Noncommercial 1.0.0</a>.
     </p>
     <script type="module">
-      import {
-        createWorld,
-        animation,
-        effect,
-        geometry,
-        light,
-        material,
-        math,
-        object,
-      } from '../runtime/engine.js';
-      import { controls } from '../runtime/kit.js';
+      import { createWorld, animation, effect, geometry, light, material, math, object } from '../runtime/engine.js';
+      import { controls, readout, seeded } from '../runtime/kit.js';
 
+      // A CROWD, EACH ITS OWN: one model loaded as many times as there are characters, sharing its
+      // geometry and its clips, each with a mixer of its own (`animation.createMixer`) — its own
+      // clip, its own moment in it, its own pace —, posed on the CPU and skinned on the GPU. Over
+      // whatever each is doing, a greeting can be played on the right arm and the head alone, as a
+      // montage in a layer of its own (`mixer.playMontage`, Unreal's upper-body slot); started a
+      // little later the further along the crowd a character stands, it runs across them as a
+      // wave runs round a stadium.
       const world = createWorld('view', { controls: 'orbit' });
       world.exposure = 1;
       // A late-afternoon light: a low warm sun that draws long shadows, a cool sky to fill them.
       const sky = math.color('#e9b98f');
       world.scene.background = sky;
       const sun = light.directional({ intensity: 3.4, color: '#ffd7a8', castShadow: true });
-      sun.position.set(-6, 5, 3);
-      world.scene.add(
-        sun,
-        light.hemisphere({ intensity: 1.2, color: '#bcd4ff', groundColor: '#6b4a3a' }),
-      );
-      const requested = Number(new URL(location.href).searchParams.get('count') ?? 10);
-      const count = [1, 10, 100].includes(requested) ? requested : 10;
-      const columns = Math.ceil(Math.sqrt(count));
-      const middle = (Math.ceil(count / columns) - 1) / 2;
-      // A stage under the crowd: a wide disc that takes the sun's shadows, its rim lost in fog.
-      const radius = columns * 2 + 8;
-      const stage = object.mesh(
-        geometry.cylinder(radius, radius, 0.1, 96),
-        material.meshStandard({ color: '#8a6450', roughness: 0.95 }),
-      );
-      stage.position.set(0, -0.05, middle);
-      // It takes shadows and casts none.
-      stage.castShadow = false;
-      world.scene.add(stage);
-      const reach = columns * 2.5 + 3;
+      sun.position.set(-6, 5, 5);
+      world.scene.add(sun, light.hemisphere({ intensity: 1.2, color: '#bcd4ff', groundColor: '#6b4a3a' }));
+      const requested = Number(new URL(location.href).searchParams.get('count') ?? 24);
+      const count = [1, 10, 24, 100].includes(requested) ? requested : 24;
+      const columns = Math.ceil(Math.sqrt(count * 2)), rows = Math.ceil(count / columns);
+      // 1.2 m between neighbours, 1.3 m between rows: room for a raised arm beside the next one.
+      const SPACING = 1.2, depth = (rows - 1) * 1.3;
+      // A square under the crowd, its rim lost in the haze.
+      const radius = columns * SPACING + 10;
+      const square = object.mesh(geometry.cylinder(radius, radius, 0.1, 96), material.meshStandard({ color: '#9b7258', roughness: 0.95 }));
+      square.position.set(0, -0.05, -depth / 2);
+      square.castShadow = false;
+      world.scene.add(square);
+      const reach = columns * SPACING * 1.35 + 4;
       world.scene.sky = { atmosphere: false, sun: false, skyLight: false, clouds: false, heightFog: { color: sky.toArray(), near: reach, far: reach + radius } };
       world.effects.add(effect.bloom({ intensity: 0.05 }));
-      // Every character is asked for at once rather than one after the other: their downloads and
-      // reads overlap instead of queueing.
-      const models = await Promise.all(
-        Array.from({ length: count }, () => world.scene.load('../assets/examples/hero/cache/native/full/manifest.json')),
-      );
-      // Hero's walk carries it forward at its feet (`Root`): its root motion taken out of the pose
-      // (`Action.rootMotion`), it walks on the spot.
-      const walkOnTheSpot = (model) => {
-        const walk = model.animations.find(({ name }) => name === 'walk');
-        if (!walk) throw new Error('Hero must keep its walk');
+
+      // Every character is asked for at once: their downloads and reads overlap instead of queueing.
+      const models = await Promise.all(Array.from({ length: count }, () => world.scene.load('../assets/examples/hero/cache/native/full/manifest.json')));
+      const clips = Object.fromEntries(models[0].animations.map((clip) => [clip.name, clip]));
+      for (const name of ['idle', 'wave', 'greet']) if (!clips[name]) throw new Error(`Hero must keep its ${name}`);
+
+      // The crowd in loose rows facing the camera, each standing a little off its place and turned
+      // its own way. Most stand at ease (`idle`), each at its own moment and pace; one in seven
+      // waves on and on (`wave`).
+      const random = seeded(11);
+      const crowd = models.map((model, i) => {
+        const column = i % columns, row = Math.floor(i / columns);
+        const x = (column - (columns - 1) / 2) * SPACING + (row % 2) * 0.5 + (random() - 0.5) * 0.15;
+        model.position.set(x, 0, -row * 1.3 + (random() - 0.5) * 0.15);
+        model.rotation.y = (random() - 0.5) * 0.35;
+        // Root motion is asked for (`mixer.rootBone`, `action.rootMotion`) although these clips
+        // carry none — idle, wave and greet keep `Root` still. It is here for an engine defect,
+        // reported: a montage started in the first moments after loading, on many mixers that
+        // run the plain update, was not drawn on some of them. Asking root motion puts every
+        // mixer on the richer update from its first frame, and the greeting then shows on all.
         const mixer = animation.createMixer(model);
         mixer.rootBone = 'Root';
-        const action = mixer.clipAction(walk);
+        const clip = i % 7 === 3 ? clips.wave : clips.idle;
+        const action = mixer.clipAction(clip), rate = 0.8 + random() * 0.4;
         action.rootMotion = true;
-        return action.play();
-      };
-      const actions = models.map((model, i) => {
-        model.position.set(((i % columns) - (columns - 1) / 2) * 2, 0, Math.floor(i / columns) * 2);
-        return walkOnTheSpot(model).seek(i * 0.071);
+        action.timeScale = rate;
+        action.play().seek(random() * clip.duration);
+        return { mixer, action, rate, x, greeting: 0, montage: null };
       });
-      world.camera.position.set(columns * 0.8, columns * 0.6 + 1.4, middle + columns * 1.3 + 1.5);
-      world.controls.target.set(0, 0.8, middle);
-      controls(
-        { playing: true },
-        ({ playing }) => {
-          for (const action of actions) {
-            if (playing) action.play();
-            else {
-              const time = action.time;
-              action.stop().seek(time);
-            }
+
+      // The wave: each character greets later the further right it stands, the greeting running
+      // along the crowd at 2.4 m a second (`ACROSS`); the montage fades in over 0.2 s and out over
+      // 0.3 s before its end, on the right arm and the head (each bone named with every bone
+      // under it).
+      const ACROSS = 2.4;
+      // The page's clock, from the first frame: the first wave three and a half seconds in, the
+      // next ones seven seconds apart.
+      let clock = 0, last = -3.5;
+      const left = Math.min(...crowd.map(({ x }) => x));
+      function wave() {
+        last = clock;
+        for (const one of crowd) one.greeting = clock + (one.x - left) / ACROSS;
+      }
+      // `pace` scales every character's own speed at once.
+      const ui = controls({ wave, waveAgain: true, pace: [0.25, 2, 1, 0.05] }, (values) => {
+        for (const { action, rate } of crowd) action.timeScale = rate * values.pace;
+      });
+      const characters = readout('characters'), greeting = readout('greeting');
+      characters(`${count}`);
+
+      // A montage played again on a character still greeting starts anew in the same action, and
+      // what it played blends out in an action of its own: the characters greeting are counted
+      // by their montage's action playing, each frame.
+      world.beforeFrame(({ delta }) => {
+        clock += delta;
+        if (ui.waveAgain && clock - last > 7) wave();
+        let waving = 0;
+        for (const one of crowd) {
+          if (one.greeting && clock >= one.greeting) {
+            one.greeting = 0;
+            one.montage = one.mixer.playMontage(clips.greet, { bones: ['RightShoulder', 'Neck'], blendIn: 0.2, blendOut: 0.3, timeScale: ui.pace });
           }
-          world.invalidate();
-        },
-      );
+          if (one.montage?.playingNow) waving++;
+        }
+        greeting(`${waving}`);
+      });
+
+      world.camera.position.set(columns * SPACING * 0.33, 1.6 + rows * 0.45, 3.2 + columns * SPACING * 0.52);
+      world.controls.target.set(0, 0.9, -depth / 2);
+      world.controls.maxPolarAngle = Math.PI / 2 - 0.05;
       // The witness fixes every pose before comparing with this public source.
       // This hook reports inputs only; it does not claim any timing or pixel result.
       globalThis.deformationCase = {
@@ -117,10 +144,11 @@
         count,
         source: '../assets/examples/hero/source/hero.gltf',
         setTime(seconds) {
-          for (const action of actions) action.stop().seek(seconds);
+          for (const { action } of crowd) action.stop().seek(seconds);
           world.invalidate();
         },
       };
+      addEventListener('pagehide', () => world.dispose(), { once: true });
     </script>
   </body>
 </html>

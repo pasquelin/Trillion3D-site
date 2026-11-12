@@ -1,0 +1,275 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>The light in its parts</title>
+    <meta name="thumbnail" content="6" />
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #0b0c10;
+      }
+      canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+      }
+      p {
+        position: absolute;
+        bottom: 0;
+        right: 0;
+        margin: 0.5rem;
+        color: white;
+        font: 12px system-ui;
+        text-shadow: 0 1px 2px rgb(0 0 0 / 0.6);
+      }
+      a {
+        color: inherit;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+    <p>
+      Hero © Alban Pasquelin —
+      <a href="https://polyformproject.org/licenses/noncommercial/1.0.0/">PolyForm Noncommercial 1.0.0</a>.
+    </p>
+    <script type="module">
+      import { createWorld, animation, geometry, light, material, math, metric, object, texture, wrap } from '../runtime/engine.js';
+      import { controls, readout, language, sineHash } from '../runtime/kit.js';
+
+      // THE LIGHT OF ONE IMAGE, TAKEN APART, as Unreal's view modes show it (Lighting Only,
+      // Reflections). Each pixel's colour is its surface's colour times the light that reaches it,
+      // and that light comes by several roads the engine computes apart: the sun straight through
+      // the window, stopped by what stands in its way (its virtual shadow maps); the light the
+      // room's surfaces send on to each other (the bounce, `world.bounce`: rays traced against the
+      // scene's resident proxy, gathered by probes); and what the glossy surfaces mirror (the
+      // reflections, traced through the screen, then the scene). The engine draws a road alone on
+      // request (`world.diagnostic.mode`): what is seen then is the light itself.
+      const world = createWorld('view', { controls: 'orbit' });
+      world.exposure = 1.5;
+      // Outside the windows, the engine's sky; it lights nothing itself (no sky light): the light in
+      // the room comes from the sun, straight or bounced, and from a faint blue fill standing for the
+      // sky seen through the two windows (a hemisphere light, a hundredth of the sun), so that with
+      // the bounce off the shade is dim, never black.
+      world.scene.sky = { atmosphere: true, sun: false, skyLight: false, clouds: false, heightFog: false };
+      world.scene.add(light.hemisphere({ color: '#30405e', groundColor: '#0a0806', intensity: 0.07 }));
+
+      // THE STUDIO: 10 m by 7 m and 4.2 m high, its floor of polished oak, its walls of white plaster
+      // but one, painted Pompeian red; two tall windows in the east wall, their mullions dark oak.
+      const oak = (() => {
+        const W = 256, H = 256, bytes = new Uint8Array(W * H * 4);
+        // Boards 16 texels wide, each of its own tone, its grain streaked along it, a dark joint.
+        for (let y = 0; y < H; y++)
+          for (let x = 0; x < W; x++) {
+            const board = Math.floor(x / 16), along = (y + 97 * board) % H;
+            const tone = 0.8 + 0.25 * sineHash(board * 13 + Math.floor(along / 128), 1);
+            const grain = 0.9 + 0.12 * Math.sin(x * 1.7 + 6 * sineHash(board, 2) + along * 0.05) * sineHash(Math.floor(along / 4) + board * 300, 3);
+            const joint = x % 16 === 0 || along % 128 === 0 ? 0.5 : 1;
+            const shade = tone * grain * joint, at = (y * W + x) * 4;
+            bytes[at] = Math.min(255, 150 * shade);
+            bytes[at + 1] = Math.min(255, 96 * shade);
+            bytes[at + 2] = Math.min(255, 58 * shade);
+            bytes[at + 3] = 255;
+          }
+        const map = texture.data(bytes, W, H, 'rgba');
+        map.colorSpace = 'srgb';
+        map.wrap = wrap.repeat;
+        map.repeat.set(4, 3);
+        return map;
+      })();
+      const floorMatter = material.meshStandard({ color: '#ffffff', map: oak, roughness: 0.22 });
+      const plaster = material.meshStandard({ color: '#e6e0d6', roughness: 0.92 });
+      const pompeian = material.meshStandard({ color: '#a3301f', roughness: 0.9 });
+      const darkOak = material.meshStandard({ color: '#3b2516', roughness: 0.6 });
+      const slab = (matter, [x0, y0, z0], [x1, y1, z1]) => {
+        const part = object.mesh(geometry.box(x1 - x0, y1 - y0, z1 - z0), matter);
+        part.position.set((x0 + x1) / 2, (y0 + y1) / 2, (z0 + z1) / 2);
+        world.scene.add(part);
+        return part;
+      };
+      const X = 5, Z = 3.5, H = 4.2, T = 0.3;
+      slab(floorMatter, [-X - T, -0.2, -Z - T], [X + T, 0, Z + T]);
+      slab(plaster, [-X - T, H, -Z - T], [X + T, H + 0.2, Z + T]);
+      slab(plaster, [-X - T, 0, -Z - T], [X + T, H, -Z]);
+      slab(plaster, [-X - T, 0, Z], [X + T, H, Z + T]);
+      slab(pompeian, [-X - T, 0, -Z], [-X, H, Z]);
+      // The east wall round its two windows, each 1.6 m wide from 0.8 m to 3.4 m.
+      const SILL = 0.8, HEAD = 3.4, WINDOWS = [[-2.4, -0.8], [0.8, 2.4]];
+      slab(plaster, [X, 0, -Z], [X + T, SILL, Z]);
+      slab(plaster, [X, HEAD, -Z], [X + T, H, Z]);
+      for (const [z0, z1] of [[-Z, WINDOWS[0][0]], [WINDOWS[0][1], WINDOWS[1][0]], [WINDOWS[1][1], Z]]) slab(plaster, [X, SILL, z0], [X + T, HEAD, z1]);
+      // Each window's mullions: a post in the middle, three transoms, a frame round it.
+      for (const [z0, z1] of WINDOWS) {
+        const mid = (z0 + z1) / 2;
+        slab(darkOak, [X + 0.1, SILL, mid - 0.03], [X + 0.18, HEAD, mid + 0.03]);
+        for (const y of [1.45, 2.1, 2.75]) slab(darkOak, [X + 0.1, y - 0.03, z0], [X + 0.18, y + 0.03, z1]);
+        slab(darkOak, [X + 0.08, SILL - 0.06, z0 - 0.06], [X + 0.2, SILL, z1 + 0.06]);
+        slab(darkOak, [X + 0.08, HEAD, z0 - 0.06], [X + 0.2, HEAD + 0.06, z1 + 0.06]);
+      }
+      // A skirting of dark oak round the room.
+      slab(darkOak, [-X, 0, -Z], [X, 0.14, -Z + 0.03]);
+      slab(darkOak, [-X, 0, Z - 0.03], [X, 0.14, Z]);
+      slab(darkOak, [-X, 0, -Z], [-X + 0.03, 0.14, Z]);
+      slab(darkOak, [X - 0.03, 0, -Z], [X, 0.14, Z]);
+
+      // THE PIECES: a chrome sphere and a white plaster knot on plinths, a gilded urn, a green
+      // armchair, a striped rug, and an easel with its canvas.
+      const white = material.meshStandard({ color: '#f1ede6', roughness: 0.8 });
+      const chrome = material.meshStandard({ color: '#e8e8ea', metalness: 1, roughness: 0.04 });
+      const gold = material.meshStandard({ color: '#e0b25a', metalness: 1, roughness: 0.22 });
+      const velvet = material.meshStandard({ color: '#2f5a3c', roughness: 0.85 });
+      const place = (mesh, x, y, z) => (mesh.position.set(x, y, z), world.scene.add(mesh), mesh);
+      place(object.mesh(geometry.box(0.6, 1, 0.6), white), -1.6, 0.5, -2.2);
+      place(object.mesh(geometry.sphere(0.36, 64, 32), chrome), -1.6, 1.36, -2.2);
+      place(object.mesh(geometry.box(0.7, 0.8, 0.7), white), 1.4, 0.4, -2.4);
+      // The knot reaches 0.55 m above and below its centre (its curve 0.45 m, its tube 0.1 m): its
+      // centre stands that far over the plinth's top, at 0.8 m.
+      place(object.mesh(geometry.torusKnot(0.32, 0.1, 160, 24), white), 1.4, 1.36, -2.4);
+      place(object.mesh(geometry.cylinder(0.22, 0.3, 0.5, 48), gold), -4.2, 0.25, 0.4);
+      place(object.mesh(geometry.sphere(0.34, 48, 24), gold), -4.2, 0.75, 0.4);
+      place(object.mesh(geometry.cylinder(0.1, 0.16, 0.32, 48), gold), -4.2, 1.18, 0.4);
+      const chair = object.group();
+      for (const [size, at] of [[[1.1, 0.42, 0.9], [0, 0.21, 0]], [[1.1, 0.75, 0.22], [0, 0.72, -0.34]], [[0.18, 0.62, 0.9], [-0.46, 0.4, 0]], [[0.18, 0.62, 0.9], [0.46, 0.4, 0]]]) {
+        const part = object.mesh(geometry.box(...size), velvet);
+        part.position.set(...at);
+        chair.add(part);
+      }
+      chair.position.set(-3.6, 0, -2.5);
+      chair.rotation.y = 0.5;
+      world.scene.add(chair);
+      const stripes = (() => {
+        const W = 64, bytes = new Uint8Array(W * 4 * 4);
+        const band = [[200, 160, 70], [150, 40, 30], [230, 215, 180], [40, 70, 110]];
+        for (let x = 0; x < W; x++)
+          for (let y = 0; y < 4; y++) {
+            const [r, g, b] = band[Math.floor(x / 8) % 4], at = (y * W + x) * 4;
+            bytes.set([r, g, b, 255], at);
+          }
+        const map = texture.data(bytes, W, 4, 'rgba');
+        map.colorSpace = 'srgb';
+        return map;
+      })();
+      place(object.mesh(geometry.box(3.2, 0.008, 2.2), material.meshStandard({ color: '#ffffff', map: stripes, roughness: 0.95 })), 0.6, 0.004, 0.6);
+      const easel = object.group();
+      for (const [x, tilt] of [[-0.45, 0.08], [0.45, -0.08]]) {
+        const leg = object.mesh(geometry.box(0.05, 2.1, 0.05), darkOak);
+        leg.position.set(x, 1.05, 0);
+        leg.rotation.z = tilt;
+        easel.add(leg);
+      }
+      const canvasBoard = object.mesh(geometry.box(1.3, 1, 0.04), material.meshStandard({ color: '#d9c6a0', roughness: 0.9 }));
+      canvasBoard.position.set(0, 1.45, 0.05);
+      easel.add(canvasBoard);
+      easel.position.set(3.2, 0, -2.6);
+      easel.rotation.y = -0.6;
+      world.scene.add(easel);
+
+      // THE SUN, low in the east, the room's one light that casts: it enters by the windows alone,
+      // crosses the floor and, at its lowest, climbs the red wall at the far end.
+      const sun = light.directional({ color: '#fff0dc', intensity: 7, castShadow: true, atmosphereSunIndex: 0 });
+      world.scene.add(sun);
+      const aim = (height, turn) => {
+        const h = math.degToRad(height), t = math.degToRad(turn);
+        sun.position.set(Math.cos(h) * Math.cos(t) * 50, Math.sin(h) * 50, Math.cos(h) * Math.sin(t) * 50);
+      };
+
+      // HERO walks a slow loop through the sunlight on the floor, so each road of the light moves:
+      // its shadow in the sun's, the light it sends back in the bounce, its body in the reflections.
+      // The loop crosses the second window's beam and keeps clear of the plinths; the rest of the
+      // room stands still, so the bounce settles round it and the sun's shadow pages stay kept.
+      const hero = await world.scene.load('../assets/examples/hero/cache/native/full/manifest.json');
+      const clip = (name) => hero.animations.find((each) => each.name === name);
+      const mixer = animation.createMixer(hero);
+      mixer.rootBone = 'Root';
+      const walk = mixer.clipAction(clip('walk')), idle = mixer.clipAction(clip('idle'));
+      walk.rootMotion = idle.rootMotion = true;
+      walk.play();
+      const LOOP = 1.5, PACE = 0.8, FADE = 0.4, CENTRE = [-0.4, 0];
+      // By the sixth second Hero is in the beam, walking towards the windows.
+      let angle = -2.6, stride = 1;
+
+      // THE VIEWS, each drawn by the engine in place of the picture:
+      // - `light`, all of it on white surfaces (`'lighting'`): the sun, the bounce, the reflections
+      //   and the faint fill, no material's colour — switch the bounce off here to see what it adds:
+      //   the shade round the sun's patches falls to the dim blue of the fill alone;
+      // - `sun`, how much of the sun reaches each surface (`'shadows'`): white lit, black in shadow,
+      //   the window's mullions drawn across the floor;
+      // - `reflections`, only the light the surfaces mirror (`'reflections'`): the chrome, the
+      //   gilding, the polished floor, black where nothing is mirrored.
+      const VIEWS = { picture: 'beauty', light: 'lighting', sun: 'shadows', reflections: 'reflections' };
+      const ui = controls(
+        { view: Object.keys(VIEWS), sunHeight: [6, 55, 13, 1], sunTurn: [-30, 30, 8, 1], bounce: true, reflections: ['scene', 'screen', 'off'], walking: true },
+        (values, key) => {
+          const all = key === undefined;
+          // The view is set only when it changes: each write drops the temporal history and rebuilds
+          // the scene's tables, so writing it as the sun slider moves would make the image flicker.
+          if (all || key === 'view') {
+            const mode = VIEWS[values.view];
+            const next = mode === 'beauty' || world.diagnostic.modes.includes(mode) ? mode : 'beauty';
+            if (world.diagnostic.mode !== next) world.diagnostic.mode = next;
+          }
+          if (all || key === 'sunHeight' || key === 'sunTurn') aim(values.sunHeight, values.sunTurn);
+          // The bounce on or off (`world.bounce`); what answers the reflections
+          // (`world.screenSpaceTracing.reflectionMethod`): rays through the scene, the screen alone,
+          // or nothing.
+          if (all || key === 'bounce') world.bounce = values.bounce;
+          if (all || key === 'reflections') world.screenSpaceTracing = { reflectionMethod: values.reflections };
+          // Hero's walk and its idle cross-faded (`Action.crossFadeTo`): the one coming in starts
+          // from nothing and the other fades out, both over 0.4 s.
+          if (key === 'walking') {
+            if (values.walking) idle.crossFadeTo(walk, FADE);
+            else walk.crossFadeTo(idle, FADE);
+          }
+          world.invalidate();
+        },
+      );
+
+      // What the bounce did this image (`metric.frame(world).bounce`): the probes of the world
+      // that hold the light the image reads, those placed over the screen, and the GPU time of the
+      // bounce pass, a measure only (none while the bounce is off).
+      const probes = readout('worldProbes'), screen = readout('screenProbes'), cost = readout('bounceTime');
+      const count = (value) => (value == null ? '—' : value.toLocaleString(language()));
+      let shown = 0;
+      world.onFrame(({ time }) => {
+        if (time - shown < 0.25) return;
+        shown = time;
+        const { bounce } = metric.frame(world);
+        probes(count(bounce?.liveProbes));
+        screen(count(bounce?.screen?.uniformProbes));
+        cost(bounce?.passMs == null ? '—' : `${bounce.passMs.toFixed(2)} ms`);
+      });
+
+      // Each frame Hero goes round its loop at the walk's pace, its stride ramped over the same
+      // 0.4 s as the cross-fade, so it slows to a stop as the walk fades into the idle.
+      world.beforeFrame(({ delta }) => {
+        const step = Math.min(delta, 0.05);
+        stride = ui.walking ? Math.min(1, stride + step / FADE) : Math.max(0, stride - step / FADE);
+        if (stride === 0) return;
+        angle += (PACE * stride * step) / LOOP;
+        hero.position.set(CENTRE[0] + LOOP * Math.sin(angle), 0, CENTRE[1] + LOOP * Math.cos(angle));
+        // Hero faces +Z; the loop heads along (cos, 0, −sin).
+        hero.rotation.y = Math.atan2(Math.cos(angle), -Math.sin(angle));
+        world.invalidate();
+      });
+
+      // From the corner by the windows, along the sunlight, to the red wall it ends on.
+      world.camera.fov = 60;
+      world.camera.position.set(3.3, 2.1, 2.4);
+      world.controls.target.set(-1.4, 0.7, -1.0);
+      // The orbit stays inside the room, at least 30 cm from the south wall and 50 cm under the
+      // ceiling at the far end of its range: a few steps round the corner, never through a wall, and
+      // no pan (`enablePan`), which would carry the eye anywhere.
+      world.controls.enablePan = false;
+      world.controls.minDistance = 3.5;
+      world.controls.maxDistance = 6;
+      world.controls.minAzimuthAngle = 0.8;
+      world.controls.maxAzimuthAngle = 1.2;
+      world.controls.minPolarAngle = 1.05;
+      world.controls.maxPolarAngle = 1.52;
+      addEventListener('pagehide', () => world.dispose(), { once: true });
+    </script>
+  </body>
+</html>
