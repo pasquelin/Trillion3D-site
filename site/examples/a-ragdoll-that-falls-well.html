@@ -121,19 +121,22 @@
       <a href="https://polyformproject.org/licenses/noncommercial/1.0.0/">PolyForm Noncommercial 1.0.0</a>.
     </p>
     <script type="module">
-      import { RAGDOLL_BEHAVIOURS, RAGDOLL_EVENTS, RAGDOLL_REFLEXES, RAGDOLL_STATES, RAGDOLL_TUNING, animation, createWorld, geometry, helper, light, material, math, object, texture, wrap } from '../runtime/engine.js';
+      import { RAGDOLL_ACT_NAMES, RAGDOLL_BEHAVIOURS, RAGDOLL_EVENTS, RAGDOLL_REFLEXES, RAGDOLL_STATES, RAGDOLL_TUNING, animation, createWorld, geometry, helper, light, material, math, object, texture, wrap } from '../runtime/engine.js';
       import { controls, language, onClick, readout, seeded, words } from '../runtime/kit.js';
       const say = words();
 
       // THE FALLS OF THE ENGINE'S RAGDOLL, row by row of its catalogue (`RAGDOLL_BEHAVIOURS`, the
       // rows of the family 'fall'): getting up after a fall of its own by the clip of the side it
       // lies on, bracing on its hands, going over a low wall trunk first, the arms circling off a
-      // high ledge, and the weak writhe of a body lying where it fell. Each row says what its
-      // scene holds (`needs`), what is done to the body (`stimulus`), what it then tells
-      // (`events`) and the state it is in `within` seconds (`ends`). The page builds that scene in
-      // a back garden — the lawn, the garden wall, the garage's flat roof —, stands Hero on it,
-      // plays the row whole (`ragdoll.show`) and checks the promise. Its params and the tuning
-      // that fits it to a body (`ragdoll.tuning`, `RAGDOLL_TUNING`) are the panel's.
+      // high roof, the weak writhe of a body lying where it fell — reflexes of `ragdoll.reflexes` —,
+      // and what a body does with a fall it is given time for — tucking into a ball and pedalling
+      // its legs, acts of `ragdoll.act` that start in the air (`from: 'falling'`). Each row says
+      // what its scene holds (`needs`), what is done to the body (`stimulus`), what it then tells
+      // (`events`) and the state it is in `within` seconds (`ends`). The page builds that scene in a
+      // back garden — the lawn, the garden wall, the garage's flat roof, the tree house with its
+      // trapdoor —, stands Hero on it, plays the row whole (`ragdoll.show`) and checks the promise.
+      // Its params and the tuning that fits it to a body (`ragdoll.tuning`, `RAGDOLL_TUNING`) are
+      // the panel's.
       //
       // The family's rows as the catalogue holds them today: a row the engine adds to the family is
       // listed, built and judged here as these are.
@@ -228,6 +231,21 @@
           },
           [width / 0.9, tall / 0.45],
         );
+      // Planks of weathered timber, each its own brown, their grain running along them: one texture
+      // of 0.6 by 0.6 m (four planks of 15 cm), repeated over a face of `along` by `across` metres.
+      const plankTone = Array.from({ length: 4 }, () => 0.82 + grain() * 0.3);
+      const planks = (along, across) =>
+        painted(
+          128,
+          128,
+          (x, y) => {
+            const plank = y >> 5;
+            if ((y & 31) < 2) return [62, 46, 32];
+            const tone = plankTone[plank] * (0.9 + 0.1 * Math.sin(x * 0.21 + plank * 1.7) + grain() * 0.08);
+            return [146 * tone, 108 * tone, 72 * tone];
+          },
+          [along / 0.6, across / 0.6],
+        );
 
       // The back of the house: brick, white-framed windows, a door onto a strip of paving, a roof.
       const glass = paint('#2a3640', 0.2, 0.3);
@@ -247,16 +265,17 @@
 
       // Fences of boards on posts round the garden, a tree, shrubs along the back.
       const wood = paint('#7c5a3c', 0.85);
+      const bark = paint('#5b4433', 0.9);
+      const leaves = paint('#3f6b33', 0.9);
       for (const side of [-1, 1]) {
         put(geometry.box(0.05, 1.8, LAWN.depth - 8), wood, [side * 15, 0.9, 0], { shadow: false });
         for (let z = -15; z <= 15; z += 2.5) put(geometry.box(0.1, 1.9, 0.1), wood, [side * 15.05, 0.95, z]);
       }
       put(geometry.box(30, 1.8, 0.05), wood, [0, 0.9, 15], { shadow: false });
-      put(geometry.cylinder(0.18, 0.26, 3.2, 16), paint('#5b4433', 0.9), [-2.5, 1.6, 9]);
-      const leaves = paint('#3f6b33', 0.9);
+      put(geometry.cylinder(0.18, 0.26, 3.2, 16), bark, [-2.5, 1.6, 9]);
       for (const [x, y, z, r] of [[-2.5, 4.2, 9, 1.7], [-1.5, 3.7, 9.6, 1.3], [-3.4, 3.8, 8.4, 1.25], [-2.2, 4.9, 8.6, 1.1]]) put(geometry.sphere(r, 24, 16), leaves, [x, y, z]);
       const shrub = paint('#4a7a3a', 0.9);
-      for (let x = -12; x <= 12; x += 2.2) if (Math.abs(x + 2.5) > 2) put(geometry.sphere(0.8 + grain() * 0.3, 20, 12), shrub, [x, 0.45, 13.9]).scale.set(1.2, 0.8, 0.9);
+      for (let x = -12; x <= 12; x += 2.2) if (Math.abs(x + 2.5) > 2 && Math.abs(x - 8.4) > 1.6) put(geometry.sphere(0.8 + grain() * 0.3, 20, 12), shrub, [x, 0.45, 13.9]).scale.set(1.2, 0.8, 0.9);
 
       // ── HERO, the robot of Trillion3D: its ragdoll the one the compiler fitted to its skin, a capsule
       // a bone that counts and a swing-twist joint to the part above it (`model.ragdoll()`).
@@ -337,6 +356,17 @@
       const GARAGE_SPOT = { x: 8, z: -1 };
       let garage = { need: null, meshes: [] };
       const garageEdge = (need) => GARAGE_SPOT.z + SOLES_AHEAD + need.ahead * leg;
+      // A ladder of `tall` metres leaning on a face at `x`, its foot `out` metres off it, at `z`.
+      const ladderWood = paint('#a8865a', 0.8);
+      const ladder = (x, z, tall, out, meshes) => {
+        const lean = Math.atan2(out, tall + 0.3),
+          long = (tall + 0.3) / Math.cos(lean);
+        for (const dz of [-0.22, 0.22]) {
+          const rail = put(geometry.box(0.05, long, 0.06), ladderWood, [x - out / 2, (tall + 0.3) / 2, z + dz], { into: meshes });
+          rail.rotation.z = -lean;
+        }
+        for (let up = 0.3; up < tall; up += 0.3) put(geometry.cylinder(0.02, 0.02, 0.44, 8).rotateX(Math.PI / 2), ladderWood, [x - out * (1 - up / (tall + 0.3)), up, z], { into: meshes });
+      };
       function buildGarage(need) {
         if (garage.need && garage.need.height === need.height && garage.need.ahead === need.ahead) return;
         for (const mesh of garage.meshes) world.scene.remove(mesh);
@@ -357,26 +387,99 @@
         put(geometry.box(0.04, Math.min(2, top - 0.5), 0.85), paint('#6b4a32', 0.75), [x - side / 2 - 0.02, Math.min(2, top - 0.5) / 2, edge - 2.6], { shadow: false, into: meshes });
         put(geometry.box(0.04, 0.7, 1), glass, [x - side / 2 - 0.02, Math.min(1.6, top - 0.6), edge - 1.2], { shadow: false, into: meshes });
         // The ladder Hero went up by, leaning on the side wall.
-        const ladderWood = paint('#a8865a', 0.8);
-        const lean = 0.25,
-          long = (top + 0.3) / Math.cos(lean);
-        for (const dz of [-0.22, 0.22]) {
-          const rail = put(geometry.box(0.05, long, 0.06), ladderWood, [x - side / 2 - 0.05 - (Math.sin(lean) * long) / 2, (top + 0.3) / 2, edge - 3 + dz], { into: meshes });
-          rail.rotation.z = -lean;
-        }
-        for (let up = 0.3; up < top; up += 0.3) {
-          const rung = put(geometry.cylinder(0.02, 0.02, 0.44, 8).rotateX(Math.PI / 2), ladderWood, [x - side / 2 - 0.05 - Math.tan(lean) * (top + 0.3 - up), up, edge - 3], { into: meshes });
-          rung.castShadow = true;
-        }
+        ladder(x - side / 2 - 0.05, edge - 3, top, Math.tan(0.25) * (top + 0.3), meshes);
       }
 
+      // ── THE TREE HOUSE, for a row that starts in the air (`from: 'falling'`) over a drop
+      // (`need.kind === 'drop'`): a deck of planks on four posts beside an old tree, its boards as
+      // high as the row's drop (`need.height` of the body's heights), so that Hero standing on them
+      // has nothing but that height of air under its soles once they open. Its middle is a trapdoor
+      // of two leaves, wide enough that circling arms clear its frame. The leaves are static bodies
+      // while closed: Hero stands on them, active, on its own balance. Play takes their bodies away
+      // (`mesh.physics = null`) and swings them down on their hinges, drawn only: the body is let go
+      // in the air, which is the row's start, and falls to the lawn below. A ladder on its side, a
+      // rail on the two far sides. Built again for another drop.
+      const DECK = { x: 6.5, z: 8.4, size: 3, hole: 2.2, board: 0.1 };
+      let treeHouse = { need: null, meshes: [], flaps: [], open: 0, opening: false };
+      function buildTreeHouse(need) {
+        if (treeHouse.need && treeHouse.need.height === need.height) return;
+        for (const mesh of treeHouse.meshes) world.scene.remove(mesh);
+        const meshes = [];
+        const top = need.height * height,
+          { x, z, size, hole, board } = DECK,
+          rim = (size - hole) / 2,
+          deck = material.meshStandard({ map: planks(size, rim), roughness: 0.85 }),
+          timber = paint('#7a5a3a', 0.85);
+        // The rim of the deck round the trapdoor, solid: its four boards and the joists under them.
+        for (const s of [-1, 1]) {
+          put(geometry.box(size, board, rim), deck, [x, top - board / 2, z + s * (hole + rim) / 2], { solid: true, into: meshes });
+          put(geometry.box(rim, board, hole), deck, [x + s * (hole + rim) / 2, top - board / 2, z], { solid: true, into: meshes });
+          put(geometry.box(0.08, 0.18, size), timber, [x + s * (size / 2 - 0.04), top - board - 0.09, z], { into: meshes });
+          put(geometry.box(size, 0.18, 0.08), timber, [x, top - board - 0.09, z + s * (size / 2 - 0.04)], { into: meshes });
+        }
+        // Its four posts down to the lawn, up past the deck to carry the rail.
+        for (const sx of [-1, 1]) for (const sz of [-1, 1]) put(geometry.box(0.14, top + 1, 0.14), timber, [x + sx * (size / 2 - 0.07), (top + 1) / 2, z + sz * (size / 2 - 0.07)], { solid: true, into: meshes });
+        // The rail on the far sides (+x and −z), the near ones left open to the camera.
+        for (const y of [top + 0.5, top + 0.95]) {
+          put(geometry.box(0.06, 0.08, size), timber, [x + size / 2 - 0.07, y, z], { solid: true, into: meshes });
+          put(geometry.box(size, 0.08, 0.06), timber, [x, y, z - size / 2 + 0.07], { solid: true, into: meshes });
+        }
+        // The trapdoor: two leaves of planks meeting in the middle, each hinged on its outer edge.
+        const leafLook = material.meshStandard({ map: planks(hole / 2, hole), roughness: 0.85 });
+        const flaps = [-1, 1].map((s) => {
+          const leaf = put(geometry.box(hole / 2 - 0.01, board * 0.8, hole - 0.01), leafLook, [0, 0, 0], { into: meshes });
+          // Its hinge, its middle as it lies shut: what its swing turns about.
+          return { leaf, side: s, hinge: math.vector3(x + (s * hole) / 2, top - board * 0.4, z) };
+        });
+        // The ladder Hero climbed up by, against its west side.
+        ladder(x - size / 2 - 0.02, z - 0.8, top, 0.55, meshes);
+        // The tree it is built against: a trunk east of it, a branch under the deck, the crown above
+        // and away from the trapdoor, so that nothing but air is over a falling body's arms.
+        const tx = x + size / 2 + 0.9,
+          tz = z - 0.5;
+        put(geometry.cylinder(0.24, 0.34, 5, 18), bark, [tx, 2.5, tz], { solid: true, into: meshes });
+        const branch = put(geometry.cylinder(0.08, 0.12, 1.4, 12), bark, [tx - 0.6, top - 0.62, tz + 0.2], { into: meshes });
+        branch.rotation.z = Math.PI / 2 - 0.35;
+        for (const [dx, y, dz, r] of [[0.6, top + 3.3, 0, 1.9], [1.6, top + 2.6, 1, 1.4], [0.2, top + 4.2, -0.8, 1.3], [1.3, top + 2.4, -1.3, 1.3]]) put(geometry.sphere(r, 24, 16), leaves, [tx + dx, y, tz + dz], { into: meshes });
+        treeHouse = { need, meshes, flaps, open: 0, opening: false };
+        shut();
+      }
+      // The leaves where `open` (0 shut, 1 hanging down) puts them: each turned about its hinge.
+      const swing = (open) => {
+        const angle = open * Math.PI * 0.48;
+        for (const { leaf, side, hinge } of treeHouse.flaps) {
+          const half = DECK.hole / 4;
+          leaf.position.set(hinge.x - side * half * Math.cos(angle), hinge.y - half * Math.sin(angle), hinge.z);
+          leaf.rotation.set(0, 0, side * angle);
+        }
+      };
+      // Shut: the leaves level in the deck, static bodies again where they now lie (made anew).
+      function shut() {
+        treeHouse.open = 0;
+        treeHouse.opening = false;
+        swing(0);
+        for (const { leaf } of treeHouse.flaps) leaf.physics = 'static';
+      }
+      // Open: their bodies taken away at once — nothing under its soles from this frame on —, and
+      // the leaves drawn swinging down, quickening as they fall.
+      function openTrapdoor() {
+        for (const { leaf } of treeHouse.flaps) leaf.physics = null;
+        treeHouse.opening = true;
+      }
+      world.onFrame(({ delta }) => {
+        if (!treeHouse.opening || treeHouse.open >= 1) return;
+        treeHouse.open = Math.min(1, treeHouse.open + delta * (1.5 + 9 * treeHouse.open));
+        swing(treeHouse.open);
+      });
+
       // ── WHERE A ROW STANDS, by what its scene holds: on the garage's roof, its toes the row's own
-      // distance from the edge; before the garden wall; or on the open lawn. Each spot with its
-      // camera, from the side the fall goes across.
+      // distance from the edge; before the garden wall; on the tree house's trapdoor; or on the open
+      // lawn. Each spot with its camera, from the side the fall goes across.
       const needOf = (row, kind) => row.needs.find((need) => need.kind === kind);
       function spotOf(row) {
         const ledge = needOf(row, 'ledge'),
-          wall = needOf(row, 'wall');
+          wall = needOf(row, 'wall'),
+          drop = needOf(row, 'drop');
         if (ledge) {
           const top = ledge.height * height,
             edge = garageEdge(ledge);
@@ -386,26 +489,39 @@
           const near = WALL_SPOT.z + HIPS_AHEAD + wall.ahead * leg;
           return { key: `wall ${wall.height} ${wall.ahead}`, x: WALL_SPOT.x, y: 0, z: WALL_SPOT.z, yaw: 0, eye: [WALL_SPOT.x - 4.2, 1.6, WALL_SPOT.z + 0.3], look: [WALL_SPOT.x, 0.6, near + 0.1] };
         }
+        if (drop) {
+          // Its soles on the shut trapdoor, the drop's height over the lawn; seen from the open
+          // corner, the deck and the lawn under it in frame.
+          const top = drop.height * height;
+          return { key: `drop ${drop.height}`, x: DECK.x, y: top, z: DECK.z, yaw: 0, eye: [DECK.x - 5, top * 0.55 + 1.1, DECK.z + 4.4], look: [DECK.x, top * 0.62, DECK.z] };
+        }
         return { key: 'floor', x: 0, y: 0, z: 0, yaw: 0, eye: [-3.9, 1.45, 1.8], look: [0, 0.55, 1.0] };
       }
       // The scenery the row's needs ask for, built (or kept) before it is shown; every one the
       // family's rows ask for is there from the start.
       function build(row) {
         const ledge = needOf(row, 'ledge'),
-          wall = needOf(row, 'wall');
+          wall = needOf(row, 'wall'),
+          drop = needOf(row, 'drop');
         if (ledge) buildGarage(ledge);
         if (wall) buildWall(wall);
+        if (drop) buildTreeHouse(drop);
       }
       for (const row of ROWS) build(row);
 
       // ── WHAT THE RAGDOLL STARTS AS, kept to give back before each row: a row's settings and
       // reflexes stay on the ragdoll after it (`ragdoll.reflexes = row.reflexes` sets only those it
-      // names: the get-up off), so the next row would inherit them.
+      // names: the get-up off), so the next row would inherit them; and an act a row asked that is
+      // held until let go of (`RAGDOLL_ACTS[name].lasts === 'held'`: the curl, the pedalling).
       const REST = {
         strength: ragdoll.strength,
         hold: ragdoll.hold,
         damping: Object.fromEntries(['linear', 'angular', 'tumble', 'tumbleAbove'].map((name) => [name, ragdoll.damping[name]])),
         reflexes: Object.fromEntries(Object.keys(RAGDOLL_REFLEXES).map((name) => [name, ragdoll.reflexes[name]])),
+      };
+      // Every act held, let go of (`ragdoll.act(name, null)`): eased out over `tuning.body.ease`.
+      const letGo = () => {
+        for (const name of RAGDOLL_ACT_NAMES) if (ragdoll.acting(name)) ragdoll.act(name, null);
       };
 
       // ── THE PANEL, from the rows: each param they take (`row.params`) — a number a slider within its
@@ -422,8 +538,9 @@
         behaviour: ROWS.map((row) => row.id),
         play: () => play(),
         reset: () => reset(),
+        // A choice's options are the panel's strings (a side's -1, 0 and 1 too), the row's own first.
         ...Object.fromEntries(
-          [...PARAMS].map(([name, spec]) => [name, 'options' in spec ? [spec.default, ...spec.options.filter((option) => option !== spec.default)] : [spec.minimum, spec.maximum, spec.default]]),
+          [...PARAMS].map(([name, spec]) => [name, 'options' in spec ? [spec.default, ...spec.options.filter((option) => option !== spec.default)].map(String) : [spec.minimum, spec.maximum, spec.default]]),
         ),
         shove: [0, 6, 2.9, 0.05],
         capsules: false,
@@ -479,17 +596,19 @@
         );
       const atDefaults = (row) => Object.entries(params(row)).every(([name, value]) => value === row.params[name].default) && TUNING.every(({ key, group, name }) => ui[key] === START[group][name]);
 
-      // The ragdoll as a row wants it before anything is done to it: its own settings back, the
-      // row's reflexes over them (`row.reflexes`: those that let it show alone, as the get-up off
-      // for a row that ends lying), then its trigger with the panel's values (`ragdoll.perform`) —
-      // a reflex's weight —, which starts nothing but that. A shove clicked then meets the row as
-      // it is set.
+      // The ragdoll as a row wants it before anything is done to it: its own settings back, every act
+      // let go of, the row's reflexes over them (`row.reflexes`: those that let it show alone, as the
+      // get-up off for a row that ends lying), then its trigger with the panel's values
+      // (`ragdoll.perform`) when that trigger only sets a weight or a value — a reflex's weight —,
+      // which starts nothing but that. An act's row is started by its showing alone: asked now, a
+      // curl would let Hero down where it stands. A shove clicked then meets the row as it is set.
       function arm(row) {
         ragdoll.strength = REST.strength;
         ragdoll.hold = REST.hold;
         ragdoll.damping = REST.damping;
         ragdoll.reflexes = REST.reflexes;
         ragdoll.reflexes = row.reflexes;
+        letGo();
         if (row.trigger.kind === 'reflex' || row.trigger.kind === 'setting') ragdoll.perform(row.id, params(row));
       }
 
@@ -497,7 +616,9 @@
       // 'animated'` puts its bodies on the clip's pose where its model now stands), or eased from
       // where it lies back onto its clip (`recover`) — the get-up may have turned and moved the
       // model where it rose, so both are set again —; then armed, `'active'`, and given a moment in
-      // its breath: the state a row starts from (`from: 'standing'`). `turn` tells a later play.
+      // its breath: the state a row starts from (`from: 'standing'`, and on the shut trapdoor
+      // `from: 'falling'`). A body that fell through the trapdoor lies under the deck: it is put
+      // back on it at once, never eased up through the boards. `turn` tells a later play.
       const EASE = 0.5,
         SETTLE = 0.9;
       let here = null,
@@ -505,15 +626,18 @@
       async function stand(row, turn) {
         const spot = spotOf(row);
         build(row);
-        const moved = here?.key !== spot.key;
+        const elsewhere = here?.key !== spot.key,
+          moved = elsewhere || row.from === 'falling';
         here = spot;
+        if (treeHouse.need) shut();
         model.position.set(spot.x, spot.y, spot.z);
         model.rotation.set(0, spot.yaw, 0);
-        if (moved) {
-          ragdoll.mode = 'animated';
+        if (elsewhere) {
           world.camera.position.set(...spot.eye);
           world.controls.target.set(...spot.look);
-        } else ragdoll.recover(EASE);
+        }
+        if (moved) ragdoll.mode = 'animated';
+        else ragdoll.recover(EASE);
         await after(moved ? 0.15 : EASE + 0.05);
         if (turn !== playing) return false;
         arm(row);
@@ -599,8 +723,12 @@
 
       // ── PLAY: the row's scene and start, then the row shown whole (`ragdoll.show(id, params)`: the
       // reflexes it sets, its trigger, then what it does to the body — here a shove on its trunk
-      // that throws it down, or off the roof), watched for `within` seconds and judged.
-      const LATE = 0.15;
+      // that throws it down, or off the roof; for an act's row, the act asked with the panel's
+      // values: `ragdoll.act('curl', { weight, value })`), watched for `within` seconds and judged.
+      // A row that starts in the air is let go there first: the trapdoor opened under it in the very
+      // frame it is shown. An act that is held is let go of a moment after the verdict, the row over.
+      const LATE = 0.15,
+        LINGER = 1.5;
       async function play() {
         const turn = ++playing,
           row = current;
@@ -615,8 +743,10 @@
           await after(10, () => ragdoll.is('settled'));
           if (turn !== playing) return;
         }
+        if (row.from === 'falling') openTrapdoor();
         started = now;
         judging = row;
+        watchFrom(row);
         ragdoll.show(row.id, params(row));
         while (now - started < row.within + LATE) {
           await after(0.1);
@@ -624,12 +754,17 @@
           shown.verdict.textContent = say('watching', { time: seconds(Math.min(now - started, row.within)), within: seconds(row.within) });
         }
         judge(row);
+        await after(LINGER);
+        if (turn === playing) letGo();
       }
 
       // Reset: the row's params and every tuning value back to what the ragdoll was made with, and
       // Hero back on its spot, standing.
       function reset() {
-        for (const [name, spec] of PARAMS) setField(name, Object.hasOwn(current.params, name) ? current.params[name].default : spec.default);
+        for (const [name, spec] of PARAMS) {
+          const value = (Object.hasOwn(current.params, name) ? current.params[name] : spec).default;
+          setField(name, 'options' in spec ? String(value) : value);
+        }
         for (const { key, group, name } of TUNING) setField(key, START[group][name]);
         ragdoll.tuning = START;
         promise(current);
@@ -661,13 +796,26 @@
       });
 
       // ── WHAT THE PANEL TELLS of the row: how it is started, what its scene holds, what is done to
-      // the body, and the states it is in now.
+      // the body, the states it is in now, and what its body did, measured from its parts.
       const triggerShown = readout('trigger'),
         sceneShown = readout('scene'),
         stimulusShown = readout('stimulus'),
-        stateShown = readout('state');
+        stateShown = readout('state'),
+        measuredShown = readout('measured');
       const triggerOf = ({ trigger: t }) =>
-        t.kind === 'reflex' ? `ragdoll.reflexes.${t.key}` : t.kind === 'setting' ? `ragdoll.${t.path}` : t.kind === 'call' ? `ragdoll.${t.method}()` : t.kind === 'shot' ? `ragdoll.shot(…, { ${t.key} })` : say('joint');
+        t.kind === 'reflex'
+          ? `ragdoll.reflexes.${t.key}`
+          : t.kind === 'setting'
+            ? `ragdoll.${t.path}`
+            : t.kind === 'call'
+              ? `ragdoll.${t.method}()`
+              : t.kind === 'shot'
+                ? `ragdoll.shot(…, { ${t.key} })`
+                : t.kind === 'act'
+                  ? `ragdoll.act('${t.act}')`
+                  : t.kind === 'tuning'
+                    ? `ragdoll.tuning.${t.group}`
+                    : say('joint');
       const sceneOf = (row) =>
         row.needs
           .map((need) =>
@@ -675,20 +823,56 @@
               ? say('scene-ledge', { drop: number(need.height * height), edge: number(need.ahead * leg * 100, 0) })
               : need.kind === 'wall'
                 ? say('scene-wall', { height: number(need.height * height), ahead: number(need.ahead * leg) })
-                : say(`scene-${need.kind}`),
+                : need.kind === 'drop'
+                  ? say('scene-drop', { drop: number(need.height * height) })
+                  : say(`scene-${need.kind}`),
           )
           .join(' + ');
       const stimulusOf = ({ stimulus: s }) =>
         s.kind === 'none' ? say('stimulus-none') : say(`stimulus-${s.kind}`, { way: say(`way-${s.toward}`), speed: number(s.speed ?? 0), metres: number((s.speed ?? 0) * leg), past: number(s.past ?? 0), role: say(`role-${s.role}`) });
 
+      // What the body did since the row was shown, from its parts: how high its hips are over the
+      // lawn and how far they were carried; tucked, how near its head comes to its shins (the curl
+      // the engine's own test measures); pedalling, how far its shins went round about its hips.
+      const actOf = (row) => (row.trigger.kind === 'act' ? row.trigger.act : null);
+      const hipsFrom = math.vector3(),
+        shins = math.vector3(),
+        lastShins = [math.vector3(), math.vector3()];
+      let watch = null;
+      function watchFrom(row) {
+        hipsFrom.copy(ragdoll.part('pelvis').position);
+        watch = { act: actOf(row), carried: 0, nearest: Infinity, pedalled: 0, first: true };
+      }
+      const calves = () => ragdoll.parts.filter((part) => part.role === 'calf');
+      function measure() {
+        if (!watch) return measuredShown('—');
+        const pelvis = ragdoll.part('pelvis').position;
+        watch.carried = Math.max(watch.carried, Math.hypot(pelvis.x - hipsFrom.x, pelvis.z - hipsFrom.z));
+        let line = say('measuredHips', { up: number(pelvis.y), carried: number(watch.carried) });
+        if (watch.act === 'curl') {
+          const head = ragdoll.part('head').position;
+          for (const calf of calves()) watch.nearest = Math.min(watch.nearest, head.distanceTo(calf.position));
+          if (Number.isFinite(watch.nearest)) line += ` · ${say('measuredTuck', { metres: number(watch.nearest) })}`;
+        } else if (watch.act === 'pedal') {
+          calves().forEach((calf, k) => {
+            shins.subVectors(calf.position, pelvis);
+            if (!watch.first && lastShins[k]) watch.pedalled += shins.distanceTo(lastShins[k]);
+            lastShins[k]?.copy(shins);
+          });
+          watch.first = false;
+          line += ` · ${say('measuredPedal', { metres: number(watch.pedalled, 1) })}`;
+        }
+        measuredShown(line);
+      }
+
       // A row picked: its own controls shown at its defaults, the others hidden, the shove set to
       // its stimulus's, its words told, and it plays.
       function pick(row) {
         current = row;
-        for (const [name] of PARAMS) {
+        for (const [name, spec] of PARAMS) {
           const has = Object.hasOwn(row.params, name);
           showField(name, has);
-          if (has) setField(name, row.params[name].default);
+          if (has) setField(name, 'options' in spec ? String(row.params[name].default) : row.params[name].default);
         }
         for (const group of GROUPS) showField(`about-${group}`, row.tuning.includes(group));
         for (const { key, group } of TUNING) showField(key, row.tuning.includes(group));
@@ -696,6 +880,7 @@
         triggerShown(triggerOf(row));
         sceneShown(sceneOf(row));
         stimulusShown(stimulusOf(row));
+        watch = null;
         play();
       }
 
@@ -718,6 +903,7 @@
             .map((state) => say(`state-${state}`))
             .join(' · '),
         );
+        measure();
       });
 
       world.controls.minDistance = 1.5;

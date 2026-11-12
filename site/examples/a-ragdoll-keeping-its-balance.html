@@ -121,8 +121,8 @@
       <a href="https://polyformproject.org/licenses/noncommercial/1.0.0/">PolyForm Noncommercial 1.0.0</a>.
     </p>
     <script type="module">
-      import { RAGDOLL_BEHAVIOURS, RAGDOLL_EVENTS, RAGDOLL_REFLEXES, RAGDOLL_STATES, RAGDOLL_TUNING, animation, createWorld, geometry, helper, light, material, math, object, texture, wrap } from '../runtime/engine.js';
-      import { controls, language, onClick, readout, seeded, words } from '../runtime/kit.js';
+      import { RAGDOLL_ACTS, RAGDOLL_ACT_NAMES, RAGDOLL_BEHAVIOURS, RAGDOLL_EVENTS, RAGDOLL_REFLEXES, RAGDOLL_STATES, RAGDOLL_TUNING, animation, createWorld, geometry, helper, light, material, math, object, texture, wrap } from '../runtime/engine.js';
+      import { controls, language, onClick, pointerOnPlane, readout, seeded, words } from '../runtime/kit.js';
       const say = words();
 
       // THE BALANCE OF THE ENGINE'S RAGDOLL, row by row of its catalogue (`RAGDOLL_BEHAVIOURS`, the
@@ -134,6 +134,16 @@
       // (`ends`). The page builds that scene on a harbour quay at low tide, stands Hero on it,
       // plays the row whole (`ragdoll.show`) and checks the promise. Its params and the tuning
       // that fits it to a body (`ragdoll.tuning`, `RAGDOLL_TUNING`) are the panel's.
+      //
+      // And the leans it is asked (`ragdoll.act`, `RAGDOLL_ACTS`), held until let go of: its
+      // weight and its trunk bent a way while it keeps its feet (`'lean'`); its hips pushed that
+      // way, its trunk bending back over its feet (`'hipsLean'`); its trunk pushed by a share of
+      // its weight, which its ankles and hips hold or its steps follow (`'forceLean'`). Each one
+      // along a way of the body's own (`toward`), a way of its own that wanders (`random`),
+      // toward a point of the world (`at`) — a lantern the reader sets down on the quay — or
+      // toward an object it follows as it moves (`object`) — a gull circling over the quay, a
+      // body of the physics the page flies. Their reach, bend, force and wander are the body's
+      // tuning (`ragdoll.tuning.lean`), live.
       //
       // The family's rows as the catalogue holds them today: a row the engine adds to the family is
       // listed, built and judged here as these are.
@@ -275,6 +285,92 @@
         }
         put(geometry.box(2.6, 3, 0.08), paint('#4b3a2c', 0.75), [x, 1.5, front + 0.04], { shadow: false });
       }
+
+      // ── WHAT A LEAN IS ASKED TOWARD, by the open spot on the quay where Hero stands for the rows
+      // that need no edge and no wall (facing along the quay, +x; its right, +z, the sea's side).
+      // A lantern on an iron post, a point of the world a row leans to (`at`: its light): it stands
+      // where the reader sets it down on the flagstones, a static body taken out of the scene and
+      // put back where it is moved. And a gull circling over the quay, the object a row leans to
+      // and follows as it moves (`object`): a kinematic body the page flies (`physics:
+      // 'kinematic'`, Unity's and Unreal's kinematic body: the physics takes its place from its
+      // node each frame), colliding with nothing, its shape declared — a group has no geometry to
+      // take one from.
+      const FLOOR = { x: -4.5, z: -4.6 };
+      const LANTERN_LIGHT = 1.05;
+      const lantern = object.mesh(geometry.cylinder(0.035, 0.05, 0.9, 16), iron);
+      lantern.physics = 'static';
+      const glow = material.meshStandard({ color: '#000000', emissive: '#ffcf7a', emissiveIntensity: 4 });
+      const lanternParts = [
+        [geometry.cylinder(0.12, 0.14, 0.04, 20), iron, [0, -0.43, 0]],
+        [geometry.box(0.2, 0.025, 0.2), iron, [0, 0.48, 0]],
+        [geometry.box(0.15, 0.2, 0.15), glow, [0, LANTERN_LIGHT - 0.45, 0]],
+        [geometry.box(0.2, 0.025, 0.2), iron, [0, 0.72, 0]],
+        [geometry.cone(0.13, 0.1, 20), iron, [0, 0.785, 0]],
+        [geometry.torus(0.03, 0.007, 8, 20), iron, [0, 0.86, 0]],
+      ];
+      for (const x of [-0.085, 0.085]) for (const z of [-0.085, 0.085]) lanternParts.push([geometry.box(0.016, 0.24, 0.016), iron, [x, 0.6, z]]);
+      for (const [shape, look, [x, y, z]] of lanternParts) {
+        const piece = object.mesh(shape, look);
+        piece.position.set(x, y, z);
+        lantern.add(piece);
+      }
+      let lanternPlaced = false;
+      const setLantern = (x, z) => {
+        if (lanternPlaced) world.scene.remove(lantern);
+        lantern.position.set(x, 0.45, z);
+        world.scene.add(lantern);
+        lanternPlaced = true;
+      };
+      // At first ahead of Hero and to its right, the sea beyond it.
+      const LANTERN_FIRST = [FLOOR.x + 1.9, FLOOR.z + 1.1];
+      setLantern(...LANTERN_FIRST);
+      const lanternPoint = () => math.vector3(lantern.position.x, LANTERN_LIGHT, lantern.position.z);
+
+      // The gull: a white body and head, a yellow beak, grey wings tipped black that flap a while
+      // and glide, a tail; banked into its circle round a point near Hero, Hero inside it.
+      const GULL = { x: FLOOR.x + 0.7, z: FLOOR.z + 1, radius: 2.4, height: 2.2, period: 11 };
+      const gull = object.group();
+      const feather = paint('#f3f2ee', 0.6),
+        wingGrey = paint('#a7afb6', 0.55),
+        wingTip = paint('#202326', 0.5);
+      const gullPiece = (shape, look, [x, y, z], into = gull) => {
+        const piece = object.mesh(shape, look);
+        piece.position.set(x, y, z);
+        into.add(piece);
+        return piece;
+      };
+      gullPiece(geometry.sphere(0.07, 20, 12), feather, [0, 0, 0]).scale.set(1, 0.95, 3);
+      gullPiece(geometry.sphere(0.055, 16, 10), feather, [0, 0.035, 0.21]);
+      gullPiece(geometry.cone(0.016, 0.07, 10).rotateX(Math.PI / 2), paint('#e8b923', 0.45), [0, 0.025, 0.29]);
+      gullPiece(geometry.box(0.09, 0.015, 0.12), feather, [0, 0.005, -0.25]);
+      const wings = [-1, 1].map((side) => {
+        const shoulder = object.group();
+        shoulder.position.set(side * 0.04, 0.02, 0.02);
+        gullPiece(geometry.box(0.3, 0.014, 0.15), wingGrey, [side * 0.15, 0, 0], shoulder);
+        const hand = object.group();
+        hand.position.set(side * 0.3, 0, 0);
+        gullPiece(geometry.box(0.26, 0.012, 0.11), wingGrey, [side * 0.13, 0, -0.01], hand);
+        gullPiece(geometry.box(0.09, 0.013, 0.1), wingTip, [side * 0.3, 0, -0.015], hand);
+        shoulder.add(hand);
+        gull.add(shoulder);
+        return { side, shoulder, hand };
+      });
+      gull.physics = { type: 'kinematic', shape: { type: 'sphere', radius: 0.15 }, collision: { enabled: 'noCollision' } };
+      world.scene.add(gull);
+      // Its flight, by the world's clock: round the circle (its heading the circle's tangent, +z
+      // its front), rising and sinking a little, its wings beating three times a second for a
+      // moment every four seconds, held a little up between.
+      world.onFrame(({ time }) => {
+        const turn = (time / GULL.period) * Math.PI * 2;
+        gull.position.set(GULL.x + GULL.radius * Math.cos(turn), GULL.height + 0.25 * Math.sin(time * 0.5), GULL.z + GULL.radius * Math.sin(turn));
+        gull.rotation.set(0, Math.atan2(-Math.sin(turn), Math.cos(turn)), 0.3);
+        const beat = time % 4;
+        const lift = beat < 1.2 ? 0.2 + 0.5 * Math.sin(beat * Math.PI * 2 * 3) : 0.12;
+        for (const { side, shoulder, hand } of wings) {
+          shoulder.rotation.z = side * lift;
+          hand.rotation.z = side * (beat < 1.2 ? -0.25 * Math.sin(beat * Math.PI * 2 * 3) : -0.08);
+        }
+      });
 
       // ── HERO, the robot of Trillion3D: its ragdoll the one the compiler fitted to its skin, a capsule
       // a bone that counts and a swing-twist joint to the part above it (`model.ragdoll()`).
@@ -424,7 +520,8 @@
 
       // ── WHERE A ROW STANDS, by what its scene holds: at the quay's edge, its toes the row's own
       // distance from it, the harbour as deep below as it asks; before a low wall; or on the
-      // flagstones well back from the edge, facing along the quay. Each spot with its camera.
+      // flagstones well back from the edge, facing along the quay, the lantern and the gull's
+      // circle by it. Each spot with its camera.
       const needOf = (row, kind) => row.needs.find((need) => need.kind === kind);
       function spotOf(row) {
         const ledge = needOf(row, 'ledge'),
@@ -434,8 +531,9 @@
           return { key: `ledge ${ledge.height} ${ledge.ahead}`, x: 0, z, yaw: 0, eye: [-4.6, 0.9, z - 0.3], look: [0, -0.25, 0.2] };
         }
         if (wall) return { key: `wall ${wall.height} ${wall.ahead}`, x: WALL_SPOT.x, z: WALL_SPOT.z, yaw: 0, eye: [WALL_SPOT.x - 4.2, 1.5, WALL_SPOT.z + 0.4], look: [WALL_SPOT.x, 0.6, WALL_SPOT.z + 0.5] };
-        // Facing along the quay (+x), the sea at its right hand three metres off.
-        return { key: 'floor', x: -4.5, z: -3.4, yaw: Math.PI / 2, eye: [-3.6, 1.45, -7.7], look: [-4.1, 0.9, -3.4] };
+        // Facing along the quay (+x), the sea at its right hand four and a half metres off; seen
+        // from ahead and to its left, the lantern beyond it, the harbour behind.
+        return { key: 'floor', x: FLOOR.x, z: FLOOR.z, yaw: Math.PI / 2, eye: [FLOOR.x + 2, 1.5, FLOOR.z - 4.1], look: [FLOOR.x + 0.8, 0.95, FLOOR.z + 0.4] };
       }
       // The scenery the row's needs ask for, built (or kept) before it is shown.
       function build(row) {
@@ -463,13 +561,16 @@
       const isPoint = (spec) => typeof spec.default === 'object';
       const PARAMS = new Map();
       for (const row of ROWS) for (const [name, spec] of Object.entries(row.params)) if (!PARAMS.has(name) && !isPoint(spec)) PARAMS.set(name, spec);
-      const GROUPS = Object.keys(RAGDOLL_TUNING).filter((group) => ROWS.some((row) => row.tuning.includes(group)));
+      // A group a row's own trigger sets (`trigger.kind === 'tuning'`) is its params already.
+      const tunedBy = (row) => row.tuning.filter((group) => !(row.trigger.kind === 'tuning' && row.trigger.group === group));
+      const GROUPS = Object.keys(RAGDOLL_TUNING).filter((group) => ROWS.some((row) => tunedBy(row).includes(group)));
       const TUNING = GROUPS.flatMap((group) => Object.keys(RAGDOLL_TUNING[group]).map((name) => ({ key: `${group}-${name}`, group, name })));
       // The tuning the ragdoll was made with (its asset's over the engine's defaults), to go back to.
       const START = Object.fromEntries(GROUPS.map((group) => [group, Object.fromEntries(Object.keys(RAGDOLL_TUNING[group]).map((name) => [name, ragdoll.tuning[group][name]]))]));
       const SPECS = {
         behaviour: ROWS.map((row) => row.id),
         play: () => play(),
+        letGo: () => letGo(),
         reset: () => reset(),
         ...Object.fromEntries(
           [...PARAMS].map(([name, spec]) => [name, 'options' in spec ? [spec.default, ...spec.options.filter((option) => option !== spec.default)] : [spec.minimum, spec.maximum, spec.default]]),
@@ -488,8 +589,10 @@
         if (key === undefined) return;
         if (key === 'behaviour') return pick(BY_ID.get(values.behaviour));
         if (key === 'capsules') return void (guides.visible = values.capsules);
-        // A param of the row, live: its trigger again with the new value (a reflex's weight, the hold).
-        if (PARAMS.has(key)) return arm(current);
+        // A param of the row, live: its trigger again with the new value — a reflex's weight, the
+        // hold —, or its act held asked again (`perform` asks the row's act anew: its weight, its
+        // way, where it stands).
+        if (PARAMS.has(key)) return heldAct(current) ? reask(current) : arm(current);
         const tuned = TUNING.find((each) => each.key === key);
         // A tuning value, live (`ragdoll.tuning = { group: { name: value } }`): the module takes it
         // in the body's metres at once.
@@ -527,18 +630,40 @@
             .map(([name, spec]) => [name, 'options' in spec ? (spec.options.find((option) => String(option) === String(ui[name])) ?? spec.default) : ui[name]]),
         );
       const atDefaults = (row) => Object.entries(params(row)).every(([name, value]) => value === row.params[name].default) && TUNING.every(({ key, group, name }) => ui[key] === START[group][name]);
+      // What `show` and `perform` are given: the panel's params, every point the row takes at the
+      // lantern's light, and the object its scene holds — the gull — for a row that needs one.
+      const given = (row) => {
+        const values = params(row);
+        for (const [name, spec] of Object.entries(row.params)) if (isPoint(spec)) values[name] = lanternPoint();
+        if (needOf(row, 'object')) values.object = gull;
+        return values;
+      };
 
-      // The ragdoll as a row wants it before anything is done to it: its own settings back, the
-      // row's reflexes over them (`row.reflexes`: those that let it show alone), then its trigger
-      // with the panel's values (`ragdoll.perform`) — a reflex's weight, a setting —, which starts
-      // nothing but that. A shove clicked then meets the row as it is set.
+      // The ragdoll as a row wants it before anything is done to it: its own settings back, no act
+      // held (`act(name, null)` lets go of each one `acting` names), the row's reflexes over them
+      // (`row.reflexes`: those that let it show alone), then its trigger with the panel's values
+      // (`ragdoll.perform`) — a reflex's weight, a setting —, which starts nothing but that. A
+      // shove clicked then meets the row as it is set.
       function arm(row) {
         ragdoll.strength = REST.strength;
         ragdoll.hold = REST.hold;
         ragdoll.damping = REST.damping;
+        for (const name of RAGDOLL_ACT_NAMES) if (ragdoll.acting(name)) ragdoll.act(name, null);
         ragdoll.reflexes = REST.reflexes;
         ragdoll.reflexes = row.reflexes;
         if (row.trigger.kind === 'reflex' || row.trigger.kind === 'setting') ragdoll.perform(row.id, params(row));
+      }
+      // The act a row asks, when it lasts until let go of (`RAGDOLL_ACTS[act].lasts`); a held one
+      // asked again as it is now — a held act asked anew takes its new options where it stands —,
+      // and let go of (`act(name, null)`): the body eases back over its feet.
+      const heldAct = (row) => (row.trigger.kind === 'act' && RAGDOLL_ACTS[row.trigger.act].lasts === 'held' ? row.trigger.act : null);
+      const reask = (row) => {
+        const act = heldAct(row);
+        if (act && ragdoll.acting(act)) ragdoll.perform(row.id, given(row));
+      };
+      function letGo() {
+        const act = heldAct(current);
+        if (act) ragdoll.act(act, null);
       }
 
       // Hero on the row's spot, on its feet: moved there at once from another spot (`mode =
@@ -595,10 +720,13 @@
         const said = say(`summary-${row.id}`);
         return said === `summary-${row.id}` ? row.summary : said;
       };
-      // The call the row is shown by, as a page writes it.
+      // The call the row is shown by, as a page writes it: a point as its three numbers, the
+      // object by its name in the page.
+      const literal = (value) =>
+        typeof value === 'string' ? `'${value}'` : typeof value === 'number' ? String(+value.toFixed(3)) : `{ x: ${+value.x.toFixed(2)}, y: ${+value.y.toFixed(2)}, z: ${+value.z.toFixed(2)} }`;
       const callOf = (row) => {
-        const given = Object.entries(params(row)).map(([name, value]) => `${name}: ${typeof value === 'string' ? `'${value}'` : +value.toFixed(3)}`);
-        return `ragdoll.show('${row.id}'${given.length ? `, { ${given.join(', ')} }` : ''})`;
+        const options = Object.entries(given(row)).map(([name, value]) => (name === 'object' ? name : `${name}: ${literal(value)}`));
+        return `ragdoll.show('${row.id}'${options.length ? `, { ${options.join(', ')} }` : ''})`;
       };
       let shown = { row: null, steps: [], end: null, extra: null, verdict: null, matched: 0, others: [] };
       function promise(row) {
@@ -645,9 +773,14 @@
       }
 
       // ── PLAY: the row's scene and start, then the row shown whole (`ragdoll.show(id, params)`: the
-      // reflexes it sets, its trigger, then what it does to the body — a shove, a tip sized to carry
-      // its weight past its toes, a blow on a part), watched for `within` seconds and judged.
+      // reflexes it sets, its trigger — a reflex, a setting, an act asked —, then what it does to
+      // the body — a shove, a tip sized to carry its weight past its toes, a blow on a part),
+      // watched for `within` seconds and judged. An act it asks stays held after (`Let go`).
       const LATE = 0.15;
+      // Where its chest and its hips stood as the row was shown, and the way it faced: what its
+      // lean is read from.
+      let bearings = null;
+      const chestPart = () => ragdoll.parts.find((part) => part.role === 'chest') ?? ragdoll.parts[0];
       async function play() {
         const turn = ++playing,
           row = current;
@@ -664,7 +797,16 @@
         }
         started = now;
         judging = row;
-        ragdoll.show(row.id, params(row));
+        bearings = { chest: chestPart().position.clone(), hips: ragdoll.parts[0].position.clone(), yaw: here.yaw };
+        try {
+          ragdoll.show(row.id, given(row));
+        } catch (error) {
+          judging = null;
+          shown.verdict.className = 'verdict broken';
+          shown.verdict.textContent = say('refused', { reason: error.message });
+          return;
+        }
+        card.querySelector('code').textContent = callOf(row);
         while (now - started < row.within + LATE) {
           await after(0.1);
           if (turn !== playing) return;
@@ -673,10 +815,11 @@
         judge(row);
       }
 
-      // Reset: the row's params and every tuning value back to what the ragdoll was made with, and
-      // Hero back on its spot, standing.
+      // Reset: the row's params and every tuning value back to what the ragdoll was made with, the
+      // lantern back where it stood at first, and Hero back on its spot, standing.
       function reset() {
         for (const [name, spec] of PARAMS) setField(name, Object.hasOwn(current.params, name) ? current.params[name].default : spec.default);
+        setLantern(...LANTERN_FIRST);
         for (const { key, group, name } of TUNING) setField(key, START[group][name]);
         ragdoll.tuning = START;
         promise(current);
@@ -687,11 +830,27 @@
       // second given the whole body — `speed × leg × mass` N·s —, shared by the parts of its trunk
       // and struck at each one's capsule (`ragdoll.hit(point, impulse)` pushes the part whose capsule
       // is nearest the point), level, the way the click looks. The physics answers the ray on the
-      // capsules themselves, the bodies of its object type.
+      // capsules themselves, the bodies of its object type. A click on the flagstones, for a row
+      // that leans to a point, sets the lantern down there — the act held is asked again toward it.
       const TRUNK = ['pelvis', 'spine', 'chest'];
+      const takesPoint = (row) => Object.values(row.params).some(isPoint);
       onClick(document.getElementById('view'), async (event) => {
         const hit = await world.raycast({ x: event.offsetX, y: event.offsetY }, { exact: true, objectTypes: ['physicsBody'] });
-        if (hit?.object !== model || ragdoll.mode === 'animated') return;
+        if (hit?.object !== model) {
+          if (!takesPoint(current)) return;
+          // Where the click meets the quay's top (`pointerOnPlane`, y = 0): on the flagstones, clear
+          // of the coping and of the sheds, and not under Hero's feet.
+          const on = pointerOnPlane(world, event, 0);
+          if (!on) return;
+          const [x, z] = on;
+          const pelvis = ragdoll.parts[0].position;
+          if (z > -0.9 || z < -12.5 || Math.abs(x) > QUAY.half - 1 || Math.hypot(x - pelvis.x, z - pelvis.z) < 0.6) return;
+          setLantern(x, z);
+          reask(current);
+          if (shown.row === current) card.querySelector('code').textContent = callOf(current);
+          return;
+        }
+        if (ragdoll.mode === 'animated') return;
         const way = math.vector3().subVectors(hit.point, world.camera.position);
         way.y = 0;
         way.normalize();
@@ -708,25 +867,58 @@
       });
 
       // ── WHAT THE PANEL TELLS of the row: how it is started, what its scene holds, what is done to
-      // the body, and the states it is in now.
+      // the body, the states it is in now and the acts it holds; and for a lean, what it leans to
+      // and how far its chest and its hips went, and which way, from where they stood.
       const triggerShown = readout('trigger'),
         sceneShown = readout('scene'),
         stimulusShown = readout('stimulus'),
-        stateShown = readout('state');
-      const triggerOf = ({ trigger: t }) =>
-        t.kind === 'reflex' ? `ragdoll.reflexes.${t.key}` : t.kind === 'setting' ? `ragdoll.${t.path}` : t.kind === 'call' ? `ragdoll.${t.method}()` : t.kind === 'shot' ? `ragdoll.shot(…, { ${t.key} })` : say('joint');
+        stateShown = readout('state'),
+        actsShown = readout('acts'),
+        targetShown = readout('target'),
+        movedShown = readout('moved');
+      // An act's call names what it is asked with: its weight, its way, its point, its own number
+      // (`value`), a way of its own (`random`), the object it is about.
+      const triggerOf = ({ trigger: t, params: taken }) =>
+        t.kind === 'reflex'
+          ? `ragdoll.reflexes.${t.key}`
+          : t.kind === 'setting'
+            ? `ragdoll.${t.path}`
+            : t.kind === 'call'
+              ? `ragdoll.${t.method}()`
+              : t.kind === 'shot'
+                ? `ragdoll.shot(…, { ${t.key} })`
+                : t.kind === 'act'
+                  ? `ragdoll.act('${t.act}', { ${[...Object.keys(taken).map((name) => (name === t.value ? 'value' : name)), ...(t.random ? ['random: true'] : []), ...(t.object ? ['object'] : [])].join(', ')} })`
+                  : t.kind === 'tuning'
+                    ? `ragdoll.tuning.${t.group}`
+                    : say('joint');
       const sceneOf = (row) =>
-        row.needs
-          .map((need) =>
+        [
+          ...row.needs.map((need) =>
             need.kind === 'ledge'
               ? say('scene-ledge', { drop: number(need.height * height), edge: number(need.ahead * leg * 100, 0) })
               : need.kind === 'wall'
                 ? say('scene-wall', { height: number(need.height * height), ahead: number(need.ahead * leg) })
                 : say(`scene-${need.kind}`),
-          )
-          .join(' + ');
+          ),
+          ...(takesPoint(row) ? [say('scene-point')] : []),
+        ].join(' + ');
+      // A way across the ground as the body faces (`yaw`: its front +z turned about up, its right
+      // −x turned so), told as one of eight: its front, its front right, its right…
+      const BEARINGS = ['front', 'frontRight', 'right', 'backRight', 'back', 'backLeft', 'left', 'frontLeft'];
+      const bearingOf = (x, z, yaw) => {
+        const ahead = x * Math.sin(yaw) + z * Math.cos(yaw),
+          right = -x * Math.cos(yaw) + z * Math.sin(yaw);
+        return say(`bearing-${BEARINGS[(Math.round(Math.atan2(right, ahead) / (Math.PI / 4)) + 8) % 8]}`);
+      };
+      // How far a part went across the ground from `from`, centimetres, and which way.
+      const went = (part, from, yaw) => {
+        const x = part.position.x - from.x,
+          z = part.position.z - from.z;
+        return { cm: number(Math.hypot(x, z) * 100, 0), way: bearingOf(x, z, yaw) };
+      };
       const stimulusOf = ({ stimulus: s }) =>
-        s.kind === 'none' ? say('stimulus-none') : say(`stimulus-${s.kind}`, { way: say(`way-${s.toward}`), speed: number(s.speed ?? 0), metres: number((s.speed ?? 0) * leg), past: number(s.past ?? 0), role: say(`role-${s.role}`) });
+        s.kind === 'none' ? say('stimulus-none') : say(`stimulus-${s.kind}`, { way: say(`way-${s.toward}`), speed: number(s.speed ?? 0), metres: number((s.speed ?? 0) * leg), past: number(s.past ?? 0), role: s.role ? say(`role-${s.role}`) : '' });
 
       // A row picked: its own controls shown at its defaults, the others hidden, the shove set to
       // its stimulus's, its words told, and it plays.
@@ -737,8 +929,9 @@
           showField(name, has);
           if (has) setField(name, row.params[name].default);
         }
-        for (const group of GROUPS) showField(`about-${group}`, row.tuning.includes(group));
-        for (const { key, group } of TUNING) showField(key, row.tuning.includes(group));
+        for (const group of GROUPS) showField(`about-${group}`, tunedBy(row).includes(group));
+        for (const { key, group } of TUNING) showField(key, tunedBy(row).includes(group));
+        showField('letGo', heldAct(row) !== null);
         if (row.stimulus.speed !== undefined) setField('shove', row.stimulus.speed);
         triggerShown(triggerOf(row));
         sceneShown(sceneOf(row));
@@ -765,6 +958,16 @@
             .map((state) => say(`state-${state}`))
             .join(' · '),
         );
+        actsShown(RAGDOLL_ACT_NAMES.filter((name) => ragdoll.acting(name)).join(' · ') || '—');
+        // What the row leans to — the lantern's light, the gull —, how far and which way from Hero.
+        const pelvis = ragdoll.parts[0].position;
+        const about = takesPoint(current) ? ['target-point', lanternPoint()] : needOf(current, 'object') ? ['target-object', gull.position] : null;
+        targetShown(about ? say('target', { what: say(about[0]), metres: number(Math.hypot(about[1].x - pelvis.x, about[1].z - pelvis.z), 1), way: bearingOf(about[1].x - pelvis.x, about[1].z - pelvis.z, here?.yaw ?? 0) }) : '—');
+        if (bearings && shown.row) {
+          const chest = went(chestPart(), bearings.chest, bearings.yaw),
+            hips = went(ragdoll.parts[0], bearings.hips, bearings.yaw);
+          movedShown(say('moved', { chest: chest.cm, chestWay: chest.way, hips: hips.cm, hipsWay: hips.way }));
+        } else movedShown('—');
       });
 
       world.controls.minDistance = 1.5;
