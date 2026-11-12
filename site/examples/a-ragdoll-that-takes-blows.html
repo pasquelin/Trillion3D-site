@@ -122,7 +122,7 @@
     </p>
     <script type="module">
       import { RAGDOLL_ACT_NAMES, RAGDOLL_ACTS, RAGDOLL_BEHAVIOURS, RAGDOLL_EVENTS, RAGDOLL_REFLEXES, RAGDOLL_ROLES, RAGDOLL_STATES, RAGDOLL_STIMULI, RAGDOLL_TUNING, RAGDOLL_WAYS, animation, createWorld, geometry, helper, light, material, math, object, texture, wrap } from '../runtime/engine.js';
-      import { controls, language, readout, seeded, words } from '../runtime/kit.js';
+      import { controls, language, onClick, readout, seeded, words } from '../runtime/kit.js';
       const say = words();
 
       // HOW THE ENGINE'S RAGDOLL ANSWERS WHAT HAPPENS TO IT, read from its catalogue: the rows of the
@@ -134,7 +134,11 @@
       // flinching from what comes at it, throwing itself out of its way, holding its forearms up
       // against it (`'guard'`, a parry), the same guard about an object, which it follows as it
       // comes (`act('guard', { object })`: braced for a ball), and clutching a part of its own body
-      // (`'clutch'`, its hands at its heart; lying wounded, at its wound). A row the engine adds to
+      // (`'clutch'`, its hands at its heart; lying wounded, at its wound); and a joint that breaks
+      // (`ragdoll.tuning = { fracture: { strength, give, time } }`: forced past its limits harder
+      // than its bone stands, it turns loose past them and all that hangs below it hangs limp,
+      // until the strength is 0 again — Unreal's breakable constraint, `AngularBreakThreshold`,
+      // that keeps the limb on). A row the engine adds to
       // the family is listed here with its own params and tuning. Play (Space) shows the row as
       // the engine plays it (`ragdoll.show(id, params)`: its reflexes, its trigger, then what its
       // row does to the body), from the state its row starts in (`row.from`: on its feet, or lying
@@ -147,7 +151,8 @@
       // live cable's sparks, flames on its body, stars over its head, the spot that hurts. Those
       // are drawn by the page as the cue alone: what the body does is the engine's.
       // Throw (T) sends a ball at the part the panel names: a moving body striking a part is a hit
-      // for the ragdoll too, once its blow is hard enough. The page judges each row against its
+      // for the ragdoll too, once its blow is hard enough. A click strikes the part under the
+      // pointer, as the physics names it (`hit.part`). The page judges each row against its
       // promise: the events it tells, in their order, and the state it is in `within` seconds.
       const ROWS = RAGDOLL_BEHAVIOURS.filter((row) => row.family === 'reaction');
       const BY_ID = new Map(ROWS.map((row) => [row.id, row]));
@@ -465,12 +470,21 @@
         const half = SPEC[k].halfHeight;
         return offset.addScaledVector(axis, -Math.max(-half, Math.min(half, offset.dot(axis)))).length() - SPEC[k].radius;
       };
-      // The part a contact touched: the one whose capsule is nearest its point, as the engine
-      // finds the part a hit strikes (`ragdollStrikes.ts`).
-      const nearestPart = (at) => ragdoll.parts.reduce((best, part) => (surfaceTo(part.index, at) < surfaceTo(best.index, at) ? part : best));
       const partOf = (role, side) => ragdoll.part(role, ragdoll.parts.some((part) => part.role === role && part.side !== 0) ? (side ?? 1) : undefined);
       const partName = (part) => (part.side ? say('sided', { side: say(part.side > 0 ? 'right' : 'left'), part: say(`role-${part.role}`) }) : say(`role-${part.role}`));
       const hasRole = (role) => ragdoll.parts.some((part) => part.role === role);
+
+      // THE JOINTS: each part's joint to its parent (`ragdoll.asset.parts[k].parent`), named as the
+      // part's role has it (a forearm's is the elbow) — a part's `broken` is that joint's —; the
+      // part's turn about its parent now; and the torque past which the joint breaks, as the
+      // module reads it (`ragdollFracture.cpp`): a round beam as thick as the thinner of the two
+      // parts it joins, radius `r`, bent to `tuning.fracture.strength` megapascals, `strength ·
+      // π r³ / 4` N·m: a robot's thick capsules make strong joints, and the panel tells the torque.
+      const PARENT = SPEC.map((part) => part.parent);
+      const JOINTS = ragdoll.parts.filter((part) => PARENT[part.index] >= 0);
+      const jointName = (part) => (part.side ? say('sided', { side: say(part.side > 0 ? 'right' : 'left'), part: say(`joint-${part.role}`) }) : say(`joint-${part.role}`));
+      const turnOf = (k, into) => into.copy(ragdoll.parts[PARENT[k]].quaternion).invert().multiply(ragdoll.parts[k].quaternion);
+      const breaksAt = (k) => ragdoll.tuning.fracture.strength * 1e6 * 0.25 * Math.PI * Math.min(SPEC[k].radius, SPEC[PARENT[k]].radius) ** 3;
 
       // The flames, one or two a part of the roles that burn, sized to its capsule.
       for (const part of ragdoll.parts)
@@ -482,14 +496,58 @@
             flames.push({ mesh, part: part.index, size: SPEC[part.index].radius * (look === flameInner ? 0.9 : 1.4), phase: random() * 6.28 });
           }
 
+      // WHAT IS BROKEN, drawn each frame from the engine's own word (`part.broken`: its joint to its
+      // parent, as the simulation last told): a red glow pulsing on the joint that broke, as wide
+      // as the thinner of the two parts it joins, and the limb that hangs loose below it — that
+      // part and every part hanging from it — in a faint red shell of its capsules. The cue is the
+      // page's; how the limb hangs and swings is the engine's.
+      const shellLook = material.meshBasic({ color: '#ff4636', transparent: true, opacity: 0.3, blending: 'additive' });
+      const crackLook = glowOf('#ff5a3c');
+      const crackShape = geometry.sphere(1, 20, 14);
+      const fractures = ragdoll.parts.map(({ index: k }) => {
+        const shell = put(object.mesh(geometry.capsule(SPEC[k].radius * 1.12, 2 * SPEC[k].halfHeight, 6, 20), shellLook), 0, -1, 0);
+        const crack = put(object.mesh(crackShape, crackLook), 0, -1, 0);
+        for (const mesh of [shell, crack]) {
+          mesh.castShadow = false;
+          mesh.visible = false;
+        }
+        const size = PARENT[k] < 0 ? 0 : Math.min(SPEC[k].radius, SPEC[PARENT[k]].radius) * 1.3;
+        return { shell, crack, size, joint: math.vector3().fromArray(SPEC[k].joint.position) };
+      });
+      // Parents come before their children (the asset's order): a part is loose when its own joint
+      // is broken or its parent is loose.
+      const loose = ragdoll.parts.map(() => false);
+      const drawBreaks = () => {
+        for (const part of ragdoll.parts) {
+          const k = part.index,
+            cue = fractures[k];
+          loose[k] = part.broken || (PARENT[k] >= 0 && loose[PARENT[k]]);
+          cue.shell.visible = loose[k];
+          cue.crack.visible = part.broken;
+          if (loose[k]) {
+            centreOf(k, cue.shell.position);
+            cue.shell.quaternion.copy(part.quaternion).multiply(TURNS[k]);
+          }
+          if (!part.broken) continue;
+          // Its joint where the part's bone frame holds it (`asset.parts[k].joint.position`).
+          cue.crack.position.copy(cue.joint).applyQuaternion(part.quaternion).add(part.position);
+          cue.crack.scale.setScalar(cue.size * (0.85 + 0.25 * Math.max(0, Math.sin(clock * 8))));
+        }
+      };
+
       // ── THE PANEL, from the table: each param of the family's rows once — a number a slider
       // within its bounds, an option a choice of the panel's strings (a part's role, of those the
       // body has) —, what is done to the body after the row's trigger, every tuning value of the
       // groups the rows name (`row.tuning`) under a line naming its group, and the ball the
-      // launcher throws. A row shows its own and hides the others.
+      // launcher throws. A row shows its own and hides the others. A row a group of the tuning
+      // starts (`trigger.kind === 'tuning'`: the joints' strength, `params: RAGDOLL_TUNING.fracture`)
+      // takes that group's values as its params: they are the group's sliders, not sliders of
+      // their own.
       const isPoint = (spec) => typeof spec.default === 'object';
+      const ownGroup = (row) => (row.trigger.kind === 'tuning' ? row.trigger.group : null);
+      const tunes = (row, group) => row.tuning.includes(group) || ownGroup(row) === group;
       const PARAMS = new Map();
-      for (const row of ROWS) for (const [name, spec] of Object.entries(row.params)) if (!PARAMS.has(name) && !isPoint(spec)) PARAMS.set(name, spec);
+      for (const row of ROWS) if (!ownGroup(row)) for (const [name, spec] of Object.entries(row.params)) if (!PARAMS.has(name) && !isPoint(spec)) PARAMS.set(name, spec);
       const optionsOf = (name, spec) => spec.options.filter((option) => name !== 'role' || hasRole(option));
       // WHAT IS DONE TO IT (`RagdollStimulus`, the third argument of `ragdoll.show`), in the panel:
       // its kind (`RAGDOLL_STIMULI`: none, a shove on its trunk, a tip, a hit on a part), its way
@@ -501,10 +559,16 @@
       const PUSH = PARAMS.get('speed') ?? { minimum: 0, maximum: 6, default: 0.33 };
       const AS_HIT = { toward: PARAMS.get('toward')?.default ?? 'back', speed: PUSH.default, role: PARAMS.get('role')?.default ?? 'chest', side: PARAMS.get('side')?.default ?? 1 };
       const TIP = RAGDOLL_BEHAVIOURS.find((row) => row.stimulus.kind === 'tip')?.stimulus.past ?? 0.1;
-      const GROUPS = Object.keys(RAGDOLL_TUNING).filter((group) => ROWS.some((row) => row.tuning.includes(group)));
+      const GROUPS = Object.keys(RAGDOLL_TUNING).filter((group) => ROWS.some((row) => tunes(row, group)));
       const TUNING = GROUPS.flatMap((group) => Object.keys(RAGDOLL_TUNING[group]).map((name) => ({ key: `${group}-${name}`, group, name })));
-      // The tuning Hero was made with (its asset's over the engine's defaults), to go back to.
+      // The tuning Hero was made with (its asset's over the engine's defaults), to go back to:
+      // its joints' strength 0, nothing breaks.
       const START = Object.fromEntries(GROUPS.map((group) => [group, Object.fromEntries(Object.keys(RAGDOLL_TUNING[group]).map((name) => [name, ragdoll.tuning[group][name]]))]));
+      // A tuning value's slider within its bounds; a strength in megapascals (to 1000) on the
+      // stretch that matters, by hundredths: 0 breaks nothing and makes the body whole again, at
+      // 0.25 a fall breaks its legs, at 1 a fall from standing breaks nothing, at 4 nothing
+      // ordinary breaks.
+      const sliderOf = (spec, value) => (spec.unit === 'megapascals' ? [spec.minimum, Math.min(spec.maximum, 4), Math.min(value, 4), 0.01] : [spec.minimum, spec.maximum, value]);
       const SPECS = {
         behaviour: ROWS.map((row) => row.id),
         play: () => play(),
@@ -524,7 +588,7 @@
         ...Object.fromEntries(
           GROUPS.flatMap((group) => [
             [`about-${group}`, `about-${group}`],
-            ...Object.entries(RAGDOLL_TUNING[group]).map(([name, spec]) => [`${group}-${name}`, [spec.minimum, spec.maximum, START[group][name]]]),
+            ...Object.entries(RAGDOLL_TUNING[group]).map(([name, spec]) => [`${group}-${name}`, sliderOf(spec, START[group][name])]),
           ]),
         ),
       };
@@ -535,7 +599,8 @@
         if (key === 'capsules') return void (guides.visible = values.capsules);
         const tuned = TUNING.find((each) => each.key === key);
         // A tuning value, live (`ragdoll.tuning = { group: { name: value } }`): the module takes it
-        // in the body's metres at once, on a behaviour going on too.
+        // in the body's metres at once, on a behaviour going on too — the joints' strength set to
+        // 0, a body broken is whole again.
         if (tuned) ragdoll.tuning = { [tuned.group]: { [tuned.name]: values[key] } };
         if (key === 'role') showSide(current);
         if (key.startsWith('stimulus')) showStimulus();
@@ -606,17 +671,26 @@
       };
 
       // The row's params as the panel holds them: a choice back to its option's own type, a number
-      // within the row's own bounds (`ragdoll.show` refuses a param the row lacks, or one past them).
+      // within the row's own bounds (`ragdoll.show` refuses a param the row lacks, or one past them);
+      // a row a group of the tuning starts, that group's sliders.
+      const bounded = (spec, value) => Math.min(spec.maximum, Math.max(spec.minimum, value));
       const params = (row) =>
-        Object.fromEntries(
-          Object.entries(row.params)
-            .filter(([, spec]) => !isPoint(spec))
-            .map(([name, spec]) => [name, 'options' in spec ? (spec.options.find((option) => String(option) === String(ui[name])) ?? spec.default) : Math.min(spec.maximum, Math.max(spec.minimum, ui[name]))]),
-        );
-      const atDefaults = (row) => Object.entries(params(row)).every(([name, value]) => value === row.params[name].default) && !swappedOf(row) && TUNING.every(({ key, group, name }) => ui[key] === START[group][name]);
+        ownGroup(row)
+          ? Object.fromEntries(Object.entries(row.params).map(([name, spec]) => [name, bounded(spec, ui[`${ownGroup(row)}-${name}`])]))
+          : Object.fromEntries(
+              Object.entries(row.params)
+                .filter(([, spec]) => !isPoint(spec))
+                .map(([name, spec]) => [name, 'options' in spec ? (spec.options.find((option) => String(option) === String(ui[name])) ?? spec.default) : bounded(spec, ui[name])]),
+            );
+      const atDefaults = (row) => Object.entries(params(row)).every(([name, value]) => value === row.params[name].default) && !swappedOf(row) && TUNING.every(({ key, group, name }) => group === ownGroup(row) || ui[key] === START[group][name]);
       // The act a row asks, if it is one's, and whether that act is held until let go of.
       const actOf = (row) => (row.trigger.kind === 'act' ? row.trigger.act : null);
       const held = (row) => actOf(row) !== null && RAGDOLL_ACTS[actOf(row)].lasts === 'held';
+      // A row that only sets something — a reflex's weight, a setting, a group of its tuning —: a
+      // throw or a click starts it first (`ragdoll.perform(id, params)`), and is its blow.
+      const startsFirst = ({ trigger }) => trigger.kind === 'reflex' || trigger.kind === 'setting' || trigger.kind === 'tuning';
+      // A row whose promise is a joint broken (`ends: 'broken'`): judged only from a body whole.
+      const breaking = (row) => row?.ends === 'broken';
       // A row whose act is about an object its scene holds (`trigger.object`, need `'object'`):
       // `ragdoll.show` refuses it without one (`{ object }`), the ball the launcher holds here.
       const aboutObject = (row) => row.trigger.kind === 'act' && Boolean(row.trigger.object);
@@ -725,11 +799,11 @@
         shown = { row, steps, end, extra: el('div', 'extra'), verdict: el('div', 'verdict watching', say('gettingReady')), matched: 0, others: [] };
         card.replaceChildren(el('div', 'title', titleOf(row)), el('div', 'summary', summaryOf(row)), el('code', '', call), el('div', 'label', say('promise')), list, shown.extra, shown.verdict);
       }
-      // A ball thrown with T: no promise of a row's own, the events told as they come.
-      function freeCard(text) {
+      // A ball thrown with T, or a click: no promise of a row's own, the events told as they come.
+      function freeCard(text, title = say('yourBall')) {
         const list = el('ol');
         shown = { row: null, steps: [], end: null, extra: list, verdict: el('div', 'verdict watching', say('yourBallWatch')), matched: 0, others: [] };
-        card.replaceChildren(el('div', 'title', say('yourBall')), el('div', 'summary', text), el('div', 'label', say('told')), list, shown.verdict);
+        card.replaceChildren(el('div', 'title', title), el('div', 'summary', text), el('div', 'label', say('told')), list, shown.verdict);
       }
 
       // Every event the ragdoll tells, timed from the moment the row was shown (or the ball struck).
@@ -759,6 +833,17 @@
         shown.verdict.className = `verdict ${kept ? 'kept' : 'broken'}`;
         shown.verdict.textContent = `${say(kept ? 'kept' : 'broken')} — ${say(atDefaults(row) ? 'atDefaults' : 'withYours')}`;
       }
+      // The verdict `within` seconds after the row's blow (`started`): watched until then, then
+      // judged — unless another Play, throw or click has taken over (`turn`).
+      async function judgeAfter(row, turn) {
+        while (clock - started < row.within + LATE) {
+          await after(0.1);
+          if (turn !== running) return false;
+          shown.verdict.textContent = say('watching', { time: seconds(Math.min(clock - started, row.within)), within: seconds(row.within) });
+        }
+        judge(row);
+        return true;
+      }
 
       // ── WHAT THE BODY DID, measured from its parts from the moment the row was shown: how near its
       // hands came to its head (the guard), how far its hips were carried, how far its hands went
@@ -766,7 +851,10 @@
       // flinch's guard, a parry's), how far its neck gave and its trunk after it (a blow on the
       // head: the angle the head turned about the chest, and the chest about the hips, from where
       // they stood), how near its hands are to the part they clutch, how far its guard is off the
-      // line to the ball it braces for, and how near the ball passed — or what it struck.
+      // line to the ball it braces for, and how near the ball passed — or what it struck. For a row
+      // whose promise is a break: the joints broken (`part.broken`), how far each joint turned
+      // from where it stood when the blow came (its part about its parent), and the torque it
+      // breaks past at the strength in force.
       const hipsFrom = math.vector3(),
         handAbout = math.vector3(),
         neck = math.vector3(),
@@ -797,10 +885,21 @@
       const clutched = (row, given) => (row && actOf(row) === 'clutch' ? partOf(given.role, given.side) : null);
       const watchFrom = (row, given = row ? params(row) : {}, blows = row ? blowsOf(row, given, stimulusNow()) : []) => {
         hipsFrom.copy(ragdoll.part('pelvis').position);
-        watch = { row, guard: Infinity, moved: 0, travel: 0, rise: 0, from: handsAbout(), last: handsAbout(), ball: null, object: null, miss: Infinity, struck: null, neckFrom: neckNow(math.vector3()), trunkFrom: trunkNow(math.vector3()), neck: 0, trunk: 0, head: onHead(row, blows), held: clutched(row, given), until: clock + Math.max(4, row?.within ?? 4) + 1 };
+        watch = { row, guard: Infinity, moved: 0, travel: 0, rise: 0, from: handsAbout(), last: handsAbout(), ball: null, object: null, miss: Infinity, struck: null, neckFrom: neckNow(math.vector3()), trunkFrom: trunkNow(math.vector3()), neck: 0, trunk: 0, head: onHead(row, blows), held: clutched(row, given), turnsFrom: JOINTS.map((part) => turnOf(part.index, math.quaternion())), turned: ragdoll.parts.map(() => 0), until: clock + Math.max(4, row?.within ?? 4) + 1 };
+      };
+      const turnNow = math.quaternion();
+      // The joints broken now, the most turned of them and the torque it broke past; none broken,
+      // the joint that turned most and the torque it would break past (none at strength 0).
+      const mostTurned = (parts) => parts.reduce((best, part) => (watch.turned[part.index] > watch.turned[best.index] ? part : best));
+      const breakLine = () => {
+        const broken = JOINTS.filter((part) => part.broken);
+        const joint = mostTurned(broken.length ? broken : JOINTS);
+        const fields = { joints: broken.map(jointName).join(', '), joint: jointName(joint), angle: watch.turned[joint.index], torque: number(breaksAt(joint.index), 0) };
+        return say(broken.length ? 'measuredBreak' : ragdoll.tuning.fracture.strength > 0 ? 'measuredWhole' : 'measuredWholeOff', fields);
       };
       const measure = () => {
         if (!watch || clock > watch.until) return;
+        JOINTS.forEach((part, j) => (watch.turned[part.index] = Math.max(watch.turned[part.index], Math.round((turnOf(part.index, turnNow).angleTo(watch.turnsFrom[j]) * 180) / Math.PI))));
         const skull = ragdoll.part('head').index;
         for (const hand of hands()) watch.guard = Math.min(watch.guard, Math.max(0, surfaceTo(skull, centreOf(hand.index, handAbout)) - SPEC[hand.index].radius));
         const pelvis = ragdoll.part('pelvis').position;
@@ -819,8 +918,9 @@
           hands()
             .map((hand) => say('handAt', { hand: say(hand.side > 0 ? 'right' : 'left'), cm: number(Math.max(0, surfaceTo(watch.held.index, centreOf(hand.index, handAbout)) - SPEC[hand.index].radius) * 100, 0) }))
             .join(' · ');
-        const line =
-          act === 'clutch' && watch.held
+        const line = breaking(watch.row)
+          ? breakLine()
+          : act === 'clutch' && watch.held
             ? say('measuredClutch', { hands: holding(), part: partName(watch.held) })
             : act === 'guard' && watch.object
               ? say('measuredBrace', { rise: number(watch.rise), angle: offThing(watch.object) })
@@ -865,6 +965,19 @@
       // simulation yet — a row's act about it follows where the page puts it.
       let loaded = null;
       const thrown = [];
+      // The part a ball touched, as the physics names it: a ray from the ball's centre through
+      // the contact's point, passing through the ball itself (`world.raycast(ray, { exact: true,
+      // objectTypes: ['physicsBody'], ignore: ball })`), its `hit.part` — the part the contact is
+      // on, whatever capsule is nearer the point —; none if the ray meets no part of Hero.
+      const toContact = math.vector3();
+      async function partTouched(ball, at) {
+        toContact.set(at.x, at.y, at.z).sub(ball.position);
+        const reach = toContact.length();
+        if (!(reach > 1e-4)) return null;
+        const hit = await world.raycast(math.ray(ball.position, toContact.multiplyScalar(1 / reach)), { exact: true, objectTypes: ['physicsBody'], ignore: ball, maxDistance: reach + 0.1 });
+        return hit?.object === model ? (hit.part ?? null) : null;
+      }
+      const touchedName = (part) => (part ? partName(part) : say('body'));
       // The ball thrown is the one loaded, when given: its body made where it stands (a mesh's
       // `physics` set in the world is made before the next step), the same object its act is
       // about — the module then carries the act's point with that body.
@@ -881,10 +994,10 @@
         if (fresh) world.scene.add(ball);
         ball.physics.velocity.copy(launch(muzzle, goal));
         let touched = false;
-        ball.physics.on('contact', ({ other, impulse, point: at }) => {
+        ball.physics.on('contact', async ({ other, impulse, point: at }) => {
           if (touched || other !== model) return;
           touched = true;
-          onTouch?.(nearestPart(at), impulse);
+          onTouch?.(await partTouched(ball, at), impulse);
         });
         thrown.push(ball);
         if (thrown.length > 6) world.scene.remove(thrown.shift());
@@ -905,7 +1018,7 @@
       function threaten(row, given) {
         const toward = given.toward ?? row.params.toward?.default ?? 'front';
         const chest = centreOf(ragdoll.part('chest').index, math.vector3());
-        const struck = (part) => watch && (watch.struck = partName(part));
+        const struck = (part) => watch && (watch.struck = touchedName(part));
         if (actOf(row) === 'dodge') {
           const from = toward === 'left' || toward === 'right' ? 'front' : 'right';
           placeLauncher(wayOf(from), 4.4);
@@ -947,7 +1060,7 @@
         after(up + BRACE.time + 0.1).then(() => {
           if (turn !== running || loaded !== ball) return;
           const skull = centreOf(ragdoll.part('head').index, math.vector3());
-          const struck = (part) => watch && (watch.struck = partName(part));
+          const struck = (part) => watch && (watch.struck = touchedName(part));
           if (watch?.row === row) watch.ball = ball;
           throwAt(skull, struck, ball);
         });
@@ -1012,7 +1125,10 @@
       // then active again and given a moment to settle on its feet — the start a row of the
       // family asks (`from: 'standing'`), and where one that starts lying lies down from. Its
       // pelvis's front is taken there (`keepFront`). A throw during the rise does not keep it
-      // 'animated': the last rise asked ends active.
+      // 'animated': the last rise asked ends active. Whole on its mark: a joint broken stays
+      // broken until the joints' strength is 0 (`ragdoll.tuning = { fracture: { strength: 0 } }`),
+      // and the module reads the tuning once a frame; a row a group of the tuning starts has
+      // that group as the panel holds it in force once Hero has settled on its feet, whole.
       const RISE = 0.5,
         SETTLE = 0.7;
       const letGo = () => {
@@ -1024,6 +1140,7 @@
         const rise = ++rising;
         letGo();
         ragdoll.reflexes = OWN_REFLEXES;
+        if (ragdoll.tuning.fracture.strength !== 0) ragdoll.tuning = { fracture: { strength: 0 } };
         model.position.set(0, 0, 0);
         model.quaternion.identity();
         ragdoll.recover(RISE);
@@ -1032,6 +1149,7 @@
         if (turn !== running) return false;
         await after(SETTLE);
         if (turn !== running) return false;
+        if (ownGroup(current)) ragdoll.tuning = { [ownGroup(current)]: params(current) };
         keepFront();
         return true;
       }
@@ -1062,8 +1180,13 @@
       // ── PLAY: the row as the engine shows it (`ragdoll.show(id, params, stimulus)`: the reflexes
       // its row sets, its trigger — the guard's weight; the hit on its part of `role`, on the
       // capsule's side the push comes from, of `speed` legs a second; an act asked with its weight
-      // and way or its part —, then what is done to the body: its row's own — for the head's guard,
-      // a hit on the head —, or the panel's in its place, given only when it is another), from the
+      // and way or its part; the joints' strength, give and time (`ragdoll.tuning = { fracture }`)
+      // —, then what is done to the body: its row's own — for the head's guard, a hit on the head;
+      // for a break, a hit on its right hand toward its back: Hero's elbow (`RightLowerArm`'s
+      // joint, as its asset has it) bends 144° forward of straight and 3.5° back past it, its idle
+      // holds it 12° bent, so a hand driven back straightens it into that stop, the way its joint
+      // is closed —, or
+      // the panel's in its place, given only when it is another), from the
       // state its row starts in: on its feet, or lying at rest on the mat. What comes at a flinch,
       // a dodge or a parry is thrown as it is shown; a row about an object is given the ball
       // loaded in the launcher (`ragdoll.show(id, { ...params, object })`), wheeled round and
@@ -1122,12 +1245,7 @@
         if (ball) brace(turn, row, ball);
         for (const land of lands) if (land !== fisted) showBlow(land.at, land.way);
         if (lands.length) struckShown(lands.map(struckOf).join(' · '));
-        while (clock - started < row.within + LATE) {
-          await after(0.1);
-          if (turn !== running) return;
-          shown.verdict.textContent = say('watching', { time: seconds(Math.min(clock - started, row.within)), within: seconds(row.within) });
-        }
-        judge(row);
+        if (!(await judgeAfter(row, turn))) return;
         if (!held(row)) return;
         await after(LINGER);
         if (turn === running) letGo();
@@ -1139,14 +1257,16 @@
       // the side it faces for a flinch or a parry (the side what comes comes from: a parry still
       // held takes it on its forearms; from its front for a guard about an object, which has no
       // side of its own), the chest from in front for the others —, on the side its way comes
-      // from. A row that only sets a weight (the head's guard) is started first
-      // (`ragdoll.perform(id, params)`), and the ball is its blow, in its stimulus's place. Judged
-      // from its first touch, when Hero was on its feet; an act is not asked by a throw.
+      // from. A row that only sets something (the head's guard, the joints' strength) is started
+      // first (`ragdoll.perform(id, params)`), and the ball is its blow, in its stimulus's place.
+      // Judged from its first touch, when Hero was on its feet — and whole as it was thrown, for a
+      // row whose promise is a break —; an act is not asked by a throw.
       const AGAINST = { front: 'back', back: 'front', left: 'right', right: 'left' };
       function throwBall() {
         const row = current,
-          given = params(row);
-        if (row.trigger.kind === 'reflex' || row.trigger.kind === 'setting')
+          given = params(row),
+          whole = !ragdoll.is('broken');
+        if (startsFirst(row))
           try {
             ragdoll.perform(row.id, given);
           } catch (error) {
@@ -1166,32 +1286,71 @@
           started = clock;
           // Its blow the ball's, on the part it touched.
           if (row.trigger.kind === 'act') watchFrom(null);
-          else watchFrom(row, params(row), [{ kind: 'hit', role: touched.role }]);
-          struckShown(say('struckBall', { part: partName(touched), impulse: number(impulse, 1), mass: number(sent.mass, 1), speed: number(sent.speed, 1) }));
-          if (!standing || row.trigger.kind === 'act') return freeCard(say('yourBallLine', { part: partName(touched) }));
+          else watchFrom(row, params(row), [{ kind: 'hit', role: touched?.role }]);
+          struckShown(say('struckBall', { part: touchedName(touched), impulse: number(impulse, 1), mass: number(sent.mass, 1), speed: number(sent.speed, 1) }));
+          const already = breaking(row) && !whole;
+          if (!standing || row.trigger.kind === 'act' || already) return freeCard(say(already ? 'alreadyBroken' : 'yourBallLine', { part: touchedName(touched) }));
           // The card shows the row's own call: the ball took its stimulus's place.
           promise(row, callOf(row, null));
           judging = row;
-          (async () => {
-            while (clock - started < row.within + LATE) {
-              await after(0.1);
-              if (turn !== running) return;
-              shown.verdict.textContent = say('watching', { time: seconds(Math.min(clock - started, row.within)), within: seconds(row.within) });
-            }
-            judge(row);
-          })();
+          judgeAfter(row, turn);
         });
       }
 
+      // ── A CLICK: a blow where the ray meets the robot. The physics answers the ray on its
+      // capsules — the bodies of its object type, `objectTypes: ['physicsBody']` — and names the
+      // part it met (`hit.part`), which `ragdoll.hit(point, impulse, hit.part)` strikes as it is,
+      // whatever capsule is nearer the point. Along the ray from the eye, its push the row's own
+      // `speed` for a row whose trigger is a blow (a hit, a punch: the click is that blow), else
+      // the panel's (`stimulusSpeed`), in the body's legs a second. As a ball thrown, it takes the
+      // place of the row's stimulus: a row that only sets something (the head's guard, the
+      // joints' strength) is started first (`ragdoll.perform(id, params)`); an act is not asked
+      // by a click. Judged when Hero was on its feet — and whole, for a row whose promise is a
+      // break: seen from in front, a click on a hand drives it back, the way its elbow is closed.
+      const canvas = document.getElementById('view');
+      onClick(canvas, async (event) => {
+        const hit = await world.raycast({ x: event.offsetX, y: event.offsetY }, { exact: true, objectTypes: ['physicsBody'] });
+        if (hit?.object !== model || !hit.part) return;
+        const row = current,
+          given = params(row),
+          whole = !ragdoll.is('broken'),
+          standing = ragdoll.mode === 'active' && ragdoll.is('standing');
+        const way = math.vector3().subVectors(hit.point, world.camera.position).normalize();
+        const push = pushOf(strikes(row) ? given.speed : ui.stimulusSpeed);
+        let part;
+        try {
+          if (startsFirst(row)) ragdoll.perform(row.id, given);
+          part = ragdoll.hit(hit.point, math.vector3().copy(way).multiplyScalar(push), hit.part);
+        } catch (error) {
+          struckShown(say('refused', { reason: error.message }));
+          return;
+        }
+        const turn = ++running;
+        judging = null;
+        started = clock;
+        showBlow(hit.point, way);
+        struckShown(say('struckAt', { part: partName(part), push: number(push, 1) }));
+        if (row.trigger.kind === 'act') watchFrom(null);
+        else watchFrom(row, given, [{ kind: 'hit', role: part.role, side: part.side }]);
+        const already = breaking(row) && !whole;
+        if (!standing || row.trigger.kind === 'act' || already) return freeCard(say(already ? 'alreadyBroken' : 'yourBlowLine', { part: partName(part) }), say('yourBlow'));
+        // The card shows the calls the click made: the row started first, then the blow.
+        const first = startsFirst(row) ? [`ragdoll.perform('${row.id}', ${fieldsOf(given)})`] : [];
+        promise(row, [...first, say('clickCall', { part: partName(part) })].join('\n'));
+        judging = row;
+        judgeAfter(row, turn);
+      });
+
       // Reset: the row's params, its own stimulus and every tuning value back to what Hero was made
-      // with, and Hero back on its mark, standing.
+      // with — its joints' strength 0: a body broken is whole again —, the sliders of a group the
+      // row's own trigger sets back to the row's values, and Hero back on its mark, standing.
       function reset() {
         for (const [name, spec] of PARAMS) {
           const value = (Object.hasOwn(current.params, name) ? current.params[name] : spec).default;
           setField(name, 'options' in spec ? String(value) : value);
         }
         setStimulus(current.stimulus);
-        for (const { key, group, name } of TUNING) setField(key, START[group][name]);
+        for (const { key, group, name } of TUNING) setField(key, group === ownGroup(current) ? current.params[name].default : START[group][name]);
         ragdoll.tuning = START;
         showSide(current);
         hurts = null;
@@ -1203,7 +1362,8 @@
       }
 
       // A row picked: its own controls shown at its defaults, the others hidden, the panel's
-      // stimulus at its own, its words told, the camera framed for it, and it plays.
+      // stimulus at its own, its tuning groups shown — the one its trigger sets, its params, at
+      // the row's own values —, its words told, the camera framed for it, and it plays.
       function pick(row) {
         current = row;
         for (const [name, spec] of PARAMS) {
@@ -1213,8 +1373,9 @@
         }
         showSide(row);
         setStimulus(row.stimulus);
-        for (const group of GROUPS) showField(`about-${group}`, row.tuning.includes(group));
-        for (const { key, group } of TUNING) showField(key, row.tuning.includes(group));
+        for (const group of GROUPS) showField(`about-${group}`, tunes(row, group));
+        for (const { key, group } of TUNING) showField(key, tunes(row, group));
+        if (ownGroup(row)) for (const [name, spec] of Object.entries(row.params)) setField(`${ownGroup(row)}-${name}`, spec.default);
         watch = null;
         measuredShown('—');
         frame(row);
@@ -1337,8 +1498,9 @@
           mesh.position.set(crown.x + 0.2 * Math.cos(turn), crown.y + 0.24 + 0.03 * Math.sin(turn * 2), crown.z + 0.2 * Math.sin(turn));
         });
 
-        // The fist that lands a blow on the head, in and back out.
+        // The fist that lands a blow on the head, in and back out; what is broken, where it is now.
         drawFist(delta);
+        drawBreaks();
         // The spot that hurts while its hands are held at it, pulsing: where the module sends them,
         // the part's capsule centre and its radius out along the body's front (`frontAs`) — on its
         // top, as it lies on its back.
@@ -1360,19 +1522,27 @@
       // foreground; for a row about an object, from its front left and farther back, Hero on the
       // right of the frame and the launcher, wheeled round its right side, on the left; for a row
       // that starts lying, over the mat from its left and above, Hero on its feet then falling
-      // back in frame, and lying on its back across it.
+      // back in frame, and lying on its back across it; for a row whose promise is a break, from
+      // its front on the side its blow is on (its right, −x, for a blow on its right hand), nearer,
+      // that arm toward the eye and the back wall behind, the hand's swing back past its elbow's
+      // stop seen three-quarters on — mirrored across Hero for a blow on its left.
       const VIEWS = {
         standing: { camera: [2.4, 1.6, 4.6], target: [0, 1.0, 0.6] },
         object: { camera: [2.6, 1.8, 5.4], target: [-1.2, 1.0, 1.0] },
         lying: { camera: [2.6, 2.1, 0.9], target: [-0.1, 0.45, -0.6] },
+        limb: { camera: [-1.7, 1.4, 3.2], target: [-0.2, 0.95, 0.1] },
       };
       let framed = null;
       function frame(row) {
-        const view = row.from === 'lying' ? 'lying' : aboutObject(row) ? 'object' : 'standing';
+        const base = row.from === 'lying' ? 'lying' : aboutObject(row) ? 'object' : breaking(row) ? 'limb' : 'standing';
+        const side = base === 'limb' && row.stimulus.side === -1 ? -1 : 1;
+        const view = `${base} ${side}`;
         if (view === framed) return;
         framed = view;
-        world.camera.position.fromArray(VIEWS[view].camera);
-        world.controls.target.fromArray(VIEWS[view].target);
+        world.camera.position.fromArray(VIEWS[base].camera);
+        world.controls.target.fromArray(VIEWS[base].target);
+        world.camera.position.x *= side;
+        world.controls.target.x *= side;
       }
       frame(current);
       world.controls.minDistance = 1.4;

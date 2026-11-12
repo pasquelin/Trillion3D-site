@@ -13,7 +13,6 @@ import { writeFlag } from './flag.ts'
 import { writeForest } from './forest.ts'
 import { writeGlazedVase } from './glazed-vase.ts'
 import { writeHandMadeMips } from './hand-made-mips.ts'
-import { writeHeadOfHair } from './head-of-hair.ts'
 import { interchangeScenes } from './interchange.ts'
 import { writeMannequin } from './mannequin.ts'
 import { writeMirrorRoom } from './mirror-room.ts'
@@ -46,7 +45,6 @@ export const codeScenes = {
   'long-district': inCode(writeDistrict),
   'particles-responsive': inCode(writeSparks),
   mannequin: inCode(writeMannequin),
-  'a-head-of-hair': inCode(writeHeadOfHair),
   'a-room-lit-in-advance': inCode(writeRoomLitInAdvance),
   'reflections-from-the-scene': inCode(writeMirrorRoom),
   'a-model-with-its-details-baked': inCode(writeDetailsBaked),
