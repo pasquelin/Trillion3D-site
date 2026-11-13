@@ -305,22 +305,34 @@ export async function runExample(
   const folder = mkdtempSync(join(tmpdir(), 'trillion3d-example-')),
     module = resolve(folder, `${name}.mjs`)
   writeFileSync(module, code)
-  const running = import(pathToFileURL(module).href).finally(() => (ran = true))
-  for (let spins = 0; !ran; spins++) {
-    if (spins > 20_000) throw new Error(`${name}: its script never ran through`)
-    await frame(1000 / 60)
+  // The page leaves: its worlds are disposed (a worker's port would keep the test's process alive)
+  // and its module removed. A page that fails to start leaves too, before its error is thrown.
+  const leave = () => {
+    if (crossOriginIsolated) Reflect.deleteProperty(globalThis, 'crossOriginIsolated')
+    for (const world of [...pageWorlds()]) (world as unknown as { dispose(): void }).dispose()
+    rmSync(folder, { recursive: true, force: true })
   }
-  await running
-  // The first image: the session opens on the scene the script built, its programs made.
-  let drawn = false
-  const heardFrames = (
-    pageWorlds()[0] as unknown as { onFrame(hook: () => void): () => void }
-  ).onFrame(() => (drawn = true))
-  for (let spins = 0; !drawn; spins++) {
-    if (spins > 2000) throw new Error(`${name}: its world never drew`)
-    await frame(1000 / 60)
+  try {
+    const running = import(pathToFileURL(module).href).finally(() => (ran = true))
+    for (let spins = 0; !ran; spins++) {
+      if (spins > 20_000) throw new Error(`${name}: its script never ran through`)
+      await frame(1000 / 60)
+    }
+    await running
+    // The first image: the session opens on the scene the script built, its programs made.
+    let drawn = false
+    const heardFrames = (
+      pageWorlds()[0] as unknown as { onFrame(hook: () => void): () => void }
+    ).onFrame(() => (drawn = true))
+    for (let spins = 0; !drawn; spins++) {
+      if (spins > 2000) throw new Error(`${name}: its world never drew`)
+      await frame(1000 / 60)
+    }
+    heardFrames()
+  } catch (error) {
+    leave()
+    throw error
   }
-  heardFrames()
   const document = globalThis.document
   const canvas = document.getElementById(page.canvasIds[0]) as HTMLCanvasElement
   const pointer = (type: string, x: number, y: number) => {
@@ -377,11 +389,7 @@ export async function runExample(
         if (button.textContent === label) return void (button.onclick as () => void)()
       throw new Error(`no button labelled ${label}`)
     },
-    close() {
-      if (crossOriginIsolated) Reflect.deleteProperty(globalThis, 'crossOriginIsolated')
-      for (const world of [...pageWorlds()]) (world as unknown as { dispose(): void }).dispose()
-      rmSync(folder, { recursive: true, force: true })
-    },
+    close: leave,
     banner() {
       const heading = everywhere(document, roots, 'strong')[0] as HTMLElement | undefined
       if (!heading) throw new Error('no banner')

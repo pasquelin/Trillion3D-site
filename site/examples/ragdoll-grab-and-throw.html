@@ -44,9 +44,9 @@
       // its collar and belt, pulls it off its feet as its hips turn back, turns through with a step
       // and lets go as the other's momentum goes its way: the other is thrown and falls as a thrown
       // body falls — a body too heavy for its strength is only shoved. Both bodies are simulated
-      // whole; the row (`RAGDOLL_BEHAVIOURS`, read by `ragdollBehaviour`) holds what its scene needs.
+      // whole. The engine stages it (`ragdoll.show(id, params, stimulus, world, { another })`): the
+      // other made on a second placement of Hero's model, stood facing it within its reach.
       const ROW = ragdollBehaviour('grabAndThrow');
-      const NEED = ROW.needs.find((each) => each.kind === 'character');
 
       const world = createWorld('view', { controls: 'orbit', physics: true });
       world.exposure = 1;
@@ -69,28 +69,26 @@
         world.scene.add(post);
       }
 
-      // Two Heros, each its own model, clip and ragdoll: Hero, who throws, and the other. Each stays
-      // on its clip (`'animated'`, as made) until both stand on their marks.
+      // Each Hero a placement of its model playing its idle clip (`figure`), and the clips it gets
+      // up by. Hero on its mark, facing +x; the other's figure loaded once and taken out of the
+      // scene, given to the staging (`another`) each time.
       const HERO = '../assets/examples/hero/cache/native/full/manifest.json';
-      async function body() {
+      const clipOf = (model, name) => model.animations.find((each) => each.name === name);
+      async function figure() {
         const model = await world.scene.load(HERO);
-        const clip = (name) => model.animations.find((each) => each.name === name);
-        animation.createMixer(model).clipAction(clip('idle')).play();
-        const ragdoll = await model.ragdoll();
-        ragdoll.getUpClips = { faceUp: clip('getUpFaceUp'), faceDown: clip('getUpFaceDown') };
-        return { model, ragdoll };
+        animation.createMixer(model).clipAction(clipOf(model, 'idle')).play();
+        return model;
       }
-      const [hero, other] = await Promise.all([body(), body()]);
-      const { leg } = hero.ragdoll.measures;
-
-      // Hero's mark, facing +x (its right toward +z). The other where the row's need puts it:
-      // `ahead` legs before Hero's place and `aside` legs to its right, turned to face Hero.
-      const YAW = Math.PI / 2;
+      const getsUp = (one) => (one.getUpClips = { faceUp: clipOf(one.model, 'getUpFaceUp'), faceDown: clipOf(one.model, 'getUpFaceDown') });
       const HOME = math.vector3(-0.5, 0, 0);
-      const FRONT = math.vector3(Math.sin(YAW), 0, Math.cos(YAW)),
-        RIGHT = math.vector3(-Math.cos(YAW), 0, Math.sin(YAW));
-      const THERE = HOME.clone().addScaledVector(FRONT, NEED.ahead * leg).addScaledVector(RIGHT, NEED.aside * leg);
-      const FACING = Math.atan2(HOME.x - THERE.x, HOME.z - THERE.z);
+      const model = await figure();
+      model.position.copy(HOME);
+      model.rotation.y = Math.PI / 2;
+      const ragdoll = await model.ragdoll();
+      getsUp(ragdoll);
+      ragdoll.mode = 'active';
+      const spare = await figure();
+      spare.removeFromParent();
 
       // Waits `seconds` of the world's own time (`onFrame`'s `time`).
       const after = (seconds) =>
@@ -98,45 +96,52 @@
           let end;
           const stop = world.onFrame(({ time }) => {
             end ??= time + seconds;
-            if (time >= end) {
-              stop();
-              done();
-            }
+            if (time >= end) stop(), done();
           });
         });
 
-      // Both on their marks at once: each one's hands let go, its bodies put on its clip where its
-      // model now stands (`'animated'`), then active again a moment later.
-      let turn = 0,
-        phase = 'ready';
+      // The staging under way stopped, the last one taken away (`staged.dispose()`: the other body
+      // with it), Hero's model on its mark; a new signal for what follows.
+      let staged = null, stop = null, other = null, phase = 'ready';
+      const start = math.vector3();
+      function clear() {
+        stop?.abort();
+        staged?.dispose();
+        [staged, other, phase] = [null, null, 'ready'];
+        model.position.copy(HOME);
+        stop = new AbortController();
+        return stop.signal;
+      }
+      // R: Hero alone on its mark at once (`'animated'`: its bodies on its clip's pose), then active.
       async function reset() {
-        const mine = ++turn;
-        phase = 'ready';
-        for (const [one, at, yaw] of [[hero, HOME, YAW], [other, THERE, FACING]]) {
-          one.ragdoll.release();
-          one.model.position.copy(at);
-          one.model.rotation.set(0, yaw, 0);
-          one.ragdoll.mode = 'animated';
-        }
+        const signal = clear();
+        ragdoll.mode = 'animated';
         await after(0.3);
-        if (mine !== turn) return false;
-        hero.ragdoll.mode = other.ragdoll.mode = 'active';
-        await after(0.5);
-        return mine === turn;
+        if (!signal.aborted) ragdoll.mode = 'active';
       }
 
-      // THE THROW, played whole (`ragdoll.show`): its act, about the other's part the need names —
-      // its chest, collar and belt —, turning through toward the side asked.
-      const start = math.vector3();
+      // THE THROW, staged and shown: the other made and stood facing Hero, then the act about its
+      // chest (`staged.about`), turning through toward the side asked. The staging stands the other
+      // with no get-up: its reflexes given back (`resetReflexes`), and its clips. Judged when the
+      // row's time is up (`within`): the other thrown down, or only shoved.
       async function play() {
-        if (!(await reset())) return;
-        const mine = turn;
-        start.copy(other.ragdoll.parts[0].position);
-        hero.ragdoll.show(ROW.id, { side: ui.side === 'left' ? -1 : 1, object: other.ragdoll.part(NEED.about, NEED.side) });
-        phase = 'reaching';
-        // Judged when the row's time is up (`within`): the other thrown down, or only shoved.
+        const signal = clear();
+        try {
+          staged = await ragdoll.show(ROW.id, { side: ui.side === 'left' ? -1 : 1 }, undefined, world, { another: () => spare, signal });
+        } catch (error) {
+          if (signal.aborted) return;
+          console.warn(error);
+          phase = 'missed';
+          return;
+        }
+        [other, phase] = [staged.others[0], 'reaching'];
+        getsUp(other);
+        other.resetReflexes();
+        start.copy(other.parts[0].position);
+        other.on('fallen', () => phase !== 'ready' && (phase = 'down'));
+        other.on('gotUp', () => phase === 'down' && (phase = 'again'));
         await after(ROW.within);
-        if (mine === turn && !other.ragdoll.fallen) phase = 'shoved';
+        if (!signal.aborted && phase !== 'down' && phase !== 'again') phase = 'shoved';
       }
 
       // The panel: the side it throws to, Hero's strength — every muscle at once (`strength`) —,
@@ -148,18 +153,16 @@
           throw: () => play(),
           reset: () => reset(),
         },
-        (values) => (hero.ragdoll.strength = values.strength),
+        (values) => (ragdoll.strength = values.strength),
       );
 
       // What each does, told as it does it (`ragdoll.on`): Hero's grip taken and let go, the
-      // other's fall and its getting up by itself.
-      hero.ragdoll.on('grabbed', () => phase === 'reaching' && (phase = 'seized'));
-      hero.ragdoll.on('released', () => phase === 'seized' && (phase = 'thrown'));
-      other.ragdoll.on('fallen', () => phase !== 'ready' && (phase = 'down'));
-      other.ragdoll.on('gotUp', () => phase === 'down' && (phase = 'again'));
+      // other's fall and its getting up by itself, and how far it was thrown.
+      ragdoll.on('grabbed', () => phase === 'reaching' && (phase = 'seized'));
+      ragdoll.on('released', () => phase === 'seized' && (phase = 'thrown'));
       const line = readout('now');
       world.onFrame(() => {
-        const hips = other.ragdoll.parts[0].position;
+        const hips = other?.parts[0].position ?? start;
         line(say(phase, { far: metres(Math.hypot(hips.x - start.x, hips.z - start.z)) }));
       });
 
@@ -181,11 +184,8 @@
       world.controls.maxPolarAngle = Math.PI / 2 - 0.05;
       addEventListener('pagehide', () => world.dispose(), { once: true });
 
-      // Both on their marks; once by itself, a moment after they stand; then it waits for you.
-      reset();
-      const first = turn;
-      await after(1.5);
-      if (turn === first) play();
+      // Once by itself: the other stood before Hero and thrown; then it waits for you.
+      play();
     </script>
   </body>
 </html>

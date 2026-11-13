@@ -1,6 +1,6 @@
-// The ragdoll on a hillside, in its page on the mock device: the terrain's slope is solid where it
-// is drawn, and written again whole when the slope changes; its ground turns from grass to ice; the
-// mannequin, shoved downhill, tumbles down the slope and comes to rest farther on ice than on grass.
+// Hero on a hillside, in its page on the mock device: the terrain's slope is solid where it is
+// drawn, and written again whole when the slope changes; its ground turns from grass to ice; Hero,
+// shoved downhill, tumbles down the slope and comes to rest farther on ice than on grass.
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { runExample, type ExamplePage } from './page.ts'
@@ -12,7 +12,7 @@ type World = {
   raycast(ray: unknown, options: { exact: boolean }): Promise<{ point: Xyz } | null>
 }
 
-/** The height of the terrain's collision beside the mannequin's spot, as the physics meets it. */
+/** The height of the terrain's collision beside Hero's spot, as the physics meets it. */
 async function groundBeside(page: ExamplePage) {
   const world = page.worlds[0] as unknown as World
   const { position } = world.camera
@@ -26,7 +26,7 @@ async function groundBeside(page: ExamplePage) {
   return hit.point.y
 }
 
-/** Metres the mannequin came down the slope once shoved and at rest. */
+/** Metres Hero came down the slope once shoved and at rest. */
 async function slide(page: ExamplePage) {
   page.press('Back to its spot')
   await page.frames(60)
@@ -53,7 +53,7 @@ test('a hillside of the terrain, its slope and its ground changed live', async (
   await page.frames(10)
   const gentle = await groundBeside(page)
   assert.ok(gentle < 2, `10° lower on the slope (${gentle.toFixed(2)} m)`)
-  assert.equal(page.readout('Down the slope'), '0 m', 'the mannequin set back on its spot')
+  assert.equal(page.readout('Down the slope'), '0 m', 'Hero set back on its spot')
 
   page.set('Slope (°)', 28)
   await t.test('shoved downhill it tumbles, farther on ice than on grass', async () => {

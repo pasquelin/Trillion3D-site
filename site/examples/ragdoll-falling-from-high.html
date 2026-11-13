@@ -3,7 +3,7 @@
   <head>
     <meta charset="utf-8" />
     <title>Falling from high</title>
-    <meta name="thumbnail" content="3" />
+    <meta name="thumbnail" content="1.4" />
     <style>
       html,
       body {
@@ -35,17 +35,17 @@
       <a href="https://polyformproject.org/licenses/noncommercial/1.0.0/">PolyForm Noncommercial 1.0.0</a>.
     </p>
     <script type="module">
-      import { RAGDOLL_BEHAVIOURS, RAGDOLL_REFLEXES, animation, createWorld, geometry, light, material, math, object, texture, wrap } from '../runtime/engine.js';
+      import { animation, createWorld, geometry, light, material, math, object, ragdollBehaviour, texture, wrap } from '../runtime/engine.js';
       import { controls, language, onClick, readout, stage, words } from '../runtime/kit.js';
       const say = words();
 
       // One idea: what a body does with a fall it has time for, each a behaviour of the engine's
-      // catalogue (`RAGDOLL_BEHAVIOURS`) played whole by `ragdoll.show(id)`, let go in the air
+      // catalogue (`RAGDOLL_BEHAVIOURS`) staged and played whole by `ragdoll.show`, let go in the air
       // (`from: 'falling'`) as high as its row's drop says (`needs`): tucked into a ball, or its
       // legs pedalling — acts of `ragdoll.act` —; a long fall taken alive, arms circling against
       // the turn it fell with (`highFall`); a trained fall, righted in the air, landed and rolled
       // out of (`smartFall`); let go on its side, turned feet down in the air as a cat turns
-      // (`catRight`). The engine's reflexes and acts do it all; the page builds the drop.
+      // (`catRight`). The engine stages the drop and its reflexes and acts do the rest.
       const world = createWorld('view', { controls: 'orbit', physics: true });
       world.exposure = 1;
       stage(world, { geometry, light, material, math, object, texture, wrap }, { width: 16, depth: 16, height: 6 });
@@ -73,26 +73,22 @@
       animation.createMixer(model).clipAction(clip('idle')).play();
       const ragdoll = await model.ragdoll();
       ragdoll.getUpClips = { faceUp: clip('getUpFaceUp'), faceDown: clip('getUpFaceDown') };
-      // Its own measures (metres): a row's drop is counted in its heights, a speed in its legs.
-      const { height, leg } = ragdoll.measures;
+      // Its height (`ragdoll.measures`, metres): a row's drop is counted in its heights.
+      const { height } = ragdoll.measures;
 
-      // The page's behaviours as the catalogue holds them, only those this engine has: the ones it
-      // gains later (`highFall`, `smartFall`, `catRight`) join the list by themselves, first.
-      const ROWS = ['highFall', 'smartFall', 'catRight', 'tuck', 'pedalLegs'].map((id) => RAGDOLL_BEHAVIOURS.find((row) => row.id === id)).filter(Boolean);
+      // The page's behaviours as the catalogue holds them (`ragdollBehaviour(id)`), and each row's
+      // drop (`needs`).
+      const ROWS = ['highFall', 'smartFall', 'catRight', 'tuck', 'pedalLegs'].map(ragdollBehaviour);
       const dropOf = (row) => row.needs.find((need) => need.kind === 'drop');
       // The scaffold put up for the first row, clear of the body made at the origin.
       build(dropOf(ROWS[0]).height * height);
       world.scene.add(deck, ...poles, ...rails);
-      const REFLEXES = Object.fromEntries(Object.entries(RAGDOLL_REFLEXES).map(([name, spec]) => [name, spec.default]));
-      // Hero faces +z, its left +x: the ways of its own frame in the world. Where it stands on the
-      // deck, and where it is let go, in the air past its edge.
-      const WAYS = { front: [0, 0, 1], back: [0, 0, -1], left: [1, 0, 0], right: [-1, 0, 0] };
+      // Hero faces +z. Where it stands on the deck, and where it is let go, past its edge.
       const [STAND, OFF] = [-0.45, 0.7];
 
       // Waits counted in the world's own seconds (`onFrame`'s `time`): a slow frame never cuts one
-      // short. `showing` tells a sequence the reader has started another meanwhile.
-      let now = 0,
-        showing = 0;
+      // short.
+      let now = 0;
       const timers = new Set();
       const wait = (seconds) => new Promise((done) => timers.add({ at: now + seconds, done }));
 
@@ -106,84 +102,63 @@
       }
 
       // On the deck at once (`mode = 'animated'`: its bodies put on the clip's pose), the deck as
-      // high as the row picked asks, what the last fall asked given back — its acts let go, its
-      // reflexes and its tuning the defaults (`resetTuning`) —, then active.
+      // high as the row picked asks, what the last fall asked given back — a staging still going
+      // stopped (`signal`), what it staged taken away (`dispose`), its acts let go, its reflexes
+      // and its tuning the defaults (`resetReflexes`, `resetTuning`) —, then active. It hands back
+      // its own `signal`, aborted once the reader starts anything else.
       let row = ROWS[0],
         high = 0,
-        hips = null,
         ready = false,
         left = null,
         fell = false,
-        fastest = 0;
-      async function onDeck(mine) {
+        fastest = 0,
+        staged = null,
+        stop = null;
+      async function onDeck() {
+        stop?.abort();
+        staged?.dispose();
+        staged = null;
+        const { signal } = (stop = new AbortController());
         row = ROWS.find((each) => each.id === ui.fall);
         high = dropOf(row).height * height;
         build(high);
         frame(high);
         for (const each of ROWS) if (each.trigger.kind === 'act') ragdoll.act(each.trigger.act, null);
-        ragdoll.reflexes = REFLEXES;
+        ragdoll.resetReflexes();
         ragdoll.resetTuning();
         [ready, left] = [false, null];
         model.position.set(0, high, STAND);
         model.rotation.set(0, 0, 0);
         ragdoll.mode = 'animated';
         await wait(0.6);
-        if (mine !== showing) return false;
-        // How high its pelvis stands over its soles, on its clip: what a turned drop turns it about.
-        hips ??= ragdoll.parts[0].position.y - model.position.y;
+        if (signal.aborted) return signal;
         ragdoll.mode = 'active';
         await wait(0.4);
-        return (ready = mine === showing);
+        ready = !signal.aborted;
+        return signal;
       }
-      const reset = () => onDeck(++showing);
+      const reset = () => onDeck();
 
-      // The drop's own motion (`run` along its way, `spin` about the axis that tips it that way):
-      // each part pushed (`ragdoll.hit`, N·s) by its mass times the speed the whole body's run and
-      // turn about its centre of mass give it there — the body set going as a whole. Pushes that
-      // only set it going are no blows: its stagger, which gives under a blow, is off for them.
-      function launch(need, way, axis) {
-        if (!need.run && !need.spin) return;
-        ragdoll.reflexes = { stagger: 0 };
-        const { parts } = ragdoll.asset;
-        const mass = parts.reduce((sum, spec) => sum + spec.mass, 0);
-        const middles = parts.map((spec, k) => math.vector3(...spec.center).applyQuaternion(ragdoll.parts[k].quaternion).add(ragdoll.parts[k].position));
-        const centre = middles.reduce((sum, at, k) => sum.addScaledVector(at, parts[k].mass / mass), math.vector3());
-        const spin = axis.clone().multiplyScalar(need.spin ?? 0);
-        middles.forEach((at, k) => {
-          const speed = spin.clone().cross(at.clone().sub(centre)).addScaledVector(way, (need.run ?? 0) * leg);
-          ragdoll.hit(at, speed.multiplyScalar(parts[k].mass), k);
-        });
-      }
-
-      // The fall: eased off the deck into the air past its edge (`recover`: on its clip while it
-      // eases), its soles as high as the deck — upright, or turned `tilt` toward its way about its
-      // pelvis, as the row's drop says —, then let go active and the row shown whole.
+      // The fall, staged as the engine stages its row (`ragdoll.show(id, params, stimulus, world)`):
+      // from its place on the ground past the deck's edge, Hero let go in the air with its soles as
+      // high as the row's drop — upright, or tilted toward its way —, its run and its spin given as
+      // its own motion, no blow its reflexes answer; then the row shown whole.
       async function drop() {
-        const mine = ++showing;
-        if ((!ready || row.id !== ui.fall) && !(await onDeck(mine))) return;
+        const signal = ready && row.id === ui.fall ? stop.signal : await onDeck();
+        if (signal.aborted) return;
         ready = false;
-        const need = dropOf(row);
-        const way = math.vector3(...WAYS[need.toward ?? 'front']);
-        const axis = math.vector3(0, 1, 0).cross(way);
-        const turned = math.quaternion().setFromAxisAngle(axis, need.tilt ?? 0);
-        model.quaternion.copy(turned);
-        model.position.set(0, high + hips, OFF).sub(math.vector3(0, hips, 0).applyQuaternion(turned));
-        ragdoll.recover(0.3);
-        await wait(0.4);
-        if (mine !== showing) return;
-        if (need.tilt || need.spin) {
-          // Let go turned, its balance is lost as it leaves: a frame limp, its bodies free where
-          // they are, then its clip upright again — what it lands back on its feet into.
-          ragdoll.mode = 'limp';
-          await wait(0);
-          if (mine !== showing) return;
-          model.quaternion.set(0, 0, 0, 1);
-          model.position.set(0, high, OFF);
+        model.position.set(0, 0, OFF);
+        try {
+          staged = await ragdoll.show(row.id, {}, undefined, world, { signal });
+          [left, fell, fastest] = [now, false, 0];
+        } catch (error) {
+          // Stopped by a reset or another fall meanwhile (`signal`): theirs. Any other refusal — the
+          // body not at its start in time, a `RangeError` — is warned of, and Hero put back on the
+          // deck, ready, as R puts it.
+          if (signal.aborted) return;
+          console.warn(error);
+          reset();
         }
-        ragdoll.mode = 'active';
-        ragdoll.show(row.id);
-        launch(need, way, axis);
-        [left, fell, fastest] = [now, false, 0];
       }
       ragdoll.on('fallen', () => (fell = true));
 
@@ -235,8 +210,7 @@
       addEventListener('pagehide', () => world.dispose(), { once: true });
 
       // Up on the scaffold, then shown once by itself.
-      await onDeck(++showing);
-      if (showing === 1) drop();
+      if (!(await onDeck()).aborted) drop();
     </script>
   </body>
 </html>

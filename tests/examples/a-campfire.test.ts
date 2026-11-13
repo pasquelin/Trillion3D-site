@@ -7,7 +7,8 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { ParticleEmitter } from '#engine/packages/sdk-core/src/fluids/emitter.ts'
-import { rateShare } from '#engine/packages/sdk-browser/src/particles/gpu/qualityShare.ts'
+import type { PoolRing } from '#engine/packages/sdk-browser/src/particles/gpu/poolStep.ts'
+import { shareInto } from '#engine/packages/sdk-browser/src/particles/gpu/qualityShare.ts'
 import {
   stepRun,
   type RunDepth,
@@ -86,13 +87,14 @@ test('a campfire of six emitters: flipbook flames, sorted smoke, bouncing sparks
       `the ${module} program is built`,
     )
 
-  // One of the page's sparks, born 0.5 m over the ground falling at 9 m/s, its collision the page's.
+  // One of the page's sparks, born 15 cm over the ground, within the page's depth bounds, and falling
+  // at 3 m/s, its collision the page's.
   const one = new ParticleEmitter({
     ...sparks,
     capacity: 4,
-    origin: [0, 0.5, 0],
+    origin: [0, 0.15, 0],
     direction: [0, -1, 0],
-    speed: 9,
+    speed: 3,
     spread: 0,
     shape: { kind: 'point' },
     lifetime: 10,
@@ -110,7 +112,7 @@ test('a campfire of six emitters: flipbook flames, sorted smoke, bouncing sparks
     spark.velocity[1] > 0,
     `it bounced off the ground (${spark.velocity[1].toFixed(2)} m/s up)`,
   )
-  assert.ok(spark.velocity[1] < 9, 'at the page’s restitution: slower than it came')
+  assert.ok(spark.velocity[1] < 3, 'at the page’s restitution: slower than it came')
 
   const shareAt = (level: string) => {
     page.set('Effects quality', level)
@@ -118,7 +120,10 @@ test('a campfire of six emitters: flipbook flames, sorted smoke, bouncing sparks
     pool.effects = (
       page.worlds[0] as unknown as { quality: { get(group: string): typeof pool.effects } }
     ).quality.get('effects')
-    return rateShare(pool)
+    // The share the step spawns at, written into its ring (`shareInto`).
+    const ring = { share: 0 } as PoolRing
+    shareInto(ring, pool)
+    return ring.share
   }
   assert.equal(shareAt('max'), 1, 'at max every flame is spawned')
   assert.equal(shareAt('smooth'), 0.5, 'at smooth, half of them')
