@@ -400,6 +400,12 @@ export const GUIDES: EntryFrame[] = [
     ...GUIDE,
     id: 'decals',
   },
+  // Surfaces in one plane: which of two objects shows where their faces lie in one plane and overlap
+  // (the one placed later, or the greater `renderOrder`), when it is decided and what is not.
+  {
+    ...GUIDE,
+    id: 'surfaces-in-one-plane',
+  },
   // Material closures: a surface graph's closure tree (`slab`, `horizontalMix`, `verticalLayer`,
   // `addClosures`, `weightClosure`, `closures`), `world.closures` (`closuresPerPixel`,
   // `closureCountFromMaterial`, `stochasticClosureLighting`), what a pixel keeps and the limits.
