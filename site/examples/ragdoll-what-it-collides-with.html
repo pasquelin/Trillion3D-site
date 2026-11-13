@@ -103,15 +103,20 @@
       cart.castShadow = true;
       world.scene.add(cart);
       // Back at its start, still: set again, its body is made anew there, and listened to anew.
-      // Its first contact with Hero names the part it met (`part`).
+      // Its touch on Hero (`contact`, a real touch, however soft) names the part it met (`part`): a
+      // push, unless Hero's reflexes took it as a blow.
       function cartBack() {
         cart.position.copy(START);
         cart.quaternion.identity();
         cart.physics = { type: 'dynamic', mass: 0.5 * mass, friction: 0, restitution: 0.1 };
-        cart.physics.on('contact', ({ other, part }) => other === model && part && struck(part));
+        cart.physics.on('contact', ({ other, part }) => other === model && part && struck(part, 'push'));
       }
       cartBack();
-      // The glass's contacts: `enter` for a part it stops, and for one passing through it.
+      // The blow its reflexes answer, told by the ragdoll (`on('struck', part, by)`): the part
+      // struck and what struck it — none for a body of a type `struckBy` leaves out, nor for a
+      // touch too light to count —, told over the push.
+      ragdoll.on('struck', (part, by) => by === cart && struck(part, 'blow'));
+      // The glass's `enter`: a part it stops, or one passing through it (no `contact` then).
       glass.physics.on('enter', ({ other, part }) => other === model && part && touchedGlass(part));
 
       // INSIDE ITSELF, read by the page off the parts' capsules: a limb whose axis runs within
@@ -138,16 +143,21 @@
           for (let t = 0; t <= 6; t++) near = Math.min(near, P.lerpVectors(ends[i][0], ends[i][1], s / 6).distanceTo(Q.lerpVectors(ends[j][0], ends[j][1], t / 6)));
         return shapes[i].radius + shapes[j].radius - near;
       }
-      // The pairs to watch, read as it stands: a limb and any part but its parent or child and
-      // those it already overlaps — pairs its make keeps apart whatever `selfCollision` says.
+      // The pairs to watch: a limb and each part its make lets it meet — not those it keeps apart
+      // whatever `selfCollision` says (`partsApart`, read with it on: a part and its parent, and
+      // two that overlap at rest; a part torn off meets what it left, and none is torn here). The
+      // pairs of a make never change: read once, the first time they are needed, `selfCollision`
+      // on for the read and set back to the panel's after: off, every pair reads apart.
       const LIMBS = ['upperArm', 'lowerArm', 'hand', 'thigh', 'calf', 'foot'];
-      let pairs = [];
-      function watchPairs() {
-        capsules();
+      let pairs = null;
+      function watch() {
+        if (pairs) return;
+        ragdoll.selfCollision = true;
+        const apart = new Set(ragdoll.partsApart.flatMap(([a, b]) => [`${a.index} ${b.index}`, `${b.index} ${a.index}`]));
+        ragdoll.selfCollision = ui.self;
         pairs = [];
-        for (const [i, { role, parent }] of shapes.entries())
-          for (const j of shapes.keys())
-            if (LIMBS.includes(role) && j !== i && j !== parent && shapes[j].parent !== i && sunk(i, j) <= 0) pairs.push([i, j]);
+        for (const [i, { role }] of shapes.entries())
+          for (const j of shapes.keys()) if (LIMBS.includes(role) && j !== i && !apart.has(`${i} ${j}`)) pairs.push([i, j]);
       }
       const inside = () => (capsules(), pairs.find(([i, j]) => sunk(i, j) > Math.min(shapes[i].radius, shapes[j].radius)));
 
@@ -166,14 +176,15 @@
       const tell = (key, values) => line(say(key, values));
       const nameOf = (part) => (part.side ? say('sided', { side: say(part.side < 0 ? 'left' : 'right'), part: say(part.role) }) : say(part.role));
 
-      // What touched what, told once each in a showing (`seen`): the cart's first part, the
-      // glass's first arm part and first other part, the first limb found inside its body.
+      // What touched what, told once each in a showing (`seen`): the cart's first part — its push,
+      // or its blow, which a push told before gives way to —, the glass's first arm part and first
+      // other part, the first limb found inside its body.
       let turn = 0,
         seen = null;
-      function struck(part) {
-        if (!seen || seen.cart) return;
-        seen.cart = true;
-        tell(ui.felt ? 'blow' : 'push', { part: nameOf(part) });
+      function struck(part, how) {
+        if (!seen || seen.cart === 'blow' || (seen.cart && how === 'push')) return;
+        seen.cart = how;
+        tell(how, { part: nameOf(part) });
       }
       function touchedGlass(part) {
         if (!seen) return;
@@ -200,8 +211,8 @@
       async function play() {
         if (seen || ragdoll.mode !== 'active' || ragdoll.fallen) await reset();
         const mine = ++turn;
-        watchPairs();
         seen = {};
+        watch();
         await after(0.3);
         if (mine !== turn) return;
         cart.physics.velocity.set(-SPEED, 0, 0);

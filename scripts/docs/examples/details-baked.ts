@@ -1,5 +1,7 @@
 import { writeFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
+import { DEG2RAD } from '#engine/packages/math/src/constants.ts'
+import { ceilDiv } from '#engine/packages/math/src/scalar/integers.ts'
 import { clampLowWins } from '#engine/packages/math/src/scalar/reals.ts'
 import { geometry } from '#engine/packages/sdk-core/src/world/geometry/index.ts'
 import type { MeshBuildSettings } from '#engine/packages/sdk-core/src/contracts/meshBuildOptions.ts'
@@ -17,7 +19,7 @@ const SIZE = 1024
 const TILE = 2
 /** How far the heights move the surface, in metres: the height 1 lies this far out from the
  *  height `CENTER`, which stays where the surface is (`displacementMaps`' `magnitude`, `center`). */
-export const RELIEF = {
+const RELIEF = {
   wall: { magnitude: 0.07, center: 0.5 },
   ground: { magnitude: 0.045, center: 0.5 },
 } as const
@@ -133,9 +135,6 @@ function bench() {
 
 /** A height field in [0, 1], one value a texel, with the lattice noise `valueNoise` draws. */
 type Field = Float64Array
-
-const at = (field: Field, x: number, y: number) =>
-  field[(((y % SIZE) + SIZE) % SIZE) * SIZE + (((x % SIZE) + SIZE) % SIZE)]
 
 /**
  * Courses of blocks that tile: each course `rows` of the tile high, cut into blocks of random
@@ -308,7 +307,7 @@ function wallWasher() {
     return Math.round(9000 * (beam * 0.988 + ring + spill))
   })
   const rows = (values: number[]) =>
-    Array.from({ length: Math.ceil(values.length / 10) }, (_, r) =>
+    Array.from({ length: ceilDiv(values.length, 10) }, (_, r) =>
       values.slice(r * 10, r * 10 + 10).join(' '),
     )
   return [
@@ -457,7 +456,7 @@ export async function writeDetailsBaked(directory: string) {
       ],
     },
   }
-  const aim = turn([1, 0, 0], ((90 - 8) * Math.PI) / 180)
+  const aim = turn([1, 0, 0], (90 - 8) * DEG2RAD)
   for (const x of [-2.7, 0, 2.7])
     gltf.node(
       {

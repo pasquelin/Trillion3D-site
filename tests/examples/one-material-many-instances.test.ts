@@ -28,7 +28,7 @@ test("an instance follows its parent's values, writes its own, and dresses a mod
   assert.equal(page.readout("Gold's roughness"), '0.25', 'its own again')
 
   assert.ok(Number(page.readout('Bust material slots')) >= 1)
-  assert.match(page.readout('Middle bust wears'), /\(file\)$/)
+  assert.match(page.readout('Middle bust wears'), /\(from the file\)$/)
   const worn = []
   for (let n = 0; n < 5; n++) {
     page.press('Dress the middle bust')
@@ -36,6 +36,6 @@ test("an instance follows its parent's values, writes its own, and dresses a mod
     worn.push(page.readout('Middle bust wears'))
   }
   assert.deepEqual(worn.slice(0, 4), ['clay', 'gold', 'navy', 'mint'])
-  assert.match(worn[4], /\(file\)$/, "its file's material back after the last")
+  assert.match(worn[4], /\(from the file\)$/, "its file's material back after the last")
   assert.deepEqual(page.errors, [])
 })

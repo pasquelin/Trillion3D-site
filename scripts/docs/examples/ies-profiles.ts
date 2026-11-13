@@ -1,5 +1,7 @@
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { resolve } from 'node:path'
+import { DEG2RAD } from '#engine/packages/math/src/constants.ts'
+import { clamp } from '#engine/packages/math/src/scalar/reals.ts'
 
 /**
  * `a-lamp-with-a-profile`: the four IES photometric files its downlights wear, each written here
@@ -15,12 +17,12 @@ import { resolve } from 'node:path'
 const range = (to: number, step: number) =>
   Array.from({ length: Math.round(to / step) + 1 }, (_, k) => k * step)
 const smoothstep = (a: number, b: number, x: number) => {
-  const t = Math.min(1, Math.max(0, (x - a) / (b - a)))
+  const t = clamp((x - a) / (b - a), 0, 1)
   return t * t * (3 - 2 * t)
 }
 const gauss = (x: number, width: number) => Math.exp(-(x * x) / (2 * width * width))
-const cos = (degrees: number) => Math.max(0, Math.cos((degrees * Math.PI) / 180))
-const sin = (degrees: number) => Math.sin((degrees * Math.PI) / 180)
+const cos = (degrees: number) => Math.max(0, Math.cos(degrees * DEG2RAD))
+const sin = (degrees: number) => Math.sin(degrees * DEG2RAD)
 /** A shield's cut-off: whole below `from` degrees, nothing past `to`. */
 const shield = (theta: number, from: number, to: number) => 1 - smoothstep(from, to, theta)
 
@@ -86,7 +88,13 @@ export const IES_LAMPS: IesLamp[] = [
 const text = (value: number) => (Number.isInteger(value) ? String(value) : value.toFixed(1))
 const lines = (values: number[]) => {
   const rows: string[] = []
-  for (let k = 0; k < values.length; k += 10) rows.push(values.slice(k, k + 10).map(text).join(' '))
+  for (let k = 0; k < values.length; k += 10)
+    rows.push(
+      values
+        .slice(k, k + 10)
+        .map(text)
+        .join(' '),
+    )
   return rows.join('\n')
 }
 
@@ -125,4 +133,6 @@ export function writeIesProfiles(directory: string) {
 }
 
 if (import.meta.main)
-  writeIesProfiles(resolve(import.meta.dirname, '../../../site/assets/examples/a-lamp-with-a-profile'))
+  writeIesProfiles(
+    resolve(import.meta.dirname, '../../../site/assets/examples/a-lamp-with-a-profile'),
+  )

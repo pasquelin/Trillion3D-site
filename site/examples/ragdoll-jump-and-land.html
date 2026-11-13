@@ -35,7 +35,7 @@
       <a href="https://polyformproject.org/licenses/noncommercial/1.0.0/">PolyForm Noncommercial 1.0.0</a>.
     </p>
     <script type="module">
-      import { RAGDOLL_BEHAVIOURS, RAGDOLL_REFLEXES, animation, createWorld, geometry, light, material, math, object, texture, wrap } from '../runtime/engine.js';
+      import { animation, createWorld, geometry, light, material, math, object, ragdollBehaviour, texture, wrap } from '../runtime/engine.js';
       import { controls, onClick, readout, stage, words } from '../runtime/kit.js';
       const say = words();
 
@@ -69,11 +69,9 @@
       // Its own measures (metres): a row's drop is counted in its heights, a speed in its legs.
       const { height, leg } = ragdoll.measures;
 
-      // The page's behaviours as the catalogue holds them, only those this engine has: one it
-      // gains later (`landRoll`) joins the list by itself, first. Each row's drop (`needs`).
-      const ROWS = ['landRoll', 'landJump'].map((id) => RAGDOLL_BEHAVIOURS.find((row) => row.id === id)).filter(Boolean);
+      // The page's behaviours (`ragdollBehaviour(id)`), and each row's drop (`needs`).
+      const ROWS = ['landRoll', 'landJump'].map(ragdollBehaviour);
       const dropOf = (row) => row.needs.find((need) => need.kind === 'drop');
-      const REFLEXES = Object.fromEntries(Object.entries(RAGDOLL_REFLEXES).map(([name, spec]) => [name, spec.default]));
       // Hero faces +z, its left +x: the ways of its own frame in the world.
       const WAYS = { front: [0, 0, 1], back: [0, 0, -1], left: [1, 0, 0], right: [-1, 0, 0] };
       // Where it stands on the wall's top, and where it is let go, in the air past its edge.
@@ -86,8 +84,8 @@
       const timers = new Set();
       const wait = (seconds) => new Promise((done) => timers.add({ at: now + seconds, done }));
 
-      // On the wall's top at once (`mode = 'animated'`: its bodies put on the clip's pose), what
-      // the last jump asked given back — its reflexes, its tuning (`resetTuning`) —, then active.
+      // On the wall's top at once (`mode = 'animated'`: its bodies put on the clip's pose), its
+      // reflexes and tuning given back (`resetReflexes`, `resetTuning`), then active.
       let row = ROWS[0],
         ready = false,
         left = null,
@@ -95,7 +93,7 @@
         fell = false,
         fastest = 0;
       async function onTop(mine) {
-        ragdoll.reflexes = REFLEXES;
+        ragdoll.resetReflexes();
         ragdoll.resetTuning();
         [ready, left] = [false, null];
         model.position.set(0, ui.height, STAND);
@@ -112,10 +110,11 @@
       // The drop's own motion, where the row's says it runs (`run`, its legs a second along its
       // way): each part pushed (`ragdoll.hit`, N·s) by its mass times that speed, at its capsule's
       // middle — the whole body set moving, as the engine's own staging lets it go. Pushes that
-      // only set it going are no blows: its stagger, which gives under a blow, is off for them.
+      // only set it going are no blows: what answers a blow is off for them — its stagger, which
+      // gives under it, and the guard a hit on its head raises (`protectHead`).
       function launch(need) {
         if (!need.run) return;
-        ragdoll.reflexes = { stagger: 0 };
+        ragdoll.reflexes = { stagger: 0, protectHead: 0 };
         const way = math.vector3(...WAYS[need.toward ?? 'front']).multiplyScalar(need.run * leg);
         ragdoll.asset.parts.forEach((spec, k) => {
           const { position, quaternion } = ragdoll.parts[k];
@@ -131,7 +130,7 @@
         const mine = ++showing;
         if (!ready && !(await onTop(mine))) return;
         ready = false;
-        row = ROWS.find((each) => each.id === (ui.landing ?? ROWS[0].id));
+        row = ROWS.find((each) => each.id === ui.landing);
         model.position.set(0, ui.height, OFF);
         ragdoll.recover(0.25);
         await wait(0.3);
@@ -157,7 +156,7 @@
       const first = Math.round(dropOf(ROWS[0]).height * height * 20) / 20;
       const ui = controls(
         {
-          ...(ROWS.length > 1 && { landing: ROWS.map((each) => each.id) }),
+          landing: ROWS.map((each) => each.id),
           height: [0.1, 4, Math.min(4, Math.max(0.1, first)), 0.05],
           jump: () => jump(),
           reset: () => reset(),

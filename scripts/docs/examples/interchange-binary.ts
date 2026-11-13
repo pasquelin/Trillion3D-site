@@ -378,7 +378,7 @@ const IDENTITY = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]
  * Blender stands Z up, so every point and place is turned into its frame. The three fins are three
  * objects of one mesh.
  */
-export function blendBytes(model: Rocket) {
+function blendBytes(model: Rocket) {
   const dna = sdna()
   const blocks: Buffer[] = []
   let address = 0x10_0000n
@@ -1029,7 +1029,7 @@ function polyMesh(name: string, surface: Surface, paint: string): AbcObject {
  * `PolyMesh` shape. The fins' shapes are three copies of the same bytes: the compiler, which reads
  * repeated content as one mesh, makes them instances again.
  */
-export function alembicBytes(model: Rocket) {
+function alembicBytes(model: Rocket) {
   const objectOf = (name: string): AbcObject => {
     const part = model.parts.find((candidate) => candidate.name === name)!
     const children = model.parts

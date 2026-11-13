@@ -129,6 +129,9 @@ export const COOKED_SCENES: Record<string, CookedScene> = {
   // The hamlets' three chains of HLOD layers are written in their example's code
   // (`HAMLETS_HLOD`).
   'hlod-layers': { ...example('hlod-layers'), hlod: HAMLETS_HLOD },
+  // The horse and the crane, each cooked alone: a compile fits one skeleton's ragdoll.
+  animals: { ...example('animals'), source: 'source/horse.gltf', cache: 'cache-horse' },
+  'animals-crane': { ...example('animals'), source: 'source/crane.gltf', cache: 'cache-crane' },
   // The island's world file is cut into the grids and built into the HLOD its writer names
   // (`island-world.ts`).
   'a-world-from-a-world-file': {

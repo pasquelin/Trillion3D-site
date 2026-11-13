@@ -1,3 +1,4 @@
+import { writeAnimals } from './animals.ts'
 import { writeAvenue } from './avenue.ts'
 import { writeBentRoad } from './bent-road.ts'
 import { writeCafeFront } from './cafe-front.ts'
@@ -55,6 +56,9 @@ export const codeScenes = {
   'hlod-layers': inCode(writeHamlets),
   // A velvet cushion of two morph targets, pressed and wrung, and the clip of their weights.
   cushion: inCode(writeCushion),
+  // A horse and a crane, each a smooth mesh skinned to a skeleton that is no person's, breathing:
+  // the compiler fits each a creature's ragdoll.
+  animals: inCode(writeAnimals),
   // One rocket in five files, FBX, Maya ASCII, .blend, Alembic, a Unity project: one scene each.
   ...interchangeScenes,
 }

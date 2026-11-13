@@ -40,23 +40,23 @@
       const say = words();
 
       // One idea: a box thrown, and a box caught. Two behaviours of the engine's catalogue, each
-      // played by `ragdoll.show(id, params)`: Hero throws what it carries at a point — one-handed
-      // for a light thing, a two-handed heave for a heavy one ('throwObject', `{ at }`) —, and
-      // catches a box thrown at it ('catchObject', `{ object }`: the engine itself throws the box
-      // at its chest, the row's stimulus). Driven by its joints alone: no clip.
+      // staged and played by `ragdoll.show(id, params, stimulus, world)`: the engine builds the
+      // row's box on its stand (`needs`) and brings Hero to where the row starts. Hero throws the
+      // box it carries at a point ('throwObject', `{ at }`, started 'carrying': the box taken up
+      // first), and catches a box thrown at its chest ('catchObject': the throw is the row's own,
+      // `{ kind: 'throw', speed }`, here at the panel's speed). Driven by its joints alone: no clip.
       const THROW = ragdollBehaviour('throwObject'), CATCH = ragdollBehaviour('catchObject');
-      const crateOf = (row) => row.needs.find((need) => need.kind === 'crate');
 
       const world = createWorld('view', { controls: 'orbit', physics: true });
       world.exposure = 1;
       stage(world, { geometry, light, material, math, object, texture, wrap }, { width: 12, depth: 14 });
       const v3 = (x = 0, y = 0, z = 0) => math.vector3(x, y, z);
       const look = (color, roughness = 0.8) => material.meshStandard({ color, roughness });
-      const add = (shape, finish, x, y, z, parent = world.scene) => {
+      const add = (shape, finish, x, y, z) => {
         const mesh = object.mesh(shape, finish);
         mesh.position.set(x, y, z);
         mesh.castShadow = true;
-        parent.add(mesh);
+        world.scene.add(mesh);
         return mesh;
       };
 
@@ -79,121 +79,82 @@
       ragdoll.mode = 'active';
       ragdoll.getUpClips = { faceUp: clip('getUpFaceUp'), faceDown: clip('getUpFaceDown') };
       const { height, leg } = ragdoll.measures;
-      const MASS = ragdoll.asset.parts.reduce((sum, part) => sum + part.mass, 0); // its own mass, kg
       const PLACE = v3(0, 0, -3);
       // The throw row's point (`params.at`, by Hero's body: its heights to its right, up, ahead):
       // where the hoop lies at first. Hero's right is −x.
       const { right, up, front } = THROW.params.at.default;
       hoop.position.set(PLACE.x - right * height, up * height + 0.012, PLACE.z + front * height);
+      // The box and its stand, built by the staging in cardboard (`look.crate`); the box's side, m.
+      const LOOK = { crate: look('#c49a62', 0.9) };
+      const SIDE = THROW.needs.find((need) => need.kind === 'crate').size * height;
 
-      // Each row's box on its stand, as its scene asks (`needs`): a cube `size` of Hero's height
-      // wide on a post `high` heights tall, as wide as the box. The box is a simulated `object.mesh`,
-      // its tape a child.
-      function propOf(row) {
-        const { size, high } = crateOf(row);
-        const [side, tall] = [size * height, high * height];
-        const box = object.mesh(geometry.box(side, side, side), look('#c49a62', 0.9));
-        box.castShadow = true;
-        add(geometry.box(side + 0.004, side * 0.18, side + 0.004), look('#d9cfa8', 0.6), 0, 0, 0, box);
-        const stand = object.mesh(geometry.box(side, tall, side), look('#7a5a3a'));
-        stand.castShadow = true;
-        return { row, box, stand, side, tall };
-      }
-      const PROPS = { throw: propOf(THROW), catch: propOf(CATCH) };
-
-      // How far before its place its toes reach — its feet's capsules (`ragdoll.asset.parts`) as
-      // they stand —: where the catalogue counts a stand's distance from.
-      function toes() {
-        const s = model.scale.x;
-        let most = -Infinity;
-        for (const part of ragdoll.parts.filter((each) => each.role === 'foot')) {
-          const { center, rotation, halfHeight, radius } = ragdoll.asset.parts[part.index];
-          const middle = v3(...center).multiplyScalar(s).applyQuaternion(part.quaternion).add(part.position);
-          const along = v3(0, halfHeight * s, 0).applyQuaternion(math.quaternion(...rotation)).applyQuaternion(part.quaternion);
-          most = Math.max(most, middle.z + Math.abs(along.z) + radius * s);
-        }
-        return most - PLACE.z;
-      }
-
-      // Waits `seconds` of the world's own time (`onFrame`'s `time`), or until `test` holds.
+      // Waits `seconds` of the world's own time (`onFrame`'s `time`).
       let clock = 0;
-      const after = (seconds, test = () => false) =>
+      const after = (seconds) =>
         new Promise((done) => {
           let end;
           const stop = world.onFrame(({ time }) => {
             end ??= time + seconds;
-            if (time >= end || test()) {
-              stop();
-              done();
-            }
+            if (time >= end) stop(), done();
           });
         });
 
-      // Hero back on its spot, at once (`'animated'`), its acts, grips and tuning let go (the
-      // catch row sets a person's grip, `ragdoll.tuning.grip`); the box of the panel's choice on
-      // its stand — its near face `ahead` legs before Hero's toes —, weighing the panel's
-      // kilograms, the other row's taken away; then Hero active again.
-      let turn = 0, doing = null, thrown = -1, top = 0, last = null;
-      async function place() {
-        const mine = ++turn;
-        doing = null;
-        for (const act of ['carry', 'catchObject']) ragdoll.act(act, null);
-        ragdoll.release();
+      // The staging under way stopped, the last one taken away (`staged.dispose()`: its box and
+      // stand, the carry and the catch let go of), the tuning given back (the catch sets a
+      // person's grip, `ragdoll.tuning.grip`), Hero's model on its spot; a new signal.
+      let staged = null, stop = null, doing = null, thrown = -1, top = 0, last = null;
+      function clear() {
+        stop?.abort();
+        staged?.dispose();
+        [staged, doing] = [null, null];
         ragdoll.resetTuning();
-        for (const { box, stand } of Object.values(PROPS)) world.scene.remove(box, stand);
+        hoop.visible = ui.does === 'throw';
         model.position.copy(PLACE);
+        stop = new AbortController();
+        return stop.signal;
+      }
+      // R: Hero on its spot at once (`'animated'`: its bodies on its clip's pose), then active.
+      async function place() {
+        const signal = clear();
         ragdoll.mode = 'animated';
         await after(0.2);
-        if (mine !== turn) return false;
-        const { row, box, stand, side, tall } = PROPS[ui.does];
-        const z = PLACE.z + toes() + crateOf(row).ahead * leg + side / 2;
-        stand.position.set(PLACE.x, tall / 2, z);
-        stand.physics = 'static';
-        box.position.set(PLACE.x, tall + side / 2, z);
-        box.quaternion.set(0, 0, 0, 1);
-        box.physics = { type: 'dynamic', mass: ui.box };
-        world.scene.add(stand, box);
-        hoop.visible = ui.does === 'throw';
+        if (signal.aborted) return;
         ragdoll.mode = 'active';
         tell('ready');
-        await after(0.8);
-        return mine === turn;
       }
 
-      // The panel's choice, from its start.
+      // The panel's choice, staged and shown (`ragdoll.show(id, params, stimulus, world, { look,
+      // signal })`): to throw, the box taken up from its stand, then thrown at the hoop's middle on
+      // the grass; to catch, the box thrown from its stand at Hero's chest at the panel's km/h (in
+      // Hero's legs a second, as the catalogue counts a throw), judged when the row's time is up.
       async function play() {
-        if (!(await place())) return;
-        const mine = turn, { box, side, tall } = PROPS[ui.does];
-        if (ui.does === 'catch') {
-          // The row shown whole: its catch asked, then its box thrown from its stand at Hero's
-          // chest at the row's speed (its stimulus). Judged when the row's time is up.
-          ragdoll.show(CATCH.id, { object: box });
-          [doing, thrown] = ['catch', -1];
-          tell('coming');
-          await after(CATCH.within);
-          if (mine === turn) tell(ragdoll.gripping ? 'held' : ragdoll.fallen ? 'knocked' : 'dropped');
-          return;
+        const signal = clear(), catching = ui.does === 'catch';
+        const params = catching ? {} : { at: v3(hoop.position.x, 0, hoop.position.z) };
+        const stimulus = catching ? { kind: 'throw', speed: ui.speed / 3.6 / leg } : undefined;
+        if (!catching) tell('taking');
+        try {
+          staged = await ragdoll.show((catching ? CATCH : THROW).id, params, stimulus, world, { look: LOOK, signal });
+        } catch (error) {
+          if (signal.aborted) return;
+          console.warn(error);
+          return tell('missed');
         }
-        // The throw starts with the box in its hands (the row's `from`, 'carrying'): Hero asked to
-        // take it up in both hands (`act('carry')`) until it holds it off its stand; then the row,
-        // at the hoop's middle on the grass.
-        ragdoll.act('carry', { object: box });
-        tell('taking');
-        const held = () => ragdoll.gripping && box.position.y > tall + side / 2 + 0.1;
-        await after(6, held);
-        if (mine !== turn) return;
-        if (!held()) return tell('tooHeavy');
-        ragdoll.show(THROW.id, { at: v3(hoop.position.x, 0, hoop.position.z) });
-        [doing, thrown, top] = ['throw', -1, 0];
-        tell('throwing');
+        if (!catching) {
+          [doing, thrown, top] = ['throw', -1, 0];
+          return tell('throwing');
+        }
+        doing = 'catch';
+        tell('coming');
+        await after(CATCH.within);
+        if (!signal.aborted) tell(ragdoll.gripping ? 'held' : ragdoll.fallen ? 'knocked' : 'dropped');
       }
 
-      // The panel: throw or catch, and the box's weight — at first the throw row's own box, a share
-      // of Hero's mass.
+      // The panel: throw or catch, and how fast the box comes at Hero to be caught — at first the
+      // catch row's own throw.
       const ui = controls(
         {
           does: ['throw', 'catch'],
-          box: [0.5, 20, Math.round(crateOf(THROW).mass * MASS * 10) / 10, 0.1],
+          speed: [2, 40, Math.round(CATCH.stimulus.speed * leg * 3.6), 1],
           go: () => play(),
           reset: () => place(),
         },
@@ -207,16 +168,16 @@
       ragdoll.on('released', () => {
         if (doing !== 'throw') return;
         ragdoll.act('carry', null);
-        [thrown, last] = [clock, PROPS.throw.box.position.clone()];
+        [thrown, last] = [clock, staged.object.position.clone()];
       });
       ragdoll.on('grabbed', () => doing === 'catch' && tell('caught'));
       world.onFrame(({ time, delta }) => {
         clock = time;
         if (doing !== 'throw' || thrown < 0) return;
-        const { box, side } = PROPS.throw;
+        const box = staged.object;
         if (time - thrown < 0.15) top = Math.max(top, box.position.distanceTo(last) / Math.max(delta, 1e-3));
         last = box.position.clone();
-        if (time - thrown < 0.3 || box.position.y > side) return;
+        if (time - thrown < 0.3 || box.position.y > SIDE) return;
         doing = null;
         const off = Math.hypot(box.position.x - hoop.position.x, box.position.z - hoop.position.z);
         tell(off < HOOP ? 'inHoop' : 'landed', { kmh: Math.round(top * 3.6), metres: off.toFixed(1) });

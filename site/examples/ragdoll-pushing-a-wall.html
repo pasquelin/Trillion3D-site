@@ -3,7 +3,7 @@
   <head>
     <meta charset="utf-8" />
     <title>Pushing a wall</title>
-    <meta name="thumbnail" content="2" />
+    <meta name="thumbnail" content="1" />
     <style>
       html,
       body {
@@ -51,46 +51,26 @@
       const world = createWorld('view', { controls: 'orbit', physics: true });
       world.exposure = 1;
       stage(world, { geometry, light, material, math, object, texture, wrap });
-      const add = (shape, color, [x, y, z], solid = false) => {
-        const mesh = object.mesh(shape, material.meshStandard({ color, roughness: 0.85 }));
-        mesh.position.set(x, y, z);
-        mesh.castShadow = true;
-        if (solid) mesh.physics = 'static';
-        world.scene.add(mesh);
-        return mesh;
-      };
 
-      // Hero in the alley, facing the wall (+z): its idle clip, its get-up clips. Its measures
-      // (`ragdoll.measures`, metres): what the catalogue counts lengths and pushes in.
+      // Hero facing the wall (+z): its idle clip, its get-up clips. Its leg (`ragdoll.measures`,
+      // metres): what the catalogue counts lengths and pushes in.
       const model = await world.scene.load('../assets/examples/hero/cache/native/full/manifest.json');
       const clip = (name) => model.animations.find((each) => each.name === name);
       animation.createMixer(model).clipAction(clip('idle')).play();
       const ragdoll = await model.ragdoll();
       ragdoll.getUpClips = { faceUp: clip('getUpFaceUp'), faceDown: clip('getUpFaceDown') };
-      const { height, leg } = ragdoll.measures;
+      const { leg } = ragdoll.measures;
+      // The engine's wall in the page's brick (`look`).
+      const look = { wall: material.meshStandard({ color: '#9c4f38', roughness: 0.85 }) };
 
-      // The wall as the row asks for it: `WALL.height` of Hero's height tall, its near face
-      // `WALL.ahead` of its leg ahead of where its model stands — a step and an arm away. Brick, a
-      // static body of the world's physics, as is the strip of tarmac before it; its footing,
-      // coping, drainpipe and poster drawn only.
-      const FACE = WALL.ahead * leg,
-        TALL = WALL.height * height;
-      add(geometry.box(4, TALL, 0.24), '#9c4f38', [0, TALL / 2, FACE + 0.12], true);
-      add(geometry.box(4, 0.3, 0.02), '#8b8e91', [0, 0.15, FACE]);
-      add(geometry.box(4.1, 0.06, 0.32), '#c9c2b4', [0, TALL + 0.03, FACE + 0.12]);
-      add(geometry.cylinder(0.05, 0.05, TALL, 12), '#5b6066', [1.6, TALL / 2, FACE - 0.06]);
-      add(geometry.box(0.6, 0.85, 0.006), '#e6d7a8', [-1.1, 1.4, FACE - 0.003]);
-      const tarmac = add(geometry.box(4, 0.01, 3), '#3d4248', [0, 0.005, FACE - 1.5]);
-      tarmac.material.physics = 'stone'; // as the stage's floor
-      tarmac.physics = 'static';
-
-      // How far its head's surface stands off the wall now, m: its capsule's middle
-      // (`ragdoll.asset.parts[k].center`, in its bone's frame, at the model's scale) where its part
-      // stands, less its radius.
+      // How far its head's surface stands off the wall's near face (`face`, z) now, m: its
+      // capsule's middle (`ragdoll.asset.parts[k].center`, in its bone's frame, at the model's
+      // scale) where its part stands, less its radius.
       const HEAD = ragdoll.part('head'),
         SPEC = ragdoll.asset.parts[HEAD.index],
         SIZE = model.scale.x;
-      const headGap = () => FACE - math.vector3().fromArray(SPEC.center).multiplyScalar(SIZE).applyQuaternion(HEAD.quaternion).add(HEAD.position).z - SPEC.radius * SIZE;
+      let face = Infinity;
+      const headGap = () => face - math.vector3().fromArray(SPEC.center).multiplyScalar(SIZE).applyQuaternion(HEAD.quaternion).add(HEAD.position).z - SPEC.radius * SIZE;
       // Nearer than this, its head touched the wall, m.
       const TOUCH = 0.02;
 
@@ -106,47 +86,61 @@
           });
         });
 
-      // Hero back on its spot, put there at once (`'animated'`: its bodies on its clip's pose where
-      // the model stands, never eased back through the wall), its act let go of, then active again
-      // and given a moment to settle: the state the row starts from (`from: 'standing'`).
-      let turn = 0;
-      async function place() {
-        const mine = ++turn;
-        ragdoll.act(ROW.trigger.act, null);
-        model.position.set(0, 0, 0);
-        model.rotation.set(0, 0, 0);
-        ragdoll.mode = 'animated';
-        await after(0.2);
-        if (mine !== turn) return false;
-        ragdoll.mode = 'active';
-        await after(0.8);
-        if (mine === turn) tell('ready');
-        return mine === turn;
-      }
-
-      // The shove: Hero put back, then the row shown whole (`ragdoll.show`) — the act asked at the
-      // row's weight, or at none when the panel says so (as if asked nothing) —, then its own
-      // shove toward the wall at the panel's speed, turned into legs a second. While it plays, the
-      // nearest its head comes to the wall; judged when its time is up (`within`).
-      let nearest = Infinity,
+      // Before the wall, staged by the engine (`ragdoll.show` given the world): the wall the row
+      // asks for built a step and an arm before Hero's spot, sized by its measures, Hero still on
+      // its feet a moment — the state the row starts from —, then the row shown whole: the act
+      // asked at the row's weight, or at none when the panel says so (as if asked nothing), and its
+      // own shove toward the wall at the panel's speed, turned into legs a second. R stages it with
+      // no shove (`'none'`). What the engine built is taken away first (`staged.dispose()`), a
+      // staging still going on stopped (`signal`). While it plays, the nearest its head comes to
+      // the wall; judged when its time is up (`within`).
+      let staged = null,
+        stop = null,
+        nearest = Infinity,
         watching = false;
       world.onFrame(() => {
         if (watching) nearest = Math.min(nearest, headGap());
       });
-      async function play() {
-        if (!(await place())) return;
-        const mine = turn;
+      function clear() {
+        stop?.abort();
+        staged?.dispose();
+        staged = null;
+        watching = false;
+        ragdoll.act(ROW.trigger.act, null);
+        model.position.set(0, 0, 0);
+        model.rotation.set(0, 0, 0);
+        return (stop = new AbortController()).signal;
+      }
+      async function play(shove = { ...ROW.stimulus, speed: ui.shove / leg }) {
+        const signal = clear();
+        const params = { weight: ui.hands ? ROW.params.weight.default : 0 };
+        const done = await ragdoll.show(ROW.id, params, shove, world, { look, signal }).catch((error) => {
+          // Stopped by a reset or another shove meanwhile (`signal`): theirs. Any other refusal —
+          // the body not at its start in time, a `RangeError` — is warned of, and Hero left on its
+          // spot, on its clip (`'animated'`), no wall built: staged again at once, as R stages it,
+          // it would be refused again.
+          if (signal.aborted) return;
+          console.warn(error);
+          clear();
+          ragdoll.mode = 'animated';
+        });
+        if (signal.aborted) return done?.dispose();
+        if (!(staged = done)) return;
+        // Its near face: the least z of the box of the wall the engine built
+        // (`math.box3().setFromObject`).
+        face = math.box3().setFromObject(staged.nodes.get('wall')[0]).min.z;
+        if (shove.kind === 'none') return tell('ready');
         nearest = Infinity;
         watching = true;
-        ragdoll.show(ROW.id, { weight: ui.hands ? ROW.params.weight.default : 0 }, { ...ROW.stimulus, speed: ui.shove / leg });
         tell('shoved');
         await after(ROW.within);
-        if (mine !== turn) return;
+        if (signal.aborted) return;
         watching = false;
         if (!ragdoll.is('standing')) tell('fell');
         else if (nearest < TOUCH) tell('headHit');
         else tell(ui.hands ? 'stopped' : 'leaned', { cm: number(nearest * 100) });
       }
+      const reset = () => play({ kind: 'none' });
 
       // The panel: its hands put out or not, and how hard the shove is, in metres a second given
       // to the whole body — at first the row's own.
@@ -155,7 +149,7 @@
         hands: true,
         shove: [0.5, 3.5, Math.min(3.5, Math.max(0.5, SPEED)), 0.1],
         push: () => play(),
-        reset: () => place(),
+        reset: () => reset(),
       });
       const line = readout('now');
       const tell = (key, values) => line(say(key, values));
@@ -171,10 +165,11 @@
         if (event.code === 'Space') {
           event.preventDefault();
           play();
-        } else if (event.code === 'KeyR') place();
+        } else if (event.code === 'KeyR') reset();
       });
 
       // From the side and a little behind: Hero, its hands and the wall.
+      const FACE = WALL.ahead * leg;
       world.camera.position.set(3.2, 1.6, -0.8);
       world.controls.target.set(0, 1.1, FACE / 2);
       world.controls.minDistance = 1.5;
@@ -182,9 +177,8 @@
       world.controls.maxPolarAngle = Math.PI / 2 - 0.05;
       addEventListener('pagehide', () => world.dispose(), { once: true });
 
-      // Once by itself, as soon as it stands; then it waits for you.
-      await after(0.5);
-      if (turn === 0) play();
+      // Once by itself, as soon as the wall stands; then it waits for you.
+      play();
     </script>
   </body>
 </html>

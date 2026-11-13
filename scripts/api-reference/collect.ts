@@ -11,7 +11,8 @@ const SHORT = 160
 /** An options object a function takes is listed field by field: `options.renderScale`, … */
 const OPTIONS_TYPE = /(?:Options|Parameters)$/
 
-/** Whether a member is part of the public shape: declared in the packages, not private. */
+/** Whether a member is part of the public shape: declared in the packages, not private, not
+ *  marked `@internal`. */
 function isPublicMember(member: ts.Symbol, owner: ts.Symbol | null): boolean {
   if (/^[#_]/.test(member.name)) return false
   const declared = !owner || !(owner.flags & (ts.SymbolFlags.Class | ts.SymbolFlags.Interface))
@@ -21,6 +22,8 @@ function isPublicMember(member: ts.Symbol, owner: ts.Symbol | null): boolean {
     if (!declaration.getSourceFile().fileName.includes('/packages/')) return false
     const modifiers = ts.getCombinedModifierFlags(declaration)
     if (modifiers & (ts.ModifierFlags.Private | ts.ModifierFlags.Protected)) return false
+    if (ts.getJSDocTags(declaration).some(({ tagName }) => tagName.text === 'internal'))
+      return false
     // A class or an interface lists what it declares itself: inherited members stay with the base.
     return declared || (owner.declarations ?? []).includes(declaration.parent as ts.Declaration)
   })

@@ -16,9 +16,9 @@ import { fromGeometry, merge } from './mesh.ts'
  */
 
 /** The share of the scan's triangles each copy's finest level keeps, left to right. */
-export const KEPT_SHARES = [1, 0.25, 0.06, 0.015] as const
+const KEPT_SHARES = [1, 0.25, 0.06, 0.015] as const
 /** The distance between two pedestals, metres. */
-export const KEPT_SPACING = 0.9
+const KEPT_SPACING = 0.9
 
 /** The bust's mesh once per share, each with its `keptTriangles`, on pedestals along a wall. */
 export async function writeKeptTriangles(models: string, directory: string) {

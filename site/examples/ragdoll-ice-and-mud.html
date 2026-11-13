@@ -44,11 +44,12 @@
       // foot holds what the contact's friction holds, no more: shoved, its feet slide, and it fights
       // for its footing lower, arms out, in small quick steps — a hard shove fells it. In mud
       // (`mud`) its feet sink and are held: it walks in slowly, each foot pulled high out of it.
-      // Two behaviours of the engine's catalogue (`RAGDOLL_BEHAVIOURS`), each on the ground its
-      // row asks for (`needs`).
+      // Two behaviours of the engine's catalogue (`RAGDOLL_BEHAVIOURS`), each staged by the engine
+      // on the ground its row asks for (`needs`): a sheet of ice as slippery as the row says, or a
+      // bank before a pool of mud — the world's water, dense, giving way under a foot and holding
+      // it (`world.physics.water`: its `yield` and `suction`, Pa).
       const ICE = ragdollBehaviour('iceSlip'),
         MUD = ragdollBehaviour('mud');
-      const need = (row, kind) => row.needs.find((each) => each.kind === kind);
       // What the mud asks — its medium (`afloat`) and the walk with it —, let go of together.
       const ACTS = [MUD.trigger.act, ...MUD.trigger.with.map((also) => also.act)];
 
@@ -56,117 +57,81 @@
       world.exposure = 1;
       stage(world, { geometry, light, material, math, object, texture, wrap });
 
-      // Hero on the ice, facing +x, its idle clip and its get-up clips; its measures
-      // (`ragdoll.measures`, metres), what the catalogue gives the pit's depth and its edge in.
-      const ICE_X = -4.5,
-        THICK = 0.01;
+      // Hero facing +x, its idle clip and its get-up clips.
       const model = await world.scene.load('../assets/examples/hero/cache/native/full/manifest.json');
       const clip = (name) => model.animations.find((each) => each.name === name);
       animation.createMixer(model).clipAction(clip('idle')).play();
-      model.position.set(ICE_X, THICK, 0);
       model.rotation.y = Math.PI / 2;
       const ragdoll = await model.ragdoll();
       ragdoll.getUpClips = { faceUp: clip('getUpFaceUp'), faceDown: clip('getUpFaceDown') };
-      const { leg, height } = ragdoll.measures;
+      // What the engine builds is drawn with the page's own: the ice, the bank, the mud.
+      const paint = (color, roughness) => material.meshStandard({ color, roughness });
+      const look = { ice: paint('#cfe6f2', 0.05), ledge: paint('#6f7d4a', 0.9), mud: paint('#5a4128', 0.95) };
 
-      const put = (shape, color, [x, y, z], physics = null, roughness = 0.9) => {
-        const mesh = object.mesh(shape, material.meshStandard({ color, roughness }));
-        mesh.position.set(x, y, z);
-        mesh.castShadow = true;
-        if (physics) mesh.physics = physics;
-        world.scene.add(mesh);
-      };
-      // ON THE LEFT, A FROZEN POND: a sheet of ice a centimetre thick, a static body as slippery as
-      // the row asks (`friction`, where the floor's stone grips), snow heaped around it.
-      put(geometry.box(5, THICK, 3), '#cfe6f2', [-3.5, THICK / 2, 0], { type: 'static', friction: need(ICE, 'ice').friction }, 0.05);
-      for (const [x, z] of [[-6.4, -1.9], [-1.4, -1.9], [-5, 1.9]]) put(geometry.sphere(0.6, 16, 10).scale(1.4, 0.4, 1), '#f4f7fa', [x, 0, z]);
-      // ON THE RIGHT, A PIT OF MUD: a bank Hero stands on, its top `height` of its heights over the
-      // pit's floor, the pit as deep beyond its edge. Bank and pit walls are static bodies; the mud
-      // is drawn only — what holds Hero in it is the row's act (`afloat`), its surface the bank's top.
-      const TOP = need(MUD, 'mud').height * height,
-        EDGE = 1.5;
-      const bank = (from, to, z = 0, deep = 3) => put(geometry.box(to - from, TOP, deep), '#6f7d4a', [(from + to) / 2, TOP / 2, z], 'static');
-      bank(-0.5, EDGE);
-      bank(EDGE + 4, 7, 0, 4);
-      for (const z of [-1.75, 1.75]) bank(EDGE, EDGE + 4, z, 0.5);
-      put(geometry.box(4, TOP, 3), '#5a4128', [EDGE + 2, TOP / 2, 0]);
-
-      // Waits `seconds` of the world's own time (`onFrame`'s `time`), or until `test` holds.
-      const after = (seconds, test = () => false) =>
+      // Waits `seconds` of the world's own time (`onFrame`'s `time`).
+      const after = (seconds) =>
         new Promise((done) => {
           let end;
           const stop = world.onFrame(({ time }) => {
-            end ??= time + seconds;
-            if (time >= end || test()) {
+            if (time >= (end ??= time + seconds)) {
               stop();
               done();
             }
           });
         });
 
-      // Where the front of its soles stands ahead of its model (+x): each foot's capsule end
-      // (`asset.parts[k]`, turned as its part stands), as the engine counts a pool's edge from its
-      // toes. Measured once, standing on its clip on the ice. Its place on the bank follows.
-      await after(5, () => ragdoll.parts[0].position.y > height * 0.3);
-      const SOLE = ragdoll.parts.some((part) => part.role === 'foot') ? 'foot' : 'calf';
-      let toes = -Infinity;
-      ragdoll.asset.parts.forEach((part, k) => {
-        if (part.role !== SOLE) return;
-        const { position, quaternion } = ragdoll.parts[k];
-        const middle = math.vector3().fromArray(part.center).applyQuaternion(quaternion).add(position);
-        const axis = math.vector3(0, part.halfHeight, 0).applyQuaternion(math.quaternion(...part.rotation)).applyQuaternion(quaternion);
-        toes = Math.max(toes, middle.x + Math.abs(axis.x) + part.radius);
-      });
-      const MUD_X = EDGE - (toes - ICE_X) - need(MUD, 'mud').ahead * leg;
-
-      // The view framed on the spot at `x`, once each time the spot changes.
-      let framed = null;
-      function frame(x) {
-        if (x === framed) return;
-        framed = x;
-        world.controls.target.set(x + 1.2, 0.8, 0);
-        world.camera.position.set(x + 1.8, 1.9, 5.6);
-      }
-
-      // Hero on the ground the choice asks for: every act let go of, its bodies put on its clip at
-      // once (`'animated'`), active again a moment later.
-      let turn = 0,
+      // Hero back on its spot, nothing built: what the engine built taken away (`staged.dispose()`,
+      // the world's water given back), a staging still going on stopped (`signal`), every act let go
+      // of, the footing's numbers a row set forgotten (`resetTuning`). R then puts its bodies on its
+      // clip at once (`'animated'`), active a moment later.
+      let staged = null,
+        stop = null,
         shown = null,
         now = 0;
-      async function place(row) {
-        const mine = ++turn,
-          x = row === MUD ? MUD_X : ICE_X;
-        shown = null;
+      function clear() {
+        stop?.abort();
+        staged?.dispose();
+        staged = shown = null;
         for (const act of ACTS) ragdoll.act(act, null);
-        model.position.set(x, row === MUD ? TOP : THICK, 0);
-        frame(x);
+        ragdoll.resetTuning();
+        model.position.set(0, 0, 0);
+        model.rotation.set(0, Math.PI / 2, 0);
+        return (stop = new AbortController()).signal;
+      }
+      async function reset() {
+        const signal = clear();
         ragdoll.mode = 'animated';
         await after(0.2);
-        if (mine !== turn) return false;
-        ragdoll.mode = 'active';
-        await after(0.8);
-        return mine === turn;
+        if (!signal.aborted) ragdoll.mode = 'active';
       }
 
-      // The behaviour shown whole (`ragdoll.show`). On ice: its footing's numbers set, then the
-      // row's own shove forward — or one twice as hard. Into the mud: the medium asked through the
-      // bank's top (`at`: only its height counts), so the act and the mud drawn agree, and the walk
-      // with it. When the row's time is up (`within`), the walk alone is let go of.
+      // The ground the choice asks for, staged about Hero's spot and sized by its measures
+      // (`ragdoll.show` given the world), Hero stood on it a moment, then the row shown whole. On
+      // ice: its footing's numbers set, then its own shove forward — or one twice as hard. Into the
+      // mud: the medium asked (`afloat`) and the walk with it, the mud laid as it sets off. When the
+      // row's time is up (`within`), the walk alone is let go of.
       async function play() {
-        const row = ui.ground === 'mud' ? MUD : ICE;
-        if (!(await place(row))) return;
-        const mine = turn;
-        if (row === MUD) ragdoll.show(MUD.id, { at: math.vector3(0, TOP, 0) });
-        else ragdoll.show(ICE.id, {}, ui.ground === 'shove' ? { ...ICE.stimulus, speed: 2 * ICE.stimulus.speed } : undefined);
+        const signal = clear(),
+          row = ui.ground === 'mud' ? MUD : ICE;
+        const harder = ui.ground === 'shove' ? { ...ICE.stimulus, speed: 2 * ICE.stimulus.speed } : undefined;
+        const done = await ragdoll.show(row.id, {}, harder, world, { look, signal }).catch((error) => {
+          // Stopped by a reset or another choice meanwhile (`signal`): theirs. Any other refusal —
+          // the body not at its start in time, a `RangeError` — is warned of, and Hero put back on
+          // its spot, as R puts it.
+          if (signal.aborted) return;
+          console.warn(error);
+          reset();
+        });
+        if (signal.aborted) return done?.dispose();
+        if (!(staged = done)) return;
         shown = { row, from: ragdoll.parts[0].position.clone(), start: now, far: 0, time: 0, fell: false };
         tell(row === MUD ? 'walkingIn' : 'shoved');
         await after(row.within);
-        if (mine !== turn) return;
+        if (signal.aborted) return;
         ragdoll.act(MUD.trigger.with[0].act, null);
         shown.time = now - shown.start;
       }
 
-      const reset = () => place(ui.ground === 'mud' ? MUD : ICE);
       const ui = controls(
         {
           ground: ['nudge', 'shove', 'mud'],
@@ -205,15 +170,18 @@
           play();
         } else if (event.code === 'KeyR') reset();
       });
+
+      // From the side: the ground before Hero, where it slides or wades.
+      world.camera.position.set(1.8, 1.9, 5.6);
+      world.controls.target.set(1.2, 0.8, 0);
       world.controls.minDistance = 2;
       world.controls.maxDistance = 14;
       world.controls.maxPolarAngle = Math.PI / 2 - 0.05;
       addEventListener('pagehide', () => world.dispose(), { once: true });
 
       // Once by itself, a moment after it stands; then it waits for you.
-      frame(ICE_X);
       await after(1.5);
-      if (turn === 0) play();
+      if (!stop) play();
     </script>
   </body>
 </html>

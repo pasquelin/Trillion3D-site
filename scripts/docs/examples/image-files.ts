@@ -397,7 +397,7 @@ function bc1Block(block: Uint8Array, out: Uint8Array, at: number) {
 }
 
 /** `image` in BC1 blocks, eight bytes each. */
-export function bc1(image: Rgba8) {
+function bc1(image: Rgba8) {
   const out = new Uint8Array(ceilDiv(image.width, 4) * ceilDiv(image.height, 4) * 8)
   let at = 0
   for (const block of blocksOf(image)) bc1Block(block, out, at++ * 8)
@@ -454,38 +454,11 @@ function bc7Block(block: Uint8Array, out: Uint8Array, at: number) {
 }
 
 /** `image` in BC7 blocks, sixteen bytes each. */
-export function bc7(image: Rgba8) {
+function bc7(image: Rgba8) {
   const out = new Uint8Array(ceilDiv(image.width, 4) * ceilDiv(image.height, 4) * 16)
   let at = 0
   for (const block of blocksOf(image)) bc7Block(block, out, at++ * 16)
   return out
-}
-
-/** A level of `image` half its size each way (at least one texel), each texel the mean of the
- *  two by two it covers, in linear light, alpha as it is. */
-export function halve(image: Rgba8): Rgba8 {
-  const width = Math.max(1, image.width >> 1),
-    height = Math.max(1, image.height >> 1),
-    data = new Uint8Array(width * height * 4)
-  const linear = (v: number) => {
-    const s = v / 255
-    return s <= 0.04045 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4
-  }
-  const encoded = (l: number) =>
-    Math.round(255 * (l <= 0.0031308 ? l * 12.92 : 1.055 * l ** (1 / 2.4) - 0.055))
-  for (let y = 0; y < height; y++)
-    for (let x = 0; x < width; x++)
-      for (let c = 0; c < 4; c++) {
-        let sum = 0
-        for (let k = 0; k < 4; k++) {
-          const sx = Math.min(image.width - 1, x * 2 + (k & 1)),
-            sy = Math.min(image.height - 1, y * 2 + (k >> 1)),
-            value = image.data[(sy * image.width + sx) * 4 + c]
-          sum += c === 3 ? value / 255 : linear(value)
-        }
-        data[(y * width + x) * 4 + c] = c === 3 ? Math.round((sum / 4) * 255) : encoded(sum / 4)
-      }
-  return { width, height, data }
 }
 
 /**

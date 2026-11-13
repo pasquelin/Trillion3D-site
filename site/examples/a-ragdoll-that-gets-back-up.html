@@ -35,7 +35,7 @@
       <a href="https://polyformproject.org/licenses/noncommercial/1.0.0/">PolyForm Noncommercial 1.0.0</a>.
     </p>
     <script type="module">
-      import { RAGDOLL_BEHAVIOURS, RAGDOLL_REFLEXES, animation, createWorld, geometry, light, material, math, object, texture, wrap } from '../runtime/engine.js';
+      import { animation, createWorld, geometry, light, material, math, object, ragdollBehaviour, texture, wrap } from '../runtime/engine.js';
       import { controls, language, onClick, readout, stage, words } from '../runtime/kit.js';
       const say = words();
 
@@ -71,11 +71,8 @@
       // The clips its get-up plays, by the side it lies on: from its back, from its front.
       ragdoll.getUpClips = { faceUp: clip('getUpFaceUp'), faceDown: clip('getUpFaceDown') };
 
-      // The page's behaviours as the catalogue holds them, only those this engine has: one it
-      // gains later (`riseUnaided`) joins the list by itself.
-      const ROWS = ['getUp', 'riseUnaided', 'writhe'].map((id) => RAGDOLL_BEHAVIOURS.find((row) => row.id === id)).filter(Boolean);
-      // Every reflex at its default (`RAGDOLL_REFLEXES`): what each showing's own are set over.
-      const REFLEXES = Object.fromEntries(Object.entries(RAGDOLL_REFLEXES).map(([name, spec]) => [name, spec.default]));
+      // The page's behaviours as the catalogue holds them (`ragdollBehaviour(id)`).
+      const ROWS = ['getUp', 'riseUnaided', 'writhe'].map(ragdollBehaviour);
 
       // Waits counted in the world's own seconds (`onFrame`'s `time`): a slow frame never cuts one
       // short. `showing` tells a sequence the reader has started another meanwhile.
@@ -91,10 +88,10 @@
       ragdoll.on('fallen', () => (down ??= now));
 
       // What the last showing asked, given back: its act let go (`act(name, null)`), its reflexes
-      // and its tuning the defaults again (`resetTuning`).
+      // and its tuning the defaults again (`resetReflexes`, `resetTuning`).
       function quiet() {
         for (const row of ROWS) if (row.trigger.kind === 'act') ragdoll.act(row.trigger.act, null);
-        ragdoll.reflexes = REFLEXES;
+        ragdoll.resetReflexes();
         ragdoll.resetTuning();
       }
       // Back on its spot at once (`mode = 'animated'`: its bodies put on the clip's pose), facing
@@ -115,7 +112,8 @@
 
       // Knocked over by its row's own shove (`stimulus`: 2.9 of its legs a second on its trunk,
       // toward its front), after the reflexes the row sets and its trigger — the get-up's weight,
-      // the writhe's, or the act `rise` held. Not standing on its spot, it is stood up there first.
+      // the writhe's, or the act `rise` held, which waits for the fall. Not standing on its spot, it
+      // is stood up there first.
       async function knock() {
         const mine = ++showing,
           [pelvis] = ragdoll.parts;
@@ -150,7 +148,9 @@
       onClick(document.getElementById('view'), () => knock());
 
       // What it does, in a line, read each frame from its state (`ragdoll.is`, `mode`, `settled`):
-      // a get-up by its clip is `'animated'` while it plays, one by its muscles kneels on the way.
+      // a get-up by its clip is `'animated'` while it plays, one by its muscles is its act `rise`,
+      // held until it stands (`ragdoll.acting`) — or until it lies back at rest, too weak for it:
+      // let go of then, and tried no more under its row's reflexes (`getUp: 0`), it stays down.
       const state = readout('state');
       const seconds = (value) => value.toLocaleString(language(), { minimumFractionDigits: 1, maximumFractionDigits: 1 });
       world.onFrame(({ time }) => {
@@ -161,11 +161,12 @@
             timer.done();
           }
         if (down !== null && up === null && ragdoll.mode === 'active' && ragdoll.is('standing')) up = now - down;
-        const hurt = row.id === 'writhe';
+        const hurt = row.id === 'writhe',
+          gaveUp = row.id === 'riseUnaided' && !ragdoll.acting('rise');
         if (up !== null) state(say('up', { seconds: seconds(up) }));
         else if (down === null) state(say(ragdoll.is('lostBalance') ? 'falling' : 'standing'));
-        else if (ragdoll.mode === 'animated' || ragdoll.is('kneeling')) state(say('rising'));
-        else if (ragdoll.settled) state(say(hurt ? 'staysDown' : 'resting'));
+        else if (ragdoll.mode === 'animated' || (ragdoll.acting('rise') && !ragdoll.settled)) state(say('rising'));
+        else if (ragdoll.settled) state(say(hurt || gaveUp ? 'staysDown' : 'resting'));
         else state(say(hurt ? 'writhing' : 'down'));
       });
 

@@ -1,4 +1,6 @@
 import { TAU } from '#engine/packages/math/src/constants.ts'
+import { clamp } from '#engine/packages/math/src/scalar/reals.ts'
+import { length2 } from '#engine/packages/math/src/vector/vector.ts'
 import { SceneGltf } from './gltf-scene.ts'
 import { solid, type Mesh } from './mesh.ts'
 import { randomStream } from './random.ts'
@@ -16,10 +18,29 @@ import { randomStream } from './random.ts'
 
 /** The vase's profile: radius and height in metres, foot to lip, then down the inside of the neck. */
 const PROFILE: readonly (readonly [number, number])[] = [
-  [0, 0], [0.085, 0], [0.095, 0.006], [0.092, 0.018], [0.1, 0.035], [0.13, 0.07], [0.16, 0.12],
-  [0.182, 0.18], [0.19, 0.24], [0.186, 0.3], [0.17, 0.355], [0.145, 0.4], [0.118, 0.44],
-  [0.098, 0.48], [0.09, 0.52], [0.094, 0.555], [0.108, 0.58], [0.116, 0.592], [0.112, 0.6],
-  [0.098, 0.596], [0.084, 0.58], [0.078, 0.54], [0.074, 0.48],
+  [0, 0],
+  [0.085, 0],
+  [0.095, 0.006],
+  [0.092, 0.018],
+  [0.1, 0.035],
+  [0.13, 0.07],
+  [0.16, 0.12],
+  [0.182, 0.18],
+  [0.19, 0.24],
+  [0.186, 0.3],
+  [0.17, 0.355],
+  [0.145, 0.4],
+  [0.118, 0.44],
+  [0.098, 0.48],
+  [0.09, 0.52],
+  [0.094, 0.555],
+  [0.108, 0.58],
+  [0.116, 0.592],
+  [0.112, 0.6],
+  [0.098, 0.596],
+  [0.084, 0.58],
+  [0.078, 0.54],
+  [0.074, 0.48],
 ]
 
 /** Columns spaced evenly round the vase, before those each drip adds. */
@@ -38,7 +59,7 @@ const AT_LINE = 0.185
 const LENGTHS = PROFILE.reduce<number[]>((sums, [r, y], k) => {
   if (k === 0) return [0]
   const [r0, y0] = PROFILE[k - 1]
-  return [...sums, sums[k - 1] + Math.hypot(r - r0, y - y0)]
+  return [...sums, sums[k - 1] + length2(r - r0, y - y0)]
 }, [])
 
 /** The profile's point at the length `s` along it: on the smooth curve through its points (a
@@ -47,7 +68,7 @@ const LENGTHS = PROFILE.reduce<number[]>((sums, [r, y], k) => {
 function pointAt(s: number): [number, number] {
   let k = 1
   while (k < PROFILE.length - 1 && LENGTHS[k] < s) k++
-  const t = Math.min(1, Math.max(0, (s - LENGTHS[k - 1]) / (LENGTHS[k] - LENGTHS[k - 1] || 1)))
+  const t = clamp((s - LENGTHS[k - 1]) / (LENGTHS[k] - LENGTHS[k - 1] || 1), 0, 1)
   const p0 = PROFILE[Math.max(0, k - 2)],
     p1 = PROFILE[k - 1],
     p2 = PROFILE[k],
@@ -98,8 +119,8 @@ function drips(): Drip[] {
  */
 function glazeLine(all: readonly Drip[]) {
   return (phi: number) => {
-    let line = lengthAtHeight(0.215 + 0.006 * Math.sin(phi * 3 + 0.7)),
-      drop = 0
+    const line = lengthAtHeight(0.215 + 0.006 * Math.sin(phi * 3 + 0.7))
+    let drop = 0
     for (const { at, half, length } of all) {
       const x = Math.abs(Math.atan2(Math.sin(phi - at), Math.cos(phi - at))) * AT_LINE
       const end = x < half ? length - half + Math.sqrt(half * half - x * x) : 0
@@ -116,7 +137,8 @@ function glazeLine(all: readonly Drip[]) {
 function columns(all: readonly Drip[]) {
   const angles = Array.from({ length: AROUND }, (_, i) => (i / AROUND) * TAU)
   for (const { at, half } of all) {
-    for (let k = 0; k <= 8; k++) angles.push(at + (Math.cos((k / 8) * Math.PI) * half * 0.999) / AT_LINE)
+    for (let k = 0; k <= 8; k++)
+      angles.push(at + (Math.cos((k / 8) * Math.PI) * half * 0.999) / AT_LINE)
     for (const side of [-1, 1]) angles.push(at + (side * half * 1.08) / AT_LINE)
   }
   const sorted = angles.map((a) => ((a % TAU) + TAU) % TAU).sort((a, b) => a - b)
@@ -209,8 +231,20 @@ function vase(): { glazed: Mesh; bare: Mesh } {
  *  corner of its profile is written twice, so its edges stay sharp. */
 function table(): Mesh {
   const profile: [number, number][] = [
-    [0, 0], [0.34, 0], [0.34, 0], [0.34, -0.035], [0.34, -0.035], [0.3, -0.045], [0.07, -0.06],
-    [0.055, -0.1], [0.05, -0.3], [0.06, -0.36], [0.2, -0.4], [0.24, -0.41], [0.24, -0.41], [0.24, -0.42],
+    [0, 0],
+    [0.34, 0],
+    [0.34, 0],
+    [0.34, -0.035],
+    [0.34, -0.035],
+    [0.3, -0.045],
+    [0.07, -0.06],
+    [0.055, -0.1],
+    [0.05, -0.3],
+    [0.06, -0.36],
+    [0.2, -0.4],
+    [0.24, -0.41],
+    [0.24, -0.41],
+    [0.24, -0.42],
   ]
   const positions: number[] = [],
     indices: number[] = []
@@ -221,7 +255,10 @@ function table(): Mesh {
     }
   for (let j = 0; j + 1 < profile.length; j++)
     for (let i = 0; i < 128; i++) {
-      const a = j * 129 + i, b = a + 1, c = a + 130, d = a + 129
+      const a = j * 129 + i,
+        b = a + 1,
+        c = a + 130,
+        d = a + 129
       // The profile runs down, so its quads face out turned this way.
       indices.push(a, c, b, a, d, c)
     }
@@ -239,8 +276,19 @@ export async function writeGlazedVase(directory: string) {
     {
       name: 'still life',
       children: [
-        gltf.node({ name: 'vase', mesh: gltf.mesh('vase', [[glazed, glaze], [bare, clay]]), translation: [0, 0.42, 0] }),
-        gltf.node({ name: 'table', mesh: gltf.mesh('table', [[table(), wood]]), translation: [0, 0.42, 0] }),
+        gltf.node({
+          name: 'vase',
+          mesh: gltf.mesh('vase', [
+            [glazed, glaze],
+            [bare, clay],
+          ]),
+          translation: [0, 0.42, 0],
+        }),
+        gltf.node({
+          name: 'table',
+          mesh: gltf.mesh('table', [[table(), wood]]),
+          translation: [0, 0.42, 0],
+        }),
       ],
     },
     true,
