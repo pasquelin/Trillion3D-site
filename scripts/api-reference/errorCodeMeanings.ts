@@ -58,10 +58,12 @@ export const ENGINE_ERROR_CODES: readonly (readonly string[])[] = [
   ],
   ['SCENE_ROOT_PARENT', 'SCENE_ROOT_DESTROY', 'SCENE_ROOT_MISMATCH', 'SCENE_COPY_OVERLAP'],
   ['UNSUPPORTED_SCENE_UPDATE', 'BATCHED_WORLD_VIEW'],
-  ['RAYCAST_NO_VIEW', 'INVALID_RAYCAST_REACH'],
+  ['RAYCAST_NO_VIEW', 'INVALID_RAYCAST_REACH', 'INVALID_RAYCAST'],
   ['INVALID_TRANSFORM_HANDLES'],
   ['INVALID_INSTANCES'],
-  ['INVALID_TERRAIN', 'TERRAIN_GRAIN'],
+  ['MODEL_SURFACE', 'SURFACE_FORMAT', 'INVALID_OVERLAP'],
+  ['INVALID_CAPTURE'],
+  ['INVALID_TERRAIN', 'TERRAIN_GRAIN', 'INVALID_GRASS'],
   ['VERTICES_NOT_LOADED'],
   ['WEBGPU_LOST'],
   ['HEADLESS_WORLD'],
@@ -106,8 +108,9 @@ export const ENGINE_ERROR_CODES: readonly (readonly string[])[] = [
 ]
 
 /**
- * What each family of `ENGINE_ERROR_CODES` means, by its first code: printed under `EngineError`
- * by the API reference (`docs.ts`).
+ * What each family of `ENGINE_ERROR_CODES` means, by its first code, and what a code of it means
+ * where it says more than its family, by its own: printed under `EngineError` by the API reference
+ * (`docs.ts`).
  */
 export const ENGINE_ERROR_MEANINGS: Readonly<Record<string, string>> = {
   CANVAS_NOT_FOUND: 'The world has no canvas to draw into: none found, or no page around it.',
@@ -149,12 +152,22 @@ export const ENGINE_ERROR_MEANINGS: Readonly<Record<string, string>> = {
   UNSUPPORTED_SCENE_UPDATE: 'The session cannot make that change to the scene in place.',
   RAYCAST_NO_VIEW:
     'A picture point was asked of a canvas with no size: there is no picture to aim through. A raycast `reach`, `lineThreshold` or `linePixels` below 0 or not a number is refused too (`INVALID_RAYCAST_REACH`).',
+  INVALID_RAYCAST:
+    'A ray of `world.raycastNow` was refused: an origin that is not finite, a direction of no finite length above 0, or `objects` or `skip` that is not a list.',
   INVALID_TRANSFORM_HANDLES:
     'A transform control option is out of range: a size or share not above 0 or past its bound, an opacity not in (0, 1], a pixel distance below 0 or not finite, or a flag that is not `true` or `false`; `details` names the option.',
   INVALID_INSTANCES:
     'A write of instance placements was refused: a capacity or count that is not a whole number within the capacity, matrices that are not sixteen numbers each, a run outside the placements, or a model that cannot be drawn at many placements; nothing was written.',
+  MODEL_SURFACE:
+    "A model's surface could not be read (`model.surface()`): the model was compiled with no physics cook or before its cook held a surface, or every placement of it was destroyed before the read ended (`MODEL_SURFACE`); or a tile's surface file is cut short, of another version or damaged: compile the model again (`SURFACE_FORMAT`).",
+  INVALID_OVERLAP:
+    'A box of `world.overlapNow` was refused: a centre that is not finite, half extents that are not finite numbers of 0 or more, a rotation that is not finite or of no length, or `objects` or `skip` that is not a list.',
+  INVALID_CAPTURE:
+    'A capture was refused: a width or a height that is not a whole number of pixels from 1, a side wider than the widest texture the device makes, an image larger than the buffer it reads back through, or, for `capture.model`, a direction that is not finite or of no length, or a model with no box to frame.',
   INVALID_TERRAIN:
     'A terrain was made or written with what it does not take: a shape, a loading range, a layer, a region outside it or values of another length (`INVALID_TERRAIN`), or a component grain other than 16, 32, 64, 128 or 256 quads, which it never resamples (`TERRAIN_GRAIN`).',
+  INVALID_GRASS:
+    "A terrain's grass (`terrain.grass`) was refused: a layer the terrain does not paint, a variety with no compiled model, a field out of its range or of another kind, or a terrain that does not stand in a world.",
   VERTICES_NOT_LOADED:
     "A loaded model's vertices were read before `await geometry.loadVertices()`: a session reads them on first need, never up front.",
   WEBGPU_LOST:
@@ -200,5 +213,9 @@ export const ENGINE_ERROR_MEANINGS: Readonly<Record<string, string>> = {
     'This browser has no `Atomics.waitAsync`, which the compiler needs.',
   COMPILER_EXIT: 'The compiler ended with an error: the message carries what it told.',
   COMPILER_NO_POINTER: "The compiler's output pointer is not in the cache.",
+  COMPILER_LINE_LIMIT:
+    'The compiler printed a line longer than its protocol allows (4 MiB), so the run was stopped: a fault of the compiler.',
+  COMPILER_NOT_READY:
+    'The compiler answered a job with a result that is not ready and names no error: the events of the run tell what went wrong.',
   INVALID_OPTIONS: 'The main file is not among the files, or the compiler refused the options.',
 }

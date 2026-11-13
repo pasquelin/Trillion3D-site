@@ -35,17 +35,17 @@
       <a href="https://polyformproject.org/licenses/noncommercial/1.0.0/">PolyForm Noncommercial 1.0.0</a>.
     </p>
     <script type="module">
-      import { RAGDOLL_TUNING, animation, createWorld, geometry, joint, light, material, math, object, ragdollBehaviour, texture, wrap } from '../runtime/engine.js';
+      import { RAGDOLL_TUNING, animation, createWorld, geometry, light, material, math, object, ragdollBehaviour, texture, wrap } from '../runtime/engine.js';
       import { controls, onClick, readout, stage, words } from '../runtime/kit.js';
       const say = words();
 
       // One idea: Hero swings what its hand holds — a bat — at a point, by its joints alone: drawn
       // back, its hips and trunk leading its shoulder, its elbow and its wrist, and on through. A
-      // behaviour of the engine's catalogue, 'swing' (the act `swing`), played by
-      // `ragdoll.show('swing', { at, side })`; the arc it swings along is its tuning
+      // behaviour of the engine's catalogue, 'swing' (the act `swing`), staged and played by
+      // `ragdoll.show('swing', { at }, undefined, world, options)`: the staging puts its weapon in
+      // Hero's right hand, jointed there. The arc it swings along is its tuning
       // (`ragdoll.tuning.swing.tilt`: level for a bat, down from overhead for an axe).
       const SWING = ragdollBehaviour('swing');
-      const SIDE = SWING.params.side.default; // the hand that swings: 1, its right
       const { tilt } = RAGDOLL_TUNING.swing;
       const TILTS = { slanted: tilt.default, level: tilt.minimum, overhead: Math.PI / 2 };
 
@@ -54,28 +54,30 @@
       stage(world, { geometry, light, material, math, object, texture, wrap }, { width: 10, depth: 14 });
       const v3 = (x = 0, y = 0, z = 0) => math.vector3(x, y, z);
       const look = (color, roughness = 0.8) => material.meshStandard({ color, roughness });
-      const add = (shape, finish, x, y, z, solid = false, parent = world.scene) => {
+      const add = (shape, finish, x, y, z, solid = false) => {
         const mesh = object.mesh(shape, finish);
         mesh.position.set(x, y, z);
         mesh.castShadow = true;
         if (solid) mesh.physics = 'static';
-        parent.add(mesh);
+        world.scene.add(mesh);
         return mesh;
       };
 
-      // Hero in a batting cage, facing down it (+z; its right is −x): its idle clip, its get-up clips.
+      // Hero in a batting cage, facing down it (+z): its idle clip, its get-up clips; its measures
+      // and its mass (its parts' own, kg), which the staging sizes its weapon by.
       const model = await world.scene.load('../assets/examples/hero/cache/native/full/manifest.json');
       const clip = (name) => model.animations.find((each) => each.name === name);
       animation.createMixer(model).clipAction(clip('idle')).play();
       const ragdoll = await model.ragdoll();
       ragdoll.mode = 'active';
       ragdoll.getUpClips = { faceUp: clip('getUpFaceUp'), faceDown: clip('getUpFaceDown') };
-      const { height } = ragdoll.measures;
+      const { height, leg } = ragdoll.measures;
+      const MASS = ragdoll.asset.parts.reduce((sum, part) => sum + part.mass, 0);
       const PLACE = v3(0, 0, -3);
 
       // The cage: turf and a net at the far end that stops the ball (static bodies), and its posts.
       // The tee holds a baseball at the row's own point (`params.at`, by Hero's body: its heights
-      // to its right, up, ahead), a simulated sphere.
+      // up and ahead), a simulated sphere.
       const turf = add(geometry.box(4, 0.01, 10), look('#3f7a3a', 0.95), 0, 0.005, 1);
       turf.material.physics = 'stone'; // as the stage's floor
       turf.physics = 'static';
@@ -90,27 +92,10 @@
       const ball = object.mesh(geometry.sphere(R, 20, 14), look('#f2efe6', 0.6));
       ball.castShadow = true;
 
-      // The bat — the row's weapon: a simulated object jointed to its hand —: a tapered `object.mesh`,
-      // its knob a child, held by its handle (`GRIP`, in its own frame), raised to Hero's side.
-      const bat = object.mesh(geometry.cylinder(0.033, 0.014, 0.84, 16), look('#c89a5e', 0.5));
-      bat.castShadow = true;
-      add(geometry.cylinder(0.022, 0.022, 0.02, 12), look('#3a2a1c'), 0, -0.42, 0, false, bat);
-      const GRIP = v3(0, -0.38, 0);
-      const RAISED = v3(-SIDE * 0.55, 0.85, 0).normalize();
-      let weld = null;
-      // Put in the hand — its handle in the palm, the hand's capsule's middle — and welded there by
-      // a joint of the world (`joint.fixed(part, bat, { collide: false })`): the hand does not
-      // collide with what it holds.
-      function holdBat() {
-        const hand = ragdoll.part('hand', SIDE), { center } = ragdoll.asset.parts[hand.index];
-        const palm = v3(...center).multiplyScalar(model.scale.x).applyQuaternion(hand.quaternion).add(hand.position);
-        bat.quaternion.setFromUnitVectors(v3(0, 1, 0), RAISED);
-        bat.position.copy(palm).sub(GRIP.clone().applyQuaternion(bat.quaternion));
-        bat.physics = { type: 'dynamic', mass: ui.bat };
-        world.scene.add(bat);
-        weld = joint.fixed(hand, bat, { collide: false });
-        world.physics.add(weld);
-      }
+      // The bat, the row's weapon as the staging builds it (`RAGDOLL_STAGING.things`, in Hero's legs
+      // and a share of its mass): a bat's 84 cm and 5 cm, the panel's weight, drawn in wood (`look`).
+      const WOOD = { weapon: look('#c89a5e', 0.5) };
+      const bat = (kg) => ({ things: { weaponLong: 0.84 / leg, weaponWide: 0.05 / leg, weaponHigh: 0.05 / leg, weaponMass: kg / MASS } });
 
       // Waits `seconds` of the world's own time (`onFrame`'s `time`).
       let clock = 0;
@@ -119,58 +104,62 @@
           let end;
           const stop = world.onFrame(({ time }) => {
             end ??= time + seconds;
-            if (time < end) return;
-            stop();
-            done();
+            if (time >= end) done(stop());
           });
         });
 
-      // Hero back on its spot, at once (`'animated'`: its bodies on its clip's pose), the bat put
-      // down and taken again at the panel's weight, the ball back on its tee; then active again.
-      let turn = 0, swung = -1, hit = -1, top = 0, last = null;
-      async function place() {
-        const mine = ++turn;
+      // The last staging stopped and its bat taken away (`staged.dispose()`), the ball back on its
+      // tee, Hero back on its spot at once (`'animated'`: its bodies on its clip's pose).
+      let staged = null, stop = null, swung = -1, hit = -1, top = 0, last = null;
+      function restart() {
+        stop?.abort();
+        staged?.dispose();
+        staged = null;
         swung = -1;
-        if (weld) world.physics.remove(weld);
-        weld = null;
-        world.scene.remove(bat, ball);
-        model.position.copy(PLACE);
-        ragdoll.mode = 'animated';
-        await after(0.2);
-        if (mine !== turn) return false;
-        holdBat();
+        world.scene.remove(ball);
         ball.position.copy(SPOT);
         ball.physics = { type: 'dynamic', mass: 0.145 };
         world.scene.add(ball);
+        model.position.copy(PLACE);
+        ragdoll.mode = 'animated';
+        return (stop = new AbortController()).signal;
+      }
+      // R: Hero standing, empty-handed, ready again.
+      async function place() {
+        const signal = restart();
+        await after(0.3);
+        if (signal.aborted) return;
         ragdoll.mode = 'active';
         tell('ready');
-        await after(0.8);
-        return mine === turn;
       }
 
-      // The swing: its arc set (`ragdoll.tuning`), then the row shown at the ball, with the hand
-      // that holds the bat. Judged when the row's time is up (`within`).
+      // The swing: its arc set (`ragdoll.tuning`), then the row staged — Hero on its feet, the bat
+      // in its hand — and shown at the ball. Judged when the row's time is up (`within`).
       async function play() {
-        if (!(await place())) return;
-        const mine = turn;
+        const signal = restart();
         ragdoll.tuning = { swing: { tilt: TILTS[ui.arc] } };
-        ragdoll.show(SWING.id, { at: ball.position.clone(), side: SIDE });
-        [swung, hit, top, last] = [clock, -1, 0, ball.position.clone()];
         tell('winding');
+        try {
+          staged = await ragdoll.show(SWING.id, { at: SPOT }, undefined, world, { look: WOOD, staging: bat(ui.bat), signal });
+        } catch (error) {
+          if (signal.aborted) return;
+          console.warn(error);
+          tell('ready');
+          return;
+        }
+        [swung, hit, top, last] = [clock, -1, 0, ball.position.clone()];
         await after(SWING.within);
-        if (mine === turn && hit < 0) tell('missed');
+        if (!signal.aborted && hit < 0) tell('missed');
       }
 
-      // The panel: the arc of the swing, and the bat's weight (a baseball bat's 0.9 kg at first).
-      const ui = controls(
-        {
-          arc: Object.keys(TILTS),
-          bat: [0.5, 2.5, 0.9, 0.1],
-          go: () => play(),
-          reset: () => place(),
-        },
-        (values, key) => key === 'bat' && place(),
-      );
+      // The panel: the arc of the swing, and the bat's weight (a baseball bat's 0.9 kg at first),
+      // both taken at the next swing.
+      const ui = controls({
+        arc: Object.keys(TILTS),
+        bat: [0.5, 2.5, 0.9, 0.1],
+        go: () => play(),
+        reset: () => place(),
+      });
       const line = readout('now');
       const tell = (key, values) => line(say(key, values));
 
@@ -207,7 +196,7 @@
       world.controls.maxPolarAngle = Math.PI / 2 - 0.05;
       addEventListener('pagehide', () => world.dispose(), { once: true });
 
-      // Once by itself: it swings at the ball; then it waits for you.
+      // Once by itself: it takes the bat and swings at the ball; then it waits for you.
       play();
     </script>
   </body>

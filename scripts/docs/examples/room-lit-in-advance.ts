@@ -1,3 +1,4 @@
+import { DEG2RAD, HALF_PI } from '#engine/packages/math/src/constants.ts'
 import { multiplyQuaternion } from '#engine/packages/math/src/quaternion/quaternion.ts'
 import type { LightmapBakeOption } from '#engine/packages/sdk-core/src/contracts/lightmapBakeAbi.ts'
 import { writeFile } from 'node:fs/promises'
@@ -19,7 +20,7 @@ const WALL = 0.35
  * room's width and climbs the far wall: `elevation` above the horizon and `heading` from the room's
  * width toward its back, both in degrees, and `lux`, its illuminance in the engine's units.
  */
-export const ROOM_SUN = { elevation: 17, heading: -14, lux: 14 } as const
+const ROOM_SUN = { elevation: 17, heading: -14, lux: 14 } as const
 
 /**
  * The bake of the room's volumetric lightmap, the compile job's `lightmapBake`
@@ -242,11 +243,11 @@ export async function writeRoomLitInAdvance(directory: string) {
   ]
   // THE SUN: a glTF directional light, which shines along its node's -Z. The node is turned about
   // +Y to the sun's heading, then pitched down by its elevation.
-  const radians = (degrees: number) => (degrees * Math.PI) / 180
+  const radians = (degrees: number) => degrees * DEG2RAD
   const heading = radians(ROOM_SUN.heading),
     elevation = radians(ROOM_SUN.elevation)
   // Its -Z turned to (cos h, 0, sin h) about +Y: a turn of -(π/2 + h).
-  const yawTurn = turn([0, 1, 0], -(Math.PI / 2 + heading)),
+  const yawTurn = turn([0, 1, 0], -(HALF_PI + heading)),
     pitchTurn = turn([1, 0, 0], -elevation),
     rotation = Array.from(
       multiplyQuaternion(new Float64Array(4), yawTurn, pitchTurn),

@@ -47,7 +47,7 @@ const fbxArray = (name: string, values: readonly number[], depth: string) =>
  * `Connections` that hang each on its parent. The three fins are one geometry connected to three
  * models: FBX instancing.
  */
-export function fbxText(model: Rocket) {
+function fbxText(model: Rocket) {
   const CM = 100
   let next = 1_000_000
   const ids = new Map<string, number>()
@@ -312,7 +312,7 @@ function mayaMesh(surface: Surface, scale: number) {
  * fin's shape by `parent -add` (Maya's instances), a `standardSurface` per paint and its
  * `shadingEngine`, and the `connectAttr` lines that put each shape in its paint's set.
  */
-export function mayaText(model: Rocket) {
+function mayaText(model: Rocket) {
   const CM = 100
   const lines = [
     '//Maya ASCII 2024 scene',

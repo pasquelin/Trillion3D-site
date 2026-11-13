@@ -17,6 +17,17 @@ type Lens = {
 /** The camera the world draws through now. */
 const shooting = (page: ExamplePage) => (page.worlds[0] as unknown as { camera: Lens }).camera
 
+type Bone = {
+  position: { clone(): { y: number } }
+  getWorldPosition(into: { y: number }): { y: number }
+}
+
+/** How high Hero's right hand stands over the stage, m. */
+const handHeight = (page: ExamplePage) => {
+  const hand = sceneNode(page, 'RightHand') as unknown as Bone
+  return hand.getWorldPosition(hand.position.clone()).y
+}
+
 /** The head the readout gives, seconds. */
 const head = (page: ExamplePage) => Number.parseFloat(page.readout('Time'))
 
@@ -48,16 +59,19 @@ test('a film of two cine cameras, a lamp lit by an event, a greeting, confetti a
   const close = shooting(page)
   assert.notEqual(close, wide)
   assert.ok(
-    Math.abs(close.focusDistance - 7.6) < 0.2,
+    Math.abs(close.focusDistance - 11.4) < 0.2,
     `focused on the lamp (${close.focusDistance.toFixed(2)} m)`,
   )
   assert.ok(sounds().includes(2), 'the chime as it greets')
   await playTo(page, 6.4)
   assert.ok(
-    Math.abs(close.focusDistance - 4.3) < 0.15,
+    Math.abs(close.focusDistance - 7.5) < 0.15,
     `racked to the robot (${close.focusDistance.toFixed(2)} m)`,
   )
-  assert.ok(sceneNode(page, 'armR').rotation.z > 1.5, 'the robot greets')
+  assert.ok(
+    handHeight(page) > 1.1,
+    `the robot greets (its right hand at ${handHeight(page).toFixed(2)} m)`,
+  )
   const confetti = page.emitters[0]
   assert.ok(
     confetti.calls.some(

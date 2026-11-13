@@ -21,8 +21,8 @@ test("the camera's look, its weight, its overscan and its letterbox", async (t) 
   await page.frames(5)
   assert.equal(page.banner().title, "A camera's own look")
   const camera = cameraOf(page)
-  assert.equal(page.readout('Look'), 'warm film')
-  assert.equal(camera.postProcessSettings?.vignette, 0.9)
+  assert.equal(page.readout('Look'), 'old lens')
+  assert.equal(camera.postProcessSettings?.vignette, 0.8)
 
   page.set("Look's weight", 0.4)
   await page.frames(2)
@@ -30,12 +30,12 @@ test("the camera's look, its weight, its overscan and its letterbox", async (t) 
   assert.equal(page.readout('Blended at'), '40 %')
 
   const looks = []
-  for (let n = 0; n < 3; n++) {
+  for (let n = 0; n < 4; n++) {
     page.press('Next look')
     await page.frames(2)
     looks.push(page.readout('Look'))
   }
-  assert.deepEqual(looks, ['night watch', 'bleach bypass', "the world's own"])
+  assert.deepEqual(looks, ['night watch', 'bleach bypass', 'crisp video', "the world's own"])
   assert.equal(camera.postProcessSettings, null)
 
   page.set('Overscan', 0.2)

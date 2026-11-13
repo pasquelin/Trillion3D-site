@@ -35,7 +35,7 @@
       <a href="https://polyformproject.org/licenses/noncommercial/1.0.0/">PolyForm Noncommercial 1.0.0</a>.
     </p>
     <script type="module">
-      import { RAGDOLL_BEHAVIOURS, animation, createWorld, geometry, light, material, math, object, ragdollBehaviour, texture, wrap } from '../runtime/engine.js';
+      import { animation, createWorld, geometry, light, material, math, object, ragdollBehaviour, texture, wrap } from '../runtime/engine.js';
       import { controls, language, onClick, readout, stage, words } from '../runtime/kit.js';
       const say = words();
 
@@ -43,10 +43,9 @@
       // scales the friction of every part (an act held, `ragdoll.act('friction', { value })`): a
       // body greased slides on, one caked in mud stops short. The row `collisions` chooses, while
       // it lives, what its parts collide with (`ragdoll.collision`, by the engine's collision
-      // channels): set to ignore what a thrown crate is, the crate passes through it. The page
-      // offers the rows the engine holds (`RAGDOLL_BEHAVIOURS`): a newer engine adds the second.
+      // channels): set to ignore what a thrown crate is, the crate passes through it.
       const FRICTION = ragdollBehaviour('friction');
-      const COLLISIONS = RAGDOLL_BEHAVIOURS.find((row) => row.id === 'collisions');
+      const COLLISIONS = ragdollBehaviour('collisions');
 
       const world = createWorld('view', { controls: 'orbit', physics: true });
       world.exposure = 1;
@@ -73,17 +72,10 @@
       const ragdoll = await model.ragdoll();
       ragdoll.mode = 'active';
       ragdoll.getUpClips = { faceUp: clip('getUpFaceUp'), faceDown: clip('getUpFaceDown') };
-      const { leg, height } = ragdoll.measures;
+      // What its parts collide with as it was made (`ragdoll.collision`): the crate's row sets it.
+      const OWN = ragdoll.collision;
+      const { leg } = ragdoll.measures;
       const mass = ragdoll.asset.parts.reduce((sum, part) => sum + part.mass, 0);
-
-      // THE CRATE the row `collisions` needs, if the engine has it: a cube of `size` of Hero's
-      // height and `mass` of its weight, on a fixed stand `high` of its height, its near face
-      // `ahead` legs before Hero's toes (a fifth of a leg before its ankles) — to its front, +x.
-      const crateNeed = COLLISIONS?.needs.find((need) => need.kind === 'crate');
-      const side = crateNeed && crateNeed.size * height,
-        crateX = crateNeed && 0.2 * leg + crateNeed.ahead * leg + side / 2;
-      if (crateNeed) add(geometry.box(side, crateNeed.high * height, side), material.meshStandard({ color: '#4a5560', roughness: 0.5 }), crateX, (crateNeed.high * height) / 2, 0).physics = 'static';
-      let crate = null;
 
       // Waits `seconds` of the world's own time (`onFrame`'s `time`), or until `test` holds.
       const after = (seconds, test = () => false) =>
@@ -97,48 +89,53 @@
           });
         });
 
-      // THE PANEL: what to show, when the engine has both; the grip of its parts, a multiple of
-      // their friction, at the row's own default (a greased body); and whether a crate strikes it
-      // or passes through (the row's own default, `ignore`, or `block`).
-      const ROWS = [FRICTION, COLLISIONS].filter(Boolean).map((row) => row.id);
+      // THE PANEL: what to show; the grip of its parts, a multiple of their friction, at the row's
+      // own default (a greased body); and whether a crate strikes it or passes through (the row's
+      // own default, `ignore`, or `block`).
       const ui = controls({
-        ...(ROWS.length > 1 && { show: ROWS }),
+        show: [FRICTION.id, COLLISIONS.id],
         grip: [FRICTION.params.scale.minimum, FRICTION.params.scale.maximum, FRICTION.params.scale.default, 0.1],
-        ...(COLLISIONS && { crates: [COLLISIONS.params.response.default, 'block'] }),
+        crates: [COLLISIONS.params.response.default, 'block'],
         play: () => play(),
         reset: () => reset(),
       });
-      const shown = () => ui.show ?? FRICTION.id;
       const line = readout('now');
       const tell = (key, values) => line(say(key, values));
 
-      // On its feet on its spot: the friction let go of (`act(name, null)`), the crate taken away,
-      // the pose it lies in eased onto its clip (`recover`, `'animated'`), then active. It faces
-      // the open lane (-x) to slide along, or the crate (+x) to be thrown at. The turn, or 0 once a
-      // newer one began.
-      let turn = 0;
+      // On its feet on its spot: what went on before stopped (`signal`) — the crate's scene if still
+      // staged —, the crate taken away (`dispose()`), then — a crate let through gone first — the
+      // friction let go of (`act(name, null)`), what it collides with and its reflexes given back
+      // (`collision`, `resetReflexes`: a row's setting, or the slide's, stays set past its scene),
+      // the pose it lies in eased onto its clip (`recover`, `'animated'`), then active. It faces the open lane (-x) to slide along, or the
+      // other way (+x) for a crate. Its signal, aborted once a newer one began.
+      let stop = null,
+        staged = null;
       async function stand() {
-        const mine = ++turn;
+        stop?.abort();
+        const { signal } = (stop = new AbortController());
+        staged?.dispose();
+        staged = null;
         ragdoll.act(FRICTION.trigger.act, null);
-        if (crate) world.scene.remove(crate);
+        ragdoll.collision = OWN;
+        ragdoll.resetReflexes();
         model.position.set(0, 0, 0);
-        model.rotation.set(0, shown() === FRICTION.id ? -Math.PI / 2 : Math.PI / 2, 0);
+        model.rotation.set(0, ui.show === FRICTION.id ? -Math.PI / 2 : Math.PI / 2, 0);
         ragdoll.recover(0.5);
         await after(0.5);
-        if (mine !== turn) return 0;
+        if (signal.aborted) return signal;
         ragdoll.mode = 'active';
         await after(0.6);
-        return mine === turn ? mine : 0;
+        return signal;
       }
-      const reset = async () => (await stand()) && tell('ready');
+      const reset = async () => !(await stand()).aborted && tell('ready');
 
       // FRICTION. The row starts from a body lying at rest: let go (`fall`), neither getting up
       // nor writhing, a light push on its trunk toward its back so that it lies along the lane.
       // Then the row shown whole (`ragdoll.show`): its act at your grip, and its own shove along
       // its front. How far it slid is read off its pelvis.
       async function slide() {
-        const mine = await stand();
-        if (!mine) return;
+        const signal = await stand();
+        if (signal.aborted) return;
         ragdoll.reflexes = { getUp: 0, writhe: 0 };
         ragdoll.fall();
         const trunk = ragdoll.parts.filter((part) => ['pelvis', 'spine', 'chest'].includes(part.role));
@@ -146,7 +143,7 @@
         tell('lying');
         await after(1);
         await after(3, () => ragdoll.settled);
-        if (mine !== turn) return;
+        if (signal.aborted) return;
         ragdoll.show(FRICTION.id, { scale: ui.grip });
         const from = ragdoll.parts[0].position.clone();
         tell('sliding');
@@ -154,27 +151,37 @@
         await after(3, () => ragdoll.settled);
         const to = ragdoll.parts[0].position,
           slid = Math.hypot(to.x - from.x, to.z - from.z);
-        if (mine === turn) tell('slid', { m: slid.toLocaleString(language(), { maximumFractionDigits: 1 }) });
+        if (!signal.aborted) tell('slid', { m: slid.toLocaleString(language(), { maximumFractionDigits: 1 }) });
       }
 
-      // COLLISIONS. A crate set on its stand, then the row shown whole: its setting — what its
-      // parts answer the crate's channel (`physicsBody`, every simulated object's) with — and its
-      // crate thrown at its chest (the row's `throw`, at its speed in legs a second). Whether the
-      // crate touched it, the crate's contacts tell (`contact`, `other` naming the ragdoll's model).
+      // COLLISIONS. The row staged and shown whole (`ragdoll.show(id, params, stimulus, world)`):
+      // the crate its scene needs on a stand before Hero, its setting — what its parts answer the
+      // crate's channel (`physicsBody`, every simulated object's) with —, and its crate thrown at
+      // its chest (the row's `throw`). Whether the crate touched it, the crate's contacts tell
+      // (`contact`, `other` naming the ragdoll's model).
+      const wood = material.meshStandard({ color: '#9a6b3f', roughness: 0.8, physics: 'wood' });
       async function throwCrate() {
-        const mine = await stand();
-        if (!mine) return;
-        crate = add(geometry.box(side, side, side), material.meshStandard({ color: '#9a6b3f', roughness: 0.8, physics: 'wood' }), crateX, crateNeed.high * height + side / 2, 0);
-        crate.physics = { type: 'dynamic', mass: crateNeed.mass * mass };
+        const signal = await stand();
+        if (signal.aborted) return;
+        const params = { channel: COLLISIONS.params.channel.default, response: ui.crates };
+        const done = await ragdoll.show(COLLISIONS.id, params, undefined, world, { look: { crate: wood }, signal }).catch((error) => {
+          // Stopped by a reset or another play meanwhile (`signal`): theirs. Any other refusal —
+          // the body not at its start in time, a `RangeError` — is warned of, and Hero put back on
+          // its spot, ready, as R puts it.
+          if (signal.aborted) return;
+          console.warn(error);
+          reset();
+        });
+        if (signal.aborted) return done?.dispose();
+        if (!(staged = done)) return;
         let struck = false;
-        crate.physics.on('contact', ({ other }) => (struck ||= other === model));
-        ragdoll.show(COLLISIONS.id, { channel: COLLISIONS.params.channel.default, response: ui.crates, object: crate });
+        staged.object.physics.on('contact', ({ other }) => (struck ||= other === model));
         tell('thrown');
         await after(COLLISIONS.within);
-        if (mine === turn) tell(struck ? 'struck' : 'through');
+        if (!signal.aborted) tell(struck ? 'struck' : 'through');
       }
 
-      const play = () => (shown() === FRICTION.id ? slide() : throwCrate());
+      const play = () => (ui.show === FRICTION.id ? slide() : throwCrate());
       // A click anywhere plays it (a drag turns the view); the keys the banner names: Space
       // plays, R resets.
       onClick(world.canvas, () => play());
@@ -186,7 +193,7 @@
         } else if (event.code === 'KeyR') reset();
       });
 
-      // From the lane's side: Hero in the middle, the lane to the left, the crate to the right.
+      // From the lane's side: Hero in the middle, the lane to the left, the crate's side to the right.
       world.camera.position.set(-0.6, 2.3, 5.2);
       world.controls.target.set(-0.6, 0.5, 0);
       world.controls.minDistance = 2;
@@ -197,7 +204,7 @@
       // Once by itself, a moment in: it lies down, and a shove slides it along the lane.
       tell('ready');
       await after(1.5);
-      if (turn === 0) play();
+      if (!stop) play();
     </script>
   </body>
 </html>

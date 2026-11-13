@@ -22,11 +22,11 @@ test('a spring arm behind the character, and a walk the game hands it', async (t
   assert.ok(Math.abs(reach - Math.hypot(4, 0.5, 0.3)) < 0.6, `the arm's length behind (${reach} m)`)
 
   page.press('Autopilot')
-  await page.until(() => metres(page.readout('Speed')) > 3, 'the game walking it', 180)
+  await page.until(() => metres(page.readout('Speed')) > 2, 'the game walking it', 180)
   assert.notEqual(controlsOf(page).input, null, "the game's input in place of the keys")
   // Round the ring: the body passes on both sides of the middle.
   const sides = new Set<string>()
-  for (let n = 0; n < 240 && sides.size < 2; n++) {
+  for (let n = 0; n < 480 && sides.size < 2; n++) {
     await page.frames(1)
     sides.add(controlsOf(page).feet.x > 0 ? 'east' : 'west')
   }

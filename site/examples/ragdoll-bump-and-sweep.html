@@ -65,34 +65,17 @@
       const ragdoll = await model.ragdoll();
       ragdoll.mode = 'active';
       ragdoll.getUpClips = { faceUp: clip('getUpFaceUp'), faceDown: clip('getUpFaceDown') };
-      // Its measures (metres) and mass (kg): the catalogue counts lengths in its heights and legs.
-      const { height, leg } = ragdoll.measures;
-      const mass = ragdoll.asset.parts.reduce((sum, part) => sum + part.mass, 0);
-      // Its own get-up reflex, given back before each blow: the sweep's row turns it off.
-      const GET_UP = ragdoll.reflexes.getUp;
+      // Its leg (metres): the catalogue counts lengths in its legs.
+      const { leg } = ragdoll.measures;
       // Which moving bodies' blows it answers as hits: `null`, every one's (a wall it walks into
-      // never counts, a static body).
+      // never counts, a static body); `[]`, none.
       ragdoll.struckBy = null;
 
-      // THE CRATE the bump row's scene holds (`needs`): a cube `size` heights wide weighing `mass`
-      // times Hero's own, on a stand `high` heights tall, its near face `ahead` legs before Hero's
-      // toes (some 15 cm before its place). A dynamic body: the row throws it at Hero's chest.
-      const need = BUMP.needs.find((each) => each.kind === 'crate');
-      const side = need.size * height,
-        high = need.high * height;
-      const SPOT = math.vector3(0, high + side / 2, 0.15 + need.ahead * leg + side / 2);
-      const stand = object.mesh(geometry.box(side, high, side), material.meshStandard({ color: '#4a5560', roughness: 0.6 }));
-      stand.position.set(0, high / 2, SPOT.z);
-      stand.physics = 'static';
-      const crate = object.mesh(geometry.box(side, side, side), material.meshStandard({ color: '#a77b4f', roughness: 0.8 }));
-      world.scene.add(stand, crate);
-      // Back on its stand, still: set again, its body is made anew where it now stands.
-      const crateBack = () => {
-        crate.position.copy(SPOT);
-        crate.quaternion.identity();
-        crate.physics = { type: 'dynamic', mass: need.mass * mass };
-      };
-      crateBack();
+      // THE CRATE the bump row's scene holds (`needs`), built by the engine as it stages the row
+      // (`ragdoll.show(id, params, stimulus, world, { look, signal })`): a cube a seventh of Hero's
+      // weight on a stand before it, which the row then throws at its chest. Drawn in wood.
+      const LOOK = { crate: material.meshStandard({ color: '#a77b4f', roughness: 0.8 }) };
+      let staged = null, stop = null;
 
       // A part's capsule centre in the world: its asset's centre, turned and placed with the part.
       const centreOf = (part) => math.vector3().fromArray(ragdoll.asset.parts[part.index].center).applyQuaternion(part.quaternion).add(part.position);
@@ -127,52 +110,63 @@
           });
         });
 
-      // THE BUMP, played whole (`ragdoll.show`): the row's tuning — `felt`, how strongly Hero feels
-      // a body's blow (0: pushed, no more); `share`, the striking body's own share of it —, then its
+      // THE BUMP, staged and played whole: the row's tuning — `felt`, how strongly Hero feels a
+      // body's blow (0: pushed, no more); `share`, the striking body's own share of it —, then its
       // stimulus: the crate thrown from its stand at Hero's chest at the row's speed.
       // THE SWEEP, played whole as the pad meets the shin: its `slip` tuning — `sweep`, how much of
       // a low blow its planted sole takes along the ground (0: its leg takes it all) —, then its call:
       // a hit on the right calf toward its left at the row's push. It stays down (`getUp: 0`).
-      let turn = 0;
       const kick = () => {
         ragdoll.show(SWEEP.id, { sweep: ui.sweep ? 1 : 0 });
-        judge(turn, SWEEP);
+        judge(stop.signal, SWEEP);
       };
       async function play() {
         if (ragdoll.fallen || ragdoll.mode !== 'active') await reset();
-        const mine = ++turn;
-        ragdoll.reflexes = { getUp: GET_UP };
+        ragdoll.resetReflexes();
+        const signal = clear();
         if (ui.blow === 'legSweep') {
           sweeping = 'in';
           return tell('sweeping');
         }
-        crateBack();
-        await after(0.3);
-        if (mine !== turn) return;
-        ragdoll.show(BUMP.id, { felt: ui.felt, object: crate });
+        try {
+          staged = await ragdoll.show(BUMP.id, { felt: ui.felt }, undefined, world, { look: LOOK, signal });
+        } catch (error) {
+          if (signal.aborted) return;
+          console.warn(error);
+          return tell('ready');
+        }
+        if (signal.aborted) return staged.dispose();
         tell('thrown');
-        judge(mine, BUMP);
+        judge(signal, BUMP);
       }
-      // Judged when the row's time is up (`within`): still on its feet, or not.
-      async function judge(mine, row) {
+      // Judged when the row's time is up (`within`), unless a newer one began (`signal`): still on
+      // its feet, or not.
+      async function judge(signal, row) {
         await after(row.within);
-        if (mine === turn && ragdoll.mode === 'active' && !ragdoll.fallen) tell(row === BUMP ? 'tookIt' : 'held');
+        if (!signal.aborted && ragdoll.mode === 'active' && !ragdoll.fallen) tell(row === BUMP ? 'tookIt' : 'held');
       }
 
-      // Back on its spot: its pose eased onto its clip (`recover`, `'animated'`), then active again;
-      // the crate on its stand, the pad home.
+      // The staging under way stopped, the last one taken away (`staged.dispose()`: its crate and
+      // stand); a new signal for what follows.
+      function clear() {
+        stop?.abort();
+        staged?.dispose();
+        staged = null;
+        return (stop = new AbortController()).signal;
+      }
+      // Back on its spot, its reflexes as made (`resetReflexes`): its pose eased onto its clip
+      // (`recover`, `'animated'`), then active again; the pad home.
       async function reset() {
-        const mine = ++turn;
+        const signal = clear();
         sweeping = null;
         sweeper.position.x = PAD_FROM;
-        crateBack();
         model.position.set(0, 0, 0);
         model.rotation.set(0, 0, 0);
-        ragdoll.reflexes = { getUp: GET_UP };
+        ragdoll.resetReflexes();
         ragdoll.recover(0.5);
         await after(0.5);
         ragdoll.mode = 'active';
-        if (mine === turn) tell('ready');
+        if (!signal.aborted) tell('ready');
       }
 
       // The panel: which blow, how strongly a bump is felt (the row's own value first), whether the
@@ -227,9 +221,10 @@
       addEventListener('pagehide', () => world.dispose(), { once: true });
 
       // Once by itself, a moment after it stands; then it waits for you.
+      const signal = clear();
       tell('ready');
       await after(1.5);
-      if (turn === 0) play();
+      if (!signal.aborted) play();
     </script>
   </body>
 </html>

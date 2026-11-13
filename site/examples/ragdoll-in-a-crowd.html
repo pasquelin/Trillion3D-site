@@ -43,9 +43,9 @@
       // One idea: pressed in a crowd. The engine's row 'crowd' holds Hero's forearms before its
       // chest to keep room to breathe, turns a shoulder into the press and takes small quick steps
       // with the flow: upright while the pushes balance — carried along, or down guarding its head,
-      // when they do not. The others are ragdolls too, each asked the same act along the way to
-      // Hero, so that each presses in. The row (`RAGDOLL_BEHAVIOURS`, read by `ragdollBehaviour`)
-      // holds how many press and where they stand.
+      // when they do not. `ragdoll.show(id, params, stimulus, world, options)` stages it: the others
+      // its need asks, ragdolls too, stood round Hero facing it, each asked the same act along the
+      // way to Hero, so that each presses in.
       const ROW = ragdollBehaviour('crowd');
       const NEED = ROW.needs.find((each) => each.kind === 'character');
 
@@ -65,40 +65,29 @@
       add(geometry.box(3.2, 0.7, 0.1), material.meshStandard({ color: '#1b1e22', roughness: 0.6 }), 0, 3.2, -5.9);
       add(geometry.box(2.9, 0.08, 0.02), material.meshStandard({ color: '#000000', emissive: '#ffb030', emissiveIntensity: 6 }), 0, 3.3, -5.84);
 
-      // Hero and the others the row's need asks for: each its own model of Hero, its clip and its
-      // ragdoll, on its clip (`'animated'`, as made) until all stand on their marks.
+      // Each Hero a placement of its model playing its idle clip (`figure`): Hero with its get-up
+      // clips; the others loaded once, all at once, and taken out of the scene, given in turn to
+      // the staging (`another`), which places, turns and makes ragdolls of them, and takes them
+      // away with the scene (`staged.dispose()`).
       const HERO = '../assets/examples/hero/cache/native/full/manifest.json';
-      async function body() {
+      const clipOf = (model, name) => model.animations.find((each) => each.name === name);
+      async function figure() {
         const model = await world.scene.load(HERO);
-        const clip = (name) => model.animations.find((each) => each.name === name);
-        animation.createMixer(model).clipAction(clip('idle')).play();
-        const ragdoll = await model.ragdoll();
-        ragdoll.getUpClips = { faceUp: clip('getUpFaceUp'), faceDown: clip('getUpFaceDown') };
-        return { model, ragdoll };
+        animation.createMixer(model).clipAction(clipOf(model, 'idle')).play();
+        return model;
       }
-      const bodies = await Promise.all(Array.from({ length: 1 + NEED.count }, body));
-      const [hero, ...others] = bodies;
-      const { leg } = hero.ragdoll.measures;
-      // The others stay down where the press throws them, as the row's showing has them.
-      for (const one of others) one.ragdoll.reflexes = { getUp: 0 };
+      const model = await figure();
+      const ragdoll = await model.ragdoll();
+      ragdoll.getUpClips = { faceUp: clipOf(model, 'getUpFaceUp'), faceDown: clipOf(model, 'getUpFaceDown') };
+      const { leg } = ragdoll.measures;
+      const pool = await Promise.all(Array.from({ length: NEED.count }, figure));
+      for (const one of pool) one.removeFromParent();
+      let given = 0;
+      const another = () => pool[given++ % pool.length];
       // A gold ring on the floor under Hero, to tell it from the others.
       const ring = add(geometry.ring(0.36, 0.44, 48), material.meshStandard({ color: '#000000', emissive: '#ffc640', emissiveIntensity: 4 }), 0, 0.01, 0);
       ring.rotation.x = -Math.PI / 2;
       ring.castShadow = false;
-
-      // Hero's place is the origin, facing +z (its right toward −x). Where the need puts the k-th
-      // other: the first `ahead` legs before that place and `aside` legs to its right, each next
-      // turned `around` radians about the place toward its right; facing Hero (`faces: 'body'`).
-      // Those the panel leaves out stand at the back, watching.
-      const markOf = (k, pressing) => {
-        const turnAt = k * NEED.around,
-          r = NEED.aside * leg,
-          f = NEED.ahead * leg;
-        const at = pressing
-          ? math.vector3(-(r * Math.cos(turnAt) + f * Math.sin(turnAt)), 0, f * Math.cos(turnAt) - r * Math.sin(turnAt))
-          : math.vector3(-2.25 + 1.5 * k, 0, -3.4);
-        return { at, yaw: Math.atan2(-at.x, -at.z) };
-      };
 
       // Waits `seconds` of the world's own time (`onFrame`'s `time`).
       const after = (seconds) =>
@@ -106,65 +95,72 @@
           let end;
           const stop = world.onFrame(({ time }) => {
             end ??= time + seconds;
-            if (time >= end) {
-              stop();
-              done();
-            }
+            if (time >= end) done(stop());
           });
         });
 
-      // Everyone on their marks at once: each act let go of (`act(name, null)`), its bodies put on
-      // its clip where its model now stands (`'animated'`), then active again a moment later.
-      let turn = 0,
+      // Hero on its mark at the origin, facing +z: the press under way stopped (`signal`), the last
+      // one taken away (`staged.dispose()`: the others with it), its act let go of (`act(name,
+      // null)`), its bodies put on its clip there (`'animated'`); a new signal for what follows.
+      let staged = null,
+        stop = null,
         phase = 'ready';
-      async function stageAll() {
-        const mine = ++turn;
-        phase = 'ready';
-        const marks = [{ at: math.vector3(), yaw: 0 }, ...others.map((_, k) => markOf(k, k < ui.others))];
-        bodies.forEach((one, k) => {
-          one.ragdoll.act(NEED.asked, null);
-          one.model.position.copy(marks[k].at);
-          one.model.rotation.set(0, marks[k].yaw, 0);
-          one.ragdoll.mode = 'animated';
-        });
-        await after(0.3);
-        if (mine !== turn) return false;
-        for (const one of bodies) one.ragdoll.mode = 'active';
-        await after(0.5);
-        return mine === turn;
+      function home() {
+        stop?.abort();
+        staged?.dispose();
+        staged = null;
+        ragdoll.act('crowd', null);
+        ragdoll.mode = 'animated';
+        model.position.set(0, 0, 0);
+        model.rotation.set(0, 0, 0);
+        return (stop = new AbortController()).signal;
       }
 
-      // THE PRESS: each other the panel keeps asked the need's act along the way to Hero's place,
-      // leading its weight by the panel's lean (`tuning.crowd.press`, in its legs); then Hero's row,
-      // played whole (`ragdoll.show`): its act, forearms up, a shoulder turned into the press.
+      // THE PRESS, staged and played whole: the others stood round Hero and set pressing, then Hero's
+      // act, forearms up, a shoulder turned into the press. Each other leads its weight by the
+      // panel's lean (`tuning.crowd.press`, in its legs); those the panel leaves out stop pressing
+      // (`act(name, null)`) and stand by.
       async function press() {
-        if (!(await stageAll())) return;
-        others.slice(0, ui.others).forEach((one) => {
-          const from = one.ragdoll.parts[0].position;
-          one.ragdoll.tuning = { crowd: { press: ui.lean / leg } };
-          one.ragdoll.act(NEED.asked, { toward: math.vector3(-from.x, 0, -from.z) });
+        const signal = home();
+        try {
+          staged = await ragdoll.show(ROW.id, {}, undefined, world, { another, signal });
+        } catch (error) {
+          if (signal.aborted) return;
+          console.warn(error);
+          phase = 'missed';
+          return;
+        }
+        staged.others.forEach((other, k) => {
+          other.tuning = { crowd: { press: ui.lean / leg } };
+          if (k >= ui.others) other.act(NEED.asked, null);
         });
-        hero.ragdoll.show(ROW.id);
         phase = 'pressed';
+      }
+      // The press taken away, Hero standing on its mark again.
+      async function reset() {
+        const signal = home();
+        phase = 'ready';
+        await after(0.3);
+        if (!signal.aborted) ragdoll.mode = 'active';
       }
 
       // The panel: how many press round it (the row's own count at most), how far each leads its
-      // weight into the press, in metres (their own tuning's lean first, given in their legs).
+      // weight into the press, in metres (the body's own tuning's lean first, given in its legs).
       const ui = controls({
         others: [1, NEED.count, NEED.count, 1],
-        lean: [0, 0.7, Math.round(others[0].ragdoll.tuning.crowd.press * leg * 20) / 20, 0.05],
+        lean: [0, 0.7, Math.round(ragdoll.tuning.crowd.press * leg * 20) / 20, 0.05],
         press: () => press(),
-        reset: () => stageAll(),
+        reset: () => reset(),
       });
 
       // One line: whether Hero holds its ground, is carried along, or is down.
       const line = readout('now');
       world.onFrame(() => {
-        const hips = hero.ragdoll.parts[0].position;
+        const hips = ragdoll.parts[0].position;
         ring.position.set(hips.x, 0.01, hips.z);
-        if (phase === 'ready') return line(say('ready'));
+        if (phase !== 'pressed') return line(say(phase));
         const far = Math.hypot(hips.x, hips.z);
-        line(say(hero.ragdoll.fallen ? 'down' : far > 0.5 ? 'carried' : 'holding', { far: metres(far) }));
+        line(say(ragdoll.fallen ? 'down' : far > 0.5 ? 'carried' : 'holding', { far: metres(far) }));
       });
 
       // A click anywhere, or Space, starts the press; R resets.
@@ -174,7 +170,7 @@
         if (event.code === 'Space') {
           event.preventDefault();
           press();
-        } else if (event.code === 'KeyR') stageAll();
+        } else if (event.code === 'KeyR') reset();
       });
 
       // From above the press, a little to its side.
@@ -185,11 +181,8 @@
       world.controls.maxPolarAngle = Math.PI / 2 - 0.05;
       addEventListener('pagehide', () => world.dispose(), { once: true });
 
-      // Everyone on their marks; once by itself, a moment after they stand; then it waits for you.
-      stageAll();
-      const first = turn;
-      await after(1.5);
-      if (turn === first) press();
+      // Once by itself, as soon as the crowd stands round Hero; then it waits for you.
+      press();
     </script>
   </body>
 </html>

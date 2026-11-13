@@ -53,7 +53,10 @@ export async function writeMirrorRoom(directory: string) {
   const floor = gltf.mesh('floor', [part(slab([-h - w, -0.2, -h - w], [h + w, 0, h + w]), stone)])
   // Beams across the ceiling every two metres, a skirting round the floor.
   const trim = gltf.mesh('trim', [
-    part(merge([-3.75, -1.25, 1.25, 3.75].map((z) => slab([-h, y - 0.3, z - 0.12], [h, y, z + 0.12]))), beam),
+    part(
+      merge([-3.75, -1.25, 1.25, 3.75].map((z) => slab([-h, y - 0.3, z - 0.12], [h, y, z + 0.12]))),
+      beam,
+    ),
     part(
       merge([
         slab([-h, 0, -h], [h, 0.12, -h + 0.03]),
@@ -72,7 +75,13 @@ export async function writeMirrorRoom(directory: string) {
   // The mirror ball on a low drum, and the plaster forms on their plinths near the walls.
   const ball = gltf.mesh('ball', [
     part(moved(fromGeometry(geometry.cylinder(0.4, 0.45, 0.5, 64)), [0, 0.25, 0]), plinth),
-    part(moved(icosphere(5, () => 0.6), [0, 1.1, 0]), chrome),
+    part(
+      moved(
+        icosphere(5, () => 0.6),
+        [0, 1.1, 0],
+      ),
+      chrome,
+    ),
   ])
   const forms = gltf.mesh('forms', [
     part(
@@ -87,7 +96,10 @@ export async function writeMirrorRoom(directory: string) {
       merge([
         // The knot spans ±0.26 m in height: centred at 1.15 m it rests on its plinth (0.9 m), sunk a centimetre.
         moved(torusKnot([2, 3], 0.32, 0.1, [192, 24]), [-3.6, 1.15, -3.6]),
-        moved(icosphere(4, () => 0.38), [3.6, 1.08, -3.6]),
+        moved(
+          icosphere(4, () => 0.38),
+          [3.6, 1.08, -3.6],
+        ),
         moved(fromGeometry(geometry.cylinder(0.12, 0.2, 1.8, 48)), [-3.7, 1.4, 3.1]),
       ]),
       cast,
@@ -129,7 +141,10 @@ export async function writeMirrorRoom(directory: string) {
     ),
   ])
   const children = [walls, floor, trim, hung, ball, forms, mirror, lantern].map((mesh, k) =>
-    gltf.node({ name: ['walls', 'floor', 'trim', 'canvases', 'ball', 'forms', 'mirror', 'lantern'][k], mesh }),
+    gltf.node({
+      name: ['walls', 'floor', 'trim', 'canvases', 'ball', 'forms', 'mirror', 'lantern'][k],
+      mesh,
+    }),
   )
   gltf.node({ name: 'gallery', children }, true)
   await gltf.write(directory, 'gallery')
