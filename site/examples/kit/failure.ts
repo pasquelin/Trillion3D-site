@@ -3,7 +3,7 @@ import { overlay } from './overlay.ts'
 import { kitWord } from './words.ts'
 
 /**
- * What the reader sees when the example stops on an error — a model that did not load, a device
+ * What the reader sees when the example meets an error — a model that did not load, a device
  * the engine refused: a card naming the error, and its message in `failures`, a verdict's reasons.
  */
 let shown: HTMLElement | undefined
@@ -29,7 +29,7 @@ const failureText = (error: unknown) =>
     ? kitWord('failure', 'missingCache', 'The cooked cache is missing: run pnpm compile:caches')
     : messageOf(error)
 
-/** The card, once (the first error stopped the page); every error joins `failures`. */
+/** The card, once (it names the first error); every error joins `failures`. */
 function showFailure(error: unknown) {
   if (failures.add(messageOf(error)) && shown) return
   shown = document.createElement('div')
@@ -37,7 +37,7 @@ function showFailure(error: unknown) {
   shown.className =
     'pointer-events-auto absolute inset-x-3 top-3 mx-auto max-w-lg alert alert-soft alert-error'
   const title = document.createElement('strong')
-  title.textContent = kitWord('failure', 'title', 'This example stopped on an error')
+  title.textContent = kitWord('failure', 'title', 'This example hit an error')
   const detail = document.createElement('p')
   detail.className = 'text-xs break-words'
   detail.textContent = failureText(error)
