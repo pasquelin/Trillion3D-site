@@ -105,11 +105,10 @@ export function cinematicLook(world: LookWorld, engine: LookEngine) {
   world.camera.far = FAR
   world.scene.sky = SKY
   // The ground, the city's far field, primes the depth pyramid of a first image or a cut, so the
-  // hills hide what lies behind them from that image on; a moving car leaves no streak in the
-  // indirect light of the road it crossed; the meshes the page makes — the car, the signals —
-  // have their distance fields built on this device, for the shadows and the light they bounce.
+  // hills hide what lies behind them from that image on; the meshes the page makes — the car, the
+  // signals — have their distance fields built on this device, for the shadows and the light
+  // they bounce.
   world.hiz = { hizPrime: 'whenMissing' }
-  world.indirectLight = { screenProbeRejectBasedOnNormal: true }
   world.globalDistanceField = { runtimeMeshDistanceFields: true }
   return { sun: placeSun(world, engine), ...filmPasses(world, engine) }
 }
