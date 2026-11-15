@@ -18,6 +18,8 @@ interface CodeBlockProps {
   whole?: boolean
   /** Actions beside the copy button. */
   actions?: ReactNode
+  /** Offer to copy the code (by default). */
+  copyable?: boolean
 }
 
 export function CodeBlock({
@@ -28,12 +30,13 @@ export function CodeBlock({
   gaps,
   whole,
   actions,
+  copyable,
 }: CodeBlockProps) {
   const t = useWords(locale)
   const title = label ?? t('code.runnable')
   const lines = useMemo(() => highlightLines(code, language), [code, language])
   return (
-    <CodeSurface code={code} locale={locale} title={title} actions={actions}>
+    <CodeSurface code={code} locale={locale} title={title} actions={actions} copyable={copyable}>
       <div
         className="code-scroll"
         style={whole ? { maxHeight: 'none' } : undefined}

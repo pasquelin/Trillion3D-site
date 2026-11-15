@@ -4,9 +4,10 @@ import { exampleAddress, useWords } from '../i18n.ts'
 import { Alert } from '../ui/Alert.tsx'
 import { Button, LinkButton } from '../ui/Button.tsx'
 import { CodeBlock } from '../ui/CodeBlock.tsx'
-import { CodeSurface } from '../ui/CodeSurface.tsx'
+import { CodeSurface, writeClipboard } from '../ui/CodeSurface.tsx'
 import { Fab } from '../ui/Fab.tsx'
 import { Modal } from '../ui/Modal.tsx'
+import { PromptModal } from './PromptModal.tsx'
 import { RenderFrame } from '../ui/RenderFrame.tsx'
 import { Toast, useToast } from '../ui/Toast.tsx'
 import { SITE_NAME } from './DocPage.tsx'
@@ -26,38 +27,39 @@ interface DemoPageProps {
   sandbox?: ReactNode
   /** In the modal of the source, the link that opens it in the sandbox. */
   sandboxHref?: string
-  /** The example the demo is, when it is one: an action makes the project ZIP of its scene for
-   *  the editor and downloads it. */
-  project?: string
+  /** The example the demo is, when it is one: an action shows its prompt, the text that has an AI
+   *  recreate it, and another makes the project ZIP of its scene for the editor and downloads it. */
+  example?: string
 }
 
 /**
  * The page of a live demo: the demo fills the content area, and one floating button carries its
- * actions — its source (in a modal, to read and copy), the link to share, its scene as an editor
- * project when it has one, the demo's own controls panel, fullscreen and restart. In the sandbox, the source is edited beside the demo instead —
+ * actions — its source (in a modal, to read; it imports what only the site serves, so it is
+ * opened in the sandbox, never copied), the prompt that has an AI recreate it when it is an
+ * example, the link to share, its scene as an editor project when it is one, the demo's own
+ * controls panel, fullscreen and restart. In the sandbox, the source is edited beside the demo instead —
  * left of it on wide screens, above it on narrow ones — and runs when asked.
  */
-export function DemoPage({ file, title, sandbox, sandboxHref, project }: DemoPageProps) {
+export function DemoPage({ file, title, sandbox, sandboxHref, example }: DemoPageProps) {
   const { locale } = usePortal().route
   const t = useWords(locale)
   const demo = useDemo(file)
   const edits = useSandbox(file, demo.source)
   const [reading, setReading] = useState(false)
+  const [prompting, setPrompting] = useState(false)
   const [toast, showToast] = useToast()
   const view = useRef<HTMLDivElement | null>(null)
   const share = () =>
-    navigator.clipboard.writeText(location.href).then(
+    writeClipboard(location.href).then(
       () => showToast(t('demo.linkCopied')),
       () => showToast(t('demo.copyFailed')),
     )
   const editing = sandbox !== undefined
   // The project is cut and zipped in the page, by a chunk loaded on the first download.
-  const download = (example: string) => {
+  const download = (id: string) => {
     showToast(t('demo.projectPreparing'))
     import('../projects/editorProject.ts')
-      .then(({ downloadEditorProject }) =>
-        downloadEditorProject(example, title, demo.frame.current),
-      )
+      .then(({ downloadEditorProject }) => downloadEditorProject(id, title, demo.frame.current))
       .then((left) => {
         if (left.length) console.info(`The editor project leaves out: ${left.join(', ')}`)
       })
@@ -149,14 +151,24 @@ export function DemoPage({ file, title, sandbox, sandboxHref, project }: DemoPag
             label: t('demo.code'),
             onClick: () => setReading(true),
           },
+          ...(example
+            ? [
+                {
+                  id: 'prompt',
+                  icon: 'prompt' as const,
+                  label: t('demo.prompt'),
+                  onClick: () => setPrompting(true),
+                },
+              ]
+            : []),
           { id: 'share', icon: 'share' as const, label: t('demo.share'), onClick: share },
-          ...(project
+          ...(example
             ? [
                 {
                   id: 'download',
                   icon: 'download' as const,
                   label: t('demo.download'),
-                  onClick: () => download(project),
+                  onClick: () => download(example),
                 },
               ]
             : []),
@@ -194,6 +206,7 @@ export function DemoPage({ file, title, sandbox, sandboxHref, project }: DemoPag
           locale={locale}
           language="html"
           label={file}
+          copyable={false}
           actions={
             sandboxHref && (
               <LinkButton size="sm" variant="primary" href={sandboxHref}>
@@ -203,6 +216,15 @@ export function DemoPage({ file, title, sandbox, sandboxHref, project }: DemoPag
           }
         />
       </Modal>
+      {example && (
+        <PromptModal
+          example={example}
+          title={title}
+          locale={locale}
+          open={prompting}
+          onClose={() => setPrompting(false)}
+        />
+      )}
       <Toast message={toast} />
     </section>
   )
