@@ -1,0 +1,72 @@
+import { writeFile } from 'node:fs/promises'
+import { resolve } from 'node:path'
+import { launchChrome } from '../chrome.ts'
+import { ROOT } from '../engine.ts'
+import { drawnShare, RENDER_ONLY } from './examples/capture.ts'
+
+/**
+ * Draws the coastal city's key art — the still its loading screen shows (`kit/loadingCover.ts`) —
+ * with this engine, from the cooked city: the page's first view, the frame its menu's flight
+ * starts on, once the page says it has settled (`data-first-view`), at 1920×1080, written as WebP
+ * to `site/assets/examples/coastal-city/key-art.webp`.
+ *
+ * It reads the page from a site already built and served — the address given as its argument,
+ * `http://127.0.0.1:4251` by default —, as it is: the engine's own quality and resolution, as
+ * every reader gets them. The page opens for a capture (`?capture`): no menu, no loading screen,
+ * the first view held. A still mostly black is refused.
+ */
+const BASE = process.argv[2] ?? 'http://127.0.0.1:4251',
+  PAGE = 'examples/a-coastal-city.html',
+  ART = resolve(ROOT, 'site/assets/examples/coastal-city/key-art.webp')
+/** The size of the still, and the WebP quality it is encoded at. */
+const SIZE = { width: 1920, height: 1080 },
+  WEBP_QUALITY = 0.9
+/** How long a cold headless Chrome, the city's load and its first view may take, ms. */
+const SETTLE_WAIT_MS = 300_000
+/** How much longer a view that did not settle is drawn before its still is taken, ms. */
+const UNSETTLED_EXTRA_MS = 20_000
+/** The least share of the still's pixels drawn brighter than black (`drawnShare`). */
+const LEAST_DRAWN = 0.5
+
+const browser = await launchChrome({ headless: true })
+try {
+  const page = await browser.newPage({ viewport: SIZE, locale: 'en-US' })
+  const errors: string[] = []
+  page.on('pageerror', (error) => errors.push(error.message))
+  // The key art this run writes is not there yet the first time: the page's style asks for it.
+  page.on('console', (message) => {
+    const at = message.location().url
+    if (message.type() === 'error' && !at.endsWith('key-art.webp')) errors.push(message.text())
+  })
+  await page.goto(`${BASE}/${PAGE}?capture`)
+  const first = page.locator('html[data-first-view]')
+  await first.waitFor({ state: 'attached', timeout: SETTLE_WAIT_MS })
+  const view = await first.getAttribute('data-first-view')
+  if (errors.length) throw new Error(`${PAGE}: ${errors.join('; ')}`)
+  // Under a live sky the bounce light's probes may keep the view drawing past the page's bound:
+  // the view is then given more time, and only a still mostly black is refused.
+  if (view !== 'settled') {
+    console.warn(`${PAGE}: its first view did not settle within the page's bound (${view})`)
+    await page.waitForTimeout(UNSETTLED_EXTRA_MS)
+  }
+  const drawn = await drawnShare(page, 'canvas#view', 30)
+  if (drawn < LEAST_DRAWN)
+    throw new Error(`${PAGE}: the still is mostly black (${drawn.toFixed(2)} drawn)`)
+  const png = await page.locator('canvas#view').screenshot({ style: RENDER_ONLY })
+  // Encoded by the browser's own WebP encoder, the picture read back from the PNG shot.
+  const webp = await page.evaluate(
+    async ([shot, quality]: [string, number]) => {
+      const bitmap = await createImageBitmap(await (await fetch(shot)).blob())
+      const canvas = new OffscreenCanvas(bitmap.width, bitmap.height)
+      canvas.getContext('2d')?.drawImage(bitmap, 0, 0)
+      const blob = await canvas.convertToBlob({ type: 'image/webp', quality })
+      if (blob.type !== 'image/webp') throw new Error(`the browser encoded ${blob.type}`)
+      return [...new Uint8Array(await blob.arrayBuffer())]
+    },
+    [`data:image/png;base64,${png.toString('base64')}`, WEBP_QUALITY] as [string, number],
+  )
+  await writeFile(ART, Uint8Array.from(webp))
+  console.log(`${ART}: ${webp.length} bytes`)
+} finally {
+  await browser.close()
+}

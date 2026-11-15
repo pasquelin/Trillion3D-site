@@ -205,20 +205,27 @@ function ribs() {
   return normalMap(height, 3)
 }
 
-/** Writes the district's images under `directory/textures/`; returns their paths from it. */
-export async function writeDistrictTextures(directory: string) {
+/** The district's images, each drawn when asked for. */
+const IMAGES = { signs, perforated, fence, railing, leaves, ribs }
+type DistrictImage = keyof typeof IMAGES
+
+/** Writes `images` under `directory/textures/`, each `<name>.png`; returns their paths from it. */
+export async function writeTextures<Name extends string>(
+  directory: string,
+  images: Record<Name, Raster>,
+) {
   await mkdir(resolve(directory, 'textures'), { recursive: true })
-  const images = {
-    signs: signs(),
-    perforated: perforated(),
-    fence: fence(),
-    railing: railing(),
-    leaves: leaves(),
-    ribs: ribs(),
-  }
-  for (const [name, image] of Object.entries(images))
+  for (const [name, image] of Object.entries<Raster>(images))
     await writeFile(resolve(directory, `textures/${name}.png`), png(image))
   return Object.fromEntries(
     Object.keys(images).map((name) => [name, `textures/${name}.png`]),
-  ) as Record<keyof typeof images, string>
+  ) as Record<Name, string>
 }
+
+/** Writes the district's images `names`, every one unless named, under `directory/textures/`;
+ *  returns their paths from it. */
+export const writeDistrictTextures = (
+  directory: string,
+  names = Object.keys(IMAGES) as DistrictImage[],
+): Promise<Record<string, string>> =>
+  writeTextures(directory, Object.fromEntries(names.map((name) => [name, IMAGES[name]()])))

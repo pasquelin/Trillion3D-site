@@ -5,6 +5,7 @@ import { writeCafeFront } from './cafe-front.ts'
 import { writeChalet } from './chalet.ts'
 import { writeChessObj } from './chess-obj.ts'
 import { writeChessSet } from './chess-set.ts'
+import { writeCoastalCity } from './coastal-city.ts'
 import { writeCookedBlocks } from './cooked-blocks.ts'
 import { writeCourtyard } from './courtyard.ts'
 import { writeCushion } from './cushion.ts'
@@ -44,6 +45,9 @@ export const codeScenes = {
   'a-forest-of-one-tree': inCode(writeOneTree),
   'cooked-blocks': inCode(writeCookedBlocks),
   'long-district': inCode(writeDistrict),
+  // An invented port city of 2 × 2 km for a car chase, a world file of some six thousand actors
+  // and the plan its page drives by (`coastal-city.ts`).
+  'coastal-city': inCode(writeCoastalCity),
   'particles-responsive': inCode(writeSparks),
   'a-room-lit-in-advance': inCode(writeRoomLitInAdvance),
   'reflections-from-the-scene': inCode(writeMirrorRoom),
