@@ -22,6 +22,7 @@ import { resolveHlod } from '#engine/packages/sdk-core/src/contracts/hlodOptions
 import { materialJob } from '#engine/packages/sdk-core/src/contracts/materialOptions.ts'
 import { lightmapBakeJob } from '#engine/packages/sdk-core/src/contracts/lightmapBakeOptions.ts'
 import { partitionJobFields } from '#engine/packages/sdk-core/src/contracts/partitionOptions.ts'
+import { COASTAL_CITY_HLOD, COASTAL_CITY_PARTITION } from './docs/examples/coastal-city.ts'
 import { DISTRICT_HLOD } from './docs/examples/district.ts'
 import { HAMLETS_HLOD } from './docs/examples/hamlets.ts'
 import { ISLAND_HLOD, ISLAND_PARTITION } from './docs/examples/island-world.ts'
@@ -138,6 +139,14 @@ export const COOKED_SCENES: Record<string, CookedScene> = {
     ...example('a-world-from-a-world-file'),
     hlod: ISLAND_HLOD,
     partition: ISLAND_PARTITION,
+    threads: 4,
+  },
+  // The city's world file is cut into the grids and built into the HLOD its writer names
+  // (`coastal-city.ts`).
+  'coastal-city': {
+    ...example('coastal-city'),
+    hlod: COASTAL_CITY_HLOD,
+    partition: COASTAL_CITY_PARTITION,
     threads: 4,
   },
   'terrain-tiles-none': {
