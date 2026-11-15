@@ -53,6 +53,18 @@ push to `main`; its comments state each step. A manual run publishes only from `
 A scene too heavy to cook here lives in https://github.com/pasquelin/Trillion3D-openworld, served
 under `/openworld/`.
 
+### The Debug section
+
+Its examples are the engine's charts, small worlds made by code for one image or cadence problem,
+listed by the engine's `bench/kit/charts/index.ts` and never in the site: the build serves the one
+page `site/examples/debug/chart.html` at each chart's address, `examples/debug/<id>.html`
+(`site/app/examples/list.ts`, `scripts/docs/site.ts`), and bundles the charts as
+`runtime/charts.js`. A chart the engine adds takes, in every language, its words under
+`site/examples/i18n/<code>.json` (`<id>.words`: `title`, `shows`, `right`, the engine's English),
+its title in `gallery.titles`, and a word in the shared part `debug` for each new control; then its
+thumbnail. `site/app/examples/charts.test.ts` fails until the site's English follows the engine's.
+A chart has no prompt: its world is the engine's code.
+
 ## Add or translate documentation
 
 1. A guide or a note: an entry with a stable id in `site/content/entries/*.ts`, its words under

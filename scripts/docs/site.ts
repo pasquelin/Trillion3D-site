@@ -11,6 +11,7 @@ import { ROOT } from '../engine.ts'
 import { gitPathsSync } from '#engine/scripts/git/git-paths.ts'
 import { cacheOf, COOKED_SCENES, compileSiteCaches } from '../site-caches.ts'
 import { MODEL_LIBRARY, PLACED_LIST } from './examples/library.ts'
+import { writtenEntries } from '../../site/app/examples/list.ts'
 import { copyChanged } from './copy-changed.ts'
 import { buildFlags } from './build-flags.ts'
 import { FRAMED_MEASUREMENT_TAG, withMeasurement } from './measurement.ts'
@@ -33,6 +34,11 @@ const REDIRECTS: Record<string, string> = { 'report.html': '#/en/learn/home' }
 const METADATA_ENTRIES = ['index.html', 'robots.txt', ...Object.keys(REDIRECTS)]
 /** Source modules living beside the statics (the examples' kit) are not served. */
 const SOURCE_EXTENSIONS = new Set(['.ts', '.tsx'])
+/** The examples served from another source than their address (`RoadmapEntry.source`): the
+ *  Debug section's one page, written at each chart's address, never served under its own. */
+const SERVED_COPIES = writtenEntries.flatMap(({ file, source }) =>
+  source ? [{ file, source }] : [],
+)
 
 /** Removes from `folder` every entry `keep` does not name: the copy mirrors its sources. */
 async function prune(folder: string, keep: readonly string[]) {
@@ -40,17 +46,24 @@ async function prune(folder: string, keep: readonly string[]) {
     if (!keep.includes(name)) await rm(resolve(folder, name), { recursive: true, force: true })
 }
 
-/** Copies `source` into `target`, files only when missing or changed (`copyChanged`), sources
- * and the lists of placed library files (`PLACED_LIST`) never; what the sources do not have, the
- * copy loses. A `published` copy gives every page the measurement tag of a framed page: the
- * statics' pages are the examples the portal frames. */
-async function copyTree(source: string, target: string, published: boolean) {
+/** Copies `source` into `target`, files only when missing or changed (`copyChanged`), sources,
+ * the lists of placed library files (`PLACED_LIST`) and the `skipped` paths never; what the
+ * sources do not have, the copy loses. A `published` copy gives every page the measurement tag of
+ * a framed page: the statics' pages are the examples the portal frames. */
+async function copyTree(
+  source: string,
+  target: string,
+  published: boolean,
+  skipped: ReadonlySet<string> = new Set(),
+) {
   const entry = await stat(source)
   if (entry.isDirectory()) {
     await mkdir(target, { recursive: true })
-    const names = (await readdir(source)).filter((name) => name !== PLACED_LIST)
+    const names = (await readdir(source)).filter(
+      (name) => name !== PLACED_LIST && !skipped.has(resolve(source, name)),
+    )
     for (const name of names)
-      await copyTree(resolve(source, name), resolve(target, name), published)
+      await copyTree(resolve(source, name), resolve(target, name), published, skipped)
     await prune(target, names)
     return
   }
@@ -84,6 +97,9 @@ const scenes = Object.values(COOKED_SCENES)
 
 /** The engine's packages, under the root: what the API files and the runtime are built from. */
 export const ENGINE_PACKAGES = '.engine/packages'
+/** The engine's bench kit, under the root: the charts the runtime bundles for the Debug section
+ *  (`bench/kit/charts/`). */
+export const ENGINE_KIT = '.engine/bench/kit'
 
 /** Every step of `buildSite`, in its order: stale API files and caches first, then the build
  *  products (styles, engine runtime and portal in one folder, language flags), the statics last. */
@@ -112,6 +128,7 @@ export const SITE_STEPS: readonly SiteStep[] = [
     name: 'runtime',
     reads: [
       ENGINE_PACKAGES,
+      ENGINE_KIT,
       ...['app', 'content', 'demos', 'examples', 'i18n'].map((name) => `site/${name}`),
       'site/assets/examples/thumbnails',
     ],
@@ -159,8 +176,12 @@ async function writeMetadata(source: string, out: string, published: boolean) {
  * the root pages the site address shapes; `published`, with the audience measurement. */
 async function copyStatics(source: string, out: string, published = false) {
   await mkdir(out, { recursive: true })
+  const copied = new Set(SERVED_COPIES.map((page) => resolve(source, page.source)))
   for (const name of STATIC_ENTRIES)
-    await copyTree(resolve(source, name), resolve(out, name), published)
+    await copyTree(resolve(source, name), resolve(out, name), published, copied)
+  // Each copy once its folder is copied, which keeps none of them.
+  for (const page of SERVED_COPIES)
+    await copyTree(resolve(source, page.source), resolve(out, page.file), published)
   await writeMetadata(source, out, published)
   await prune(out, [...STATIC_ENTRIES, ...METADATA_ENTRIES, ...BUILT_FOLDERS])
 }

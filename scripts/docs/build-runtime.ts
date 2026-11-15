@@ -27,6 +27,10 @@ const RUNTIME_ENTRIES = {
   // The agent tools and `compareImages`, for the few pages that use them
   // (`site/examples/tools.ts`): too heavy for the engine module every page loads.
   tools: 'site/examples/tools.ts',
+  // The engine's charts (`bench/kit/charts/index.ts`), for the Debug section's page alone
+  // (`site/examples/debug/chart.html`): a chart builds its world with the families the page hands
+  // it, and the few `packages/math` helpers it reads are a chunk it shares with the engine.
+  charts: '.engine/bench/kit/charts/index.ts',
 }
 
 export async function buildRuntime(root: string, outdir: string) {

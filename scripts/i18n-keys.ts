@@ -2,14 +2,14 @@
 // the English one gives, each other language translates exactly the text of the generated API
 // reference that English shows (`site/content/reference/api.<language>.json`), and each gives
 // the examples' words (`site/examples/i18n/<language>.json`) with English's keys and `{blanks}`, and
-// the prompt of every written example (`site/content/prompts/<language>.json`).
+// the prompt of every written example that has one (`site/content/prompts/<language>.json`).
 // A key given on one side only is a page that would show a raw key, or a word nothing reads.
 import generated from '../site/content/reference/api.json' with { type: 'json' }
 import { DEFAULT_LANGUAGE } from '../site/content/i18n/dictionary.ts'
 import { existsSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { FLAG_SOURCE } from './docs/build-flags.ts'
-import { writtenExampleIds } from '../site/app/examples/list.ts'
+import { promptedExampleIds } from '../site/app/examples/list.ts'
 import { readJsonFolder } from '../site/content/i18n/jsonFolder.ts'
 import { referenceTexts } from '../site/content/reference/translate.ts'
 import type { Dictionary } from '../site/content/i18n/dictionary.ts'
@@ -110,12 +110,12 @@ function exampleMismatch(code: string, english: string[]): KeyMismatch[] {
   return compareKeys(file, english, leafKeys(given, '', blanks))
 }
 
-/** The prompts of `code`: one for each written example, no other. */
+/** The prompts of `code`: one for each written example that has one (`hasPrompt`), no other. */
 function promptMismatch(code: string): KeyMismatch[] {
   const file = `site/content/prompts/${code}.json`
   const given = PROMPTS[code]
   if (!given) return [{ file, missing: [file], extra: [] }]
-  return compareKeys(file, writtenExampleIds, Object.keys(given))
+  return compareKeys(file, promptedExampleIds, Object.keys(given))
 }
 
 /** The files of `folder` for a language the portal has no dictionary of: nothing checks them. */

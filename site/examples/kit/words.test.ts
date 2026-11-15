@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
 import { DIAGNOSTICS } from '#engine/packages/sdk-core/src/diagnostic/views.ts'
-import { fetchWords, statsWords } from './words.ts'
+import { exampleWord, fetchWords, loadWords, statsWords, words } from './words.ts'
 
 test("the stats panel names the view modes in the kit's words, beside its own", async (t) => {
   const kit = {
@@ -34,4 +34,32 @@ test("every view mode the engine lists is named in the kit's words, with what it
     [],
     'a mode without kit.viewHints shows the engine English hint',
   )
+})
+
+test("a page's words fall back on the part its head says it shares, its own first", async (t) => {
+  const dictionary = {
+    car: { controls: { speed: 'Car speed' }, words: { title: 'Car' } },
+    debug: {
+      controls: { speed: 'Speed', pause: 'Pause' },
+      words: { banner: '{shows}, right: {right}' },
+    },
+  }
+  t.mock.method(globalThis, 'fetch', async () => new Response(JSON.stringify(dictionary)))
+  const page = {
+    baseURI: 'https://site.test/examples/debug/car.html?lang=en',
+    documentElement: {},
+    querySelector: (selector: string) =>
+      selector === 'meta[name="words"]' ? { content: 'debug' } : null,
+    querySelectorAll: () => [],
+  }
+  // The page's address is the document's: its file names the example, `car`.
+  Object.defineProperty(globalThis, 'document', { value: page, configurable: true })
+  t.after(() => Reflect.deleteProperty(globalThis, 'document'))
+  await loadWords(page as unknown as Document)
+  assert.equal(exampleWord('', 'controls', 'speed'), 'Car speed')
+  assert.equal(exampleWord('', 'controls', 'pause'), 'Pause')
+  assert.equal(exampleWord('Count', 'controls', 'count'), 'Count')
+  const say = words()
+  assert.equal(say('title'), 'Car')
+  assert.equal(say('banner', { shows: 'A bar', right: 'no trail' }), 'A bar, right: no trail')
 })

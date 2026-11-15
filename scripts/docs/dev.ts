@@ -6,7 +6,7 @@ import { resolve, sep } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { createDocsServer, DOCS_PORT } from './serve.ts'
 import { inHead } from './measurement.ts'
-import { buildSite, ENGINE_PACKAGES, SITE_OUTPUT, SITE_STEPS } from './site.ts'
+import { buildSite, ENGINE_KIT, ENGINE_PACKAGES, SITE_OUTPUT, SITE_STEPS } from './site.ts'
 import { ROOT } from '../engine.ts'
 import { ignoredPaths } from '../git-paths.ts'
 import { contentType, listen } from '#engine/scripts/check/static-server.ts'
@@ -17,8 +17,9 @@ export const RELOAD_EVENTS = '/__docs-dev/reload'
 /** A framed example reloads with the page that frames it, never alone. */
 const RELOAD_SCRIPT = `<script>if (self === top) new EventSource('${RELOAD_EVENTS}').onmessage = () => location.reload();</script>`
 
-/** The folders followed, under the root: the engine, the site and its examples. */
-const FOLLOWED = [ENGINE_PACKAGES, 'site']
+/** The folders followed, under the root: the engine and its charts, the site and its examples. A
+ *  chart added or taken away changes the list of pages, which is read once: a restart shows it. */
+const FOLLOWED = [ENGINE_PACKAGES, ENGINE_KIT, 'site']
 /** The engine's checkout, under the root: its own ignore rules name what of it is a product. */
 const ENGINE_FOLDER = '.engine/'
 

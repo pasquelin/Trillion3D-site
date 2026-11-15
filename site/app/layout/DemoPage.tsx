@@ -28,19 +28,22 @@ interface DemoPageProps {
   /** In the modal of the source, the link that opens it in the sandbox. */
   sandboxHref?: string
   /** The example the demo is, when it is one: an action shows its prompt, the text that has an AI
-   *  recreate it, and another makes the project ZIP of its scene for the editor and downloads it. */
+   *  recreate it, when it has one (`prompted`), and another makes the project ZIP of its scene for
+   *  the editor and downloads it. */
   example?: string
+  /** Whether the example has a prompt: every one but the Debug section's (`hasPrompt`). */
+  prompted?: boolean
 }
 
 /**
  * The page of a live demo: the demo fills the content area, and one floating button carries its
  * actions — its source (in a modal, to read; it imports what only the site serves, so it is
  * opened in the sandbox, never copied), the prompt that has an AI recreate it when it is an
- * example, the link to share, its scene as an editor project when it is one, the demo's own
- * controls panel, fullscreen and restart. In the sandbox, the source is edited beside the demo instead —
- * left of it on wide screens, above it on narrow ones — and runs when asked.
+ * example that has one, the link to share, its scene as an editor project when it is one, the
+ * demo's own controls panel, fullscreen and restart. In the sandbox, the source is edited beside
+ * the demo instead — left of it on wide screens, above it on narrow ones — and runs when asked.
  */
-export function DemoPage({ file, title, sandbox, sandboxHref, example }: DemoPageProps) {
+export function DemoPage({ file, title, sandbox, sandboxHref, example, prompted }: DemoPageProps) {
   const { locale } = usePortal().route
   const t = useWords(locale)
   const demo = useDemo(file)
@@ -151,7 +154,7 @@ export function DemoPage({ file, title, sandbox, sandboxHref, example }: DemoPag
             label: t('demo.code'),
             onClick: () => setReading(true),
           },
-          ...(example
+          ...(example && prompted
             ? [
                 {
                   id: 'prompt',
@@ -216,7 +219,7 @@ export function DemoPage({ file, title, sandbox, sandboxHref, example }: DemoPag
           }
         />
       </Modal>
-      {example && (
+      {example && prompted && (
         <PromptModal
           example={example}
           title={title}
