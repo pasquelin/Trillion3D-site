@@ -53,7 +53,7 @@ export const ISLAND_PARTITION: PartitionJobOptions = {
 export const ISLAND_HLOD: HlodOptions = { levels: 3 }
 
 /** The rounded value, to a millimetre: the same bytes on every machine. */
-const mm = (value: number) => Math.round(snap(value) * 1000) / 1000
+export const mm = (value: number) => Math.round(snap(value) * 1000) / 1000
 
 /** An sdk-core shape as a scene mesh, untextured. */
 const part = (shape: Geometry): Mesh => ({ ...fromGeometry(shape), uvs: [] })
@@ -147,7 +147,7 @@ type Parts = [Mesh, number][]
 
 /** A model written as one glTF of one node, its foot at the origin, facing +z; `extras` are its
  *  mesh's, the build settings the compiler reads from the mesh itself. */
-async function writeModel(
+export async function writeModel(
   directory: string,
   name: string,
   build: (gltf: SceneGltf) => Parts,
@@ -172,7 +172,7 @@ const PLASTER = [0.74, 0.7, 0.62] as const,
   BARN_RED = [0.3, 0.045, 0.025] as const
 
 /** A cottage of white plaster under red tiles, 9 by 6 m, a chimney at one gable. */
-const cottage = (gltf: SceneGltf): Parts => {
+export const cottage = (gltf: SceneGltf): Parts => {
   const { slabs, attic: gable } = roof(9, 6, 2.8, 3.6)
   return [
     [
@@ -192,7 +192,7 @@ const cottage = (gltf: SceneGltf): Parts => {
 }
 
 /** A house of two storeys in ochre plaster under slate, 8 by 7 m. */
-const townhouse = (gltf: SceneGltf): Parts => {
+export const townhouse = (gltf: SceneGltf): Parts => {
   const { slabs, attic: gable } = roof(8, 7, 3.4, 6.4, 0.4)
   return [
     [
@@ -212,7 +212,7 @@ const townhouse = (gltf: SceneGltf): Parts => {
 }
 
 /** A long farmhouse of grey stone under red tiles, 16 by 7 m. */
-const farmhouse = (gltf: SceneGltf): Parts => {
+export const farmhouse = (gltf: SceneGltf): Parts => {
   const { slabs, attic: gable } = roof(16, 7, 3.4, 4)
   return [
     [
@@ -232,7 +232,7 @@ const farmhouse = (gltf: SceneGltf): Parts => {
 }
 
 /** A barn of red boards under a grey roof, 18 by 11 m, its wide doors on the gable. */
-const barn = (gltf: SceneGltf): Parts => {
+export const barn = (gltf: SceneGltf): Parts => {
   const { slabs, attic: gable } = roof(18, 11, 5, 6, 0.6)
   return [
     [
@@ -249,7 +249,7 @@ const barn = (gltf: SceneGltf): Parts => {
 
 /** The village church: a nave of pale stone under slate, 22 by 10 m, a round apse to the east,
  *  and a tower 26 m tall with a slate spire, its clock faces gilded. */
-const church = (gltf: SceneGltf): Parts => {
+export const church = (gltf: SceneGltf): Parts => {
   const { slabs, attic: gable } = roof(22, 10, 6, 9, 0.4)
   const apse = part(geometry.cylinder(5, 5, 9, 16).translate(0, 4.5, 0))
   // Half of the apse's drum shows past the nave's end.
@@ -381,7 +381,7 @@ async function writeWindmill(directory: string) {
 
 /** The lighthouse: a tower 24 m tall in red and white bands, a gallery, a lantern of lit glass
  *  and a red dome. */
-const lighthouse = (gltf: SceneGltf): Parts => {
+export const lighthouse = (gltf: SceneGltf): Parts => {
   const radius = (y: number) => 3.4 - (y / 24) * 1.2
   const bands = [[], []] as Mesh[][]
   for (let k = 0; k < 6; k++) {
@@ -455,6 +455,12 @@ const pine = (gltf: SceneGltf): Parts => {
     [trunk, gltf.material('bark', [0.07, 0.045, 0.03], { roughness: 0.95 })],
     [tiers, gltf.material('needles', [0.025, 0.07, 0.035], { roughness: 0.85 })],
   ]
+}
+
+/** The island's trees, each with the build settings its mesh carries: its far levels voxels. */
+export const ISLAND_TREES = {
+  oak: { build: oak, extras: { shapePreservation: 'voxelize', voxelLevel: 2 } },
+  pine: { build: pine, extras: { shapePreservation: 'voxelize' } },
 }
 
 /** A boulder about 2 m across, half sunk. */
@@ -538,7 +544,7 @@ async function writeWall(directory: string) {
 }
 
 /** A fishing boat 9 m long: a white hull with a blue sheer, a wheelhouse and a mast. */
-const boat = (gltf: SceneGltf): Parts => {
+export const boat = (gltf: SceneGltf): Parts => {
   const hull = moved(
     part(geometry.sphere(1, 20, 10, 0, TAU, HALF_PI, HALF_PI)),
     [0, 0.6, 0],
@@ -564,7 +570,7 @@ const boat = (gltf: SceneGltf): Parts => {
 }
 
 /** A timber pier 60 m long and 4 m wide on posts, running out along +z. */
-const pier = (gltf: SceneGltf): Parts => {
+export const pier = (gltf: SceneGltf): Parts => {
   const posts: Mesh[] = []
   for (let z = 0; z <= 60; z += 6)
     for (const x of [-1.8, 1.8])
@@ -1199,9 +1205,9 @@ export async function writeIslandWorld(models: string, directory: string) {
   // finer than its triangles, as the spruce's tiers are from its first; the oak's round crown
   // simplifies so well that its triangles always win, so it names the level of its DAG from which
   // every level is voxels (`voxelLevel`, a mesh build setting its `extras` carry): its second,
-  // its first left as triangles, which are cheap.
-  await writeModel(directory, 'oak', oak, { shapePreservation: 'voxelize', voxelLevel: 2 })
-  await writeModel(directory, 'pine', pine, { shapePreservation: 'voxelize' })
+  // its first left as triangles, which are cheap (`ISLAND_TREES`).
+  for (const [name, { build, extras }] of Object.entries(ISLAND_TREES))
+    await writeModel(directory, name, build, extras)
   await writeWall(directory)
   await writeWindmill(directory)
 

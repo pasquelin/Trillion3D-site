@@ -20,6 +20,10 @@ const RUNTIME_ENTRIES = {
   // and a piece builds with the engine families the page hands it. The few `packages/math`
   // constants and helpers they read are a chunk the engine shares, loaded once.
   kit: 'site/examples/kit/index.ts',
+  // The car chase's game (`a-coastal-city.html`), a module tree of its own beside the kit: it
+  // bundles nothing of the engine either, and the kit's pieces it builds on are a chunk the two
+  // share, loaded once.
+  chase: 'site/examples/chase/index.ts',
   // The agent tools and `compareImages`, for the few pages that use them
   // (`site/examples/tools.ts`): too heavy for the engine module every page loads.
   tools: 'site/examples/tools.ts',

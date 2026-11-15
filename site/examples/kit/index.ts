@@ -1,8 +1,8 @@
 /**
  * The example kit, served beside the engine as `runtime/kit.js`: what an example page needs
  * around its render and nothing of the engine — a settings panel it declares in a few lines,
- * a corner of the frame's measured counters on the page's first world, a game's menu and pause
- * while the mouse is free,
+ * a corner of the frame's measured counters on the page's first world, a game's loading screen
+ * (`loadingCover.ts`), its menu and pause while the mouse is free,
  * the point the pointer shows on the ground, a click told from a drag, a press and a hover whose
  * answer comes a frame later, a video file the viewer picks, and a seeded sequence that places
  * the same scene on every run, noise to make sounds
@@ -38,6 +38,7 @@ export {
   srgbByte,
   turnBands,
 } from './irradiance.ts'
+export { loadingCover } from './loadingCover.ts'
 export { playPickedVideo } from './media.ts'
 export { leafTexture, matcapBall } from './painted.ts'
 export { circling, ease, flights, mix, opening } from './opening.ts'

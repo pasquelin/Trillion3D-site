@@ -41,7 +41,7 @@ const ROAD = 8, // half the carriageway, metres
   CHART_FLOORS = 30
 
 /** An axis box of size `size` centred on `centre`. */
-const cuboid = (
+export const cuboid = (
   centre: readonly [number, number, number],
   size: readonly [number, number, number],
 ) => moved(box(size[0], size[1], size[2]), [...centre])
@@ -51,7 +51,7 @@ const X: Vec3 = [1, 0, 0],
   Z: Vec3 = [0, 0, 1]
 
 /** `mesh` turned `angle` radians about the unit `axis` through the origin (Rodrigues). */
-function rotated(mesh: Mesh, [kx, ky, kz]: Vec3, angle: number): Mesh {
+export function rotated(mesh: Mesh, [kx, ky, kz]: Vec3, angle: number): Mesh {
   const [c, s] = [snap(Math.cos(angle)), snap(Math.sin(angle))]
   const turned = (values: readonly number[]) => {
     const out = values.slice()
@@ -68,7 +68,7 @@ function rotated(mesh: Mesh, [kx, ky, kz]: Vec3, angle: number): Mesh {
 }
 
 /** A rod of `radius` from `a` to `b`, `sides` faces round, open at its ends: a cable, a spoke. */
-function rod(a: Vec3, b: Vec3, radius: number, sides = 4): Mesh {
+export function rod(a: Vec3, b: Vec3, radius: number, sides = 4): Mesh {
   const d = [b[0] - a[0], b[1] - a[1], b[2] - a[2]],
     length = length3(d[0], d[1], d[2])
   const along = lathe(
@@ -91,7 +91,7 @@ function rod(a: Vec3, b: Vec3, radius: number, sides = 4): Mesh {
 }
 
 /** A cable from `a` to `b` hanging `sag` metres at its middle, in `segments` straight rods. */
-function cable(a: Vec3, b: Vec3, sag: number, radius = 0.015, segments = 8): Mesh {
+export function cable(a: Vec3, b: Vec3, sag: number, radius = 0.015, segments = 8): Mesh {
   const at = (t: number): Vec3 => [
     a[0] + (b[0] - a[0]) * t,
     a[1] + (b[1] - a[1]) * t - 4 * sag * t * (1 - t),
@@ -126,7 +126,7 @@ function onTile(mesh: Mesh, tile: number): Mesh {
 }
 
 /** A box `size` at `centre` whose every face shows tile `tile` of the sign atlas. */
-const sign = (tile: number, size: Vec3, centre: Vec3) =>
+export const sign = (tile: number, size: Vec3, centre: Vec3) =>
   moved(onTile(fromGeometry(geometry.box(size[0], size[1], size[2])), tile), centre)
 
 /** The parts of a model, one mesh per material. */
@@ -136,8 +136,9 @@ const add = (parts: Parts, material: number, ...meshes: Mesh[]) =>
 const partsOf = (parts: Parts) =>
   [...parts].map(([material, meshes]) => [merge(meshes), material] as const)
 
-/** The district's materials. */
-function materials(gltf: SceneGltf, textures: Record<string, string>) {
+/** The district's materials, made by `gltf` — a scene's, or any that numbers the materials it is
+ *  asked for. */
+export function materials(gltf: Pick<SceneGltf, 'material'>, textures: Record<string, string>) {
   const m = gltf.material.bind(gltf)
   return {
     asphalt: m('asphalt', [0.11, 0.11, 0.12], { roughness: 0.92 }),
@@ -290,7 +291,7 @@ interface BlockFeatures {
 /** A block of flats `width` by `depth` with `floors` storeys over a shop floor: framed and glazed
  *  windows on all four faces, a ledge at every floor, a parapet, plant and a tank on the roof;
  *  and the `features` asked. Its faces along z are the street's, whichever side it stands. */
-function block(
+export function block(
   look: Materials,
   random: RandomStream,
   width: number,
@@ -550,7 +551,12 @@ interface TowerFeatures {
 
 /** A tower `width` square and `floors` storeys high: a dark core in a curtain wall of glass, its
  *  mullions every three metres and a transom band at every floor; and the `features` asked. */
-function tower(look: Materials, width: number, floors: number, features: TowerFeatures = {}) {
+export function tower(
+  look: Materials,
+  width: number,
+  floors: number,
+  features: TowerFeatures = {},
+) {
   const parts: Parts = new Map(),
     height = floors * 3.6,
     half = width / 2
@@ -694,7 +700,7 @@ function lamp(look: Materials) {
 
 /** A tree: a trunk, and a lumpy crown of `leaves` — or, with `cards`, a crown of crossed cards
  *  that the `leaves` cutout draws. */
-function tree(look: Materials, leaves: number, seed: number, cards = false) {
+export function tree(look: Materials, leaves: number, seed: number, cards = false) {
   const parts: Parts = new Map(),
     lumps = randomStream(seed)
   const phase = [lumps.uniform(0, TAU), lumps.uniform(0, TAU), lumps.uniform(0, TAU)]

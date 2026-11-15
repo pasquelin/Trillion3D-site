@@ -58,9 +58,7 @@ files and commits nothing: none stages, stashes, resets, switches or rebases.
 7. A commit goes on a branch `<issue>-<short-name>` cut from local `develop` (the commit hook
    refuses any other), never on `develop` or `main`. The site the boss reads is the main
    checkout's: what merged is rebuilt there before it is called done.
-8. **Before a merge**, on the diff that merges: the `simplify` skill, then the `code-review` skill,
-   by agents that wrote none of it; cure and repeat until a round finds no high or medium defect,
-   then stop; then the gate (rule 4). A clean branch merges fast-forward onto `develop` at once and
+8. **Before a merge**, on the diff that merges: `/full-review`; then the gate (rule 4). A clean branch merges fast-forward onto `develop` at once and
    is deleted; a merge the boss asks for goes at once, the unproven said in one line. Push, pull
    requests and the release that publishes the site wait for his word.
 9. All wording in the repository is in English. Commits carry no trailer, co-author, tool name or
