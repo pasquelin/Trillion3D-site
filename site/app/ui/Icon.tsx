@@ -11,6 +11,7 @@ const PATHS = {
   fullscreen: 'M4 9V4h5m6 0h5v5m0 6v5h-5m-6 0H4v-5',
   restart: 'M4 12a8 8 0 1 0 3-6.2M4 4v5h5',
   download: 'M12 4v11m-5-5 5 5 5-5M5 20h14',
+  prompt: 'M4 5h16v11H9l-5 4V5Zm4 4h8m-8 3h5',
 } as const
 
 export type IconName = keyof typeof PATHS
