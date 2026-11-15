@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs'
 import reference from '../../content/reference/api.json' with { type: 'json' }
-import { themedEntries } from './list.ts'
+import { pageSource, themedEntries } from './list.ts'
 import { entryIds, pageReads, uses, type ReferenceEntry } from './usage.ts'
 
 /** How many examples an API entry names: the first ones in the gallery's learning order. */
@@ -9,9 +9,9 @@ export const SHOWN = 6
 /** What each ready example reads of the engine (`pageReads`), in the gallery's order. */
 const pages = themedEntries
   .flatMap(({ ready }) => ready)
-  .map(({ id, file }) => ({
-    id,
-    ...pageReads(readFileSync(new URL(`../../${file}`, import.meta.url), 'utf8')),
+  .map((entry) => ({
+    id: entry.id,
+    ...pageReads(readFileSync(new URL(`../../${pageSource(entry)}`, import.meta.url), 'utf8')),
   }))
 
 /** The ready examples that use each API entry, by entry id, in the gallery's order, and each

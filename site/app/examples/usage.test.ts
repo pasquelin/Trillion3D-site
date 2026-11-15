@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
-import { readyEntries } from './list.ts'
+import { pageSource, readyEntries } from './list.ts'
 import { EXAMPLE_USES, SHOWN } from './usage.inline.ts'
 import { entryIds, pageReads, uses } from './usage.ts'
 
@@ -54,8 +54,8 @@ test("a member of a family of the world's names only pages that read it", () => 
   const examples = EXAMPLE_USES['world.controls.update'] ?? []
   assert.ok(examples.length > 0)
   for (const id of examples) {
-    const { file } = readyEntries.find((entry) => entry.id === id)!
-    const html = readFileSync(new URL(`../../${file}`, import.meta.url), 'utf8')
+    const entry = readyEntries.find((candidate) => candidate.id === id)!
+    const html = readFileSync(new URL(`../../${pageSource(entry)}`, import.meta.url), 'utf8')
     assert.match(html, /\.controls\.update\(/, `${id} never updates the controls`)
   }
 })

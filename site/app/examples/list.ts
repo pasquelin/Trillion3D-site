@@ -1,6 +1,7 @@
 import roadmap from '../../content/gallery-roadmap.json' with { type: 'json' }
 import { dictionaryOf, wordFor } from '../../content/i18n/dictionary.ts'
 import type { Locale } from '../../content/locale.ts'
+import { CHART_IDS } from './charts.inline.ts'
 import { EXAMPLE_THUMBNAILS } from './thumbnails.inline.ts'
 
 /** One entry of the gallery roadmap. A ready example has a file and no status. One still to write
@@ -11,12 +12,31 @@ import { EXAMPLE_THUMBNAILS } from './thumbnails.inline.ts'
 interface RoadmapEntry {
   id: string
   theme: string
+  /** Where the site serves the page. */
   file: string
+  /** The page's source under `site/`, when the build serves it at `file` from another one: the
+   *  Debug section's one page, served once per chart (`scripts/docs/site.ts`). */
+  source?: string
   status?: 'buildable' | 'needs-engine' | 'waiting-engine'
   issue?: number
 }
 
-const roadmapEntries = roadmap.entries as RoadmapEntry[]
+/** The Debug section: one example per chart of the engine (`bench/kit/charts/`), small worlds
+ *  made by code for one image or cadence problem, whose right image is known — in the order the
+ *  engine's index lists them (`CHART_IDS`), never typed here. Each is served at its own address
+ *  from the section's one page, which shows the chart its address names. */
+const DEBUG_THEME = 'debug'
+const chartEntries: RoadmapEntry[] = CHART_IDS.map((id) => ({
+  id,
+  theme: DEBUG_THEME,
+  file: `examples/debug/${id}.html`,
+  source: 'examples/debug/chart.html',
+}))
+
+const roadmapEntries = [...(roadmap.entries as RoadmapEntry[]), ...chartEntries]
+
+/** The source of an example's page, under `site/`. */
+export const pageSource = ({ file, source = file }: { file: string; source?: string }) => source
 
 /** Whether an example is complete: it has source and waits on no engine capability. */
 export const isReady = ({ file, status }: RoadmapEntry) => Boolean(file) && !status
@@ -31,8 +51,15 @@ export const writtenEntries = roadmapEntries.filter(({ file }) => Boolean(file))
 
 export const writtenExampleIds = writtenEntries.map(({ id }) => id)
 
-/** Each theme's presentation: runnable work first, then parked source, then unwritten titles. */
-export const themedEntries = roadmap.themes.map((theme) => {
+/** Whether an example has a prompt (`site/content/prompts/`): every written one but the Debug
+ *  section's, whose world is the engine's code and moves with it, not the page's. */
+export const hasPrompt = ({ theme }: { theme: string }) => theme !== DEBUG_THEME
+
+export const promptedExampleIds = writtenEntries.filter(hasPrompt).map(({ id }) => id)
+
+/** Each theme's presentation: runnable work first, then parked source, then unwritten titles.
+ *  The Debug section comes last. */
+export const themedEntries = [...roadmap.themes, DEBUG_THEME].map((theme) => {
   const entries = roadmapEntries.filter((entry) => entry.theme === theme)
   return {
     theme,
@@ -74,7 +101,10 @@ const FLAGSHIPS = [
 /** Examples kept off the home while a defect of the engine shows in them. */
 const HELD_BACK = ['a-robot-that-walks-and-waves']
 
-const shown = readyEntries.filter(({ id }) => !HELD_BACK.includes(id))
+// The Debug section's charts stay off the home too: probes of the engine, not its showcase.
+const shown = readyEntries.filter(
+  ({ id, theme }) => theme !== DEBUG_THEME && !HELD_BACK.includes(id),
+)
 const others = shown.filter(({ id }) => !FLAGSHIPS.includes(id))
 
 /** Every ready example not held back, in the home mosaic's order: each flagship, then four of
