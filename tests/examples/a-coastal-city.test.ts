@@ -208,7 +208,7 @@ test(
       await page.until(() => page.readout('Camera') === next, `the ${next} camera`, 300)
     }
     await page.frames(10)
-    assert.equal(world.controls.kind, 'vehicle', 'the keys drive, the page shoots')
+    assert.equal(world.controls.kind, 'pawn', 'the car stays in hand while the page shoots')
     assert.ok(world.camera.isCineCamera && world.camera.cropAspectRatio === LETTERBOX)
     key('KeyC', 'c')
     await page.until(() => page.readout('Camera') === 'chase', 'back to the chase', 300)

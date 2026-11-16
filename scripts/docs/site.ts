@@ -5,7 +5,7 @@
  * the same tree from the same function; nothing under `site/` is a build product.
  */
 import { mkdir, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises'
-import { extname, relative, resolve } from 'node:path'
+import { basename, dirname, extname, relative, resolve } from 'node:path'
 import { API_FILES, API_SOURCES, generateApiFiles } from '../generate-api-reference.ts'
 import { ROOT } from '../engine.ts'
 import { gitPathsSync } from '#engine/scripts/git/git-paths.ts'
@@ -48,13 +48,15 @@ async function prune(folder: string, keep: readonly string[]) {
 
 /** Copies `source` into `target`, files only when missing or changed (`copyChanged`), sources,
  * the lists of placed library files (`PLACED_LIST`) and the `skipped` paths never; what the
- * sources do not have, the copy loses. A `published` copy gives every page the measurement tag of
+ * sources do not have, the copy loses, except the `written` paths, which the caller writes after
+ * and which a pruned folder keeps. A `published` copy gives every page the measurement tag of
  * a framed page: the statics' pages are the examples the portal frames. */
 async function copyTree(
   source: string,
   target: string,
   published: boolean,
   skipped: ReadonlySet<string> = new Set(),
+  written: ReadonlySet<string> = new Set(),
 ) {
   const entry = await stat(source)
   if (entry.isDirectory()) {
@@ -63,8 +65,11 @@ async function copyTree(
       (name) => name !== PLACED_LIST && !skipped.has(resolve(source, name)),
     )
     for (const name of names)
-      await copyTree(resolve(source, name), resolve(target, name), published, skipped)
-    await prune(target, names)
+      await copyTree(resolve(source, name), resolve(target, name), published, skipped, written)
+    const kept = [...written]
+      .filter((path) => dirname(path) === target)
+      .map((path) => basename(path))
+    await prune(target, [...names, ...kept])
     return
   }
   if (SOURCE_EXTENSIONS.has(extname(source))) return
@@ -177,9 +182,10 @@ async function writeMetadata(source: string, out: string, published: boolean) {
 async function copyStatics(source: string, out: string, published = false) {
   await mkdir(out, { recursive: true })
   const copied = new Set(SERVED_COPIES.map((page) => resolve(source, page.source)))
+  const written = new Set(SERVED_COPIES.map((page) => resolve(out, page.file)))
   for (const name of STATIC_ENTRIES)
-    await copyTree(resolve(source, name), resolve(out, name), published, copied)
-  // Each copy once its folder is copied, which keeps none of them.
+    await copyTree(resolve(source, name), resolve(out, name), published, copied, written)
+  // Each copy once its folder is copied, which spares them from the prune.
   for (const page of SERVED_COPIES)
     await copyTree(resolve(source, page.source), resolve(out, page.file), published)
   await writeMetadata(source, out, published)
