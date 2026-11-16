@@ -9,7 +9,7 @@ import { DEFAULT_LANGUAGE } from '../site/content/i18n/dictionary.ts'
 import { existsSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { FLAG_SOURCE } from './docs/build-flags.ts'
-import { promptedExampleIds } from '../site/app/examples/list.ts'
+import { hasPrompt, writtenEntries } from '../site/app/examples/list.ts'
 import { readJsonFolder } from '../site/content/i18n/jsonFolder.ts'
 import { referenceTexts } from '../site/content/reference/translate.ts'
 import type { Dictionary } from '../site/content/i18n/dictionary.ts'
@@ -110,12 +110,15 @@ function exampleMismatch(code: string, english: string[]): KeyMismatch[] {
   return compareKeys(file, english, leafKeys(given, '', blanks))
 }
 
-/** The prompts of `code`: one for each written example that has one (`hasPrompt`), no other. */
+/** The written examples that have a prompt (`hasPrompt`). */
+const PROMPTED = writtenEntries.filter(hasPrompt).map(({ id }) => id)
+
+/** The prompts of `code`: one for each written example that has one, no other. */
 function promptMismatch(code: string): KeyMismatch[] {
   const file = `site/content/prompts/${code}.json`
   const given = PROMPTS[code]
   if (!given) return [{ file, missing: [file], extra: [] }]
-  return compareKeys(file, promptedExampleIds, Object.keys(given))
+  return compareKeys(file, PROMPTED, Object.keys(given))
 }
 
 /** The files of `folder` for a language the portal has no dictionary of: nothing checks them. */
