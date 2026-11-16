@@ -35,7 +35,7 @@ const METADATA_ENTRIES = ['index.html', 'robots.txt', ...Object.keys(REDIRECTS)]
 /** Source modules living beside the statics (the examples' kit) are not served. */
 const SOURCE_EXTENSIONS = new Set(['.ts', '.tsx'])
 /** The examples served from another source than their address (`RoadmapEntry.source`): the
- *  Debug section's one page, written at each chart's address, never served under its own. */
+ *  charts section's one page, written at each chart's address, never served under its own. */
 const SERVED_COPIES = writtenEntries.flatMap(({ file, source }) =>
   source ? [{ file, source }] : [],
 )
@@ -97,7 +97,7 @@ const scenes = Object.values(COOKED_SCENES)
 
 /** The engine's packages, under the root: what the API files and the runtime are built from. */
 export const ENGINE_PACKAGES = '.engine/packages'
-/** The engine's bench kit, under the root: the charts the runtime bundles for the Debug section
+/** The engine's bench kit, under the root: the charts the runtime bundles for the charts section
  *  (`bench/kit/charts/`). */
 export const ENGINE_KIT = '.engine/bench/kit'
 

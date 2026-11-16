@@ -31,7 +31,7 @@ interface DemoPageProps {
    *  recreate it, when it has one (`prompted`), and another makes the project ZIP of its scene for
    *  the editor and downloads it. */
   example?: string
-  /** Whether the example has a prompt: every one but the Debug section's (`hasPrompt`). */
+  /** Whether the example has a prompt: every one but the charts section's (`hasPrompt`). */
   prompted?: boolean
 }
 
