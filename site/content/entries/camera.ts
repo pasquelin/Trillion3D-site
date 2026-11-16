@@ -49,8 +49,7 @@ export const HOST_CAMERA: EntryNote[] = [
   },
   {
     id: 'readCameraWorld',
-    proof:
-      'packages/sdk-browser/src/camera/world.test.ts under a hostile rig; tests/integration/engine-without-three.test.ts',
+    proof: 'packages/sdk-browser/src/camera/worldHostileRig.test.ts under a hostile rig',
   },
   {
     id: 'holdCameraWorld',

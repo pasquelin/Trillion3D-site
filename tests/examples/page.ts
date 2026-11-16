@@ -22,9 +22,9 @@ import { fakeDevice } from '#engine/tests/kit/fakeDevice/fakeDevice.ts'
 import {
   FakeBuffer,
   FakeContext,
-} from '#engine/packages/sdk-browser/src/audio/fakeAudio.fixture.ts'
+} from '#engine/packages/sdk-browser/src/modules/audio/fakeAudio.fixture.ts'
 import { length3 } from '#engine/packages/math/src/vector/vector.ts'
-import type { ParticleEmitterSpec } from '#engine/packages/sdk-core/src/fluids/emitter.ts'
+import type { ParticleEmitterSpec } from '#engine/packages/sdk-core/src/modules/particles/emitter.ts'
 import { ROOT } from '../../scripts/engine.ts'
 import { pageWorlds, type PageWorld } from '../../site/examples/kit/pageWorld.ts'
 

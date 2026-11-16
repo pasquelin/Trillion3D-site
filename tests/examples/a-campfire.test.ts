@@ -6,13 +6,13 @@
 // landing bursts its debris and sparks.
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { ParticleEmitter } from '#engine/packages/sdk-core/src/fluids/emitter.ts'
-import type { PoolRing } from '#engine/packages/sdk-browser/src/particles/gpu/poolStep.ts'
-import { shareInto } from '#engine/packages/sdk-browser/src/particles/gpu/qualityShare.ts'
+import { ParticleEmitter } from '#engine/packages/sdk-core/src/modules/particles/emitter.ts'
+import type { PoolRing } from '#engine/packages/sdk-browser/src/modules/particles/gpu/poolStep.ts'
+import { shareInto } from '#engine/packages/sdk-browser/src/modules/particles/gpu/qualityShare.ts'
 import {
   stepRun,
   type RunDepth,
-} from '#engine/packages/sdk-browser/src/particles/gpu/stepRun.fixture.ts'
+} from '#engine/packages/sdk-browser/src/modules/particles/gpu/stepRun.fixture.ts'
 import { moduleCode } from '#engine/tests/kit/fakeDevice/fakeRecords.ts'
 import { perspectiveProjection } from '#engine/packages/math/src/projection/camera.ts'
 import { composeMatrix4 } from '#engine/packages/math/src/matrix/matrix4Compose.ts'

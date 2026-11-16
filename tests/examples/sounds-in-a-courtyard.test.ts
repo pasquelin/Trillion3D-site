@@ -7,7 +7,7 @@ import { test } from 'node:test'
 import type {
   FakeNode,
   FakeSource,
-} from '#engine/packages/sdk-browser/src/audio/fakeAudio.fixture.ts'
+} from '#engine/packages/sdk-browser/src/modules/audio/fakeAudio.fixture.ts'
 import { median, runExample, type ExamplePage } from './page.ts'
 
 /** The source playing the samples that last `seconds`. */
