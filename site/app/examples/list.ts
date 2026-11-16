@@ -55,8 +55,6 @@ export const writtenExampleIds = writtenEntries.map(({ id }) => id)
  *  section's, whose world is the engine's code and moves with it, not the page's. */
 export const hasPrompt = ({ theme }: { theme: string }) => theme !== CHARTS_THEME
 
-export const promptedExampleIds = writtenEntries.filter(hasPrompt).map(({ id }) => id)
-
 /** Each theme's presentation: runnable work first, then parked source, then unwritten titles.
  *  The charts section comes last. */
 export const themedEntries = [...roadmap.themes, CHARTS_THEME].map((theme) => {

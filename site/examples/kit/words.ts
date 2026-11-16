@@ -41,10 +41,16 @@ function requestedLanguage(url: URL, preferred: readonly string[]): string {
   return asked.toLowerCase().split('-')[0] || 'en'
 }
 
+/** What `node` holds at `path`: a word, a part of the dictionary, or nothing. */
+export const wordNode = (node: WordTree | string | undefined, path: readonly string[]) =>
+  path.reduce<WordTree | string | undefined>(
+    (at, part) => (typeof at === 'object' ? at[part] : undefined),
+    node,
+  )
+
 /** The word at `path`, or `undefined` when the dictionary has none there. */
 function lookup(path: readonly string[]): string | undefined {
-  let node: string | WordTree | undefined = tree
-  for (const part of path) node = typeof node === 'object' ? node[part] : undefined
+  const node = wordNode(tree, path)
   return typeof node === 'string' ? node : undefined
 }
 
@@ -66,8 +72,7 @@ export const kitWord = (group: string, key: string, fallback = labelOf(key)) =>
 
 /** The kit's whole section `kit.<group>` as the dictionary has it, empty when it has none. */
 const kitSection = (group: string): WordTree => {
-  const kit = tree.kit
-  const node = typeof kit === 'object' ? kit[group] : undefined
+  const node = wordNode(tree, ['kit', group])
   return typeof node === 'object' ? node : {}
 }
 

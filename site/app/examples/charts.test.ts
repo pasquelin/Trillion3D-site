@@ -7,7 +7,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
 import { CHARTS } from '#engine/bench/kit/charts/index.ts'
-import type { WordTree } from '../../examples/kit/words.ts'
+import { wordNode, type WordTree } from '../../examples/kit/words.ts'
 import { exampleTitle, hasPrompt, pageSource, themedEntries } from './list.ts'
 
 /** The section's one page, which every chart's address serves. */
@@ -16,13 +16,8 @@ const PAGE = 'examples/charts/chart.html'
 const read = (path: string) => readFileSync(new URL(`../../${path}`, import.meta.url), 'utf8')
 const english = JSON.parse(read('examples/i18n/en.json')) as WordTree
 const section = themedEntries.at(-1)!
-
-/** The word at `path` under `tree`, when there is one. */
-const wordAt = (tree: WordTree | string | undefined, path: readonly string[]) =>
-  path.reduce<WordTree | string | undefined>(
-    (node, key) => (typeof node === 'object' ? node[key] : undefined),
-    tree,
-  )
+/** The part of the words the section's pages share, as the page's head names it; empty if none. */
+const SHARED = /<meta name="words" content="([^"]+)"/.exec(read(PAGE))?.[1] ?? ''
 
 test("the charts section comes last, the engine's charts in the order its index lists them", () => {
   assert.equal(section.theme, 'charts')
@@ -40,17 +35,16 @@ test("the charts section comes last, the engine's charts in the order its index 
 test("a chart's English words are the engine's: its title in the list, its words in its page", () => {
   for (const { id, title, shows, right } of CHARTS) {
     assert.equal(exampleTitle(id, 'en'), title, `gallery.titles.${id}`)
-    assert.deepEqual(wordAt(english, [id, 'words']), { title, shows, right }, `${id}.words`)
+    assert.deepEqual(wordNode(english, [id, 'words']), { title, shows, right }, `${id}.words`)
   }
 })
 
 test("every chart's control is named, and every choice that is not a number, in the shared part", () => {
-  const shared = /<meta name="words" content="([^"]+)"/.exec(read(PAGE))?.[1]
-  assert.ok(shared, `${PAGE} names no part of the words it shares`)
-  assert.match(String(wordAt(english, [shared, 'words', 'banner'])), /\{shows\}.*\{right\}/s)
+  assert.ok(SHARED, `${PAGE} names no part of the words it shares`)
+  assert.match(String(wordNode(english, [SHARED, 'words', 'banner'])), /\{shows\}.*\{right\}/s)
   /** Whether the page of the chart `id` has a word at `path`: its own, or the shared part's. */
   const named = (id: string, ...path: string[]) =>
-    [id, shared].some((part) => typeof wordAt(english, [part, ...path]) === 'string')
+    [id, SHARED].some((part) => typeof wordNode(english, [part, ...path]) === 'string')
   for (const { id, controls = {} } of CHARTS)
     for (const [key, spec] of Object.entries(controls)) {
       assert.ok(named(id, 'controls', key), `${id}: no label for its control ${key}`)
@@ -61,24 +55,25 @@ test("every chart's control is named, and every choice that is not a number, in 
     }
 })
 
-test("the shared part names only what a chart declares, and no control changes the chart", () => {
-  const shared = /<meta name="words" content="([^"]+)"/.exec(read(PAGE))![1]!
+test('the shared part names only what a chart declares, and no control changes the chart', () => {
   const declared = CHARTS.flatMap(({ controls = {} }) => Object.entries(controls))
-  const named = wordAt(english, [shared, 'controls']) as WordTree
+  const named = wordNode(english, [SHARED, 'controls']) as WordTree
   for (const key of Object.keys(named))
     assert.ok(
       declared.some(([declaredKey]) => declaredKey === key),
-      `${shared}.controls.${key} is declared by no chart`,
+      `${SHARED}.controls.${key} is declared by no chart`,
     )
-  const choices = wordAt(english, [shared, 'choices']) as WordTree
+  const choices = wordNode(english, [SHARED, 'choices']) as WordTree
   for (const [key, words] of Object.entries(choices))
     for (const option of Object.keys(words as WordTree))
       assert.ok(
         declared.some(
           ([declaredKey, spec]) =>
-            declaredKey === key && Array.isArray(spec) && (spec as readonly unknown[]).includes(option),
+            declaredKey === key &&
+            Array.isArray(spec) &&
+            (spec as readonly unknown[]).includes(option),
         ),
-        `${shared}.choices.${key}.${option} is an option of no chart`,
+        `${SHARED}.choices.${key}.${option} is an option of no chart`,
       )
   // One page per chart, so no setting may switch to another chart: no choice lists a chart's id.
   const ids = new Set(CHARTS.map(({ id }) => id))
