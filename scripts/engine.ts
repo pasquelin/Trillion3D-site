@@ -31,18 +31,25 @@ export const ENGINE = resolve(ROOT, '.engine')
  *  the root's among them: the notices, `.gitmodules`). `packages`: the browser engine, its
  *  workers and WebAssembly, the maths, the public facade the API reference reads, the native
  *  compiler's crate and the Jolt submodule it links. `.cargo`: the compiler's build flags.
- *  `bench/kit`: the measurement contract the examples' kit reads. `scripts/release/installed-package`:
- *  the package fixture the Install page proof packs. The shared script folders the site's tools
+ *  `bench/kit`: the measurement contract the examples' kit reads, and the charts the site's charts
+ *  section shows (`bench/kit/charts`). `scripts/release/installed-package`:
+ *  the package fixture the Install page proof packs. `scripts/build`: the engine's lists of what
+ *  its bundle holds beside the page's module, its workers and resources (`workers.ts`,
+ *  `build-bundle.ts`, `built-resources.ts`), which the runtime build reads
+ *  (`docs/build-runtime.ts`). The shared script folders the site's tools
  *  import instead of copying: `scripts/git` (the maintained files, git's paths), `scripts/native`
  *  (the heavy-step lock), `scripts/lint` (the maths' inline forms) and `scripts/check` (the French
  *  words). The engine's page harness the examples' proofs run a page with in Node
  *  (`tests/examples/page.ts`): the bench's document and its clock (`bench/core`, `bench/dawn/page`,
- *  `bench/dawn/capture`), the tests' mock GPU device (`tests/kit`). */
+ *  `bench/dawn/capture`), the tests' mock GPU device (`tests/kit`); the capture's frames
+ *  (`capture/frames.ts`) read one value from `bench/dawn/machine`, `settleDevice` (the device's
+ *  answers, `deviceAnswers.ts`), and only types from it and from `bench/dawn/passes`. */
 const SPARSE = [
   'packages',
   '.cargo',
   'bench/kit',
   'scripts/release/installed-package',
+  'scripts/build',
   'scripts/git',
   'scripts/native',
   'scripts/lint',
@@ -50,6 +57,8 @@ const SPARSE = [
   'bench/core',
   'bench/dawn/page',
   'bench/dawn/capture',
+  'bench/dawn/machine',
+  'bench/dawn/passes',
   'tests/kit',
 ]
 
