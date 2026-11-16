@@ -15,22 +15,22 @@ interface RoadmapEntry {
   /** Where the site serves the page. */
   file: string
   /** The page's source under `site/`, when the build serves it at `file` from another one: the
-   *  Debug section's one page, served once per chart (`scripts/docs/site.ts`). */
+   *  charts section's one page, served once per chart (`scripts/docs/site.ts`). */
   source?: string
   status?: 'buildable' | 'needs-engine' | 'waiting-engine'
   issue?: number
 }
 
-/** The Debug section: one example per chart of the engine (`bench/kit/charts/`), small worlds
+/** The charts section: one example per chart of the engine (`bench/kit/charts/`), small worlds
  *  made by code for one image or cadence problem, whose right image is known — in the order the
  *  engine's index lists them (`CHART_IDS`), never typed here. Each is served at its own address
  *  from the section's one page, which shows the chart its address names. */
-const DEBUG_THEME = 'debug'
+const CHARTS_THEME = 'charts'
 const chartEntries: RoadmapEntry[] = CHART_IDS.map((id) => ({
   id,
-  theme: DEBUG_THEME,
-  file: `examples/debug/${id}.html`,
-  source: 'examples/debug/chart.html',
+  theme: CHARTS_THEME,
+  file: `examples/charts/${id}.html`,
+  source: 'examples/charts/chart.html',
 }))
 
 const roadmapEntries = [...(roadmap.entries as RoadmapEntry[]), ...chartEntries]
@@ -51,15 +51,15 @@ export const writtenEntries = roadmapEntries.filter(({ file }) => Boolean(file))
 
 export const writtenExampleIds = writtenEntries.map(({ id }) => id)
 
-/** Whether an example has a prompt (`site/content/prompts/`): every written one but the Debug
+/** Whether an example has a prompt (`site/content/prompts/`): every written one but the charts
  *  section's, whose world is the engine's code and moves with it, not the page's. */
-export const hasPrompt = ({ theme }: { theme: string }) => theme !== DEBUG_THEME
+export const hasPrompt = ({ theme }: { theme: string }) => theme !== CHARTS_THEME
 
 export const promptedExampleIds = writtenEntries.filter(hasPrompt).map(({ id }) => id)
 
 /** Each theme's presentation: runnable work first, then parked source, then unwritten titles.
- *  The Debug section comes last. */
-export const themedEntries = [...roadmap.themes, DEBUG_THEME].map((theme) => {
+ *  The charts section comes last. */
+export const themedEntries = [...roadmap.themes, CHARTS_THEME].map((theme) => {
   const entries = roadmapEntries.filter((entry) => entry.theme === theme)
   return {
     theme,
@@ -101,9 +101,9 @@ const FLAGSHIPS = [
 /** Examples kept off the home while a defect of the engine shows in them. */
 const HELD_BACK = ['a-robot-that-walks-and-waves']
 
-// The Debug section's charts stay off the home too: probes of the engine, not its showcase.
+// The charts section's charts stay off the home too: probes of the engine, not its showcase.
 const shown = readyEntries.filter(
-  ({ id, theme }) => theme !== DEBUG_THEME && !HELD_BACK.includes(id),
+  ({ id, theme }) => theme !== CHARTS_THEME && !HELD_BACK.includes(id),
 )
 const others = shown.filter(({ id }) => !FLAGSHIPS.includes(id))
 

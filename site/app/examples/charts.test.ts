@@ -1,4 +1,4 @@
-// The Debug section: one example per chart of the engine (`bench/kit/charts/index.ts`), in its
+// The charts section: one example per chart of the engine (`bench/kit/charts/index.ts`), in its
 // order, each served from the section's one page; a chart's words in the site are the engine's in
 // English (the other languages follow English, `check:i18n`, `check:translations`), and every
 // control it declares is named. A chart added, renamed or reworded in the engine fails here until
@@ -11,7 +11,7 @@ import type { WordTree } from '../../examples/kit/words.ts'
 import { exampleTitle, hasPrompt, pageSource, themedEntries } from './list.ts'
 
 /** The section's one page, which every chart's address serves. */
-const PAGE = 'examples/debug/chart.html'
+const PAGE = 'examples/charts/chart.html'
 
 const read = (path: string) => readFileSync(new URL(`../../${path}`, import.meta.url), 'utf8')
 const english = JSON.parse(read('examples/i18n/en.json')) as WordTree
@@ -24,14 +24,14 @@ const wordAt = (tree: WordTree | string | undefined, path: readonly string[]) =>
     tree,
   )
 
-test("the Debug section comes last, the engine's charts in the order its index lists them", () => {
-  assert.equal(section.theme, 'debug')
+test("the charts section comes last, the engine's charts in the order its index lists them", () => {
+  assert.equal(section.theme, 'charts')
   assert.deepEqual(
     section.ready.map(({ id }) => id),
     CHARTS.map(({ id }) => id),
   )
   for (const entry of section.ready) {
-    assert.equal(entry.file, `examples/debug/${entry.id}.html`)
+    assert.equal(entry.file, `examples/charts/${entry.id}.html`)
     assert.equal(pageSource(entry), PAGE)
     assert.equal(hasPrompt(entry), false, `${entry.id}: its world is the engine's, no prompt`)
   }
@@ -59,4 +59,31 @@ test("every chart's control is named, and every choice that is not a number, in 
         if (Number.isNaN(Number(option)))
           assert.ok(named(id, 'choices', key, option), `${id}: no word for ${key} ${option}`)
     }
+})
+
+test("the shared part names only what a chart declares, and no control changes the chart", () => {
+  const shared = /<meta name="words" content="([^"]+)"/.exec(read(PAGE))![1]!
+  const declared = CHARTS.flatMap(({ controls = {} }) => Object.entries(controls))
+  const named = wordAt(english, [shared, 'controls']) as WordTree
+  for (const key of Object.keys(named))
+    assert.ok(
+      declared.some(([declaredKey]) => declaredKey === key),
+      `${shared}.controls.${key} is declared by no chart`,
+    )
+  const choices = wordAt(english, [shared, 'choices']) as WordTree
+  for (const [key, words] of Object.entries(choices))
+    for (const option of Object.keys(words as WordTree))
+      assert.ok(
+        declared.some(
+          ([declaredKey, spec]) =>
+            declaredKey === key && Array.isArray(spec) && (spec as readonly unknown[]).includes(option),
+        ),
+        `${shared}.choices.${key}.${option} is an option of no chart`,
+      )
+  // One page per chart, so no setting may switch to another chart: no choice lists a chart's id.
+  const ids = new Set(CHARTS.map(({ id }) => id))
+  for (const [key, spec] of declared)
+    if (Array.isArray(spec))
+      for (const option of spec as readonly unknown[])
+        assert.ok(!ids.has(String(option)), `the control ${key} switches to the chart ${option}`)
 })

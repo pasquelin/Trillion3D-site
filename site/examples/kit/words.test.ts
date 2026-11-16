@@ -39,17 +39,17 @@ test("every view mode the engine lists is named in the kit's words, with what it
 test("a page's words fall back on the part its head says it shares, its own first", async (t) => {
   const dictionary = {
     car: { controls: { speed: 'Car speed' }, words: { title: 'Car' } },
-    debug: {
+    charts: {
       controls: { speed: 'Speed', pause: 'Pause' },
       words: { banner: '{shows}, right: {right}' },
     },
   }
   t.mock.method(globalThis, 'fetch', async () => new Response(JSON.stringify(dictionary)))
   const page = {
-    baseURI: 'https://site.test/examples/debug/car.html?lang=en',
+    baseURI: 'https://site.test/examples/charts/car.html?lang=en',
     documentElement: {},
     querySelector: (selector: string) =>
-      selector === 'meta[name="words"]' ? { content: 'debug' } : null,
+      selector === 'meta[name="words"]' ? { content: 'charts' } : null,
     querySelectorAll: () => [],
   }
   // The page's address is the document's: its file names the example, `car`.
