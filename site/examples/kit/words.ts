@@ -8,7 +8,7 @@ import type { StatsWords } from '#engine/packages/sdk-core/src/modules/stats/wor
  * `game` and free `words`. The language is `?lang=<code>` on the example's address (a portal
  * frame sets it; a sandbox sets it on its `<base>`), else the browser's, else English. Pages of
  * one kind share a part the words of each fall back on, named in their head by
- * `<meta name="words" content="<part>">`: the Debug section's, `debug` (its controls, its
+ * `<meta name="words" content="<part>">`: the charts section's, `charts` (its controls, its
  * banner's line). A word the dictionary lacks falls back on what the code gives: a humanised
  * key, an identifier.
  */

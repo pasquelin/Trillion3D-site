@@ -2,7 +2,7 @@ import roadmap from '../../content/gallery-roadmap.json' with { type: 'json' }
 import { CHARTS } from '#engine/bench/kit/charts/index.ts'
 
 /** The ids of the engine's charts (`bench/kit/charts/index.ts`), in the order its index lists
- *  them: the Debug section's examples (`list.ts`). Read when the portal is built, so the bundle
+ *  them: the charts section's examples (`list.ts`). Read when the portal is built, so the bundle
  *  holds the ids and no chart (`scripts/docs/inline-modules.ts`). */
 export const CHART_IDS = CHARTS.map(({ id }) => id)
 
