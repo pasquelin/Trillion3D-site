@@ -1,6 +1,6 @@
 import type { EntryNote } from '../model.ts'
 
-/** What the reference adds by hand to the compiler and job entries: a longer text and an example. */
+/** What is added by hand to the compiler and job entries: a longer text and an example. */
 export const LIFECYCLE: EntryNote[] = [
   {
     id: 'prepare',

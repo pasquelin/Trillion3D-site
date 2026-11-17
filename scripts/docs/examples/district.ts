@@ -928,7 +928,7 @@ const spin = (axis: Vec3, phase: number, turns: number, step: number) =>
  *  the simple form — HLOD 0 the objects themselves, three merged levels above it, each baking the
  *  normal, roughness, metallic, specular and emissive images beside the base colour — in the expert
  *  form, so that each merged level also gets a distance field (`allowDistanceField`, off by default
- *  on a merged layer, as the reference's builder has it): the sun's field shadow then
+ *  on a merged layer): the sun's field shadow then
  *  reaches the merged levels past the last shadow map. No object carries a mark: every placed
  *  object enters the first layer, `hlod0`. What moves — the driving cars, the tram, the wheel, the
  *  rotors, the flags, the lift — is never placed in a cell, so it enters no HLOD. The last level is
