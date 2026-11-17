@@ -11,8 +11,7 @@ import { blur, png, raster, valueNoise } from './raster.ts'
 import { box } from './solids.ts'
 
 /**
- * The road's one tile, its verge's one piece a side and its rail's one piece, modelled as Unreal
- * models a spline mesh: their length along X, across them along Y (+Y to the left once bent), up
+ * The road's one tile, its verge's one piece a side and its rail's one piece, modelled for a spline mesh: their length along X, across them along Y (+Y to the left once bent), up
  * along Z. Each is cut along X every half metre, so that a bend has vertices to curve.
  */
 const TILE = 4,
@@ -246,7 +245,7 @@ function grassImage() {
  * long left —, its road a hundred copies of one straight tile 4 m long, its rail a hundred copies
  * of one straight piece, and where the road stands above the field a verge of one straight piece a
  * side: each node naming the curve the compiler bends its copy along as it cooks the scene
- * (`extras.splineMesh`, the fields of Unreal's spline mesh component). The road's: the two ends
+ * (`extras.splineMesh`, the fields of the engine's spline mesh). The road's: the two ends
  * and tangents of a cubic Hermite stretch of the circuit — its height that of the banking's lift,
  * its tangents rising with it —, and its banking in the turns (`startRoll`, `endRoll`), leaning
  * into each, its centre lifted so its lower edge stays on the grass. A verge's: the same stretch,
