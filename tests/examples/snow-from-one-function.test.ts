@@ -1,4 +1,4 @@
-// One material function called by three materials and one parameter collection in their page, on
+// One material part called by three materials and one parameter collection in their page, on
 // the mock device: the three graphs call the function, the snow the collection holds rises and
 // falls as the buttons ask, and the wetness slider writes the collection.
 import assert from 'node:assert/strict'

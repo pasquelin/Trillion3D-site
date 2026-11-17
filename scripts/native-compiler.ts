@@ -66,7 +66,7 @@ export interface FullCompile {
   responsive?: ResponsiveOption
   /** Settings by material name (`resolveMaterials`); none when left out. */
   materials?: MaterialsOption
-  /** The volumetric lightmap the compiler bakes (`lightmapBakeJob`): `true` its defaults, or its
+  /** The baked light volume the compiler bakes (`lightmapBakeJob`): `true` its defaults, or its
    *  settings; none when left out. */
   lightmapBake?: LightmapBakeOption
   /** The partition's scheme and grids (`partitionFlags`): its cells' size and loading range, or
