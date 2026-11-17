@@ -28,21 +28,13 @@ export const ENGINE_ERROR_CODES: readonly (readonly string[])[] = [
     'DUPLICATE_SCENE_DENSITY_VOLUME',
     'UNKNOWN_SCENE_DENSITY_VOLUME',
   ],
-  [
-    'INVALID_SCENE_FOG_SPHERE',
-    'DUPLICATE_SCENE_FOG_SPHERE',
-    'UNKNOWN_SCENE_FOG_SPHERE',
-  ],
+  ['INVALID_SCENE_FOG_SPHERE', 'DUPLICATE_SCENE_FOG_SPHERE', 'UNKNOWN_SCENE_FOG_SPHERE'],
   [
     'INVALID_SCENE_PLANAR_REFLECTION',
     'DUPLICATE_SCENE_PLANAR_REFLECTION',
     'UNKNOWN_SCENE_PLANAR_REFLECTION',
   ],
-  [
-    'INVALID_SCENE_CUBE_CAPTURE',
-    'DUPLICATE_SCENE_CUBE_CAPTURE',
-    'UNKNOWN_SCENE_CUBE_CAPTURE',
-  ],
+  ['INVALID_SCENE_CUBE_CAPTURE', 'DUPLICATE_SCENE_CUBE_CAPTURE', 'UNKNOWN_SCENE_CUBE_CAPTURE'],
   ['INVALID_MATERIAL', 'UNKNOWN_MATERIAL', 'MATERIAL_CLASS_CHANGE', 'MATERIAL_TEXTURE_SHARED'],
   ['MATERIAL_CEILING'],
   ['TEXTURE_BUDGET'],
@@ -69,6 +61,7 @@ export const ENGINE_ERROR_CODES: readonly (readonly string[])[] = [
   ['HEADLESS_WORLD'],
   ['SESSION_OPEN_FAILED'],
   ['FAMILY_LOAD_FAILED'],
+  ['MEMORY_REFUSED'],
   ['UNSUPPORTED_SCENE_FORMAT', 'SCENE_NOT_SAVABLE'],
   ['PHYSICS_BUDGET', 'PHYSICS_NESTED', 'PHYSICS_FAILED', 'PHYSICS_DIVERGED'],
   ['PHYSICS_FORMAT', 'PHYSICS_OFF'],
@@ -85,8 +78,8 @@ export const ENGINE_ERROR_CODES: readonly (readonly string[])[] = [
     'INVALID_REFERENCE',
     'CAPTURE_SIZE',
   ],
-  ['INVALID_MODULE_OPTION', 'MODULE_MISSING'],
-  ['INVALID_FIXED_TIME_STEP'],
+  ['INVALID_MODULE_OPTION', 'MODULE_MISSING', 'MODULE_OFF'],
+  ['INVALID_FIXED_TIME_STEP', 'SEQUENCES_NOT_FIXED'],
   ['INVALID_SEQUENCE'],
   ['PARTICLE_BURST'],
   // Thrown by the engine, with codes of their own.
@@ -178,6 +171,8 @@ export const ENGINE_ERROR_MEANINGS: Readonly<Record<string, string>> = {
     "The world's session could not open, for a reason with no code of its own (`world.diagnostic.error`): the error thrown is in `details.cause`.",
   FAMILY_LOAD_FAILED:
     'An optional family of the engine (physics, particles, transmission, deformation, effects, guides, diagnostics, measurement, world stream, impostors, page decoder, WebGPU renderer) did not load, its import tried again first (`T3D-E090`): `details.family` names it, on `world.diagnostic.error`. The frames that draw with it wait, and it is asked again on the next use.',
+  MEMORY_REFUSED:
+    'The browser refused the engine the memory it asked for (a compiler or kernel WebAssembly memory, or an allocation of the compiler): nothing was kept, and the next caller asks again.',
   UNSUPPORTED_SCENE_FORMAT:
     'A saved scene is of another format or version, or holds what a saved scene cannot store.',
   PHYSICS_BUDGET:
@@ -191,9 +186,11 @@ export const ENGINE_ERROR_MEANINGS: Readonly<Record<string, string>> = {
   REFERENCE_SHADOWS_REDUCED:
     'The reference image was refused, and its code names why: the shadows draw coarser than asked (`REFERENCE_SHADOWS_REDUCED`), the view did not hold its image (`REFERENCE_NOT_HELD`), a sample was not drawn, the canvas resized, another capture ran, the device cannot hold the mean, a planar mirror is in view, or an option or the capture size is not usable.',
   INVALID_MODULE_OPTION:
-    'A module was set to what it does not take: `true`, `false` or an object of its parts (`INVALID_MODULE_OPTION`). A module needs another that is not registered (`MODULE_MISSING`).',
+    'A module was set to what it does not take: `true`, `false` or an object of its parts (`INVALID_MODULE_OPTION`). A module needs another that is not registered (`MODULE_MISSING`). A call needs a module (or a part of one) that is switched off, or of a world disposed (`MODULE_OFF`): `details.module` names it, and the message says how to switch it on.',
   INVALID_FIXED_TIME_STEP:
     '`fixedTimeStep` is not a finite number of milliseconds above zero: a world on it would never live a frame, or live it backwards.',
+  SEQUENCES_NOT_FIXED:
+    'The image sequences were asked to restart (`world.diagnostic.restartSequences`) in a world on the wall clock: they restart only in a world on a fixed time step (`fixedTimeStep`), where two runs draw the same image at the same frame.',
   INVALID_SEQUENCE:
     'A sequence or a curve is one the engine cannot play, and the message names what is wrong: missing settings, tracks, keys, root, voice, mixer or camera, an end before its start, a `playRate` not above 0, a `loopCount` below −1, a number that is not finite, a name that is none of the kinds, properties or completions it takes, or a value a track cannot hold.',
   PARTICLE_BURST:
