@@ -117,7 +117,7 @@ export const COOKED_SCENES: Record<string, CookedScene> = {
     responsive: SPARKS_RESPONSIVE,
     materials: SPARKS_MATERIALS,
   },
-  // The room's volumetric lightmap is baked by the compiler as its example's code names it
+  // The room's baked light volume is baked by the compiler as its example's code names it
   // (`ROOM_BAKE`).
   'a-room-lit-in-advance': { ...example('a-room-lit-in-advance'), lightmapBake: ROOM_BAKE },
   // The same room baked coarse, into a cache of its own beside the fine one

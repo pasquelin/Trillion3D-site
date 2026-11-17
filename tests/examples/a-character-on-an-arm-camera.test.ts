@@ -1,4 +1,4 @@
-// The character on its spring arm in its page, on the mock device: the camera stands the arm's
+// The character on its arm camera in its page, on the mock device: the camera stands the arm's
 // length behind the eye; the autopilot hands the character the game's walk in place of the keys
 // and walks it round the ring; a shorter arm brings the camera in; the top view holds the arm's
 // pitch.
@@ -13,11 +13,11 @@ const controlsOf = (page: ExamplePage) =>
 
 const metres = (text: string) => Number.parseFloat(text)
 
-test('a spring arm behind the character, and a walk the game hands it', async (t) => {
-  const page = await runExample('a-character-on-a-spring-arm')
+test('an arm camera behind the character, and a walk the game hands it', async (t) => {
+  const page = await runExample('a-character-on-an-arm-camera')
   t.after(() => page.close())
   await page.frames(30)
-  assert.equal(page.banner().title, 'A character on a spring arm')
+  assert.equal(page.banner().title, 'A character on an arm camera')
   const reach = metres(page.readout('Camera from the eye'))
   assert.ok(Math.abs(reach - Math.hypot(4, 0.5, 0.3)) < 0.6, `the arm's length behind (${reach} m)`)
 

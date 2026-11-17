@@ -741,7 +741,7 @@ export async function writeHero(models: string, directory: string) {
     keys.map(([time, pose]): [number, Pose] => [time, grounded(pose, rest)])
   clip('getUpFaceUp', onFloor(GET_UP_FACE_UP))
   clip('getUpFaceDown', onFloor(GET_UP_FACE_DOWN))
-  // The walk in the seven other ways round, at its pace, for a blend space of two parameters
+  // The walk in the seven other ways round, at its pace, for a blend grid of two parameters
   // (`animation.graph`): backwards, the toes landing first; to each side in quick short steps,
   // the feet set a little wider so that the legs never cross; on each slant between.
   const SLANT = Math.SQRT1_2

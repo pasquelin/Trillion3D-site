@@ -24,14 +24,14 @@ export const ENGINE_ERROR_CODES: readonly (readonly string[])[] = [
   ['INVALID_SCENE_FOG_VOLUME', 'DUPLICATE_SCENE_FOG_VOLUME', 'UNKNOWN_SCENE_FOG_VOLUME'],
   ['INVALID_SCENE_DECAL', 'DUPLICATE_SCENE_DECAL', 'UNKNOWN_SCENE_DECAL'],
   [
-    'INVALID_SCENE_HETEROGENEOUS_VOLUME',
-    'DUPLICATE_SCENE_HETEROGENEOUS_VOLUME',
-    'UNKNOWN_SCENE_HETEROGENEOUS_VOLUME',
+    'INVALID_SCENE_DENSITY_VOLUME',
+    'DUPLICATE_SCENE_DENSITY_VOLUME',
+    'UNKNOWN_SCENE_DENSITY_VOLUME',
   ],
   [
-    'INVALID_SCENE_LOCAL_FOG_VOLUME',
-    'DUPLICATE_SCENE_LOCAL_FOG_VOLUME',
-    'UNKNOWN_SCENE_LOCAL_FOG_VOLUME',
+    'INVALID_SCENE_FOG_SPHERE',
+    'DUPLICATE_SCENE_FOG_SPHERE',
+    'UNKNOWN_SCENE_FOG_SPHERE',
   ],
   [
     'INVALID_SCENE_PLANAR_REFLECTION',
@@ -39,9 +39,9 @@ export const ENGINE_ERROR_CODES: readonly (readonly string[])[] = [
     'UNKNOWN_SCENE_PLANAR_REFLECTION',
   ],
   [
-    'INVALID_SCENE_REFLECTION_CAPTURE',
-    'DUPLICATE_SCENE_REFLECTION_CAPTURE',
-    'UNKNOWN_SCENE_REFLECTION_CAPTURE',
+    'INVALID_SCENE_CUBE_CAPTURE',
+    'DUPLICATE_SCENE_CUBE_CAPTURE',
+    'UNKNOWN_SCENE_CUBE_CAPTURE',
   ],
   ['INVALID_MATERIAL', 'UNKNOWN_MATERIAL', 'MATERIAL_CLASS_CHANGE', 'MATERIAL_TEXTURE_SHARED'],
   ['MATERIAL_CEILING'],
@@ -72,7 +72,7 @@ export const ENGINE_ERROR_CODES: readonly (readonly string[])[] = [
   ['UNSUPPORTED_SCENE_FORMAT', 'SCENE_NOT_SAVABLE'],
   ['PHYSICS_BUDGET', 'PHYSICS_NESTED', 'PHYSICS_FAILED', 'PHYSICS_DIVERGED'],
   ['PHYSICS_FORMAT', 'PHYSICS_OFF'],
-  ['NO_VEHICLE', 'NO_PAWN', 'INVALID_PAWN'],
+  ['NO_VEHICLE', 'NO_AVATAR', 'INVALID_AVATAR'],
   ['GUIDE_CEILING'],
   [
     'REFERENCE_SHADOWS_REDUCED',
@@ -139,10 +139,10 @@ export const ENGINE_ERROR_MEANINGS: Readonly<Record<string, string>> = {
   INVALID_SCENE_FOG_VOLUME: 'A fog volume is malformed, doubled or unknown.',
   INVALID_SCENE_DECAL:
     'A decal is malformed, doubled or unknown: `details` names the field that is not what it expects.',
-  INVALID_SCENE_HETEROGENEOUS_VOLUME: 'A heterogeneous volume is malformed, doubled or unknown.',
-  INVALID_SCENE_LOCAL_FOG_VOLUME: 'A local fog volume is malformed, doubled or unknown.',
+  INVALID_SCENE_DENSITY_VOLUME: 'A density volume is malformed, doubled or unknown.',
+  INVALID_SCENE_FOG_SPHERE: 'A fog sphere is malformed, doubled or unknown.',
   INVALID_SCENE_PLANAR_REFLECTION: 'A planar reflection is malformed, doubled or unknown.',
-  INVALID_SCENE_REFLECTION_CAPTURE: 'A reflection capture is malformed, doubled or unknown.',
+  INVALID_SCENE_CUBE_CAPTURE: 'A cube capture is malformed, doubled or unknown.',
   INVALID_TRANSFORM:
     "A node's placement is not a usable matrix, or a node would be its own ancestor.",
   UNKNOWN_SCENE_NODE:
@@ -185,7 +185,7 @@ export const ENGINE_ERROR_MEANINGS: Readonly<Record<string, string>> = {
   PHYSICS_FORMAT:
     "A compiled model's cooked physics (`physics.json`) is of another format, or was cooked by another Jolt than the engine's (`PHYSICS_FORMAT`): compile it again. An exact raycast was asked with the physics off (`PHYSICS_OFF`).",
   NO_VEHICLE:
-    "`world.controls.kind` was set to `'vehicle'` while `world.controls.vehicle` is `null`, or to `'pawn'` with no pawn in hand (`NO_PAWN`): there is nothing to drive. `possess` refuses what it cannot take with `INVALID_PAWN`.",
+    "`world.controls.kind` was set to `'vehicle'` while `world.controls.vehicle` is `null`, or to `'avatar'` with no avatar in hand (`NO_AVATAR`): there is nothing to drive. `possess` refuses what it cannot take with `INVALID_AVATAR`.",
   GUIDE_CEILING:
     'A `world.guides` call would hold more vertices than `GUIDE_VERTEX_CEILING`; nothing of it was added.',
   REFERENCE_SHADOWS_REDUCED:
