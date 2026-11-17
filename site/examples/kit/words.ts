@@ -2,7 +2,7 @@ import type { StatsWords } from '#engine/packages/sdk-core/src/modules/stats/wor
 
 /**
  * The examples' words, in the reader's language. One dictionary a language,
- * `examples/i18n/<code>.json` beside the example pages, English the reference: a `kit` part for
+ * `examples/i18n/<code>.json` beside the example pages, English the source: a `kit` part for
  * the kit's own words (menus, panel, counters) and one part an example, named by its file
  * (`a-field-of-pebbles.html` → `a-field-of-pebbles`), holding `controls`, `choices`, `readouts`,
  * `game` and free `words`. The language is `?lang=<code>` on the example's address (a portal

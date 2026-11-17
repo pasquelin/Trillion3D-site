@@ -449,7 +449,7 @@ export async function writeBentRoad(directory: string) {
   children.push(gltf.instances('pines', pine, translations, rotations, scales))
 
   // The tile as modelled, unbent, on the grass inside the hairpin, lying as the road beside it
-  // runs: its Z, the reference's up, turned to the scene's Y.
+  // runs: its Z, as modelled up, turned to the scene's Y.
   children.push(
     gltf.node({
       name: 'tile as modelled',

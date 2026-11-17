@@ -20,7 +20,7 @@ import { icosphere } from './solids.ts'
 const CHAINS = ['merge', 'approximate', 'simplify'] as const
 
 /** Where the copies stand: their middles 26 m apart along x, all in one cell of the partition's
- *  main grid (128 m from the origin, the reference's) and of each HLOD grid above it, so each chain
+ *  main grid (128 m from the origin) and of each HLOD grid above it, so each chain
  *  builds one stand-in of its whole hamlet. */
 const MIDDLES: readonly Vec3[] = [
   [38, 0, 64],

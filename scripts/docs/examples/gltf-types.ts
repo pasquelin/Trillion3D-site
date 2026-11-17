@@ -101,7 +101,7 @@ export interface GltfNode {
   /** What the compiler reads beside the node: a soft body's `physics` options, the HLOD group or
    *  layer its object enters (`HLOD_MARK`), whether its object streams in a partition cell
    *  (`spatiallyLoaded`, one of the object settings; `true` by default), the curve its mesh is
-   *  bent along as it is cooked (`splineMesh`, the reference's spline mesh component's fields). */
+   *  bent along as it is cooked (`splineMesh`). */
   extras?: {
     physics?: PhysicsOption
     hlod?: string
