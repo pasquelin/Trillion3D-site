@@ -1,8 +1,8 @@
 /**
  * The three cameras the player drives with, `C` or the gamepad's Y going from one to the next, all
- * on the one pawn the player holds (`world.controls.possess`, Unreal's pawn and its spring arm):
- * the car, its keys and its arm. A camera is the arm's settings, written while the pawn is in hand
- * — never another pawn nor another kind of controls, whose change would let the mouse go and pause
+ * on the one avatar the player holds (`world.controls.possess`, Unreal's avatar and its arm camera):
+ * the car, its keys and its arm. A camera is the arm's settings, written while the avatar is in hand
+ * — never another avatar nor another kind of controls, whose change would let the mouse go and pause
  * the game:
  * - chase: the arm behind and above the car, lagging in place and in turn, its probe stopping it
  *   short of a wall; it hangs from a boom the page turns ahead of the car's turn and toward its
@@ -10,7 +10,7 @@
  *   speed;
  * - hood: an arm of no length on the bonnet;
  * - cinema: an arm of no length on a mount the page sets on a pavement ahead of the car
- *   (`roadside.ts`) and turns toward it, the world drawing through one of two cine cameras on long
+ *   (`roadside.ts`) and turns toward it, the world drawing through one of two film cameras on long
  *   lenses, cut from one to the next as the car passes — each a camera of its own, so the engine
  *   knows a cut —, zooming as the car comes and pulling its focus onto it, letterboxed.
  */
@@ -99,7 +99,7 @@ function boomYaw({ angle, turning, velocity, speed, heading }: CarMotion) {
 }
 
 /** The roadside cameras: a mount the arm hangs from, moved to each spot and turned toward the car,
- *  and two cine cameras taking turns at it, wide open at f/2.8, letterboxed. */
+ *  and two film cameras taking turns at it, wide open at f/2.8, letterboxed. */
 async function roadsideCameras(
   world: CameraWorld,
   engine: CameraEngine,
@@ -236,13 +236,13 @@ export async function driveCameras(
 ) {
   const roadside = await roadsideCameras(world, engine, plan, look.depthOfField),
     { boom, arms } = armsOf(engine, world, car, roadside.mount),
-    pawn = { body: car.body, vehicle: car.vehicle, arm: arms.chase }
+    avatar = { body: car.body, vehicle: car.vehicle, arm: arms.chase }
   let mode: CameraMode | null = null
   const motion = followCar(world, own, car, boom, roadside, () => mode)
   const enter = (next: CameraMode) => {
     mode = next
     // Taken once; taken again, nothing changes: the mouse stays held.
-    world.controls.possess(pawn)
+    world.controls.possess(avatar)
     Object.assign(world.controls, arms[next])
     // The roadside cameras cut in at the next frame; out of them, the pass off, the world's own
     // camera back.

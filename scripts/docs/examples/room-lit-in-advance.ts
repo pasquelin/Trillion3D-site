@@ -23,7 +23,7 @@ const WALL = 0.35
 const ROOM_SUN = { elevation: 17, heading: -14, lux: 14 } as const
 
 /**
- * The bake of the room's volumetric lightmap, the compile job's `lightmapBake`
+ * The bake of the room's baked light volume, the compile job's `lightmapBake`
  * (`lightmapBakeAbi.ts`): the indirect light of the room's sun, traced on the CPU by the compiler
  * once and stored in a sparse grid of bricks of third-order spherical harmonics. A sample every
  * 25 cm (`detailCellSize`) inside the room's box (`volumes`), the volume in one piece
@@ -105,7 +105,7 @@ function oakBoards() {
  * plaster forms on plinths catch the colours the walls send back. Outside, a sunlit terrace and a
  * hedge. The sun is the scene's light
  * (`KHR_lights_punctual`): the engine draws its direct light, and the compiler bakes what it gives
- * after a bounce into the room's volumetric lightmap (`ROOM_BAKE`, cooked by `site-caches.ts`).
+ * after a bounce into the room's baked light volume (`ROOM_BAKE`, cooked by `site-caches.ts`).
  */
 export async function writeRoomLitInAdvance(directory: string) {
   const gltf = new SceneGltf()

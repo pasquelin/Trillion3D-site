@@ -11,7 +11,7 @@
  * - `sea.ts`, `signals.ts`: what the page makes of the plan — the bay, the traffic signals.
  * - `car.ts`: the player's car and its streaming source.
  * - `shots.ts`, `film.ts`: the menu's flight and the opening film, cut from shots and played by the
- *   engine's sequencer through cine cameras.
+ *   engine's sequence player through film cameras.
  * - `cameras.ts`, `roadside.ts`: the chase, hood and cinema cameras.
  * - `gamepad.ts`: a gamepad's pedals, wheel and buttons.
  * - `game.ts`: the three acts — the menu, the film, the drive — on the kit's menu.

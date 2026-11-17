@@ -155,7 +155,7 @@ export function chaseView(position: Point3, angle: number) {
 }
 
 /** The focal length, millimetres, a letterboxed film of `crop` shows a vertical field of view of
- *  `fov` degrees through, on the cine camera's default film (23.76 × 13.365 mm). */
+ *  `fov` degrees through, on the film camera's default film (23.76 × 13.365 mm). */
 export function focalFor(fov: number, crop: number) {
   const width = 23.76,
     height = 13.365,

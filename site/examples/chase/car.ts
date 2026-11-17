@@ -3,8 +3,8 @@
  * engine, gearbox, differentials, suspension and anti-roll bars), its body repainted in a metallic
  * red under a clear coat. It waits on its lane at the plan's start (`spawns.player`), facing along
  * it, at rest on the plan's ground; a streaming source of the city's partition rides on it
- * (Unreal's World Partition streaming source), so the cells round the car stay loaded and drawn
- * wherever the camera flies. The physics streams the city's collision round the camera, or the pawn
+ * (the engine's world grid streaming source), so the cells round the car stay loaded and drawn
+ * wherever the camera flies. The physics streams the city's collision round the camera, or the avatar
  * in hand: the car is set down on its road and simulated once the camera has come to it
  * (`place`).
  */
@@ -50,7 +50,7 @@ export function playerCar(
   // The plan's yaw turns +z onto the lane's way; the car's body faces −z.
   const angle = yaw + PI,
     at: Point3 = [x, y + built.radius - built.wheels[0].position.y, z]
-  // At rest at its start, before each placing too: the physics streams the road round the pawn
+  // At rest at its start, before each placing too: the physics streams the road round the avatar
   // in hand, the car.
   const rest = () => {
     body.position.set(...at)

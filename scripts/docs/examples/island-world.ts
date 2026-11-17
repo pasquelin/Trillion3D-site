@@ -35,7 +35,7 @@ const RADIUS = 620,
   TILE = 64
 
 /** The partition: the main grid's cells 64 m a side, each loaded while the view is within
- *  160 m of its content — Unreal's World Partition runtime grid —; a grid for the woods, whose
+ *  160 m of its content — the engine's world grid runtime grid —; a grid for the woods, whose
  *  trees stay themselves out to 700 m, their far levels voxels; and a grid for the landmarks,
  *  seen from across the island. An actor names its grid by `runtimeGrid`, the first by default. */
 export const ISLAND_PARTITION: PartitionJobOptions = {

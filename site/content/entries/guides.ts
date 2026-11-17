@@ -70,7 +70,7 @@ export const GUIDES: EntryFrame[] = [
     ...GUIDE,
     id: 'responsive-antialiasing',
   },
-  // Shadow and light-grid overflows: `shadowVsmOverflowFlags` (and the option that silences it),
+  // Shadow and light-grid overflows: `shadowPagedMapOverflowFlags` (and the option that silences it),
   // `tileLightPoolOverflowed`, and the capacities `shadowOnePassProjectionMaxLightsPerPixel` and
   // `lightGridMaxCulledLightsPerCell`.
   {
@@ -134,31 +134,31 @@ export const GUIDES: EntryFrame[] = [
     ...GUIDE,
     id: 'tessellation',
   },
-  // Volumetric lightmap.
+  // Baked light volume.
   {
     ...GUIDE,
-    id: 'volumetric-lightmap',
+    id: 'baked-light-volume',
   },
-  // What to compile for global illumination: `distanceField`, mesh cards, ray-tracing data,
+  // What to compile for global illumination: `distanceField`, mesh imprints, ray-tracing data,
   // `lightmapBake`.
   {
     ...GUIDE,
     id: 'compiled-lighting-data',
   },
-  // Global distance field.
+  // World field.
   {
     ...GUIDE,
-    id: 'global-distance-field',
+    id: 'world-field',
   },
-  // Distance field occlusion of the sky light.
+  // Field sky occlusion of the sky light.
   {
     ...GUIDE,
-    id: 'distance-field-occlusion',
+    id: 'field-sky-occlusion',
   },
-  // Surface cache.
+  // Surface atlas.
   {
     ...GUIDE,
-    id: 'surface-cache',
+    id: 'surface-atlas',
   },
   // Ambient occlusion.
   {
@@ -182,10 +182,10 @@ export const GUIDES: EntryFrame[] = [
     ...GUIDE,
     id: 'ambient-cubemap',
   },
-  // Reflection captures.
+  // Cube captures.
   {
     ...GUIDE,
-    id: 'reflection-capture',
+    id: 'cube-capture',
   },
   // Planar reflections: `object.planarReflection(settings)` as a node,
   // `explorer.addPlanarReflection` and its fields, what is drawn and read, and `cutClipPlane`.
@@ -228,13 +228,13 @@ export const GUIDES: EntryFrame[] = [
     ...GUIDE,
     id: 'outline-effect',
   },
-  // Custom depth and stencil, and post-process materials: `renderCustomDepth`,
-  // `customDepthStencilValue` and its write mask, `world.customDepth`, `material.postProcess`,
+  // Marked depth and stencil, and post-process materials: `renderMarkedDepth`,
+  // `markedDepthStencilValue` and its write mask, `world.markedDepth`, `material.postProcess`,
   // `sceneTexture`, `world.effects.blendables`, blendable locations and stencil test, the
-  // post-process settings, and the hair strands' custom depth.
+  // post-process settings, and the hair strands' marked depth.
   {
     ...GUIDE,
-    id: 'custom-depth-and-post-process-materials',
+    id: 'marked-depth-and-post-process-materials',
   },
   // Extra views and teardown.
   {
@@ -287,16 +287,16 @@ export const GUIDES: EntryFrame[] = [
     ...GUIDE,
     id: 'physics',
   },
-  // The character and the pawn: the movement modes (walk, fall, swim, fly, crouch, jumps), every
-  // setting of the body, `world.controls.input` and gamepads, `onJump` and `onLand`, the spring
-  // arm, `possess` and `Pawn`, and the physics it needs.
+  // The character and the avatar: the movement modes (walk, fall, swim, fly, crouch, jumps), every
+  // setting of the body, `world.controls.input` and gamepads, `onJump` and `onLand`, the arm
+  // camera, `possess` and `Avatar`, and the physics it needs.
   {
     ...GUIDE,
-    id: 'character-and-pawn',
+    id: 'character-and-avatar',
   },
   // Vehicles: `vehicle.car`, `vehicle.motorcycle`, `vehicle.tracked`, the wheels, the engine and
   // gearbox spec (`VEHICLE_SPECS`), suspension, steering, refusals, `drive(VehicleInput)` and
-  // driving one as a pawn with a camera on its arm.
+  // driving one as an avatar with a camera on its arm.
   {
     ...GUIDE,
     id: 'vehicles',
@@ -367,10 +367,10 @@ export const GUIDES: EntryFrame[] = [
     ...GUIDE,
     id: 'sound-in-a-world',
   },
-  // Sequencer and cine camera: curves, tracks, the player, `camera.cine`.
+  // Sequence player and film camera: curves, tracks, the player, `camera.cine`.
   {
     ...GUIDE,
-    id: 'sequencer-and-cine-camera',
+    id: 'sequence-player-and-film-camera',
   },
   // Terrain: `terrain.create(world, options)`, the grain and quad, writing heights, holes and
   // weights by region, painted layers and `blendLayers`, collision, levels of detail, streaming by
@@ -413,12 +413,12 @@ export const GUIDES: EntryFrame[] = [
     ...GUIDE,
     id: 'material-closures',
   },
-  // Material functions, instances and parameter collections: `material.function` and `g.call`,
+  // Material parts, instances and parameter collections: `material.function` and `g.call`,
   // `material.instance` and its parameter overrides, `material.parameterCollection` and
   // `g.collectionParameter`, and what compiles and what does not.
   {
     ...GUIDE,
-    id: 'material-functions-and-instances',
+    id: 'material-parts-and-instances',
   },
   // Sky module.
   {
@@ -462,10 +462,10 @@ export const GUIDES: EntryFrame[] = [
     ...GUIDE,
     id: 'rectangle-light-pictures',
   },
-  // Light functions.
+  // Light patterns.
   {
     ...GUIDE,
-    id: 'light-functions',
+    id: 'light-patterns',
   },
   // A lamp's range is authored, and no frame shortens it.
   {
@@ -535,25 +535,25 @@ export const GUIDES: EntryFrame[] = [
     ...GUIDE,
     id: 'light-distance-culling',
   },
-  // Lighting channels.
+  // Light groups.
   {
     ...GUIDE,
-    id: 'lighting-channels',
+    id: 'light-groups',
   },
-  // A see-through surface lit from the translucency lighting volume.
+  // A see-through surface lit from the translucent light volume.
   {
     ...GUIDE,
-    id: 'translucency-lighting-volume',
+    id: 'translucent-light-volume',
   },
   // Translucency global illumination volume.
   {
     ...GUIDE,
     id: 'translucency-global-illumination-volume',
   },
-  // Single-layer water.
+  // Thin water.
   {
     ...GUIDE,
-    id: 'single-layer-water',
+    id: 'thin-water',
   },
   // Water and buoyancy: `world.physics.water` (level, waves, density, drags, current),
   // `world.physics.waterSurface`, `mesh.waves` for a drawn sea, how bodies and the character float
@@ -562,10 +562,10 @@ export const GUIDES: EntryFrame[] = [
     ...GUIDE,
     id: 'water-and-buoyancy',
   },
-  // Heterogeneous volumes: voxel grids and the volumetric shadow map.
+  // Density volumes: voxel grids and the volumetric shadow map.
   {
     ...GUIDE,
-    id: 'heterogeneous-volumes',
+    id: 'density-volumes',
   },
   // The scattering of the light under a surface (subsurface profile).
   {
@@ -633,7 +633,7 @@ export const GUIDES: EntryFrame[] = [
     id: 'gpu-deformation',
   },
   // The animation graph: mixers and clip actions, fades and cross-fades, layers and bone masks,
-  // montages, clip events and sync markers, root motion, `animation.graph` (states, blend spaces,
+  // montages, clip events and sync markers, root motion, `animation.graph` (states, blend grids,
   // transitions, parameters) and the animation banks of instanced crowds.
   {
     ...GUIDE,
@@ -654,10 +654,10 @@ export const GUIDES: EntryFrame[] = [
     ...GUIDE,
     id: 'path-tracer-and-its-denoiser',
   },
-  // Heterogeneous volumes: preshading and level of detail.
+  // Density volumes: preshading and level of detail.
   {
     ...GUIDE,
-    id: 'heterogeneous-volumes-preshading',
+    id: 'density-volumes-preshading',
   },
   // Hair strands: compute raster.
   {
@@ -684,25 +684,25 @@ export const GUIDES: EntryFrame[] = [
     ...GUIDE,
     id: 'hair-strands-g-buffer-write',
   },
-  // Surface cache: debug views.
+  // Surface atlas: debug views.
   {
     ...GUIDE,
-    id: 'surface-cache-debug-views',
+    id: 'surface-atlas-debug-views',
   },
-  // Reflections that read the radiance cache.
+  // Reflections that read the probe cache.
   {
     ...GUIDE,
-    id: 'reflections-that-read-the-radiance-cache',
+    id: 'reflections-that-read-the-probe-cache',
   },
-  // Short-range occlusion through the scene's triangles.
+  // Near occlusion through the scene's triangles.
   {
     ...GUIDE,
-    id: 'short-range-occlusion-triangles',
+    id: 'near-occlusion-triangles',
   },
-  // Reservoir gather of the indirect light.
+  // Resampled gather of the indirect light.
   {
     ...GUIDE,
-    id: 'reservoir-gather-of-the-indirect-light',
+    id: 'resampled-gather-of-the-indirect-light',
   },
   // Sampled lighting: debug views.
   {

@@ -2,7 +2,7 @@
 // writes it (the signals have their own file, `a-coastal-city-signals.test.ts`): the roadside
 // cameras and the next one ahead of the car, the menu's flight and the opening film — every view
 // framed, the last frame the chase camera's, the bars opened — and the film played by the engine's
-// sequencer, each shot through its own lens; a gamepad's pedals and presses, the lens's kernel.
+// sequence player, each shot through its own lens; a gamepad's pedals and presses, the lens's kernel.
 // Then the page on the mock device, once the city is cooked (`pnpm compile:caches` writes its
 // cache and its plan): the menu over the flight, the film on Play skipped by a key, the drive on
 // the chosen camera and the next two, the car under way, and back at its start.
@@ -97,7 +97,7 @@ test('the film frames every view, cut to cut, and ends on the chase camera, the 
     assert.ok(Math.abs(keys[k].yaw - keys[k - 1].yaw) < 30, 'the orbit never spins the long way')
 })
 
-test("the film plays on the engine's sequencer, each shot through its own lens", async () => {
+test("the film plays on the engine's sequence player, each shot through its own lens", async () => {
   const pass = effect.depthOfField(),
     own = camera.perspective(),
     world = { scene: object.group(), camera: own },
@@ -171,7 +171,7 @@ const COOKED = ['cache/native/full/manifest.json', 'city-plan.json'].every((file
 )
 
 type Seen = {
-  camera: { isCineCamera?: boolean; cropAspectRatio?: number }
+  camera: { isFilmCamera?: boolean; cropAspectRatio?: number }
   controls: { kind: string }
 }
 
@@ -190,7 +190,7 @@ test(
     t.after(() => page.close())
     const world = page.worlds[0] as unknown as Seen
     await page.frames(30)
-    assert.ok(world.camera.isCineCamera, "the menu's flight shoots through a cine camera")
+    assert.ok(world.camera.isFilmCamera, "the menu's flight shoots through a film camera")
     assert.equal(page.readout('Camera'), '—')
     // The menu's Play: the canvas holds the mouse, the game runs, the film is made and plays.
     Object.assign(globalThis.document, { pointerLockElement: page.canvas })
@@ -199,7 +199,7 @@ test(
     assert.equal(world.controls.kind, 'none', 'the film holds the camera')
     key('Enter')
     await page.until(() => page.readout('Camera') === 'chase', 'the chase camera', 600)
-    await page.until(() => world.controls.kind === 'pawn', 'the car in hand', 600)
+    await page.until(() => world.controls.kind === 'avatar', 'the car in hand', 600)
     for (const [next, letter] of [
       ['hood', 'c'],
       ['cinema', 'c'],
@@ -208,8 +208,8 @@ test(
       await page.until(() => page.readout('Camera') === next, `the ${next} camera`, 300)
     }
     await page.frames(10)
-    assert.equal(world.controls.kind, 'pawn', 'the car stays in hand while the page shoots')
-    assert.ok(world.camera.isCineCamera && world.camera.cropAspectRatio === LETTERBOX)
+    assert.equal(world.controls.kind, 'avatar', 'the car stays in hand while the page shoots')
+    assert.ok(world.camera.isFilmCamera && world.camera.cropAspectRatio === LETTERBOX)
     key('KeyC', 'c')
     await page.until(() => page.readout('Camera') === 'chase', 'back to the chase', 300)
     globalThis.document.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyW', key: 'w' }))

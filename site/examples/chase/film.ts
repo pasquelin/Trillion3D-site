@@ -1,6 +1,5 @@
 /**
- * A film cut from shots (`shots.ts`), played by the engine's sequencer (`animation.sequence`,
- * Unreal's Level Sequence): one cine camera a shot (`camera.cine`, Unreal's Cine Camera), its lens
+ * A film cut from shots (`shots.ts`), played by the engine's sequence player (`animation.sequence`): one film camera a shot (`camera.cine`), its lens
  * a film's — six blades, cropped to the letterbox —, and the tracks that move it — its place and
  * aim, its focal length, its focus and aperture, the picture's shape —, a camera cut track lending
  * the world each camera for its shot. The depth of field pass is the world's one: a camera hands
@@ -11,7 +10,7 @@ import type { Engine, Families } from '../kit/engineTypes.ts'
 import { FAR } from './look.ts'
 import { LETTERBOX, shotKeys, type Frame, type Shot, type ShotKey } from './shots.ts'
 
-type CineCamera = Engine.CineCamera
+type FilmCamera = Engine.FilmCamera
 type FilmEngine = Families<'animation' | 'camera'>
 type FilmWorld = Pick<Engine.World, 'scene' | 'camera'>
 
@@ -30,7 +29,7 @@ const LENS_TRACKS = [
 ] as const
 
 /** The tracks that play `shot` through `lens`. */
-function shotTracks(lens: CineCamera, shot: Shot): Engine.SequenceTrack[] {
+function shotTracks(lens: FilmCamera, shot: Shot): Engine.SequenceTrack[] {
   const keys = shotKeys(shot)
   const hands = [
     ...(shot.start > 0 ? [{ time: 0, value: 'doNotOverride' }] : []),
@@ -64,7 +63,7 @@ function shotTracks(lens: CineCamera, shot: Shot): Engine.SequenceTrack[] {
   ]
 }
 
-/** A cine camera with the film's lens — six blades, a scope crop unless `frame` names another —
+/** A film camera with the film's lens — six blades, a scope crop unless `frame` names another —
  *  at `frame`'s focal length and aperture, in the scene, turned yaw first (`YXZ`) as the shots'
  *  keys are written, and handing the pass nothing until it is told to (`focusMethod`). */
 export async function filmLens(

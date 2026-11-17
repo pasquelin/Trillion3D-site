@@ -2,10 +2,10 @@
  * The look of the chase: everything the engine draws the city in, at its finest. The sky module —
  * the air, the light of the sky captured in real time, volumetric clouds and a height fog held as a
  * volume — under a low golden sun from the north-west, whose shadows reach every distance (the
- * virtual shadow maps), shade the clouds, the air and the fog, and whose clouds shadow the city.
+ * paged shadow maps), shade the clouds, the air and the fog, and whose clouds shadow the city.
  * Over the image, the passes of a film: the bloom, made while a film plays by a convolution with
  * the lens's own picture (`lensKernel.ts`), which throws a star and an anamorphic streak across the
- * sun; the motion blur; a depth of field pass that the cine cameras' lenses drive. The quality is
+ * sun; the motion blur; a depth of field pass that the film cameras' lenses drive. The quality is
  * the engine's automatic one, the fog's and the cloud shadows' too; a few switches no preset turns
  * on are turned on here.
  */
@@ -69,7 +69,7 @@ function placeSun(world: LookWorld, { light }: LookEngine) {
 }
 
 /** The film's passes: the world's own motion blur and bloom, and a depth of field pass, off until
- *  a cine camera hands it its lens. The bloom is handed the lens's own picture and made by a
+ *  a film camera hands it its lens. The bloom is handed the lens's own picture and made by a
  *  convolution with it while a film plays (`lensBloom`): a transform of the whole image every
  *  frame, a film's price and not a drive's — measured at some 8 ms of GPU a frame on a 4K canvas. */
 function filmPasses(world: LookWorld, { effect }: LookEngine) {
@@ -109,7 +109,7 @@ export function cinematicLook(world: LookWorld, engine: LookEngine) {
   // signals — have their distance fields built on this device, for the shadows and the light
   // they bounce.
   world.hiz = { hizPrime: 'whenMissing' }
-  world.globalDistanceField = { runtimeMeshDistanceFields: true }
+  world.worldField = { runtimeMeshFields: true }
   return { sun: placeSun(world, engine), ...filmPasses(world, engine) }
 }
 

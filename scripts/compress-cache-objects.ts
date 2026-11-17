@@ -7,11 +7,11 @@ import { promisify } from 'node:util'
 import { brotliCompress, constants } from 'node:zlib'
 
 /** The sidecars beside a scene cache's manifest that the engine reads whole — the ray tracing
- *  structures, the manifest pages' columns, the texture previews' pixels, the mesh cards —: a
+ *  structures, the manifest pages' columns, the texture previews' pixels, the mesh imprints —: a
  *  quarter of their bytes or less in brotli (sponza 6.85 MB to 1.76). Never the distance fields
  *  or the source, which the engine reads by ranges. */
 const WHOLE_SIDECAR =
-  /[\\/](?:rayTracing|meshCards|(?:manifest-page|preview-pixels)-[0-9a-f]{64})\.bin$/
+  /[\\/](?:rayTracing|meshImprints|(?:manifest-page|preview-pixels)-[0-9a-f]{64})\.bin$/
 
 /** A scene cache's file sent in brotli: a content-addressed object, geometry pages among them —
  *  binary, yet 11 to 24 % lighter —, or a sidecar read whole (`WHOLE_SIDECAR`). The one rule the

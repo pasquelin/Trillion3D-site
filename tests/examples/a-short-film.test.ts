@@ -1,5 +1,5 @@
 // The short film in its page, on the mock device: the sequence plays on the world's frames, its
-// camera cut lending the world each cine camera in turn, letterboxed; the close-up's focus and focal
+// camera cut lending the world each film camera in turn, letterboxed; the close-up's focus and focal
 // length follow their curves; the robot turns and greets; an event lights the lamp; the confetti
 // starts on the film's clock and is replayed by a scrub; the music and the chime play on its audio
 // track; a pause holds the head.
@@ -35,7 +35,7 @@ const head = (page: ExamplePage) => Number.parseFloat(page.readout('Time'))
 const playTo = (page: ExamplePage, time: number) =>
   page.until(() => head(page) >= time, `the head at ${time} s`, 1200)
 
-test('a film of two cine cameras, a lamp lit by an event, a greeting, confetti and music on one clock', async (t) => {
+test('a film of two film cameras, a lamp lit by an event, a greeting, confetti and music on one clock', async (t) => {
   const page = await runExample('a-short-film')
   t.after(() => page.close())
   const times = await page.frames(30)
