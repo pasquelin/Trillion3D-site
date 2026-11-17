@@ -317,8 +317,7 @@ export const GUIDES: EntryFrame[] = [
     id: 'ragdolls',
   },
   // A camera's lens and post-process: `camera.projection`, `overscan`, `constrainAspectRatio`,
-  // `fitAspect`, and `camera.postProcessSettings` with `postProcessBlendWeight` (Unreal's camera
-  // Post Process Settings).
+  // `fitAspect`, and `camera.postProcessSettings` with `postProcessBlendWeight`.
   {
     ...GUIDE,
     id: 'camera-lens-and-post-process',

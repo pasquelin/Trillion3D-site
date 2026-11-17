@@ -491,7 +491,7 @@ const haybale = (gltf: SceneGltf): Parts => [
  * made of other meshes — three fieldstones, each written once, laid some forty times in three
  * uneven courses, each lay a node of the assembly with its own transform —, its own triangles
  * the flat coping on top. The compiler builds each stone's clusters once and shares them between
- * every lay, then merges the lays into coarser clusters for the distance: Unreal's Nanite
+ * every lay, then merges the lays into coarser clusters for the distance: the engine's
  * assemblies. A mesh builds its assembly only where it allows it (`allowAssemblies`, off by
  * default), here in its own `extras`.
  */
@@ -1201,7 +1201,7 @@ export async function writeIslandWorld(models: string, directory: string) {
   for (const [name, build] of Object.entries(simple)) await writeModel(directory, name, build)
   // The trees' meshes go on as voxels far away (`shapePreservation: 'voxelize'`): their coarse
   // levels are bricks of 4³ voxels that keep a crown's volume and its shade where simplified
-  // triangles would thin it out — Unreal's Nanite foliage. A level is voxels where its voxels are
+  // triangles would thin it out. A level is voxels where its voxels are
   // finer than its triangles, as the spruce's tiers are from its first; the oak's round crown
   // simplifies so well that its triangles always win, so it names the level of its DAG from which
   // every level is voxels (`voxelLevel`, a mesh build setting its `extras` carry): its second,
