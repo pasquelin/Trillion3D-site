@@ -14,7 +14,7 @@ type FilmCamera = Engine.FilmCamera
 type FilmEngine = Families<'animation' | 'camera'>
 type FilmWorld = Pick<Engine.World, 'scene' | 'camera'>
 
-/** A curve through the keys' values, cubic from key to key with Unreal's auto tangents, which
+/** A curve through the keys' values, cubic from key to key with automatic tangents, which
  *  never overshoot: the camera glides. */
 const curve = (keys: readonly ShotKey[], value: (key: ShotKey) => number) => ({
   keys: keys.map((key) => ({ time: key.time, value: value(key) })),

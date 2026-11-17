@@ -1,6 +1,6 @@
 // The temple run in its page, on the mock device: the game started (the mouse locked to the
 // canvas), W held runs the engine's character at the game's jog, and Shift held with it raises
-// the walk speed to a sprint, as an Unreal game sets its character's MaxWalkSpeed; the view
+// the walk speed to a sprint,; the view
 // widens with the sprint and never reads a number that is not one.
 import assert from 'node:assert/strict'
 import { test } from 'node:test'

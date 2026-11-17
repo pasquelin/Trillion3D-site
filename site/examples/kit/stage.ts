@@ -29,7 +29,7 @@ function gridTexels() {
 }
 
 /**
- * A room built for one feature, as Unreal's Content Examples stage theirs: a floor of grey tiles
+ * A room built for one feature: a floor of grey tiles
  * with a line every metre, so that what moves is measured by eye, a pale back wall behind the
  * subject, a sun that casts its shadows and a sky's light. The floor's top is at 0 and its middle
  * at the origin; the wall stands at its back (−z). Both are solid, static bodies.

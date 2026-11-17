@@ -8,7 +8,7 @@ import { randomStream } from './random.ts'
 /**
  * `two-materials-one-mesh`: a potter's vase dipped in glaze, as ONE glTF mesh of TWO primitives —
  * the glazed upper body and the bare clay below the glaze line, each its own material — the way a
- * mesh carries material sections (Unreal's material slots, three.js's geometry groups). The vase is
+ * mesh carries material sections (three.js's geometry groups). The vase is
  * turned from a profile; one row of its vertices runs along the glaze's edge — a line two thirds up
  * the body, ten drips run down it, each with a round end — so that the two primitives meet exactly
  * there. Each primitive holds the vertices of its own triangles only, the row of the cut written in

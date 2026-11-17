@@ -1,6 +1,6 @@
 /**
  * The three cameras the player drives with, `C` or the gamepad's Y going from one to the next, all
- * on the one avatar the player holds (`world.controls.possess`, Unreal's avatar and its arm camera):
+ * on the one avatar the player holds (`world.controls.possess`):
  * the car, its keys and its arm. A camera is the arm's settings, written while the avatar is in hand
  * — never another avatar nor another kind of controls, whose change would let the mouse go and pause
  * the game:
