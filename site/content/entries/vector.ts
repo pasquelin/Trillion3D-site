@@ -47,7 +47,7 @@ export const COLORS: EntryNote[] = [
     id: 'srgbToLinear',
     replaces: 'Color.convertSRGBToLinear, convertLinearToSRGB, new Color(hex)',
     proof:
-      'bench Color.convertSRGBToLinear (×1.0) — declared exception: the reference multiplies by rounded constants, the engine writes the curve; gap ≤ 1e-11 per channel, invisible at 8 bits',
+      'bench Color.convertSRGBToLinear (×1.0) — declared exception: the usual code multiplies by rounded constants, the engine writes the curve; gap ≤ 1e-11 per channel, invisible at 8 bits',
   },
   {
     id: 'hslToRgb',
