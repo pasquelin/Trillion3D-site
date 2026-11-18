@@ -253,6 +253,9 @@ interface ExampleOptions {
   crossOriginIsolated?: boolean
 }
 
+/** The milliseconds of one of the page's frames: sixty a second. */
+export const FRAME_MS = 1000 / 60
+
 /**
  * Runs `site/examples/<name>.html` on the mock device until its script has run through (its top
  * level awaited, its frames run meanwhile), then hands it to the test.
@@ -317,7 +320,7 @@ export async function runExample(
     const running = import(pathToFileURL(module).href).finally(() => (ran = true))
     for (let spins = 0; !ran; spins++) {
       if (spins > 20_000) throw new Error(`${name}: its script never ran through`)
-      await frame(1000 / 60)
+      await frame(FRAME_MS)
     }
     await running
     // The first image: the session opens on the scene the script built, its programs made.
@@ -327,7 +330,7 @@ export async function runExample(
     ).onFrame(() => (drawn = true))
     for (let spins = 0; !drawn; spins++) {
       if (spins > 2000) throw new Error(`${name}: its world never drew`)
-      await frame(1000 / 60)
+      await frame(FRAME_MS)
     }
     heardFrames()
   } catch (error) {
@@ -356,7 +359,7 @@ export async function runExample(
     gpu,
     audio,
     errors,
-    async frames(count, step = 1000 / 60) {
+    async frames(count, step = FRAME_MS) {
       const times: number[] = []
       for (let k = 0; k < count; k++) times.push(await frame(step))
       return times
@@ -365,7 +368,7 @@ export async function runExample(
       let count = 0
       for (; !done(); count++) {
         if (count >= most) throw new Error(`${name}: ${what} not within ${most} frames`)
-        await frame(1000 / 60)
+        await frame(FRAME_MS)
       }
       return count
     },

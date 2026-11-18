@@ -12,13 +12,16 @@ export const failures = new Set<string>()
 /** A cooked cache the page asks for and the server lacks: the engine's `RESOURCE_HTTP_ERROR`, a
  *  404 on a manifest under a cache folder (`…/cache/…/manifest.json`, `…/cache-none/…`). */
 function missingCache(error: unknown) {
-  const { code, details } = (error ?? {}) as Partial<Pick<EngineError, 'code' | 'details'>>
+  const { details } = (error ?? {}) as Partial<Pick<EngineError, 'details'>>
   return (
-    code === 'RESOURCE_HTTP_ERROR' &&
+    codeOf(error) === 'RESOURCE_HTTP_ERROR' &&
     details?.status === 404 &&
     /\/cache[\w-]*\/.*manifest\.json$/.test(String(details.url))
   )
 }
+
+/** The engine's code of `error`, if it is one of the engine's errors. */
+export const codeOf = (error: unknown) => ((error ?? {}) as Partial<Pick<EngineError, 'code'>>).code
 
 /** The error's message, as `failures` keeps it. */
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error))
@@ -32,7 +35,8 @@ const failureText = (error: unknown) =>
 /** The card, once (it names the first error); every error joins `failures`. A page calls it too
  *  for an error it catches itself. */
 export function showFailure(error: unknown) {
-  if (failures.add(messageOf(error)) && shown) return
+  failures.add(messageOf(error))
+  if (shown) return
   shown = document.createElement('div')
   shown.role = 'alert'
   shown.className =
