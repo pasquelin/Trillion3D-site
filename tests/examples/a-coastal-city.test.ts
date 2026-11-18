@@ -28,7 +28,7 @@ import {
   shotKeys,
   type ShotKey,
 } from '../../site/examples/chase/shots.ts'
-import { runExample, sceneNode } from './page.ts'
+import { runExample, sceneNode, type SceneNode } from './page.ts'
 
 const { plan } = cityLayout()
 const { at: start, yaw } = plan.spawns.player
@@ -215,10 +215,15 @@ test(
     globalThis.document.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyW', key: 'w' }))
     await page.until(() => Number.parseFloat(page.readout('Speed')) > 10, 'the car under way', 900)
     globalThis.document.dispatchEvent(new KeyboardEvent('keyup', { code: 'KeyW', key: 'w' }))
+    const car = sceneNode(page, 'player car') as SceneNode & { physics: object | null },
+      driven = car.physics
     key('KeyR', 'r')
-    const car = sceneNode(page, 'player car')
+    // Set down anew on the road its ray down found, not only put back over its start: its body is
+    // made again, so the page has nothing left waiting when it leaves.
     await page.until(
-      () => Math.hypot(car.position.x - start[0], car.position.z - start[2]) < 1,
+      () =>
+        car.physics !== driven &&
+        Math.hypot(car.position.x - start[0], car.position.z - start[2]) < 1,
       'the car back at its start',
       900,
     )
