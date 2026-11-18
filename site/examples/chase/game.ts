@@ -10,6 +10,7 @@
  * the menu comes, once the page says so (`fly`).
  */
 import type { Engine, Families } from '../kit/engineTypes.ts'
+import { showFailure } from '../kit/failure.ts'
 import type { GameKey } from '../kit/gameMenu.ts'
 import type { Game, PlayOptions } from '../kit/play.ts'
 import { playerCar, type PlayerCar } from './car.ts'
@@ -138,12 +139,15 @@ function heldFilms(world: ChaseWorld, flight: Film) {
 }
 
 /** `act`, started by a key, a click or a film's end that waits on nothing: what stops it on the
- *  way — the physics ended before its ray down to the road answered, no road below — is told on
- *  the console, never left a rejection nobody handles. */
+ *  way — no road below, a film not made — is shown as any error of the example is
+ *  (`showFailure`), never left a rejection nobody handles; but the physics turned off before its
+ *  ray down to the road answered, which leaves the car nothing to do (`PHYSICS_OFF`). */
 const told = (act: () => Promise<unknown>) => (): Promise<void> =>
   act().then(
     () => {},
-    (error: unknown) => console.error('The chase could not go on:', error),
+    (error: unknown) => {
+      if ((error as { code?: string } | null)?.code !== 'PHYSICS_OFF') showFailure(error)
+    },
   )
 
 /** The story's acts over the pieces: the film started from the menu, handed over to the drive,
