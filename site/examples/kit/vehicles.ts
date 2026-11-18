@@ -20,13 +20,15 @@ interface BuiltVehicle extends Hulled {
   driver: Engine.Vehicle
 }
 
-/** How many of the world's frames a vehicle waits for the ground below it to stream into the
- *  physics, trying again every `GROUND_RETRY` frames. The ground streams in as the world runs its
- *  frames, so the wait is counted in them, not in seconds: a slow machine waits longer, never gives
- *  up sooner. Half a minute at sixty frames a second: long past what a page's terrain takes, short
- *  of a page that seems to hang. */
-const GROUND_WAIT = 1800,
-  GROUND_RETRY = 6
+/** How long a vehicle waits for the ground below it to stream into the physics, in seconds of the
+ *  world's own time, trying again every `GROUND_RETRY` of them. The ground streams in as the world
+ *  runs, so the wait counts the time its frames ran, not the clock's: a machine slow to draw waits
+ *  as long as its frames take, whatever the display's rate; a frame counts `FRAME_MOST` at most, so
+ *  a hidden tab's pause is no wait. Half a minute: long past what a page's terrain takes, short of a
+ *  page that seems to hang. */
+const GROUND_WAIT = 30,
+  GROUND_RETRY = 0.1,
+  FRAME_MOST = 0.1
 
 /**
  * Vehicles on Jolt's own vehicle constraint: `car`, `motorcycle` and `tracked` build a sports
@@ -104,23 +106,28 @@ export function vehicles(
   // The ground below `[x, z]`, once the physics has streamed it in, through `ignore` if given.
   const groundAt = async (x: number, z: number, ignore?: Mesh) => {
     const down = math.ray(math.vector3(x, above, z), math.vector3(0, -1, 0))
-    // The frames the world has run since the wait began — each raycast's own round trip counts
-    // against it —, and the next try woken at its frame.
+    // The world's time since the wait began, each raycast's own round trip counted in it; the
+    // next try is woken once it reaches `next`.
     let ran = 0,
-      next = 0,
+      next = Infinity,
       wake = () => {}
-    const unhook = world.onFrame(() => {
-      if (++ran === next) wake()
+    const unhook = world.onFrame(({ delta }) => {
+      ran += Math.min(delta, FRAME_MOST)
+      if (ran >= next) {
+        next = Infinity
+        wake()
+      }
     })
     try {
       for (;;) {
         const hit = await world.raycast(down, { exact: true, ignore })
         if (hit) return hit.point.y
         if (ran >= GROUND_WAIT)
-          throw new Error(
-            `No ground below [${x}, ${z}] from ${above} m after ${GROUND_WAIT} frames`,
-          )
-        await new Promise<void>((done) => ((next = ran + GROUND_RETRY), (wake = done)))
+          throw new Error(`No ground below [${x}, ${z}] from ${above} m after ${GROUND_WAIT} s`)
+        await new Promise<void>((done) => {
+          next = ran + GROUND_RETRY
+          wake = done
+        })
       }
     } finally {
       unhook()

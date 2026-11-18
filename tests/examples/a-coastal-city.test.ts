@@ -215,8 +215,8 @@ test(
     globalThis.document.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyW', key: 'w' }))
     await page.until(() => Number.parseFloat(page.readout('Speed')) > 10, 'the car under way', 900)
     globalThis.document.dispatchEvent(new KeyboardEvent('keyup', { code: 'KeyW', key: 'w' }))
-    const car = sceneNode(page, 'player car') as SceneNode & { physics: object | null },
-      driven = car.physics
+    const car = sceneNode(page, 'player car') as SceneNode & { physics: object | null }
+    const driven = car.physics
     key('KeyR', 'r')
     // Set down anew on the road its ray down found, not only put back over its start: its body is
     // made again, so the page has nothing left waiting when it leaves.
