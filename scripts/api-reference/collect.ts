@@ -2,6 +2,7 @@ import { realpathSync } from 'node:fs'
 import ts from 'typescript'
 import type { PortalMember, PortalParameter } from '../../site/content/model.ts'
 import { ENGINE } from '../engine.ts'
+import { posixPath } from '#engine/scripts/git/repository-files.ts'
 import { readDoc, type SymbolDoc } from './docs.ts'
 
 /** A module TypeScript prints by its file: `import("<file>")`, then `.Name` when a name is read
@@ -15,22 +16,24 @@ let engineRoots: string[] | undefined
 /** The engine's root as the program may name it, in forward slashes: `.engine` and, when it is a
  *  link (`TRILLION3D_ENGINE`), the folder it leads to. Read once. */
 function rootsOfEngine(): string[] {
-  engineRoots ??= [...new Set([ENGINE, realpathSync(ENGINE)])].map((root) =>
-    root.replaceAll('\\', '/'),
-  )
+  engineRoots ??= [...new Set([ENGINE, realpathSync(ENGINE)])].map(posixPath)
   return engineRoots
 }
 
-/** A source file's path the same on every machine and in every checkout: relative to the engine's
- *  root, whether the program reached it through `.engine` or through the folder it links to; a
- *  package's from its name; anything else by its file name alone. */
-export function enginePath(file: string): string {
-  const path = file.replaceAll('\\', '/')
-  const root = rootsOfEngine().find((folder) => path.startsWith(`${folder}/`))
-  if (root) return path.slice(root.length + 1)
-  const packaged = path.lastIndexOf(PACKAGES)
-  if (packaged >= 0) return path.slice(packaged + PACKAGES.length)
-  return path.slice(path.lastIndexOf('/') + 1)
+/** A source file's path the same on every machine and in every checkout. Under the engine's root
+ *  (reached through `.engine` or the folder it links to), the root is taken off first, so a root
+ *  that itself stands in a `node_modules` changes nothing: a package of the engine's then reads
+ *  from its name, any other file by its path under the root. Outside the engine, a package reads
+ *  from its name, anything else by its file name alone. `roots` are the engine's, in forward
+ *  slashes. */
+export function enginePath(file: string, roots: readonly string[] = rootsOfEngine()): string {
+  const path = posixPath(file)
+  const root = roots.find((folder) => path.startsWith(`${folder}/`))
+  // The root's own slash is kept: a `node_modules` at the engine's root is found too.
+  const rest = root ? path.slice(root.length) : path
+  const packaged = rest.lastIndexOf(PACKAGES)
+  if (packaged >= 0) return rest.slice(packaged + PACKAGES.length)
+  return root ? rest.slice(1) : path.slice(path.lastIndexOf('/') + 1)
 }
 
 /** A printed type with no path of the machine: a name read through a module bare, a module itself
@@ -95,14 +98,8 @@ export class Shapes {
   text(type: ts.Type, node?: ts.Node, full = true): string {
     // Spelt in full, file paths removed, then shortened here: TypeScript's own truncation counts
     // the absolute path of the machine it runs on, so its cut would differ from machine to machine.
-    const text = this.spelt(type, node)
+    const text = this.names.get(type) ?? this.unpathed(type, node)
     return full || text.length <= SHORT ? text : `${text.slice(0, SHORT - 3)}...`
-  }
-
-  /** A type in full: its public name, else as the checker prints it, a name read through a module
-   *  bare; only a module the text still prints by its file is spelt again (`unpathed`). */
-  spelt(type: ts.Type, node?: ts.Node): string {
-    return this.names.get(type) ?? this.unpathed(type, node)
   }
 
   /** The checker's text, kept as it is when it holds no file; else the type by its public name, a

@@ -13,10 +13,11 @@ import { LEARN_SECTIONS } from '../../site/app/portal/routes.ts'
 import { NOTES } from '../../site/content/entries/reference.ts'
 import { entrySummary, FAMILIES, SECTIONS } from '../../site/content/model.ts'
 import type { PortalEntry } from '../../site/content/model.ts'
+import { enginePath } from '../api-reference/collect.ts'
 import { ENGINE, ROOT } from '../engine.ts'
 import { API_FILES } from '../generate-api-reference.ts'
 import { assertUntracked } from '../git-paths.ts'
-import { repositoryFiles } from '#engine/scripts/git/repository-files.ts'
+import { posixPath, repositoryFiles } from '#engine/scripts/git/repository-files.ts'
 import { apiProgram, entryModules, PUBLIC_ENTRIES } from '../sdk-api-model.ts'
 
 const api = entriesIn('en').filter((entry) => !LEARN_SECTIONS.includes(entry.section))
@@ -109,18 +110,40 @@ function textsOf(value: unknown, at: string): [string, string][] {
 }
 
 test('no text of the generated reference holds a path of the machine that built it', () => {
-  const slashed = (path: string) => path.replaceAll('\\', '/')
-  const folders = [ROOT, ENGINE, realpathSync(ENGINE)].map(slashed)
+  const folders = [ROOT, ENGINE, realpathSync(ENGINE)].map(posixPath)
   // A home folder, or a path from a drive letter (never the `s:/` of an address's `https://`).
   const machine = /\/Users\/|\/home\/|(?<![\w.])[A-Za-z]:[\\/]/
   const held = (generated as PortalEntry[]).flatMap((entry) =>
     textsOf(entry, entry.id).filter(
-      ([, text]) => machine.test(text) || folders.some((folder) => slashed(text).includes(folder)),
+      ([, text]) =>
+        machine.test(text) || folders.some((folder) => posixPath(text).includes(folder)),
     ),
   )
   assert.deepEqual(
     held.map(([at, text]) => `${at}: ${text}`),
     [],
+  )
+})
+
+test('a source file reads by its path in the engine or by its package, never the machine', () => {
+  const roots = ['/site/.engine', '/real/engine']
+  const cases: [string, string][] = [
+    ['/site/.engine/packages/core/a.ts', 'packages/core/a.ts'],
+    ['/real/engine/packages/core/a.ts', 'packages/core/a.ts'],
+    ['/site/.engine/node_modules/.pnpm/p@1.2.3/node_modules/p/x.d.ts', 'p/x.d.ts'],
+    ['/site/.engine/node_modules/.pnpm/@scope+p@1/node_modules/@scope/p/x.d.ts', '@scope/p/x.d.ts'],
+    ['/site/.engine/node_modules/p/x.d.ts', 'p/x.d.ts'],
+    [
+      '/site/node_modules/.pnpm/typescript@5/node_modules/typescript/lib/x.d.ts',
+      'typescript/lib/x.d.ts',
+    ],
+    ['/tmp/x.ts', 'x.ts'],
+  ]
+  for (const [file, path] of cases) assert.equal(enginePath(file, roots), path, file)
+  // A root that itself stands in a `node_modules` is no package.
+  assert.equal(
+    enginePath('/x/node_modules/eng/packages/a.ts', ['/x/node_modules/eng']),
+    'packages/a.ts',
   )
 })
 

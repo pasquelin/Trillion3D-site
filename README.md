@@ -70,6 +70,7 @@ and eight minutes. Only their caches, 2.6 and 2.9 GB, are published.
 | `pnpm run check:i18n`         | Every language gives English's keys                                            |
 | `pnpm run check:translations` | Every translation follows its English (`--write`, `--accept <entry>`)          |
 | `pnpm run check:english`      | A ratchet on French words left in the code                                     |
+| `pnpm run check:names`        | No text names another engine, editor or library outside its allowed places     |
 | `pnpm run check:thumbnails`   | Lists the examples whose thumbnail is still to capture (a report)              |
 | `pnpm run check:docs-bundles` | Refuses a built file tracked by git                                            |
 
