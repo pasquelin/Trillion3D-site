@@ -70,7 +70,7 @@ export interface FullCompile {
    *  settings; none when left out. */
   lightmapBake?: LightmapBakeOption
   /** The partition's scheme and grids (`partitionFlags`): its cells' size and loading range, or
-   *  several named grids; the reference's main grid when left out. */
+   *  several named grids; the compiler's defaults when left out. */
   partition?: PartitionJobOptions
   stdio?: StdioOptions
   /** The compiler to run: the engine's by default (`nativeCompiler`). */
