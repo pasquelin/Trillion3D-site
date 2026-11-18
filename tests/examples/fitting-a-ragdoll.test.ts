@@ -14,7 +14,7 @@ const radius = (page: ExamplePage) => Number(/radius ([\d.]+) m/.exec(page.reado
 /** The pelvis's height, metres. */
 const pelvis = (page: ExamplePage) => Number.parseFloat(page.readout('Pelvis height'))
 
-test('a ragdoll picked, edited, fitted again and simulated as in the Physics Asset editor', async (t) => {
+test('a ragdoll picked, edited, fitted again and simulated as in the ragdoll asset tab of the editor', async (t) => {
   const page = await runExample('fitting-a-ragdoll', { crossOriginIsolated: true })
   t.after(() => page.close())
   await page.frames(10)
