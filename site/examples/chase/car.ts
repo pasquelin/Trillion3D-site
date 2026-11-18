@@ -14,7 +14,8 @@ import { vehicles } from '../kit/vehicles.ts'
 import type { CityPlan, Point3 } from './cityPlan.ts'
 
 type CarEngine = Families<'geometry' | 'material' | 'object' | 'math' | 'vehicle'>
-type CarWorld = Pick<Engine.World, 'camera' | 'raycast' | 'scene' | 'physics' | 'onFrame'>
+// The kit's vehicles take the world they need: the car's own needs added to theirs.
+type CarWorld = Pick<Engine.World, 'scene' | 'physics'> & Parameters<typeof vehicles>[0]
 type Partition = Awaited<ReturnType<Engine.World['partition']>>
 
 /** The car's paint: a deep red metallic base under a clear varnish that mirrors the sky. */

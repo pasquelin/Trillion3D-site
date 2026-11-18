@@ -166,17 +166,15 @@ function story(
     await car.place()
     cameras.enter(mode)
   }
-  const drive = async () => {
+  const drive = told(async () => {
     if (act === 'drive') return
     act = 'drive'
     films.letGo()
     Object.assign(look.blur, DRIVE_BLUR)
     look.lensBloom(false)
     await take()
-  }
-  // The drive as a key, a click or the film's end start it (`told`).
-  const driven = told(drive)
-  const film = async () => {
+  })
+  const film = told(async () => {
     act = 'film'
     const made = await openingFilm(world, engine, plan, look, cameras.motion)
     // Skipped while it was being made.
@@ -187,28 +185,28 @@ function story(
     look.lensBloom(true)
     // Handed over once the frame that ended it is through: a sequence is not let go of from
     // inside its own end.
-    made.film.onFinished(() => queueMicrotask(() => void driven()))
+    made.film.onFinished(() => queueMicrotask(() => void drive()))
     made.film.play()
-  }
+  })
   const choose = (next: CameraMode | null) => {
     mode = next ?? mode
     if (act === 'drive' && next) cameras.enter(mode)
   }
   /** The car back at its start, from the film too. */
-  const restart = async () => {
+  const restart = told(async () => {
     if (act === 'menu') return
     // The car waits at its start through the film: ending the film hands it over there.
     if (act === 'film') return drive()
     await take(true)
-  }
+  })
   return {
     get act() {
       return act
     },
-    film: told(film),
-    drive: driven,
+    film,
+    drive,
     choose,
-    restart: told(restart),
+    restart,
     cycle: () => act === 'drive' && choose(cameras.next()),
   }
 }
