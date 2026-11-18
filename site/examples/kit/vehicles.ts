@@ -3,7 +3,7 @@ import { vehicleParts, type Hulled } from './vehicleParts.ts'
 import { HALF_PI } from '#engine/packages/math/src/constants.ts'
 import { decayFactor } from '#engine/packages/math/src/scalar/reals.ts'
 
-type World = Pick<Engine.World, 'camera' | 'raycast'>
+type World = Pick<Engine.World, 'camera' | 'raycast' | 'onFrame'>
 
 /** A car's own engine, gearbox and steering: `vehicle.car`'s options but its wheels. */
 type CarOptions = Omit<NonNullable<Parameters<Families<'vehicle'>['vehicle']['car']>[1]>, 'wheels'>
@@ -20,11 +20,13 @@ interface BuiltVehicle extends Hulled {
   driver: Engine.Vehicle
 }
 
-/** How long a vehicle waits for the ground below it to stream into the physics, in ms, trying
- *  again every `GROUND_RETRY` ms: long past what a page's terrain takes, short of a page that
- *  seems to hang. */
-const GROUND_WAIT = 30_000,
-  GROUND_RETRY = 100
+/** How many of the world's frames a vehicle waits for the ground below it to stream into the
+ *  physics, trying again every `GROUND_RETRY` frames. The ground streams in as the world runs its
+ *  frames, so the wait is counted in them, not in seconds: a slow machine waits longer, never gives
+ *  up sooner. Half a minute at sixty frames a second: long past what a page's terrain takes, short
+ *  of a page that seems to hang. */
+const GROUND_WAIT = 1800,
+  GROUND_RETRY = 6
 
 /**
  * Vehicles on Jolt's own vehicle constraint: `car`, `motorcycle` and `tracked` build a sports
@@ -102,15 +104,26 @@ export function vehicles(
   // The ground below `[x, z]`, once the physics has streamed it in, through `ignore` if given.
   const groundAt = async (x: number, z: number, ignore?: Mesh) => {
     const down = math.ray(math.vector3(x, above, z), math.vector3(0, -1, 0))
-    // A deadline, not a count of tries: each raycast's own round trip counts against the wait.
-    for (const deadline = Date.now() + GROUND_WAIT; ;) {
-      const hit = await world.raycast(down, { exact: true, ignore })
-      if (hit) return hit.point.y
-      if (Date.now() >= deadline)
-        throw new Error(
-          `No ground below [${x}, ${z}] from ${above} m after ${GROUND_WAIT / 1000} s`,
-        )
-      await new Promise((wait) => setTimeout(wait, GROUND_RETRY))
+    // The frames the world has run since the wait began — each raycast's own round trip counts
+    // against it —, and the next try woken at its frame.
+    let ran = 0,
+      next = 0,
+      wake = () => {}
+    const unhook = world.onFrame(() => {
+      if (++ran === next) wake()
+    })
+    try {
+      for (;;) {
+        const hit = await world.raycast(down, { exact: true, ignore })
+        if (hit) return hit.point.y
+        if (ran >= GROUND_WAIT)
+          throw new Error(
+            `No ground below [${x}, ${z}] from ${above} m after ${GROUND_WAIT} frames`,
+          )
+        await new Promise<void>((done) => ((next = ran + GROUND_RETRY), (wake = done)))
+      }
+    } finally {
+      unhook()
     }
   }
   // Parked at `[x, z]`: set a little above what the ray meets there — or above `ground`, the
