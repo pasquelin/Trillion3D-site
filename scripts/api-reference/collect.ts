@@ -1,8 +1,45 @@
-import { relative } from 'node:path'
+import { realpathSync } from 'node:fs'
 import ts from 'typescript'
 import type { PortalMember, PortalParameter } from '../../site/content/model.ts'
 import { ENGINE } from '../engine.ts'
 import { readDoc, type SymbolDoc } from './docs.ts'
+
+/** A module TypeScript prints by its file: `import("<file>")`, then `.Name` when a name is read
+ *  through it. */
+const IMPORTED = /import\((["'])(.*?)\1\)(\.)?/g
+/** A name read through a module (`import("<file>").Name`): printed bare, as it always was. */
+const QUALIFIED = /import\("[^"]*"\)\./g
+const PACKAGES = '/node_modules/'
+
+let engineRoots: string[] | undefined
+/** The engine's root as the program may name it, in forward slashes: `.engine` and, when it is a
+ *  link (`TRILLION3D_ENGINE`), the folder it leads to. Read once. */
+function rootsOfEngine(): string[] {
+  engineRoots ??= [...new Set([ENGINE, realpathSync(ENGINE)])].map((root) =>
+    root.replaceAll('\\', '/'),
+  )
+  return engineRoots
+}
+
+/** A source file's path the same on every machine and in every checkout: relative to the engine's
+ *  root, whether the program reached it through `.engine` or through the folder it links to; a
+ *  package's from its name; anything else by its file name alone. */
+export function enginePath(file: string): string {
+  const path = file.replaceAll('\\', '/')
+  const root = rootsOfEngine().find((folder) => path.startsWith(`${folder}/`))
+  if (root) return path.slice(root.length + 1)
+  const packaged = path.lastIndexOf(PACKAGES)
+  if (packaged >= 0) return path.slice(packaged + PACKAGES.length)
+  return path.slice(path.lastIndexOf('/') + 1)
+}
+
+/** A printed type with no path of the machine: a name read through a module bare, a module itself
+ *  (`typeof import(…)`) by its path in the engine. */
+function withoutMachinePaths(text: string): string {
+  return text.replace(IMPORTED, (_, quote: string, file: string, dot: string | undefined) =>
+    dot ? '' : `import(${quote}${enginePath(file)}${quote})`,
+  )
+}
 
 const FORMAT =
   ts.TypeFormatFlags.NoTruncation | ts.TypeFormatFlags.UseSingleQuotesForStringLiteralType
@@ -44,7 +81,7 @@ export class Shapes {
   }
 
   moduleOf(symbol: ts.Symbol): string {
-    return relative(ENGINE, this.declarationOf(symbol)?.getSourceFile().fileName ?? '')
+    return enginePath(this.declarationOf(symbol)?.getSourceFile().fileName ?? '')
   }
 
   typeOf(symbol: ts.Symbol): ts.Type {
@@ -56,12 +93,45 @@ export class Shapes {
   /** A type as a reader sees it: by the public name it is exported under, else spelt out (in
    *  full, or shortened when `full` is false), never through a file path. */
   text(type: ts.Type, node?: ts.Node, full = true): string {
-    const named = this.names.get(type)
-    if (named) return named
     // Spelt in full, file paths removed, then shortened here: TypeScript's own truncation counts
     // the absolute path of the machine it runs on, so its cut would differ from machine to machine.
-    const text = this.checker.typeToString(type, node, FORMAT).replace(/import\("[^"]*"\)\./g, '')
+    const text = this.spelt(type, node)
     return full || text.length <= SHORT ? text : `${text.slice(0, SHORT - 3)}...`
+  }
+
+  /** A type in full: its public name, else as the checker prints it, a name read through a module
+   *  bare; only a module the text still prints by its file is spelt again (`unpathed`). */
+  spelt(type: ts.Type, node?: ts.Node): string {
+    return this.names.get(type) ?? this.unpathed(type, node)
+  }
+
+  /** The checker's text, kept as it is when it holds no file; else the type by its public name, a
+   *  generic one by its arguments spelt so (`Promise<RagdollCatalogue>`), or the module by its
+   *  path in the engine (`withoutMachinePaths`). */
+  unpathed(type: ts.Type, node?: ts.Node): string {
+    const printed = this.checker.typeToString(type, node, FORMAT).replace(QUALIFIED, '')
+    if (!printed.includes('import(')) return printed
+    const named = this.names.get(type)
+    if (named) return named
+    const args = this.typeArguments(type)
+    if (!args.length) return withoutMachinePaths(printed)
+    const shown = args.map((argument) => this.unpathed(argument, node))
+    const target = (type as ts.TypeReference).target.symbol.name
+    if (!this.checker.isArrayType(type)) return `${target}<${shown.join(', ')}>`
+    // A union, an intersection or a function reads as one element in parentheses.
+    const element = /[|&]|=>/.test(shown[0]) ? `(${shown[0]})` : shown[0]
+    return `${target === 'ReadonlyArray' ? 'readonly ' : ''}${element}[]`
+  }
+
+  /** The type arguments of a generic reference (`Promise<T>`, `T[]`), none for a tuple. */
+  typeArguments(type: ts.Type): readonly ts.Type[] {
+    if (!(type.flags & ts.TypeFlags.Object)) return []
+    if (!((type as ts.ObjectType).objectFlags & ts.ObjectFlags.Reference)) return []
+    if (this.checker.isTupleType(type)) return []
+    const reference = type as ts.TypeReference
+    const args = this.checker.getTypeArguments(reference)
+    // A class's or an interface's own reference carries its `this` type last: never shown.
+    return args.slice(0, reference.target.typeParameters?.length ?? 0)
   }
 
   /** A parameter's name as a reader calls it, never the `__0` TypeScript gives a destructured
