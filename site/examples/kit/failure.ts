@@ -29,8 +29,9 @@ const failureText = (error: unknown) =>
     ? kitWord('failure', 'missingCache', 'The cooked cache is missing: run pnpm compile:caches')
     : messageOf(error)
 
-/** The card, once (it names the first error); every error joins `failures`. */
-function showFailure(error: unknown) {
+/** The card, once (it names the first error); every error joins `failures`: an error the page
+ *  catches itself is shown so too. */
+export function showFailure(error: unknown) {
   if (failures.add(messageOf(error)) && shown) return
   shown = document.createElement('div')
   shown.role = 'alert'

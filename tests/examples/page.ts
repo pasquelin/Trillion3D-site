@@ -413,6 +413,8 @@ export type SceneNode = {
   position: { x: number; y: number; z: number }
   rotation: { x: number; y: number; z: number }
   visible: boolean
+  /** Its body in the world's physics, a new one each time it is set (`Mesh.physics`). */
+  physics?: object | null
 }
 
 /** The node named `name` in the page's first world; throws for none. */

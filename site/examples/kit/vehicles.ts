@@ -3,7 +3,7 @@ import { vehicleParts, type Hulled } from './vehicleParts.ts'
 import { HALF_PI } from '#engine/packages/math/src/constants.ts'
 import { decayFactor } from '#engine/packages/math/src/scalar/reals.ts'
 
-type World = Pick<Engine.World, 'camera' | 'raycast' | 'onFrame'>
+type World = Pick<Engine.World, 'camera' | 'raycast' | 'onFrame' | 'invalidate'>
 
 /** A car's own engine, gearbox and steering: `vehicle.car`'s options but its wheels. */
 type CarOptions = Omit<NonNullable<Parameters<Families<'vehicle'>['vehicle']['car']>[1]>, 'wheels'>
@@ -20,15 +20,14 @@ interface BuiltVehicle extends Hulled {
   driver: Engine.Vehicle
 }
 
-/** How long a vehicle waits for the ground below it to stream into the physics, in seconds of the
- *  world's own time, trying again every `GROUND_RETRY` of them. The ground streams in as the world
- *  runs, so the wait counts the time its frames ran, not the clock's: a machine slow to draw waits
- *  as long as its frames take, whatever the display's rate; a frame counts `FRAME_MOST` at most, so
- *  a hidden tab's pause is no wait. Half a minute: long past what a page's terrain takes, short of a
- *  page that seems to hang. */
+/** How long a vehicle waits for the ground below it to stream into the physics, in seconds of
+ *  the world's frames, trying again every `GROUND_RETRY` of them. The ground streams in as the
+ *  world runs, so the wait counts the real time its frames ran (`realDelta`), not the clock's: the
+ *  same on any display's rate, going on while the world's clock is paused behind a menu, a pause
+ *  of its loop one frame's interval. Half a minute: long past what a page's terrain takes, short of
+ *  a page that seems to hang. */
 const GROUND_WAIT = 30,
-  GROUND_RETRY = 0.1,
-  FRAME_MOST = 0.1
+  GROUND_RETRY = 0.1
 
 /**
  * Vehicles on Jolt's own vehicle constraint: `car`, `motorcycle` and `tracked` build a sports
@@ -106,18 +105,21 @@ export function vehicles(
   // The ground below `[x, z]`, once the physics has streamed it in, through `ignore` if given.
   const groundAt = async (x: number, z: number, ignore?: Mesh) => {
     const down = math.ray(math.vector3(x, above, z), math.vector3(0, -1, 0))
-    // The world's time since the wait began, each raycast's own round trip counted in it; the
-    // next try is woken once it reaches `next`.
+    // The real time the world's frames ran since the wait began, each raycast's own round trip
+    // counted in it; the next try is woken once it reaches `next`. A world draws when asked, and
+    // its physics steps with its frames: each frame of the wait asks the next, or a world at rest
+    // would wait for ever.
     let ran = 0,
       next = Infinity,
       wake = () => {}
-    const unhook = world.onFrame(({ delta }) => {
-      ran += Math.min(delta, FRAME_MOST)
-      if (ran >= next) {
-        next = Infinity
-        wake()
-      }
+    const unhook = world.onFrame(({ realDelta }) => {
+      ran += realDelta
+      world.invalidate()
+      if (ran < next) return
+      next = Infinity
+      wake()
     })
+    world.invalidate()
     try {
       for (;;) {
         const hit = await world.raycast(down, { exact: true, ignore })
