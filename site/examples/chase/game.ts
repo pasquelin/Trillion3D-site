@@ -9,9 +9,8 @@
  * first view behind its loading screen, the flight holds its first frame, that view; it flies, and
  * the menu comes, once the page says so (`fly`).
  */
-import type { EngineError } from '#engine/packages/sdk-core/src/contracts/cache.ts'
 import type { Engine, Families } from '../kit/engineTypes.ts'
-import { showFailure } from '../kit/failure.ts'
+import { codeOf, showFailure } from '../kit/failure.ts'
 import type { GameKey } from '../kit/gameMenu.ts'
 import type { Game, PlayOptions } from '../kit/play.ts'
 import { playerCar, type PlayerCar } from './car.ts'
@@ -147,8 +146,7 @@ const told = (act: () => Promise<unknown>) => (): Promise<void> =>
   act().then(
     () => {},
     (error: unknown) => {
-      const { code } = (error ?? {}) as Partial<Pick<EngineError, 'code'>>
-      if (code !== 'PHYSICS_OFF') showFailure(error)
+      if (codeOf(error) !== 'PHYSICS_OFF') showFailure(error)
     },
   )
 
@@ -174,11 +172,16 @@ function story(
   }
   const drive = told(async () => {
     if (act === 'drive') return
+    const was = act
     act = 'drive'
     films.letGo()
     Object.assign(look.blur, DRIVE_BLUR)
     look.lensBloom(false)
-    await take()
+    // Stopped on the way, the car was never given: a key asks the drive again.
+    await take().catch((error: unknown) => {
+      act = was
+      throw error
+    })
   })
   const film = told(async () => {
     act = 'film'
