@@ -9,6 +9,7 @@
  * first view behind its loading screen, the flight holds its first frame, that view; it flies, and
  * the menu comes, once the page says so (`fly`).
  */
+import type { EngineError } from '#engine/packages/sdk-core/src/contracts/cache.ts'
 import type { Engine, Families } from '../kit/engineTypes.ts'
 import { showFailure } from '../kit/failure.ts'
 import type { GameKey } from '../kit/gameMenu.ts'
@@ -139,14 +140,15 @@ function heldFilms(world: ChaseWorld, flight: Film) {
 }
 
 /** `act`, started by a key, a click or a film's end that waits on nothing: what stops it on the
- *  way — no road below, a film not made — is shown as any error of the example is
- *  (`showFailure`), never left a rejection nobody handles; but the physics turned off before its
- *  ray down to the road answered, which leaves the car nothing to do (`PHYSICS_OFF`). */
+ *  way — no road below, a film not made — is shown on the example's error card (`showFailure`),
+ *  never left a rejection nobody handles. The physics turned off before the ray down to the road
+ *  answered (`PHYSICS_OFF`) is dropped: the car then has nothing to do. */
 const told = (act: () => Promise<unknown>) => (): Promise<void> =>
   act().then(
     () => {},
     (error: unknown) => {
-      if ((error as { code?: string } | null)?.code !== 'PHYSICS_OFF') showFailure(error)
+      const { code } = (error ?? {}) as Partial<Pick<EngineError, 'code'>>
+      if (code !== 'PHYSICS_OFF') showFailure(error)
     },
   )
 

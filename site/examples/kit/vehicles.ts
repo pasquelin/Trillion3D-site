@@ -23,11 +23,11 @@ interface BuiltVehicle extends Hulled {
 /** How long a vehicle waits for the ground below it to stream into the physics, in seconds of
  *  the world's frames, trying again every `GROUND_RETRY` of them. The ground streams in as the
  *  world runs, so the wait counts the real time its frames ran (`realDelta`), not the clock's: the
- *  same on any display's rate, going on while the world's clock is paused behind a menu, a pause
- *  of its loop one frame's interval. Half a minute: long past what a page's terrain takes, short of
+ *  same on any display's rate, running on while a menu pauses the clock, a hidden tab's stall
+ *  counted as one frame's interval. Half a minute: long past what a page's terrain takes, short of
  *  a page that seems to hang. */
-const GROUND_WAIT = 30,
-  GROUND_RETRY = 0.1
+export const GROUND_WAIT = 30
+const GROUND_RETRY = 0.1
 
 /**
  * Vehicles on Jolt's own vehicle constraint: `car`, `motorcycle` and `tracked` build a sports
@@ -106,15 +106,13 @@ export function vehicles(
   const groundAt = async (x: number, z: number, ignore?: Mesh) => {
     const down = math.ray(math.vector3(x, above, z), math.vector3(0, -1, 0))
     // The real time the world's frames ran since the wait began, each raycast's own round trip
-    // counted in it; the next try is woken once it reaches `next`. A world draws when asked, and
-    // its physics steps with its frames: each frame of the wait asks the next, or a world at rest
-    // would wait for ever.
+    // counted in it; the next try is woken once it reaches `next`. The world's loop asks its next
+    // frame after each one; a world that draws nothing yet is opened by the one ask below.
     let ran = 0,
       next = Infinity,
       wake = () => {}
     const unhook = world.onFrame(({ realDelta }) => {
       ran += realDelta
-      world.invalidate()
       if (ran < next) return
       next = Infinity
       wake()

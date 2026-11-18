@@ -29,6 +29,7 @@ import {
   type ShotKey,
 } from '../../site/examples/chase/shots.ts'
 import { runExample, sceneNode } from './page.ts'
+import { GROUND_WAIT } from '../../site/examples/kit/vehicles.ts'
 
 const { plan } = cityLayout()
 const { at: start, yaw } = plan.spawns.player
@@ -198,7 +199,14 @@ test(
     await page.frames(120)
     assert.equal(world.controls.kind, 'none', 'the film holds the camera')
     key('Enter')
-    await page.until(() => page.readout('Camera') === 'chase', 'the chase camera', 600)
+    // The car set down first, on a road the physics streams in as the cooked cells load: as long
+    // as the page itself waits for it (`GROUND_WAIT`, in the frames of this page's sixty a second),
+    // the cells read and decoded at the machine's pace while the frames run at the test's.
+    await page.until(
+      () => page.readout('Camera') === 'chase',
+      'the chase camera',
+      GROUND_WAIT * 60 + 120,
+    )
     await page.until(() => world.controls.kind === 'avatar', 'the car in hand', 600)
     for (const [next, letter] of [
       ['hood', 'c'],
