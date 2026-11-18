@@ -21,7 +21,7 @@ type Box6 = [number, number, number, number, number, number]
 
 /**
  * A little world of four boxes in front of the camera — the engine's camera looks down its
- * own −z, like the reference, so everything it can see has a negative z.
+ * own −z, so everything it can see has a negative z.
  */
 const BOXES: Box6[] = [
   [-1, -0.5, -3, 0.4, 0.5, -2],
