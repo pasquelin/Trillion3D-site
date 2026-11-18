@@ -40,15 +40,15 @@
       const say = words();
 
       // COLLISION CHANNELS, SENSORS AND OVERLAP QUERIES. Each
-      // body is of one of 64 channels (its object type) and answers each channel `block`,
-      // `overlap` or `ignore`; two bodies meet by the lesser of what each answers the other —
-      // both `block`, they collide; an `overlap`, they pass through and report it; an `ignore`,
+      // body is of one of 64 channels (its channel) and answers each channel `stop`,
+      // `sense` or `ignore`; two bodies meet by the lesser of what each answers the other —
+      // both `stop`, they collide; a `sense`, they pass through and report it; an `ignore`,
       // they never know each other (`mesh.physics = { collision }`). A named profile sets them all
       // at once (`collision.profile`), and `responses` changes some of them. Here:
       //  · Hero walks as the engine's character, a body of the `avatar` channel;
-      //  · the crates are of a channel of the game's own, `gameTrace1` — the cargo; the barrel
-      //    keeps the default `physicsBody`;
-      //  · the door's zone is a sensor of the profile `OverlapOnlyAvatar`: Hero opens it, a crate
+      //  · the crates are of a channel of the game's own, `custom1` — the cargo; the barrel
+      //    keeps the default `prop`;
+      //  · the door's zone is a sensor of the profile `avatarZone`: Hero opens it, a crate
       //    only when the panel lets the cargo channel overlap it too;
       //  · the cargo pad is a sensor that overlaps the cargo alone, and counts what lies on it;
       //  · the red curtain blocks every body but an avatar: Hero walks through, crates stop;
@@ -152,12 +152,12 @@
         return look;
       };
       // Every response to the engine's eight channels, set to one answer.
-      const ENGINE_EIGHT = ['worldStatic', 'worldDynamic', 'avatar', 'visibility', 'camera', 'physicsBody', 'vehicle', 'destructible'];
+      const ENGINE_EIGHT = ['scenery', 'mover', 'avatar', 'sight', 'camera', 'prop', 'vehicle', 'breakable'];
       const every = (answer) => Object.fromEntries(ENGINE_EIGHT.map((channel) => [channel, answer]));
 
-      // The door's zone wears the engine's profile `OverlapOnlyAvatar`: it overlaps the avatar (and
-      // vehicles), blocks the rest — and a sensor, a query-only body, acts on no block. The cargo
-      // channel, which the profile does not name, is answered by the panel: `overlap` lets a crate
+      // The door's zone wears the engine's profile `avatarZone`: it overlaps the avatar (and
+      // vehicles), stops the rest — and a sensor, a query-only body, acts on no stop. The cargo
+      // channel, which the profile does not name, is answered by the panel: `sense` lets a crate
       // open the door too, `ignore` keeps it out. The box is hidden: a hidden body senses as any.
       const DOOR_ZONE = [0, 1.2, WALL_Z + 1.5];
       const doorZone = solid(geometry.box(2.6, 2.4, 2.4), material.meshBasic(), DOOR_ZONE, null);
@@ -166,12 +166,12 @@
       const inDoor = new Set();
       function makeDoorZone(forCargo) {
         inDoor.clear();
-        doorZone.physics = { type: 'kinematic', sensor: true, collision: { profile: 'OverlapOnlyAvatar', responses: { gameTrace1: forCargo ? 'overlap' : 'ignore' } } };
+        doorZone.physics = { type: 'kinematic', sensor: true, collision: { profile: 'avatarZone', responses: { custom1: forCargo ? 'sense' : 'ignore' } } };
         doorZone.physics.on('enter', ({ other }) => (inDoor.add(other), tell('entered', other, 'door')));
         doorZone.physics.on('leave', ({ other }) => (inDoor.delete(other), tell('left', other, 'door')));
       }
 
-      // The cargo pad starts from `OverlapAllDynamic` (a trigger that overlaps every engine
+      // The cargo pad starts from `movingZone` (a trigger that overlaps every engine
       // channel), ignores all eight, and overlaps the cargo channel alone: the barrel on it is
       // never counted.
       const PAD = [4.8, 0.5, -2.2];
@@ -179,13 +179,13 @@
       pad.visible = false;
       const padPlate = plate(2.6, 2.6, PAD, '#f2b52c');
       const onPad = new Set();
-      pad.physics = { type: 'kinematic', sensor: true, collision: { profile: 'OverlapAllDynamic', responses: { ...every('ignore'), gameTrace1: 'overlap' } } };
+      pad.physics = { type: 'kinematic', sensor: true, collision: { profile: 'movingZone', responses: { ...every('ignore'), custom1: 'sense' } } };
       pad.physics.on('enter', ({ other }) => (onPad.add(other), tell('entered', other, 'pad')));
       pad.physics.on('leave', ({ other }) => (onPad.delete(other), tell('left', other, 'pad')));
 
       // ---- The railing across the hall, and in its gap the curtain: a static body that blocks
       // the bodies of every channel but `avatar`, which it ignores (or blocks too, chosen in the
-      // panel); it ignores the `visibility` and `camera` traces too, so that clicks and the camera's
+      // panel); it ignores the `sight` and `camera` traces too, so that clicks and the camera's
       // arm pass through it. A low railing along the front keeps everyone in.
       const FENCE_X = -3.6, GAP = { from: -1.6, to: 1.0 };
       const painted = material.meshStandard({ color: '#3a4049', roughness: 0.45, metalness: 0.6, physics: 'metal' });
@@ -213,7 +213,7 @@
         world.scene.add(ray);
       }
       const makeCurtain = (blocksHero) =>
-        (curtain.physics = { type: 'static', collision: { objectType: 'worldStatic', responses: { avatar: blocksHero ? 'block' : 'ignore', visibility: 'ignore', camera: 'ignore' } } });
+        (curtain.physics = { type: 'static', collision: { channel: 'scenery', responses: { avatar: blocksHero ? 'stop' : 'ignore', sight: 'ignore', camera: 'ignore' } } });
 
       // ---- The scanner: an arch with lit inner faces, and the box between its posts asked of the
       // physics each frame.
@@ -238,7 +238,7 @@
       // fourth crate waits in line with the curtain.
       const crateLook = material.meshStandard({ color: '#c8964f', roughness: 0.75, physics: 'wood' });
       const crates = [[4.2, 2.8, 0], [5.2, 0.6, 0.5], [4.4, -2.6, 1], [-2.0, curtainAt[2], 0]].map(([x, z, turn], k) => {
-        const crate = solid(geometry.box(0.6, 0.6, 0.6), crateLook, [x, 0.3, z], { type: 'dynamic', mass: 12, collision: { objectType: 'gameTrace1' } });
+        const crate = solid(geometry.box(0.6, 0.6, 0.6), crateLook, [x, 0.3, z], { type: 'dynamic', mass: 12, collision: { channel: 'custom1' } });
         crate.name = say('crate', { n: k + 1 });
         crate.rotation.y = turn;
         return crate;
@@ -333,8 +333,8 @@
       );
       const doorLine = readout('door'), padLine = readout('pad'), scanLine = readout('scanner'), eventLine = readout('event');
 
-      // The scanner's question, one at a time: a box seeking the object types of what moves —
-      // the avatar, the default dynamic bodies and the cargo (`objectTypes`) —, every body of them
+      // The scanner's question, one at a time: a box seeking the channels of what moves —
+      // the avatar, the default dynamic bodies and the cargo (`channels`) —, every body of them
       // inside listed (`mode: 'multi'`, the default). The walls, the door's leaves and the zones,
       // of other types, are never met.
       let scanned = [], asking = false;
@@ -342,7 +342,7 @@
         if (asking) return;
         asking = true;
         try {
-          const { hits } = await world.physics.overlap({ type: 'box', halfExtents: SCAN.half }, { at: SCAN.at, objectTypes: ['avatar', 'physicsBody', 'gameTrace1'] });
+          const { hits } = await world.physics.overlap({ type: 'box', halfExtents: SCAN.half }, { at: SCAN.at, channels: ['avatar', 'prop', 'custom1'] });
           scanned = hits.map((hit) => nameOf(hit.object));
         } finally {
           asking = false;
