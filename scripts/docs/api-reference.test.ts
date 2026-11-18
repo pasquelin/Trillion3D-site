@@ -2,7 +2,7 @@
 // four public entries (common, browser, Node, `llm`), every member of every family and of the world, each
 // with a summary of its own and every row explained; its translations are `scripts/i18n-keys.ts`'s.
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
+import { readFileSync, realpathSync } from 'node:fs'
 import { join } from 'node:path'
 import test from 'node:test'
 import generated from '../../site/content/reference/api.json' with { type: 'json' }
@@ -99,6 +99,47 @@ test('a destructured parameter is named in the signatures, never by its placehol
     placeholders.map(({ id }) => id),
     [],
   )
+})
+
+/** Every text of a generated value, with where it sits: `RagdollCalls.members[3].type`. */
+function textsOf(value: unknown, at: string): [string, string][] {
+  if (typeof value === 'string') return [[at, value]]
+  if (!value || typeof value !== 'object') return []
+  return Object.entries(value).flatMap(([key, item]) => textsOf(item, `${at}.${key}`))
+}
+
+test('no text of the generated reference holds a path of the machine that built it', () => {
+  const slashed = (path: string) => path.replaceAll('\\', '/')
+  const folders = [ROOT, ENGINE, realpathSync(ENGINE)].map(slashed)
+  // A home folder, or a path from a drive letter (never the `s:/` of an address's `https://`).
+  const machine = /\/Users\/|\/home\/|(?<![\w.])[A-Za-z]:[\\/]/
+  const held = (generated as PortalEntry[]).flatMap((entry) =>
+    textsOf(entry, entry.id).filter(
+      ([, text]) => machine.test(text) || folders.some((folder) => slashed(text).includes(folder)),
+    ),
+  )
+  assert.deepEqual(
+    held.map(([at, text]) => `${at}: ${text}`),
+    [],
+  )
+})
+
+test('a generic type reads by the public names of its arguments, never through a file', () => {
+  const calls = (generated as PortalEntry[]).find(({ id }) => id === 'RagdollCalls')
+  const catalogue = calls?.members?.find(({ name }) => name === 'catalogue()')
+  assert.equal(catalogue?.type, 'Promise<RagdollCatalogue>')
+})
+
+test('a type printed with no file keeps the text of the checker, never another name', () => {
+  const entries = generated as PortalEntry[]
+  const tools = entries.find(({ id }) => id === 'TRILLION3D_RUNTIME_TOOLS')
+  assert.equal(tools?.signature, 'const TRILLION3D_RUNTIME_TOOLS: Trillion3dTool[]')
+  const cine = entries.find(({ id }) => id === 'camera.cine')
+  assert.equal(
+    cine?.signature,
+    'camera.cine(options?: FilmCameraOptions): Promise<FilmCameraClass>',
+  )
+  assert.equal(cine?.returns?.type, 'Promise<FilmCameraClass>')
 })
 
 test('the generated API files are never tracked: git ignores them, every reader writes them', () => {
