@@ -84,7 +84,13 @@ export const ENGINE_ERROR_CODES: readonly (readonly string[])[] = [
   ['PARTICLE_BURST'],
   // Thrown by the engine, with codes of their own.
   ['INVALID_VIEW'],
-  ['COLLISION_CHANNEL', 'COLLISION_RESPONSE', 'COLLISION_PROFILE'],
+  [
+    'COLLISION_CHANNEL',
+    'COLLISION_RESPONSE',
+    'COLLISION_PROFILE',
+    'COLLISION_ENABLED',
+    'OVERLAP_MODE',
+  ],
   ['PHYSICS_FILTERS'],
   ['INTERNAL'],
   [
@@ -198,7 +204,7 @@ export const ENGINE_ERROR_MEANINGS: Readonly<Record<string, string>> = {
   INVALID_VIEW:
     'A view was added with both `canvas` and `viewport`, or with neither (`world.addView`): it takes one of them.',
   COLLISION_CHANNEL:
-    "A body's collision (`CollisionOptions`) names a channel, a response or a profile that does not exist.",
+    "A body's collision (`CollisionOptions`) names a channel, a response, a profile or an enabled state (`off`, `queries`, `simulation`, `both`) that does not exist; or an overlap asked a mode other than `multi`, `any` or `stopping` (`OVERLAP_MODE`).",
   PHYSICS_FILTERS:
     'A body would make the physics hold more kinds of collision than it can; it was refused.',
   INTERNAL:
