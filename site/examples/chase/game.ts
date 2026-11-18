@@ -137,8 +137,17 @@ function heldFilms(world: ChaseWorld, flight: Film) {
   }
 }
 
+/** `act`, started by a key, a click or a film's end that waits on nothing: what stops it on the
+ *  way — the physics ended before its ray down to the road answered, no road below — is told on
+ *  the console, never left a rejection nobody handles. */
+const told = (act: () => Promise<unknown>) => (): Promise<void> =>
+  act().then(
+    () => {},
+    (error: unknown) => console.error('The chase could not go on:', error),
+  )
+
 /** The story's acts over the pieces: the film started from the menu, handed over to the drive,
- *  the car put back at its start. */
+ *  the car put back at its start; none of them rejects (`told`). */
 function story(
   world: ChaseWorld,
   engine: ChaseEngine,
@@ -165,6 +174,8 @@ function story(
     look.lensBloom(false)
     await take()
   }
+  // The drive as a key, a click or the film's end start it (`told`).
+  const driven = told(drive)
   const film = async () => {
     act = 'film'
     const made = await openingFilm(world, engine, plan, look, cameras.motion)
@@ -176,27 +187,28 @@ function story(
     look.lensBloom(true)
     // Handed over once the frame that ended it is through: a sequence is not let go of from
     // inside its own end.
-    made.film.onFinished(() => queueMicrotask(() => void drive()))
+    made.film.onFinished(() => queueMicrotask(() => void driven()))
     made.film.play()
   }
   const choose = (next: CameraMode | null) => {
     mode = next ?? mode
     if (act === 'drive' && next) cameras.enter(mode)
   }
+  /** The car back at its start, from the film too. */
+  const restart = async () => {
+    if (act === 'menu') return
+    // The car waits at its start through the film: ending the film hands it over there.
+    if (act === 'film') return drive()
+    await take(true)
+  }
   return {
     get act() {
       return act
     },
-    film,
-    drive,
+    film: told(film),
+    drive: driven,
     choose,
-    /** The car back at its start, from the film too. */
-    async restart() {
-      if (act === 'menu') return
-      // The car waits at its start through the film: ending the film hands it over there.
-      if (act === 'film') return drive()
-      await take(true)
-    },
+    restart: told(restart),
     cycle: () => act === 'drive' && choose(cameras.next()),
   }
 }
