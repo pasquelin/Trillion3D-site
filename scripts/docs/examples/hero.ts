@@ -7,10 +7,13 @@ import {
   axisAngleQuaternion,
   conjugateQuaternion,
   multiplyQuaternion,
+  normalizeQuaternion,
+  rotateByQuaternion,
+  slerpQuaternion,
 } from '#engine/packages/math/src/quaternion/quaternion.ts'
 import { DEG2RAD, PI, TAU } from '#engine/packages/math/src/constants.ts'
 import { clamp } from '#engine/packages/math/src/scalar/reals.ts'
-import { length2 } from '#engine/packages/math/src/vector/vector.ts'
+import { length2, length3 } from '#engine/packages/math/src/vector/vector.ts'
 
 /** How fast Hero's gaits carry it, in metres a second: its legs are 0.66 m long. */
 const HERO_WALK_SPEED = 0.8
@@ -90,9 +93,14 @@ function restOf(gltf: GltfDocument) {
     return at
   }
   const place = (at: number): Vec3 => (gltf.nodes[at].translation as Vec3 | undefined) ?? [0, 0, 0]
-  const count = gltf.nodes.length
-  return { node, parent, world, local, place, count }
+  // Every node a node holds, down to the tips.
+  const below = (at: number): number[] =>
+    (gltf.nodes[at].children ?? []).flatMap((child) => [child, ...below(child)])
+  const keyed = new Map(KEYED.map((name) => [node(name), name]))
+  return { node, parent, world, local, place, below, keyed }
 }
+
+type Rest = ReturnType<typeof restOf>
 
 /**
  * The arms hang from the shoulders: Hero's rest is a T, its arms along ±X; a quarter turn about Z
@@ -100,12 +108,13 @@ function restOf(gltf: GltfDocument) {
  */
 const HANG = { Left: about([0, 0, 1], -90), Right: about([0, 0, 1], 90) }
 
-/** Each keyed bone's turn from its parent in `pose`, for Hero's own rest. */
-function solve(pose: Pose, rest: ReturnType<typeof restOf>) {
-  const { node, parent, world } = rest
+/** Each keyed bone's turn from its parent in `pose`, for Hero's own rest (`turns`), and its turn
+ *  in the model as if every bone were unturned at rest, the arms hanging (`moved`): the frame its
+ *  own turn in a pose is counted in. */
+function solve(pose: Pose, rest: Rest) {
+  const { node, parent, world, keyed: nameOf } = rest
   const moved = new Map<string, Float64Array>(),
     placed = new Map<string, Float64Array>()
-  const nameOf = new Map(KEYED.map((name) => [node(name), name]))
   const arm = (name: string): keyof typeof HANG | null => {
     for (let at: number | undefined = node(name); at !== undefined; at = parent.get(at)) {
       const bone = nameOf.get(at)
@@ -128,7 +137,7 @@ function solve(pose: Pose, rest: ReturnType<typeof restOf>) {
     const local = product(inverse(up ? placed.get(up)! : IDENTITY), real)
     turns[name] = Array.from(local, (value) => Math.round(value * 1e6) / 1e6)
   }
-  return turns
+  return { turns, moved }
 }
 
 /** How far the thigh and the shin swing forward from their rest, in degrees, to put the ankle at
@@ -223,16 +232,30 @@ const CONTACTS: Readonly<Record<string, number>> = {
   ),
 }
 
-/** `pose` with its hips raised or lowered until its lowest part rests on the floor. */
-function grounded(pose: Pose, rest: ReturnType<typeof restOf>): Pose {
-  const turns = solve(pose, rest)
-  const nameOf = new Map(KEYED.map((name) => [rest.node(name), name]))
+/** A finger joint's height over the floor when its hand lies flat on it. */
+const FINGERS = 0.015
+
+/** How high each node of `rest` stands at least over the floor: its part's height resting on it
+ *  (`CONTACTS`), a finger joint's (`FINGERS`), else the floor itself. */
+function clearancesOf(gltf: GltfDocument, rest: Rest) {
+  const fingers = new Set(['LeftHand', 'RightHand'].flatMap((hand) => rest.below(rest.node(hand))))
+  return gltf.nodes.map((node, at) => CONTACTS[node.name ?? ''] ?? (fingers.has(at) ? FINGERS : 0))
+}
+
+/** How high each of Hero's nodes, by its index in `gltf`, must stand at least over the floor all
+ *  along a way up (`clearancesOf`). */
+export const floorClearances = (gltf: GltfDocument) => clearancesOf(gltf, restOf(gltf))
+
+/** Hero in `pose`: where each node stands in the model, the floor at height 0, and each keyed
+ *  bone's turn from an unturned rest (`solve`'s `moved`). */
+function bodyOf(pose: Pose, rest: Rest) {
+  const { turns, moved } = solve(pose, rest)
   const hips = rest.node('Hips')
   const places = new Map<number, { turn: Float64Array; at: Vec3 }>()
   const placed = (at: number): { turn: Float64Array; at: Vec3 } => {
     const known = places.get(at)
     if (known) return known
-    const name = nameOf.get(at)
+    const name = rest.keyed.get(at)
     const turn = name ? turns[name] : rest.local(at)
     const offset = at === hips ? pose.hips : rest.place(at)
     const up = rest.parent.get(at)
@@ -240,19 +263,344 @@ function grounded(pose: Pose, rest: ReturnType<typeof restOf>): Pose {
     if (up === undefined) result = { turn: Float64Array.from(turn), at: offset }
     else {
       const parent = placed(up)
-      const moved = product(product(parent.turn, [...offset, 0]), inverse(parent.turn))
+      const shift = product(product(parent.turn, [...offset, 0]), inverse(parent.turn))
       result = {
         turn: product(parent.turn, turn),
-        at: [parent.at[0] + moved[0], parent.at[1] + moved[1], parent.at[2] + moved[2]] as Vec3,
+        at: [parent.at[0] + shift[0], parent.at[1] + shift[1], parent.at[2] + shift[2]] as Vec3,
       }
     }
     places.set(at, result)
     return result
   }
+  return { at: (node: number) => placed(node).at, moved }
+}
+
+type Body = ReturnType<typeof bodyOf>
+
+/** `pose` with its hips raised or lowered until its lowest part rests on the floor. */
+function grounded(pose: Pose, rest: Rest): Pose {
+  const body = bodyOf(pose, rest)
   const lowest = Math.min(
-    ...Object.entries(CONTACTS).map(([name, clear]) => placed(rest.node(name)).at[1] - clear),
+    ...Object.entries(CONTACTS).map(([name, clear]) => body.at(rest.node(name))[1] - clear),
   )
   return { ...pose, hips: [pose.hips[0], pose.hips[1] - lowest, pose.hips[2]] }
+}
+
+const add = (a: Vec3, b: Vec3): Vec3 => [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
+const sub = (a: Vec3, b: Vec3): Vec3 => [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+const scale = (a: Vec3, s: number): Vec3 => [a[0] * s, a[1] * s, a[2] * s]
+const dot = (a: Vec3, b: Vec3) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+const cross = (a: Vec3, b: Vec3): Vec3 => [
+  a[1] * b[2] - a[2] * b[1],
+  a[2] * b[0] - a[0] * b[2],
+  a[0] * b[1] - a[1] * b[0],
+]
+const unit = (a: Vec3) => scale(a, 1 / (length3(a[0], a[1], a[2]) || 1))
+/** `a` without its share along the unit `axis`. */
+const across = (a: Vec3, axis: Vec3) => sub(a, scale(axis, dot(a, axis)))
+/** `v` turned `angle` radians about the unit `axis`, right-handed. */
+function spun(v: Vec3, axis: Vec3, angle: number): Vec3 {
+  const cos = Math.cos(angle)
+  return add(
+    add(scale(v, cos), scale(cross(axis, v), Math.sin(angle))),
+    scale(axis, dot(axis, v) * (1 - cos)),
+  )
+}
+/** The direction `axis` of a bone's own frame in the model, for its turn `turn`. */
+function axisOf(turn: ArrayLike<number>, [x, y, z]: Vec3) {
+  const axis = rotateByQuaternion(new Float64Array(3), turn, x, y, z)
+  return unit([axis[0], axis[1], axis[2]])
+}
+/** An angle brought into (−π, π]. */
+const wrapped = (angle: number) => Math.atan2(Math.sin(angle), Math.cos(angle))
+
+/** `bone`'s own turn in `body` once the bone, and all it holds, turns `angle` radians about the
+ *  unit `axis` of the model through its joint. */
+function turnedAbout(body: Body, rest: Rest, bone: string, axis: Vec3, angle: number) {
+  const up = rest.keyed.get(rest.parent.get(rest.node(bone)) ?? -1)
+  return product(
+    inverse(up ? body.moved.get(up)! : IDENTITY),
+    product(axisAngleQuaternion(new Float64Array(4), axis, angle), body.moved.get(bone)!),
+  )
+}
+
+/** How far under its height a joint may stand and be on it, in metres: a key resting there
+ *  computes its height to rounding. */
+const ROUNDING = 1e-6
+
+/**
+ * The smallest turn in radians about the unit `axis`, up to `limit` either way (`way` 0) or
+ * forward only (`way` 1), that sets each of `points`, counted from the pivot, at least its own
+ * height of `floors` over the pivot: 0 if they already stand there; if no turn does it, the one
+ * that raises the lowest of them most.
+ */
+function lift(points: Vec3[], floors: number[], axis: Vec3, way: 0 | 1, limit: number) {
+  const lowest = (angle: number) =>
+    Math.min(...points.map((point, k) => spun(point, axis, angle)[1] - floors[k]))
+  let best = 0,
+    highest = lowest(0)
+  if (highest >= 0) return 0
+  const STEP = PI / 360
+  for (let turn = STEP; turn <= limit + 1e-9; turn += STEP)
+    for (const angle of way ? [turn] : [turn, -turn]) {
+      const low = lowest(angle)
+      if (low >= 0) {
+        // Between the last turn that fell short this way and this one.
+        let short = angle - Math.sign(angle) * STEP,
+          enough = angle
+        for (let halving = 0; halving < 24; halving++) {
+          const middle = (short + enough) / 2
+          if (lowest(middle) >= 0) enough = middle
+          else short = middle
+        }
+        return enough
+      }
+      if (low > highest) [best, highest] = [angle, low]
+    }
+  return best
+}
+
+/** Each of Hero's limbs: the bone at its root, the bone below its middle joint, the one below its
+ *  end joint, the sign of the middle joint's bend about its own x (the elbow bends the forearm
+ *  forward, the knee the shin back) and its side, 1 the left. */
+const LIMBS = ([1, -1] as const).flatMap((side) => {
+  const name = side > 0 ? 'Left' : 'Right'
+  return [
+    { upper: `${name}UpperArm`, lower: `${name}LowerArm`, end: `${name}Hand`, bends: -1, side },
+    { upper: `${name}UpperLeg`, lower: `${name}LowerLeg`, end: `${name}Foot`, bends: 1, side },
+  ]
+})
+type Limb = (typeof LIMBS)[number]
+
+/** `pose` with `limb`'s end joint raised straight up to `height`, in the plane the limb bends in:
+ *  the middle joint bent just enough for the limb's length to reach it from its root joint, and
+ *  the limb turned at its root, about the same hinge, to set it there. */
+function foldedTo(pose: Pose, body: Body, rest: Rest, limb: Limb, height: number): Pose {
+  const [root, middle, end] = [limb.upper, limb.lower, limb.end].map((bone) =>
+    body.at(rest.node(bone)),
+  )
+  // The middle joint's hinge: the root bone's own x, which the middle bone bends about.
+  const hinge = axisOf(body.moved.get(limb.upper)!, [1, 0, 0])
+  const level = 1 - hinge[1] * hinge[1]
+  const up: Vec3 =
+    level > 0.1 ? [(-hinge[1] * hinge[0]) / level, 1, (-hinge[1] * hinge[2]) / level] : [0, 1, 0]
+  const target = add(end, scale(up, height - end[1]))
+  // The middle joint's bend that brings the end as far from the root as the target is.
+  const upper = sub(middle, root),
+    lower = sub(end, middle)
+  const flat = across(lower, hinge),
+    side = cross(hinge, flat),
+    reach = sub(target, root)
+  const wanted =
+    (dot(reach, reach) - dot(upper, upper) - dot(lower, lower)) / 2 -
+    dot(upper, scale(hinge, dot(lower, hinge)))
+  const p = dot(upper, flat),
+    q = dot(upper, side),
+    r = length2(p, q)
+  if (r < 1e-9) return pose
+  const phase = Math.atan2(q, p),
+    spread = Math.acos(clamp(wanted / r, -1, 1))
+  const bends = [wrapped(phase + spread), wrapped(phase - spread)].sort(
+    (a, b) => Math.abs(a) - Math.abs(b),
+  )
+  const bend = bends.find((angle) => angle * limb.bends >= 0) ?? bends[0]
+  const from = across(sub(add(middle, spun(lower, hinge, bend)), root), hinge),
+    to = across(reach, hinge)
+  const swing = Math.atan2(dot(hinge, cross(from, to)), dot(from, to))
+  return {
+    ...pose,
+    turns: {
+      ...pose.turns,
+      [limb.lower]: turnedAbout(body, rest, limb.lower, hinge, bend),
+      [limb.upper]: turnedAbout(body, rest, limb.upper, hinge, swing),
+    },
+  }
+}
+
+/** How close to its clearance the fold of a leg sets its lowest toe, in metres: the fold is
+ *  worked out again from the toes' height once folded, until within it. */
+const FOLD_CLOSE = 1e-4
+
+/**
+ * `pose` with `limb` folded (`foldedTo`) so that its end joint, the wrist or the ankle, stands no
+ * lower than where its part rests on the floor (`CONTACTS`), and a leg's toes no lower than
+ * theirs: a body whose shoulder stands lower than its arm is long bends its elbow, its hand on
+ * the floor under where the straight arm would have gone through it; a leg tucks its knee in the
+ * same way, its heel lifted until its toes stand on the floor, flexed under it. The toes are not
+ * turned up at the ankle instead: a foot pointing down while its leg swings under the body has
+ * the least turn that lifts its toes go one way, then the other once its toes pass under the
+ * ankle (getUpFaceDown at 2.15 s, 88° one way then 58° the other), and the engine's arc between
+ * two such keys sends them back through the floor.
+ */
+function folded(pose: Pose, rest: Rest, clearances: readonly number[], limb: Limb): Pose {
+  const end = rest.node(limb.end)
+  const tips = limb.bends > 0 ? rest.below(end) : []
+  const short = (body: Body) =>
+    Math.max(
+      CONTACTS[limb.end] - body.at(end)[1],
+      ...tips.map((at) => clearances[at] - body.at(at)[1]),
+    )
+  const body = bodyOf(pose, rest)
+  let missing = short(body)
+  if (missing <= ROUNDING) return pose
+  let height = body.at(end)[1] + missing,
+    held = pose
+  for (let fold = 0; fold < 8 && missing > FOLD_CLOSE; fold++) {
+    held = foldedTo(pose, body, rest, limb, height)
+    missing = short(bodyOf(held, rest))
+    height += Math.max(0, missing)
+  }
+  return held
+}
+
+/** `pose` with `bone` turned about the axis `axisIn` gives in `body`, through its joint, by the
+ *  smallest turn (`lift`) that sets every joint of `held` no lower than its clearance. */
+function raised(
+  pose: Pose,
+  rest: Rest,
+  clearances: readonly number[],
+  bone: string,
+  held: readonly number[],
+  axisIn: (body: Body) => Vec3,
+  way: 0 | 1,
+  limit: number,
+): Pose {
+  const body = bodyOf(pose, rest)
+  const pivot = body.at(rest.node(bone))
+  if (held.every((at) => body.at(at)[1] >= clearances[at] - ROUNDING)) return pose
+  const axis = axisIn(body)
+  const angle = lift(
+    held.map((at) => sub(body.at(at), pivot)),
+    held.map((at) => clearances[at] - pivot[1]),
+    axis,
+    way,
+    limit,
+  )
+  if (!angle) return pose
+  return { ...pose, turns: { ...pose.turns, [bone]: turnedAbout(body, rest, bone, axis, angle) } }
+}
+
+/**
+ * `pose` held off the floor by its limbs, as a body getting up bears on them: each limb folded
+ * until its wrist, or its ankle and toes, stand where they rest on the floor (`folded`); its
+ * elbow or its knee, if it would still go under, swung out round the line from its root joint to
+ * its end, which keeps the end where it is; then the hand turned at the wrist towards its palm
+ * lying flat on the floor until every finger and the thumb stand on it. Each by the least the
+ * floor asks: a limb clear of it keeps its pose.
+ */
+function propped(pose: Pose, rest: Rest, clearances: readonly number[]): Pose {
+  let held = pose
+  for (const limb of LIMBS) {
+    held = folded(held, rest, clearances, limb)
+    held = raised(
+      held,
+      rest,
+      clearances,
+      limb.upper,
+      [rest.node(limb.lower)],
+      (body) => unit(sub(body.at(rest.node(limb.end)), body.at(rest.node(limb.upper)))),
+      0,
+      PI,
+    )
+    if (limb.bends > 0) continue
+    // The hand turned the shortest way from where its palm faces to straight down: a hand lying
+    // on its edge rolls onto its palm, the thumb or the little finger lifted with it; a hand
+    // hanging from the wrist bends back. Its palm faces out of the fingers across the thumb's
+    // side, by the hand's side.
+    const name = limb.side > 0 ? 'Left' : 'Right'
+    held = raised(
+      held,
+      rest,
+      clearances,
+      limb.end,
+      rest.below(rest.node(limb.end)),
+      (body) => {
+        const at = (bone: string) => body.at(rest.node(name + bone))
+        const fingers = unit(sub(at('Middle1'), at('Hand'))),
+          thumbward = unit(across(sub(at('Index1'), at('Ring1')), fingers))
+        const palm = scale(cross(fingers, thumbward), limb.side),
+          towardsDown = cross(palm, [0, -1, 0])
+        // A palm already facing straight up bends back at the wrist.
+        return length3(...towardsDown) > 1e-3 ? unit(towardsDown) : scale(thumbward, limb.side)
+      },
+      1,
+      PI,
+    )
+  }
+  return held
+}
+
+/** How many keys a second a way up is played at, at least: each one held off the floor
+ *  (`propped`), more between where the engine's arcs would dip (`SPLIT_DIP`). */
+const KEY_RATE = 30
+
+/** How far under its clearance a joint may go halfway between two keys as the engine plays them,
+ *  in metres, before a key is put between them; and how many times a span may be halved. Close
+ *  to where a straight arm comes off the floor its elbow unbends fast: getUpFaceUp's left elbow
+ *  unbent 34° in the last sixtieth of a second before 0.5 s, its fingertip 9 mm under at the
+ *  half. */
+const SPLIT_DIP = 0.001,
+  SPLITS = 4
+
+/** A bone's turn in `pose`, as a quaternion. */
+const turnIn = (pose: Pose, bone: string) => {
+  const turn = pose.turns[bone]
+  return turn instanceof Float64Array ? turn : euler(turn ?? [0, 0, 0])
+}
+
+/** The pose `share` of the way from `a` to `b`, as the engine plays two keys: the hips along a
+ *  line, each turn along the shorter arc — the same arc as its turn from its parent's, which
+ *  differs from it by the rest's turns alone. */
+function between(a: Pose, b: Pose, share: number): Pose {
+  return {
+    hips: add(a.hips, scale(sub(b.hips, a.hips), share)),
+    turns: Object.fromEntries(
+      KEYED.map((bone) => {
+        // The slerp writes its turn into the buffer and returns whether the arc was a line.
+        const turn = new Float64Array(4)
+        slerpQuaternion(turn, turnIn(a, bone), 0, turnIn(b, bone), 0, share)
+        return [bone, normalizeQuaternion(turn)]
+      }),
+    ),
+  }
+}
+
+/**
+ * A way up from the floor, its `keys` on the spot, played at `KEY_RATE` keys a second as the
+ * engine would play them, each held off the floor by its limbs (`propped`): between two keys
+ * the joints swing on arcs while the hips go along a line, and a straight arm or leg would go
+ * through the floor that both keys rest on. Where the engine's arc between two held keys still
+ * dips under a joint's clearance, a held key is put halfway, again within each half (`SPLITS`).
+ */
+function proppedUp(keys: readonly [number, Pose][], rest: Rest, clearances: readonly number[]) {
+  const last = keys.length - 1,
+    end = keys[last][0],
+    count = Math.round(end * KEY_RATE)
+  const held = (time: number): [number, Pose] => {
+    let at = 0
+    while (at < last - 1 && keys[at + 1][0] <= time) at++
+    const [from, a] = keys[at],
+      [to, b] = keys[at + 1]
+    const share = clamp((time - from) / (to - from), 0, 1)
+    return [time, propped(between(a, b, share), rest, clearances)]
+  }
+  const hips = rest.node('Hips'),
+    joints = [hips, ...rest.below(hips)]
+  const dips = (pose: Pose) => {
+    const body = bodyOf(pose, rest)
+    return joints.some((at) => body.at(at)[1] < clearances[at] - SPLIT_DIP)
+  }
+  const played: [number, Pose][] = [held(0)]
+  const fill = (from: [number, Pose], to: [number, Pose], splits: number) => {
+    if (splits < SPLITS && dips(between(from[1], to[1], 0.5))) {
+      const middle = held((from[0] + to[0]) / 2)
+      fill(from, middle, splits + 1)
+      fill(middle, to, splits + 1)
+    } else played.push(to)
+  }
+  for (let key = 1; key <= count; key++)
+    fill(played.at(-1)!, held(key === count ? end : key / KEY_RATE), 0)
+  return played
 }
 
 /** One leg of a body whose pelvis is pitched `pelvis` degrees (forward), its ankle `down` metres
@@ -638,25 +986,19 @@ function wave(waves: number, seconds: number, once: boolean): [number, Pose][] {
  * it forward at its feet (`Root`, a joint under the model added below its hips: `HERO_WALK_SPEED`,
  * `HERO_RUN_SPEED`); `wave`, its right arm waved round and round; `greet`, a wave played once;
  * the two ways up from the floor, `getUpFaceUp` and `getUpFaceDown`, each starting lying as a
- * ragdoll comes to rest; the walk in seven more ways round (`walkBack`, `strafeLeft`,
- * `strafeRight`, `walkForwardLeft`, `walkForwardRight`, `walkBackLeft`, `walkBackRight`), the
- * `jog` (`HERO_JOG_SPEED`), and `turnLeft` and `turnRight`, quarter turns on the spot that turn
- * `Root`. Every gait but the jog lands its left foot as it starts and its right foot half a
- * period later; the jog starts on its right foot. The model's own file is the library's, served
- * beside: this one adds a root joint and its clips, in `clips.bin`.
+ * ragdoll comes to rest and keyed at least `KEY_RATE` times a second, its limbs bearing on the
+ * floor and never through it (`propped`); the walk in seven more ways round (`walkBack`,
+ * `strafeLeft`, `strafeRight`, `walkForwardLeft`, `walkForwardRight`, `walkBackLeft`,
+ * `walkBackRight`), the `jog` (`HERO_JOG_SPEED`), and `turnLeft` and `turnRight`, quarter turns
+ * on the spot that turn `Root`. Every gait but the jog lands its left foot as it starts and its
+ * right foot half a period later; the jog starts on its right foot. The model's own file is the
+ * library's, served beside: this one adds a root joint and its clips, in `clips.bin`.
  */
 export async function writeHero(models: string, directory: string) {
   const gltf: GltfDocument = JSON.parse(await readFile(resolve(models, 'hero/hero.gltf'), 'utf8'))
   const binary = await readFile(resolve(models, 'hero/hero.bin'))
   const pack = bufferPacker(1, gltf.bufferViews.length, gltf.accessors.length)
-  const rest = restOf(gltf)
-  // Root: a joint on the floor holding the hips, the one a gait's root motion carries.
-  const hips = rest.node('Hips')
-  const holder = gltf.nodes.findIndex((node) => node.children?.includes(hips))
-  const root = gltf.nodes.push({ name: 'Root', children: [hips] }) - 1
-  gltf.nodes[holder].children = gltf.nodes[holder].children!.map((child) =>
-    child === hips ? root : child,
-  )
+  const { root, clips } = heroClips(gltf)
   for (const skin of gltf.skins ?? []) {
     const accessor = gltf.accessors[skin.inverseBindMatrices],
       view = gltf.bufferViews[accessor.bufferView]
@@ -673,10 +1015,55 @@ export async function writeHero(models: string, directory: string) {
       'matrix',
     )
   }
+  for (const { name, times, tracks } of clips) {
+    const input = pack.accessor(times, 1, 'key')
+    const samplers = tracks.map(([, path, values]) => ({
+      input,
+      output: pack.accessor(values, path === 'rotation' ? 4 : 3, 'key'),
+      interpolation: 'LINEAR' as const,
+    }))
+    ;(gltf.animations ??= []).push({
+      name,
+      samplers,
+      channels: tracks.map(([node, path], sampler) => ({ sampler, target: { node, path } })),
+    })
+  }
+  gltf.bufferViews.push(...pack.views)
+  gltf.accessors.push(...pack.accessors)
+  gltf.buffers.push({ uri: 'clips.bin', byteLength: pack.byteLength() })
+  gltf.asset = { ...gltf.asset, generator: 'Trillion3D example writer' }
+  await mkdir(directory, { recursive: true })
+  await writeFile(resolve(directory, 'clips.bin'), Buffer.concat(pack.chunks))
+  await writeFile(resolve(directory, 'hero.gltf'), JSON.stringify(gltf))
+}
+
+/** A clip of Hero's: its name, its keys' times, and its tracks, each the node it moves, what of
+ *  it, and its values key by key, as glTF holds them. */
+type HeroClip = {
+  name: string
+  times: number[]
+  tracks: [number, 'translation' | 'rotation', number[]][]
+}
+
+/**
+ * Hero's skeleton in `gltf`, the library's model, given its root joint (`Root`, added under the
+ * model and holding the hips: `root`, its index), and every clip of Hero's (`writeHero`) worked
+ * out on it, in memory.
+ */
+export function heroClips(gltf: GltfDocument): { root: number; clips: HeroClip[] } {
+  const rest = restOf(gltf)
+  const clearances = clearancesOf(gltf, rest)
+  // Root: a joint on the floor holding the hips, the one a gait's root motion carries.
+  const hips = rest.node('Hips')
+  const holder = gltf.nodes.findIndex((node) => node.children?.includes(hips))
+  const root = gltf.nodes.push({ name: 'Root', children: [hips] }) - 1
+  gltf.nodes[holder].children = gltf.nodes[holder].children!.map((child) =>
+    child === hips ? root : child,
+  )
+  const clips: HeroClip[] = []
   const clip = (name: string, keys: readonly [number, Pose][]) => {
     const times = keys.map(([time]) => time)
-    const input = pack.accessor(times, 1, 'key')
-    const solved = keys.map(([, pose]) => solve(pose, rest))
+    const solved = keys.map(([, pose]) => solve(pose, rest).turns)
     // A turn on the spot turns `Root` too: what root motion hands on as a turn of the body.
     const turning = keys.some(([, pose]) => pose.rootTurn !== undefined)
     const rootTurns = keys.flatMap(([, pose]) =>
@@ -692,16 +1079,7 @@ export async function writeHero(models: string, directory: string) {
         solved.flatMap((turns) => turns[bone]),
       ]),
     ]
-    const samplers = tracks.map(([, path, values]) => ({
-      input,
-      output: pack.accessor(values, path === 'rotation' ? 4 : 3, 'key'),
-      interpolation: 'LINEAR' as const,
-    }))
-    ;(gltf.animations ??= []).push({
-      name,
-      samplers,
-      channels: tracks.map(([node, path], sampler) => ({ sampler, target: { node, path } })),
-    })
+    clips.push({ name, times, tracks })
   }
   clip('idle', idle())
   clip(
@@ -736,9 +1114,14 @@ export async function writeHero(models: string, directory: string) {
   )
   clip('wave', wave(2, 0.7, false))
   clip('greet', wave(2, 0.6, true))
-  // Each key of the ways up rests its lowest part on the floor, whatever Hero's proportions.
+  // Each key of the ways up rests its lowest part on the floor, whatever Hero's proportions, and
+  // between the keys the limbs bear on it as they fold, never through it (`proppedUp`).
   const onFloor = (keys: [number, Pose][]) =>
-    keys.map(([time, pose]): [number, Pose] => [time, grounded(pose, rest)])
+    proppedUp(
+      keys.map(([time, pose]): [number, Pose] => [time, grounded(pose, rest)]),
+      rest,
+      clearances,
+    )
   clip('getUpFaceUp', onFloor(GET_UP_FACE_UP))
   clip('getUpFaceDown', onFloor(GET_UP_FACE_DOWN))
   // The walk in the seven other ways round, at its pace, for a blend grid of two parameters
@@ -789,11 +1172,5 @@ export async function writeHero(models: string, directory: string) {
   // A quarter turn on the spot each way, carried by `Root`'s turn: what root motion hands on.
   clip('turnLeft', quarterTurn(1, 1.5, 30))
   clip('turnRight', quarterTurn(-1, 1.5, 30))
-  gltf.bufferViews.push(...pack.views)
-  gltf.accessors.push(...pack.accessors)
-  gltf.buffers.push({ uri: 'clips.bin', byteLength: pack.byteLength() })
-  gltf.asset = { ...gltf.asset, generator: 'Trillion3D example writer' }
-  await mkdir(directory, { recursive: true })
-  await writeFile(resolve(directory, 'clips.bin'), Buffer.concat(pack.chunks))
-  await writeFile(resolve(directory, 'hero.gltf'), JSON.stringify(gltf))
+  return { root, clips }
 }
