@@ -20,8 +20,8 @@ import { readPage } from '#engine/bench/dawn/page/page.ts'
 import { settleWorkers } from '#engine/bench/kit/worker.ts'
 import { fakeDevice } from '#engine/tests/kit/fakeDevice/fakeDevice.ts'
 import {
-  FakeBuffer,
   FakeContext,
+  PageBuffer,
 } from '#engine/packages/sdk-browser/src/modules/audio/fakeAudio.fixture.ts'
 import { length3 } from '#engine/packages/math/src/vector/vector.ts'
 import type { ParticleEmitterSpec } from '#engine/packages/sdk-core/src/modules/particles/emitter.ts'
@@ -134,11 +134,6 @@ function installMockAudio() {
         const made = this[make].bind(this) as () => unknown
         this[make] = (() => ((this.created[make] = (this.created[make] ?? 0) + 1), made())) as never
       }
-    }
-  }
-  class PageBuffer extends FakeBuffer {
-    constructor({ numberOfChannels = 1, length, sampleRate }: AudioBufferOptions) {
-      super(numberOfChannels, length, sampleRate)
     }
   }
   Object.assign(globalThis, { AudioContext: PageContext, AudioBuffer: PageBuffer })
