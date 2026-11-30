@@ -3,11 +3,11 @@
  * menu, the city flown over in a loop of slow shots on long lenses; on Play, the opening film over
  * the plan's views, any key, click or button skipping it, which ends on the car and hands it to
  * the chosen camera; then the drive, on the keyboard or a gamepad, the world's clock stopped while
- * the game is paused. The city is the page's to load, before anything of this is made: it is the
- * big load the page's loading screen follows, streamed round the first view the camera already
- * stands on, and everything here is made from the plan on top of it. While the page readies its
- * first view behind its loading screen, the flight holds its first frame, that view; it flies, and
- * the menu comes, once the page says so (`fly`).
+ * the game is paused. The city is the page's to load, after the car (`chaseCar`) and before
+ * anything else of this is made: it is the big load the page's loading screen follows, streamed
+ * round the first view the camera already stands on, and the rest here is made from the plan on
+ * top of it. While the page readies its first view behind its loading screen, the flight holds
+ * its first frame, that view; it flies, and the menu comes, once the page says so (`fly`).
  */
 import type { Engine, Families } from '../kit/engineTypes.ts'
 import { codeOf, showFailure } from '../kit/failure.ts'
@@ -83,9 +83,9 @@ type Act = 'menu' | 'film' | 'drive'
 /**
  * The player's car at rest at `plan`'s start, a streaming source of the world's partition riding
  * on it (`playerCar`). The page makes it before it loads the city: a model that joins the world
- * places its first cells for the streaming sources it finds, the camera's view and the car, and
- * streams the others once every one of its meshes has joined — a car made after the city would
- * wait for the whole of it with no road under its wheels.
+ * places its first cells for the streaming sources it finds, the camera's view and the car, so
+ * the road under the car is among them. Made after the city, the car stood with no road under its
+ * wheels while the city's meshes were still joining.
  */
 export const chaseCar = async (world: ChaseWorld, engine: ChaseEngine, plan: CityPlan) =>
   playerCar(world, engine, plan, await world.partition())
@@ -293,8 +293,8 @@ export async function coastalChase(
   const pieces = await cityPieces(world, engine, plan, look, car, kit.step)
   const acts = story(world, engine, plan, look, pieces)
   let game: Game | null = null
-  inputs(world, pieces.car, acts, () => game)
-  readouts(world, pieces.car, pieces.cameras, kit)
+  inputs(world, car, acts, () => game)
+  readouts(world, car, pieces.cameras, kit)
   const fly = () => {
     if (game) return
     pieces.flight.film.play()
