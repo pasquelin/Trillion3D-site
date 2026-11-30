@@ -29,7 +29,8 @@ import { ROOT } from '../../scripts/engine.ts'
 import { pageWorlds, type PageWorld } from '../../site/examples/kit/pageWorld.ts'
 
 /** The limits a laptop's Chrome grants, the buffers capped so that a pool the engine sizes by them
- *  stays small in the test's memory. */
+ *  stays small in the test's memory: a storage buffer holds 256 MiB, room for the 155 MiB the
+ *  crowd's twenty-four deformed characters ask of one. */
 const LIMITS: Record<string, number> = {
   maxTextureDimension1D: 16384,
   maxTextureDimension2D: 16384,
@@ -50,7 +51,7 @@ const LIMITS: Record<string, number> = {
   maxStorageTexturesInFragmentStage: 8,
   maxUniformBuffersPerShaderStage: 12,
   maxUniformBufferBindingSize: 65536,
-  maxStorageBufferBindingSize: 128 << 20,
+  maxStorageBufferBindingSize: 256 << 20,
   minUniformBufferOffsetAlignment: 256,
   minStorageBufferOffsetAlignment: 256,
   maxVertexBuffers: 8,
