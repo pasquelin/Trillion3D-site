@@ -294,7 +294,7 @@ export async function runExample(
     const spent = performance.now() - started
     // Every answer of the workers in before the next frame, as a browser at its pace has them: the
     // physics steps the frame asked, whatever this machine's load.
-    await settleWorkers(3, 5000)
+    await settleWorkers(5000)
     await sleep(0)
     return spent
   }
