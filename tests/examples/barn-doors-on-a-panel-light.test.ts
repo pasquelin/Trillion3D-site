@@ -48,16 +48,10 @@ test("the doors' angle and length shape the panel's beam", async (t) => {
   assert.equal(page.readout('Shape shown'), '—')
   assert.deepEqual(page.errors, [])
 
-  await t.test(
-    "the button shows the light's shape",
-    {
-      todo: "waits for the engine's mock device: the light shape pass draws indexed (pass.drawIndexed)",
-    },
-    async () => {
-      page.press("Show the light's shape")
-      await page.frames(2)
-      assert.equal(page.readout('Shape shown'), '✓')
-      assert.deepEqual(page.errors, [])
-    },
-  )
+  await t.test("the button shows the light's shape", async () => {
+    page.press("Show the light's shape")
+    await page.frames(2)
+    assert.equal(page.readout('Shape shown'), '✓')
+    assert.deepEqual(page.errors, [])
+  })
 })
