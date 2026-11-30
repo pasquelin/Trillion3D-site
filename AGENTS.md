@@ -64,6 +64,12 @@ files and commits nothing: none stages, stashes, resets, switches or rebases.
 9. All wording in the repository is in English. Commits carry no trailer, co-author, tool name or
    forced identity.
 
+10. **What every user of the engine needs is built in the engine, never here** (the engine's
+    AGENTS.md, rule 12). The product is the engine; the site only shows it. A loading state, a
+    fault said in words, a default that works: none is written in a page or in the pages' kit to
+    stand in for the engine. It is asked of an engine session and cured there, for every user of
+    the API; the site adds its words in every language, and nothing more.
+
 A rule keeps its number: other files may cite it. Before you stop, nothing of yours is left: trees,
 merged branches, your processes, Chrome tabs and scratch files go; unmerged work stays on its
 branch, named in your last word to the boss.
