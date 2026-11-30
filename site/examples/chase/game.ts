@@ -74,20 +74,31 @@ export interface ChaseKit {
   play(world: ChaseWorld, options: PlayOptions): Game
   say(key: string): string
   shown: { camera(text: string): void; speed(text: string): void; gear(text: string): void }
-  step(id: 'sea' | 'signals' | 'flight' | 'car' | 'cameras'): Promise<void>
+  step(id: 'sea' | 'signals' | 'flight' | 'cameras'): Promise<void>
 }
 
 /** What the game is doing: flying over the city behind the menu, playing its film, driving. */
 type Act = 'menu' | 'film' | 'drive'
 
-/** The city's pieces the page makes from the plan, after the city, each step shown on the
- *  page's loading screen: the sea, the signals, the menu's flight held on its first frame, the car
- *  waiting at its start with its streaming source, and the driving cameras. */
+/**
+ * The player's car at rest at `plan`'s start, a streaming source of the world's partition riding
+ * on it (`playerCar`). The page makes it before it loads the city: a model that joins the world
+ * places its first cells for the streaming sources it finds, the camera's view and the car, and
+ * streams the others once every one of its meshes has joined — a car made after the city would
+ * wait for the whole of it with no road under its wheels.
+ */
+export const chaseCar = async (world: ChaseWorld, engine: ChaseEngine, plan: CityPlan) =>
+  playerCar(world, engine, plan, await world.partition())
+
+/** The city's pieces the page makes from the plan, after the city, round the car `car` made
+ *  before it (`chaseCar`), each step shown on the page's loading screen: the sea, the signals, the
+ *  menu's flight held on its first frame, and the driving cameras. */
 async function cityPieces(
   world: ChaseWorld,
   engine: ChaseEngine,
   plan: CityPlan,
   look: CityLook,
+  car: PlayerCar,
   step: ChaseKit['step'],
 ) {
   // The world's own camera, before the flight lends its place to the film's.
@@ -100,8 +111,6 @@ async function cityPieces(
   const flight = await filmOf(world, engine, look.depthOfField, flightShots(plan), true)
   // Its first frame written, its camera the world's: the view the page readies and holds.
   flight.film.seek(0)
-  await step('car')
-  const car = playerCar(world, engine, plan, await world.partition())
   await step('cameras')
   const cameras = await driveCameras(world, own, engine, plan, car, look)
   return { signals, car, cameras, flight }
@@ -268,8 +277,9 @@ function readouts(
 }
 
 /**
- * The chase over `plan`'s city, which the page has loaded, in the look `look` dressed: the sea, the
- * signals, the car, its cameras and the films made, the flight held on its first frame.
+ * The chase over `plan`'s city, which the page has loaded, in the look `look` dressed, with the
+ * car `car` made before the city (`chaseCar`): the sea, the signals, the car's cameras and the
+ * films made, the flight held on its first frame.
  * @returns Its acts, the pieces made, and `fly`: the flight played and the menu up over it, once.
  */
 export async function coastalChase(
@@ -277,9 +287,10 @@ export async function coastalChase(
   engine: ChaseEngine,
   plan: CityPlan,
   look: CityLook,
+  car: PlayerCar,
   kit: ChaseKit,
 ) {
-  const pieces = await cityPieces(world, engine, plan, look, kit.step)
+  const pieces = await cityPieces(world, engine, plan, look, car, kit.step)
   const acts = story(world, engine, plan, look, pieces)
   let game: Game | null = null
   inputs(world, pieces.car, acts, () => game)

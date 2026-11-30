@@ -17,4 +17,4 @@
  * - `game.ts`: the three acts — the menu, the film, the drive — on the kit's menu.
  */
 export { cinematicLook } from './look.ts'
-export { coastalChase, readCityPlan } from './game.ts'
+export { chaseCar, coastalChase, readCityPlan } from './game.ts'
