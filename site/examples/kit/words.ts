@@ -1,3 +1,4 @@
+import type { LoadingWords } from '#engine/packages/sdk-browser/src/index.ts'
 import type { StatsWords } from '#engine/packages/sdk-core/src/modules/stats/words.ts'
 
 /**
@@ -89,6 +90,15 @@ export function statsWords(): StatsWords {
   }
   return words
 }
+
+/** The kit's `loadingIndicator` section as the words of the engine's loading indicator
+ *  (`setLoadingWords`): by step id and `fault`, each a word; a key the section lacks stays the
+ *  engine's English. Its own group, not `kit.loading`: those are a game's loading screen's steps
+ *  (`loadingCover.ts`), and both name a `pages` step that says something else. */
+export const loadingWords = (): LoadingWords =>
+  Object.fromEntries(
+    Object.entries(kitSection('loadingIndicator')).filter(([, word]) => typeof word === 'string'),
+  )
 
 /** The word at `path` in the part `id`, else in the part the page shares. */
 const partWord = (id: string, path: readonly string[]) =>
