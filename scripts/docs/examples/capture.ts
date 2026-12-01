@@ -116,7 +116,8 @@ export async function openExample(
   let drawn = 0
   // A page asked to draw nothing (`share` 0), parked until the engine draws it, is only heard.
   if (!least) await page.waitForTimeout(2000)
-  for (let attempt = 0; attempt < 30 && drawn < least; attempt++) {
+  // 30 s: a page whose engine compiles its many programs before the first image draws past 15 s.
+  for (let attempt = 0; attempt < 60 && drawn < least; attempt++) {
     await page.waitForTimeout(500)
     drawn = await drawnShare(page)
   }
