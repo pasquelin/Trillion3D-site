@@ -8,7 +8,7 @@ import { LinkDropdown } from '../ui/LinkDropdown.tsx'
 import { navLinks, routeHref } from '../portal/routes.ts'
 import { usePortal } from './PortalContext.ts'
 
-/** The header's areas, as a bar on wide screens and as a grid at the top of the drawer; the
+/** The header's entries, as a bar on wide screens and as a grid at the top of the drawer; the
  * current one active. */
 export function PrimaryNavigation({ drawer = false }: { drawer?: boolean }) {
   const { route } = usePortal()
@@ -20,15 +20,15 @@ export function PrimaryNavigation({ drawer = false }: { drawer?: boolean }) {
       }
       aria-label={t('nav.primary')}
     >
-      {navLinks(route).map(({ area, href, current }) => (
+      {navLinks(route).map(({ name, href, current }) => (
         <NavLink
-          key={area}
-          data-nav={area}
+          key={name}
+          data-nav={name}
           current={current}
           className={drawer ? 'text-center' : current ? '' : 'text-neutral-content'}
           href={href}
         >
-          {t(`nav.${area}`)}
+          {t(`nav.${name}`)}
         </NavLink>
       ))}
     </nav>
