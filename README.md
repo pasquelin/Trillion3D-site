@@ -77,7 +77,7 @@ and eight minutes. Only their caches, 2.6 and 2.9 GB, are published.
 ## Structure
 
 ```text
-site/app/        the portal (React): primitives ui/, layouts layout/, pages, editor
+site/app/        the portal (React): primitives ui/, layouts layout/, pages
 site/content/    entries, API reference translations, examples list; site/demos/ per-entry demos
 site/i18n/       the portal's words, one file a language; site/examples/i18n/ the examples' words
 site/examples/   one standalone page per example, and their kit (kit/)
