@@ -63,6 +63,11 @@ files and commits nothing: none stages, stashes, resets, switches or rebases.
    requests and the release that publishes the site wait for his word.
 9. All wording in the repository is in English. Commits carry no trailer, co-author, tool name or
    forced identity.
+10. **The deploy never cooks the scene caches**: it downloads the release of their key, the hash of
+    the engine pin and of every scene's sources and options (README, "Deploy"). When the pin, a
+    scene or its options change, run `pnpm run publish:caches` on the Mac, with its GPU, before the
+    push to `main`: a heavy job, one at a time under the engine's heavy-step lock. Without it the
+    deploy fails at once and names the command.
 
 A rule keeps its number: other files may cite it. Before you stop, nothing of yours is left: trees,
 merged branches, your processes, Chrome tabs and scratch files go; unmerged work stays on its
