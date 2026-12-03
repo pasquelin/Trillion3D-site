@@ -23,8 +23,8 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-24.04
-    # The scene caches are downloaded, never cooked here. A deploying run builds the site and
-    # brotli-compresses every cache object, gigabytes of them; no run has timed that yet.
+    # The scene caches are downloaded, never cooked nor compressed here: brotli at the top quality
+    # on their gigabytes of objects ran past this limit (run 47156461711).
     timeout-minutes: 60
     outputs:
       deploy: ${{ steps.plan.outputs.deploy }}
@@ -43,9 +43,10 @@ jobs:
       # The scene caches are never cooked here: the HLOD scenes bake their atlases on a GPU, which
       # the runner lacks, and on its CPU one scene took 42 minutes. They are cooked on the
       # maintainer's Mac and published as the assets of the prerelease their key names, the hash
-      # of the engine pin and of every scene's sources and options (`pnpm run publish:caches`,
-      # README "Deploy"). Streamed into place, no archive kept on the runner's disk; `-m` dates the
-      # caches after the checkout, so the build finds them fresh. zstd checks each frame's checksum.
+      # of the engine pin, of every scene's sources and options and of the brotli settings
+      # (`pnpm run publish:caches`, README "Deploy"), each cache object with its brotli copy beside
+      # it. Streamed into place, no archive kept on the runner's disk; `-m` dates the caches after
+      # the checkout, so the build finds them fresh. zstd checks each frame's checksum.
       - if: steps.plan.outputs.deploy == 'true'
         name: Download the scene caches
         env:
@@ -100,8 +101,11 @@ jobs:
       # whole are the exception to the gzip below: brotli takes 11 to 24 % off the objects, three
       # quarters or more off the sidecars. Sent beside each original with `Content-Encoding: br` to
       # a browser that accepts it; `isCacheObject` picks them, as the docs server does locally, and
-      # the engine reads the decoded bytes its fingerprints check.
+      # the engine reads the decoded bytes its fingerprints check. The downloaded caches bring their
+      # copies, written on the Mac by `publish:caches`; the runner writes none, and one missing
+      # fails here.
       - if: steps.plan.outputs.deploy == 'true'
+        name: Check every cache object came with its brotli copy
         run: node scripts/compress-cache-objects.ts dist/site
       - if: steps.plan.outputs.deploy == 'true'
         uses: actions/upload-artifact@v7
