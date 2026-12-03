@@ -39,7 +39,7 @@ function acceptsBrotli(header: string | undefined) {
 }
 
 /** Brotli as a local server can afford per request: quality 5 of 11 compresses tens of megabytes a
- *  second; a published tree carries its files compressed at the top quality (`site.yml`). */
+ *  second; a published tree carries its copies at the top quality (`compress-cache-objects.ts`). */
 const ON_THE_FLY = { params: { [constants.BROTLI_PARAM_QUALITY]: 5 } }
 
 /** Serves the file `path` names under `dir`, a directory by its `index.html`; one byte range
