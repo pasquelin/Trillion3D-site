@@ -5,12 +5,21 @@
  *
  * `pnpm run publish:caches` cooks every stale cache (`compileSiteCaches`), packs the cache folders
  * the build reads (`cacheFolders`) into one zstd tar cut in parts under GitHub's 2 GiB an asset,
- * uploads them to the release `site-caches-<key>`, and deletes every older one but the previous.
+ * uploads them to the release `site-caches-<key>`, and deletes every other one but the release
+ * `origin/main` deploys.
  * `--key` prints the key, `--tag` the name of its release: what the deploy downloads.
  */
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { mkdirSync, readdirSync, readFileSync, rmSync } from 'node:fs'
+import {
+  lstatSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  unlinkSync,
+} from 'node:fs'
 import { resolve } from 'node:path'
 import { runChecked } from '#engine/scripts/check/run.ts'
 import { git } from '#engine/scripts/git/git-paths.ts'
@@ -101,9 +110,9 @@ function releaseState(tag: string, repo: readonly string[]): 'missing' | 'draft'
 const deleteRelease = (tag: string, draft: boolean, repo: readonly string[]) =>
   run('gh', ['release', 'delete', tag, '--yes', ...(draft ? [] : ['--cleanup-tag']), ...repo])
 
-/** Cooks the stale caches, then publishes them all under their key and deletes the older
- *  releases but the previous one; a failed cook throws before anything is sent. A key already
- *  published is left as it is: its release holds the same caches. */
+/** Cooks the stale caches, then publishes them all under their key and deletes the other
+ *  releases but `origin/main`'s (`cleanUp`); a failed cook throws before anything is sent. A key
+ *  already published is left as it is: its release holds the same caches. */
 function publish(): void {
   for (const tool of ['gh', 'zstd', 'bsdtar'])
     if (spawnSync(tool, ['--version'], { stdio: 'ignore' }).status !== 0)
@@ -135,6 +144,7 @@ function publish(): void {
   const state = releaseState(tag, repo)
   if (state === 'published') {
     console.log(`${tag} is published already. To publish it again: gh release delete ${tag}`)
+    cleanUp(tag, repo)
     return
   }
   const out = resolve(ROOT, '.worktrees/logs', 'site-caches')
@@ -155,11 +165,10 @@ function publish(): void {
   } finally {
     rmSync(out, { recursive: true, force: true })
   }
+  cleanUp(tag, repo)
 }
 
-/** Publishes `parts` as the release `tag` of `key`, cooked by the engine at `commit`, then deletes
- *  every older release of the caches but the previous one, which a deploy of the commit before
- *  still reads, and every draft an interrupted upload left. */
+/** Publishes `parts` as the release `tag` of `key`, cooked by the engine at `commit`. */
 function upload(
   tag: string,
   commit: string,
@@ -187,21 +196,70 @@ function upload(
     ...repo,
   ])
   run('gh', ['release', 'edit', tag, '--draft=false', ...repo])
+}
 
+interface Release {
+  tagName: string
+  isDraft: boolean
+}
+
+/** The releases of the caches to delete among `releases`: every draft, an upload cut short, and
+ *  every published one but those of `kept`. Other releases (`scenes-orca-1`) are not the
+ *  caches'. */
+export const releasesToDelete = (
+  releases: readonly Release[],
+  kept: readonly (string | null)[],
+): Release[] =>
+  releases.filter(
+    ({ tagName, isDraft }) =>
+      tagName.startsWith(RELEASE_PREFIX) && (isDraft || !kept.includes(tagName)),
+  )
+
+/** The release `origin/main` deploys, as its own `--tag` names it: computed in a tree of that
+ *  commit, removed after, with its pinned engine (this one linked when the pins are the same).
+ *  Null when main does not publish its caches yet. */
+function mainTag(): string | null {
+  run('git', ['fetch', '--quiet', 'origin', 'main'])
+  const script = 'scripts/publish-site-caches.ts'
+  if (spawnSync('git', ['cat-file', '-e', `origin/main:${script}`], { cwd: ROOT }).status !== 0)
+    return null
+  const tree = resolve(ROOT, '.worktrees/logs', 'site-caches-main')
+  rmSync(tree, { recursive: true, force: true })
+  run('git', ['worktree', 'prune'])
+  run('git', ['worktree', 'add', '--quiet', '--detach', tree, 'origin/main'])
+  try {
+    const env = { ...process.env }
+    delete env.TRILLION3D_ENGINE
+    if (manifestOf(tree).trillion3d.commit === manifestOf(ROOT).trillion3d.commit)
+      env.TRILLION3D_ENGINE = realpathSync(ENGINE)
+    runChecked('node', ['scripts/engine.ts'], { cwd: tree, env })
+    return runChecked('node', [script, '--tag'], { cwd: tree, env }).trim()
+  } finally {
+    // The link to this engine goes first, so that removing the tree never reaches into it.
+    const link = resolve(tree, '.engine')
+    if (lstatSync(link, { throwIfNoEntry: false })?.isSymbolicLink()) unlinkSync(link)
+    run('git', ['worktree', 'remove', '--force', tree])
+  }
+}
+
+/** Deletes every release of the caches but `tag`, just published, and the one `origin/main`
+ *  deploys; and every draft. When main's cannot be told, deletes nothing. */
+function cleanUp(tag: string, repo: readonly string[]): void {
+  let main: string | null
+  try {
+    main = mainTag()
+  } catch (error) {
+    const reason = (error as Error).message
+    console.warn(`Kept every release: origin/main's could not be told (${reason}).`)
+    return
+  }
   const listed = runChecked('gh', [
-    ...['release', 'list', '--limit', '1000', '--json', 'tagName,createdAt,isDraft'],
+    ...['release', 'list', '--limit', '1000', '--json', 'tagName,isDraft'],
     ...repo,
   ])
-  const releases = (
-    JSON.parse(listed) as { tagName: string; createdAt: string; isDraft: boolean }[]
-  ).filter(({ tagName }) => tagName.startsWith(RELEASE_PREFIX) && tagName !== tag)
-  const [previous, ...older] = releases
-    .filter(({ isDraft }) => !isDraft)
-    .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
-  for (const { tagName } of older) deleteRelease(tagName, false, repo)
-  for (const { tagName } of releases.filter(({ isDraft }) => isDraft))
-    deleteRelease(tagName, true, repo)
-  console.log(`Published ${tag}; kept ${previous ? previous.tagName : 'no other release'}.`)
+  for (const { tagName, isDraft } of releasesToDelete(JSON.parse(listed) as Release[], [tag, main]))
+    deleteRelease(tagName, isDraft, repo)
+  console.log(`Kept ${tag}${main && main !== tag ? ` and ${main}, origin/main's` : ''}.`)
 }
 
 if (import.meta.filename === process.argv[1]) {
