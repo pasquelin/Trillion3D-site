@@ -4,8 +4,9 @@
  * runner has no GPU, and baking the HLOD atlases on its CPU outlasted the job.
  *
  * `pnpm run publish:caches` cooks every stale cache (`compileSiteCaches`), writes the brotli copy
- * of each cache object the deploy serves (`compressCacheFolders`), packs the cache folders the build reads (`cacheFolders`), copies included,
- * into one zstd tar cut in parts under GitHub's 2 GiB an asset,
+ * of each cache object the deploy serves (`compressCacheFolders`), packs the cache folders the
+ * build reads (`cacheFolders`), copies included, into one zstd tar cut in parts under GitHub's
+ * 2 GiB an asset,
  * uploads them to the release `site-caches-<key>`, and deletes every other one but the release
  * `origin/main` deploys.
  * `--key` prints the key, `--tag` the name of its release: what the deploy downloads.
