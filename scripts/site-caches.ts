@@ -185,14 +185,18 @@ export const sourceOf = ({ directory }: CookedScene, root = ROOT) =>
 const placeLibrary = (scene: CookedScene) =>
   placeLibraryFiles(basename(scene.directory), sourceOf(scene), resolve(ROOT, MODEL_LIBRARY))
 
+/** The cooked scene whose cache holds `manifest`, a path under `site/`; none for another file. */
+export const sceneOfManifest = (manifest: string): CookedScene | undefined =>
+  Object.values(COOKED_SCENES).find((cooked) =>
+    `site/${manifest}`.startsWith(`${cooked.directory}/${cacheOf(cooked)}/`),
+  )
+
 /** Whether `manifest`, under `site/`, is in the cache of a scene `compile:caches` cooks, and exists
  *  once that cache is compiled: a checkout without the compiler (a documentation-only run) has
  *  none. */
 export function isCookedManifest(manifest: string, root = ROOT): boolean {
   const path = `site/${manifest}`
-  const scene = Object.values(COOKED_SCENES).find((cooked) =>
-    path.startsWith(`${cooked.directory}/${cacheOf(cooked)}/`),
-  )
+  const scene = sceneOfManifest(manifest)
   if (!scene) return false
   return (
     !existsSync(resolve(root, scene.directory, cacheOf(scene))) || existsSync(resolve(root, path))

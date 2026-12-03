@@ -3,7 +3,8 @@ name: Quality
 # The gates of every pull request to main, in one job whose name is the one required check
 # (`.github/ruleset.json`): the sources' format, lint and unused code, the types of the site and of
 # its scripts against the pinned engine, the links, words and translations, the unit tests, and the
-# site build. The install's `prepare` checks the pinned engine out and writes the API files first.
+# site build. The install's `prepare` checks the pinned engine out and writes the API files first;
+# the native compiler is built for the scene caches the example pages' tests load (`test:docs`).
 on:
   pull_request:
     branches: [develop, main]
@@ -22,7 +23,8 @@ permissions:
 jobs:
   validate:
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    # The native compiler's first build, before its Rust cache holds it, takes minutes of its own.
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/node
@@ -38,6 +40,14 @@ jobs:
       # A count of French words below the baseline is written there: the diff refuses a stale one.
       - run: pnpm run check:english && git diff --exit-code -- scripts/english-baseline.json
       - run: pnpm run check:thumbnails
+      # The unit tests run example pages that load scene caches git never tracks: `test:docs`
+      # compiles the ones they read with the native compiler of the pinned engine, which links the
+      # engine's pinned Jolt (as the Site workflow's deploy builds it).
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: .engine/packages/asset-compiler-rust
+      - run: pnpm run build:native
       - run: pnpm run test:docs
       - run: pnpm run build:docs
       - run: pnpm run check:docs-bundles
