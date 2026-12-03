@@ -1,0 +1,531 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Lens artefacts</title>
+    <meta name="thumbnail" content="4" />
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #04070f;
+      }
+      canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+    <script type="module">
+      import { buffer, createWorld, geometry, light, material, math, object, texture, wrap } from '../runtime/engine.js';
+      import { controls, readout, seeded, words } from '../runtime/kit.js';
+      const say = words();
+
+      // A harbour quay at night, seen through a lens with five flaws, each the engine's own and
+      // each a switch: the glow made by a convolution with the picture of a star, the dirt on the glass the glow lights up (Bloom Dirt Mask), the
+      // colour fringe toward the corners (Chromatic Aberration), the vignette and the film grain
+      // weighted by tone (Film Grain, with its shadows, midtones and highlights). The lamps are
+      // far brighter than white: they are what a lens's flaws show on.
+      const world = createWorld('view', { controls: 'orbit' });
+      world.exposure = 1;
+      world.scene.background = math.color('#060a16');
+      // The night's air: a height fog (`world.scene.sky`'s `heightFog`), densest on the water and halving every 25 m up, which the town's lights fill with a
+      // warm glow. The engine lays it over the background too, along each ray to the end: the sky
+      // is brightest at the horizon — the towers across the water stand dark against it — and
+      // fades to the night above.
+      world.scene.sky = { atmosphere: false, sun: false, skyLight: false, clouds: false, heightFog: { color: [0.024, 0.017, 0.014], baseDensity: 0.0036, falloff: 0.04, baseHeight: 0 } };
+      world.camera.fov = 42;
+      world.camera.far = 2000;
+
+      const next = seeded(7);
+
+      // The quay's paving: granite setts, each its own grey, in mortar, wet — so each lamp lays a
+      // pool of light on it. Painted here texel by texel, 8 × 8 setts a tile.
+      const SETTS = 256;
+      const setts = new Uint8Array(SETTS * SETTS * 4);
+      {
+        const tones = Array.from({ length: 64 }, () => 0.75 + next() * 0.5);
+        for (let y = 0; y < SETTS; y++)
+          for (let x = 0; x < SETTS; x++) {
+            const row = Math.floor(y / 32), shift = row % 2 ? 16 : 0, col = Math.floor(((x + shift) % SETTS) / 32);
+            const u = (x + shift) % 32, v = y % 32;
+            const joint = u < 2 || v < 2;
+            const grain = 0.9 + next() * 0.2;
+            const tone = joint ? 0.45 : tones[(row * 8 + col) % 64] * grain;
+            setts.set([58 * tone, 56 * tone, 60 * tone, 255], (y * SETTS + x) * 4);
+          }
+      }
+      const paving = texture.data(setts, SETTS, SETTS, 'rgba');
+      paving.colorSpace = 'srgb';
+      paving.wrap = wrap.repeat;
+      paving.repeat.set(10, 70);
+
+      // The quay, its granite kerb standing 6 cm proud of the paving at the water's edge, and the
+      // harbour's still water beside it, running in under the kerb. The quay ends where the kerb
+      // begins, so no two faces lie in one plane.
+      const quay = object.mesh(geometry.box(39.5, 1.2, 280), material.meshStandard({ map: paving, roughness: 0.28 }));
+      quay.position.set(-20.25, 0.2, -120);
+      const kerb = object.mesh(geometry.box(0.5, 1.36, 280), material.meshStandard({ color: '#55524f', roughness: 0.45 }));
+      kerb.position.set(-0.25, 0.18, -120);
+      const water = object.mesh(geometry.box(900, 0.1, 900), material.meshStandard({ color: '#050a12', roughness: 0.1 }));
+      water.position.set(449.8, -0.45, -300);
+      world.scene.add(quay, kerb, water);
+
+      // Iron bollards on the kerb, where boats tie up.
+      const iron = material.meshStandard({ color: '#1a1c20', metalness: 0.8, roughness: 0.45 });
+      const bollard = geometry.cylinder(0.13, 0.17, 0.55, 16);
+      for (let z = 9; z > -150; z -= 7.5) {
+        const post = object.mesh(bollard, iron);
+        post.position.set(-0.25, 1.135, z);
+        world.scene.add(post);
+      }
+
+      // The lamps along the quay: an iron post, its arm, a shade, and under it a bare bulb that
+      // shines two hundred times brighter than white inside a frosted glass — each a point light
+      // too, in candelas, that lays a pool of light on the wet setts and the water. The bulb is
+      // small: a lens's star is the picture of a point. The nearest lamp stands near the top of
+      // the picture, toward its edge, where a lens's flaws are strongest.
+      const bulbLook = material.meshStandard({ color: '#000000', emissive: '#ffe2b8', emissiveIntensity: 200 });
+      const frosted = material.meshStandard({ color: '#fff2dc', emissive: '#ffbf72', emissiveIntensity: 1.2, roughness: 0.3, transparent: true, opacity: 0.35, depthWrite: false });
+      const postShape = geometry.cylinder(0.07, 0.11, 4.4, 16), armShape = geometry.box(0.9, 0.06, 0.06), bulbShape = geometry.sphere(0.055, 16, 12), globeShape = geometry.sphere(0.2, 32, 16), shade = geometry.cylinder(0.05, 0.3, 0.18, 24);
+      for (let k = 0; k < 13; k++) {
+        const z = 7 - k * 12, x = -1.4;
+        const post = object.mesh(postShape, iron);
+        post.position.set(x, 3, z);
+        const arm = object.mesh(armShape, iron);
+        arm.position.set(x + 0.4, 5.15, z);
+        const hood = object.mesh(shade, iron);
+        hood.position.set(x + 0.8, 5.12, z);
+        const bulb = object.mesh(bulbShape, bulbLook);
+        bulb.position.set(x + 0.8, 4.86, z);
+        const globe = object.mesh(globeShape, frosted);
+        globe.position.set(x + 0.8, 4.86, z);
+        world.scene.add(post, arm, hood, bulb, globe, light.point({ position: [x + 0.8, 4.7, z], color: '#ffb46a', intensity: 100, intensityUnits: 'candelas', distance: 22, castShadow: k < 2 }));
+      }
+
+      // The houses along the quay: dark fronts, some windows lit warm, some by a screen's blue,
+      // most dark. Each house's front is kept with the stretch of quay it stands on, for the
+      // signs below.
+      const brick = material.meshStandard({ color: '#1b1716', roughness: 0.85 }),
+        stone = material.meshStandard({ color: '#3a3633', roughness: 0.7 });
+      const lit = { warm: [], cool: [], dark: [] };
+      const houses = [];
+      let z = 14;
+      while (z > -200) {
+        const width = 7 + next() * 6, height = 9 + next() * 9, front = -9 - next() * 1.2;
+        const house = object.mesh(geometry.box(10, height, width - 0.3), brick);
+        house.position.set(front - 5, height / 2 + 0.8, z - width / 2);
+        const cornice = object.mesh(geometry.box(0.5, 0.35, width - 0.3), stone);
+        cornice.position.set(front + 0.15, height + 0.55, z - width / 2);
+        world.scene.add(house, cornice);
+        houses.push({ front, from: z, to: z - width });
+        for (let floor = 1; floor * 3 + 1 < height; floor++)
+          for (let w = 1; w * 2.2 < width - 1; w++) {
+            const roll = next(), list = roll < 0.22 ? lit.warm : roll < 0.3 ? lit.cool : lit.dark;
+            list.push([front + 0.02, floor * 3 + 1.2, z - w * 2.2]);
+          }
+        z -= width;
+      }
+      const placed = math.matrix4();
+      const pane = geometry.box(0.08, 1.5, 1.1);
+      const windows = (list, look) => {
+        const mesh = object.instanced(pane, look, list.length);
+        list.forEach(([x, y, z], k) => mesh.setMatrixAt(k, placed.makeTranslation(x, y, z)));
+        world.scene.add(mesh);
+      };
+      windows(lit.warm, material.meshStandard({ color: '#000000', emissive: '#ffb469', emissiveIntensity: 1.8 }));
+      windows(lit.cool, material.meshStandard({ color: '#000000', emissive: '#8fb4ff', emissiveIntensity: 1.1 }));
+      windows(lit.dark, material.meshStandard({ color: '#0b0e14', roughness: 0.1 }));
+      // Over three ground floors, a café's red sign, a bar's blue one and a shop's yellow one:
+      // tubes of neon on a dark backing board, set on the front of the house they hang on, each
+      // with a small light of its colour that washes the wall and the setts below.
+      const board = material.meshStandard({ color: '#121214', roughness: 0.6 });
+      [
+        ['#ff2a3a', -18, 2.2],
+        ['#2ad4ff', -42, 3],
+        ['#ffd34a', -70, 2.6],
+      ].forEach(([colour, near, length]) => {
+        const home = houses.find((house) => house.to < near && near <= house.from);
+        const front = home.front, at = (home.from + home.to) / 2;
+        const back = object.mesh(geometry.box(0.04, 0.5, length + 0.3), board);
+        back.position.set(front + 0.03, 3, at);
+        const tube = object.mesh(geometry.box(0.12, 0.12, length), material.meshStandard({ color: '#000000', emissive: colour, emissiveIntensity: 60 }));
+        tube.position.set(front + 0.11, 3, at);
+        world.scene.add(back, tube, light.point({ position: [front + 0.6, 2.7, at], color: colour, intensity: 25, intensityUnits: 'candelas', distance: 9, castShadow: false }));
+      });
+
+      // Across the water: a bridge whose deck carries a string of lamps on posts, its edge lit
+      // warm by them, and the far shore's towers. An office tower's floors are lit cool and often
+      // whole; a block of flats' window by window, warm, a few by a screen's blue. Each window is
+      // a dim point, under the pre-filter (below): the lens spreads it a little, with no star. On
+      // the tall roofs, the red lights that warn aircraft — bright enough for a small red star.
+      const bridgeZ = -240;
+      const deck = object.mesh(geometry.box(420, 1.2, 8), material.meshStandard({ color: '#1a1c22', roughness: 0.8 }));
+      deck.position.set(200, 14, bridgeZ);
+      const fascia = object.mesh(geometry.box(420, 0.5, 0.1), material.meshStandard({ color: '#000000', emissive: '#ffb873', emissiveIntensity: 0.8 }));
+      fascia.position.set(200, 13.9, bridgeZ + 4.05);
+      world.scene.add(deck, fascia);
+      const LAMPS = 42;
+      const lampPost = object.instanced(geometry.cylinder(0.1, 0.14, 3.6, 8), material.meshStandard({ color: '#2a2c30', metalness: 0.6, roughness: 0.5 }), LAMPS);
+      const pearls = object.instanced(geometry.sphere(0.35, 12, 8), material.meshStandard({ color: '#000000', emissive: '#fff1d6', emissiveIntensity: 60 }), LAMPS);
+      for (let k = 0; k < LAMPS; k++) {
+        lampPost.setMatrixAt(k, placed.makeTranslation(-2 + k * 10, 16.4, bridgeZ + 3.6));
+        pearls.setMatrixAt(k, placed.makeTranslation(-2 + k * 10, 18.5, bridgeZ + 3.6));
+      }
+      world.scene.add(lampPost, pearls);
+      for (let k = 0; k < 8; k++) {
+        const pier = object.mesh(geometry.box(3, 15, 6), brick);
+        pier.position.set(20 + k * 50, 6.5, bridgeZ);
+        world.scene.add(pier);
+      }
+      const shore = { warm: [], cool: [], beacons: [] };
+      const concrete = material.meshStandard({ color: '#0b0d12', roughness: 0.9 });
+      for (let x = 40; x < 520; x += 18 + next() * 22) {
+        const height = 20 + next() ** 2 * 110, width = 14 + next() * 10, depth = -340 - next() * 120;
+        const tower = object.mesh(geometry.box(width, height, 14), concrete);
+        tower.position.set(x, height / 2, depth);
+        world.scene.add(tower);
+        const offices = next() < 0.4;
+        // The windows stand 0.4 m out from the front, which lies 7 m before the tower's centre.
+        for (let y = 3.5; y < height - 2; y += 3.2) {
+          const wholeFloor = next() < (offices ? 0.3 : 0.08);
+          for (let w = -width / 2 + 1.5; w < width / 2 - 1; w += 2) {
+            if (!wholeFloor && next() > (offices ? 0.25 : 0.38)) continue;
+            (offices || next() < 0.15 ? shore.cool : shore.warm).push([x + w, y, depth + 7.4]);
+          }
+        }
+        if (height > 60) for (const side of [-1, 1]) shore.beacons.push([x + side * (width / 2 - 0.6), height + 0.5, depth + 6.4]);
+      }
+      const points = (shape, list, look) => {
+        const mesh = object.instanced(shape, look, list.length);
+        list.forEach(([x, y, z], k) => mesh.setMatrixAt(k, placed.makeTranslation(x, y, z)));
+        world.scene.add(mesh);
+      };
+      const speck = geometry.box(0.9, 1.1, 0.1);
+      points(speck, shore.warm, material.meshStandard({ color: '#000000', emissive: '#ffc58a', emissiveIntensity: 9 }));
+      points(speck, shore.cool, material.meshStandard({ color: '#000000', emissive: '#bcd2ff', emissiveIntensity: 7 }));
+      points(geometry.sphere(0.45, 12, 8), shore.beacons, material.meshStandard({ color: '#000000', emissive: '#ff2414', emissiveIntensity: 600 }));
+
+      // Two motor boats moored bow-on to the view, each built of its hull, its deck, a wheelhouse
+      // and a rail: a white light at the masthead, the red light of its port side and the green
+      // of its starboard, small bright points over the dark water, and its wheelhouse lit.
+      // The hull's half-width along its length, stern (t 0) to bow (t 1): a square stern, a fine
+      // bow.
+      const halfWidth = (t) => (t < 0.55 ? 0.95 + (0.27 * t) / 0.55 : 1.22 * Math.sqrt(Math.max(0, 1 - ((t - 0.55) / 0.45) ** 2)));
+      // The hull seen from above, its bow toward +z once laid flat (below), scaled about its middle.
+      const outline = (length, scale) => {
+        const side = Array.from({ length: 17 }, (_, k) => [halfWidth(k / 16) * scale, (k / 16 - 0.5) * length * scale]);
+        return math.shape([...side, ...side.slice(0, -1).reverse().map(([x, y]) => [-x, y])]);
+      };
+      // One band of the hull's side, from its outline `s0` as wide at the height `y0` to `s1` as
+      // wide at `y1`: the wider above, so the side flares out as it rises, as a hull's does. The
+      // geometry is written by hand (`geometry.createBuffer`): round the bow, each vertex's normal
+      // is the side's own, from its slope along the hull and up it, so the paint shades smoothly;
+      // the stern is a flat transom of its own.
+      const hullBand = (length, y0, s0, y1, s1) => {
+        const STEPS = 24, flare = (s1 - s0) / (y1 - y0);
+        const loop = [];
+        for (let k = 0; k <= STEPS; k++) loop.push([halfWidth(k / STEPS), (k / STEPS - 0.5) * length]);
+        for (let k = STEPS - 1; k >= 0; k--) loop.push([-halfWidth(k / STEPS), (k / STEPS - 0.5) * length]);
+        const position = [], normal = [], index = [];
+        loop.forEach(([x, z], k) => {
+          const [ax, az] = loop[Math.max(0, k - 1)], [bx, bz] = loop[Math.min(loop.length - 1, k + 1)];
+          const dx = bx - ax, dz = bz - az;
+          const n = math.vector3(dz, -dz * x * flare, -dx).normalize();
+          position.push(x * s0, y0, z, x * s1, y1, z);
+          normal.push(n.x, n.y, n.z, n.x, n.y, n.z);
+          if (k) index.push(2 * k - 2, 2 * k - 1, 2 * k + 1, 2 * k - 2, 2 * k + 1, 2 * k);
+        });
+        const corner = loop.length * 2, stern = -length / 2, out = halfWidth(0);
+        position.push(-out * s0, y0, stern, -out * s1, y1, stern, out * s1, y1, stern, out * s0, y0, stern);
+        for (let k = 0; k < 4; k++) normal.push(0, 0, -1);
+        index.push(corner, corner + 1, corner + 2, corner, corner + 2, corner + 3);
+        return geometry.createBuffer({ position: buffer.float32(new Float32Array(position), 3), normal: buffer.float32(new Float32Array(normal), 3), index: buffer.uint32(index) });
+      };
+      const point = (colour, strength) => material.meshStandard({ color: '#000000', emissive: colour, emissiveIntensity: strength });
+      const masthead = point('#fff4e6', 160), port = point('#ff2a2a', 90), starboard = point('#2aff6a', 90), cabinLight = point('#ffb05e', 2.2);
+      const antifouling = material.meshStandard({ color: '#5e211c', roughness: 0.7 }),
+        bootTop = material.meshStandard({ color: '#10151c', roughness: 0.35 }),
+        deckWood = material.meshStandard({ color: '#5a4632', roughness: 0.6 }),
+        capWood = material.meshStandard({ color: '#6a4a2e', roughness: 0.4 }),
+        steel = material.meshStandard({ color: '#9a958e', metalness: 0.8, roughness: 0.3 });
+      const tip = geometry.sphere(0.05, 12, 8), stanchion = geometry.cylinder(0.015, 0.015, 0.5, 6);
+      const boats = [];
+      const boat = (x, z, length, mast, hullColour, cabinColour) => {
+        const hull = object.group();
+        hull.position.set(x, 0, z);
+        const topsides = material.meshStandard({ color: hullColour, roughness: 0.3 });
+        const cabinPaint = material.meshStandard({ color: cabinColour, roughness: 0.45 });
+        // Below the water, the red antifouling, showing a hand's breadth over it; a dark stripe
+        // at the waterline, the boot-top; then the light topsides up to the deck.
+        hull.add(object.mesh(hullBand(length, -0.7, 0.72, -0.3, 0.9), antifouling), object.mesh(hullBand(length, -0.3, 0.9, -0.17, 0.93), bootTop), object.mesh(hullBand(length, -0.17, 0.93, 0.62, 1), topsides));
+        // The deck and the varnished cap along the gunwale, a ring of the outline with its inside
+        // cut away (`Shape.holes`), proud of the side. A flat outline is extruded along its z: a
+        // quarter turn lays it down, bow toward +z, the extrusion running down from its top.
+        const flat = (shape, depth, top, look) => {
+          const mesh = object.mesh(geometry.extrude(shape, { depth, bevelEnabled: false }), look);
+          mesh.rotation.x = Math.PI / 2;
+          mesh.position.y = top;
+          hull.add(mesh);
+        };
+        flat(outline(length, 0.97), 0.05, 0.6, deckWood);
+        const cap = outline(length, 1.02);
+        cap.holes.push(outline(length, 0.95));
+        flat(cap, 0.06, 0.67, capWood);
+        // The rail round the deck, on its stanchions.
+        const rail = outline(length, 0.975);
+        rail.holes.push(outline(length, 0.955));
+        flat(rail, 0.03, 1.17, steel);
+        for (const t of [0.08, 0.3, 0.52, 0.72, 0.88])
+          for (const side of [-1, 1]) {
+            const post = object.mesh(stanchion, steel);
+            post.position.set(side * halfWidth(t) * 0.965, 0.91, (t - 0.5) * length * 0.965);
+            hull.add(post);
+          }
+        // The wheelhouse, aft of the middle: its side drawn as an outline — a raked windscreen, a
+        // roof that falls toward the stern and overhangs it — extruded across the boat, its
+        // edges rounded by the extrusion's bevel.
+        const house = object.mesh(geometry.extrude(math.shape([[-0.95, 0], [0.8, 0], [0.58, 0.98], [-1.05, 0.86], [-0.95, 0.82]]), { depth: 1.26, bevelEnabled: true, bevelThickness: 0.02, bevelSize: 0.02, bevelSegments: 2 }), cabinPaint);
+        // A turn about y lays the outline's x along the boat's length and its extrusion across.
+        house.rotation.y = -Math.PI / 2;
+        house.position.set(0.63, 0.62, -length * 0.1);
+        // Someone aboard: the windscreen lit from inside, leaning back with it, and a window each
+        // side.
+        const screen = object.mesh(geometry.box(1.1, 0.38, 0.02), cabinLight);
+        screen.rotation.x = -0.221;
+        screen.position.set(0, 1.24, -length * 0.1 + 0.69);
+        const sideWindow = geometry.box(0.02, 0.28, 0.85);
+        const left = object.mesh(sideWindow, cabinLight), right = object.mesh(sideWindow, cabinLight);
+        left.position.set(-0.665, 1.22, -length * 0.1 - 0.15);
+        right.position.set(0.665, 1.22, -length * 0.1 - 0.15);
+        hull.add(house, screen, left, right);
+        // The mast on the foredeck and its light, and the side lights on the rail of the bow; facing
+        // +z, the boat's port side is +x.
+        const pole = object.mesh(geometry.cylinder(0.035, 0.05, mast, 12), steel);
+        pole.position.set(0, 0.63 + mast / 2, length * 0.18);
+        const top = object.mesh(tip, masthead);
+        top.position.set(0, 0.68 + mast, length * 0.18);
+        const red = object.mesh(tip, port), green = object.mesh(tip, starboard);
+        red.position.set(halfWidth(0.68) * 0.965, 1.22, length * 0.18);
+        green.position.set(-halfWidth(0.68) * 0.965, 1.22, length * 0.18);
+        hull.add(pole, top, red, green);
+        world.scene.add(hull);
+        boats.push({ hull, phase: x * 1.7 + z });
+      };
+      boat(2.6, -2, 7, 5.5, '#ddd6c6', '#3b4a57');
+      boat(2.7, -15, 6, 4.8, '#b9c6cf', '#4e3424');
+      // The boats ride the swell a little, rising and rolling, so the image keeps changing and
+      // the grain, drawn anew each image, keeps living as a film's does.
+      world.beforeFrame(({ time }) => {
+        for (const { hull, phase } of boats) {
+          hull.position.y = 0.03 * Math.sin(time * 1.1 + phase);
+          hull.rotation.z = 0.016 * Math.sin(time * 0.8 + phase * 0.7);
+          hull.rotation.x = 0.006 * Math.sin(time * 0.9 + phase * 1.3);
+        }
+        world.invalidate();
+      });
+
+      // The moon, low over the far shore, and the faint light of the night sky.
+      const moon = object.mesh(geometry.sphere(8, 32, 16), material.meshStandard({ color: '#000000', emissive: '#e9eeff', emissiveIntensity: 60 }));
+      moon.position.set(150, 160, -640);
+      world.scene.add(moon, light.hemisphere({ color: '#1c2a4a', groundColor: '#08080a', intensity: 0.12 }), light.directional({ color: '#8ea6ff', intensity: 0.06, castShadow: false, position: [10, 12, -30] }));
+
+      // THE STAR. A convolution bloom spreads the light by a picture of how one point of light
+      // spreads through this lens — its kernel —, made here: a sharp centre, a soft haze round it,
+      // and the diffraction spikes the straight edges of the aperture's blades throw — as many
+      // spikes as blades when they are even, twice as many when odd, the red reaching farther
+      // than the blue, as longer waves diffract wider. The engine draws no kernel of its own; it
+      // takes this one (`effect.bloom`'s `convolution.kernel`, linear light, its brightest texel
+      // its centre), resizes it to the image and multiplies their Fourier transforms on the GPU.
+      const KERNEL = 256, MIDDLE = KERNEL / 2, REACH = [1, 0.86, 0.72];
+      const starKernel = (blades) => {
+        const spikes = blades % 2 ? blades * 2 : blades;
+        const pixels = new Float32Array(KERNEL * KERNEL * 4);
+        const ways = Array.from({ length: spikes }, (_, k) => (k / spikes) * Math.PI * 2 + 0.35);
+        // The light the spikes carry is the same whatever their number: more spikes, each fainter.
+        const share = 0.024 / spikes;
+        for (let y = 0; y < KERNEL; y++)
+          for (let x = 0; x < KERNEL; x++) {
+            const dx = x + 0.5 - MIDDLE, dy = y + 0.5 - MIDDLE, at = (y * KERNEL + x) * 4;
+            for (let channel = 0; channel < 3; channel++) {
+              const r = Math.hypot(dx, dy) / REACH[channel];
+              let value = 0.01 / (1 + (r / 2) ** 2) ** 1.5 + 0.0002 / (1 + (r / 26) ** 2) ** 1.3;
+              for (const way of ways) {
+                const along = dx * Math.cos(way) + dy * Math.sin(way), across = -dx * Math.sin(way) + dy * Math.cos(way);
+                if (along > 0) value += (share * Math.exp(-((across / 0.7) ** 2))) / (1 + along / (6 * REACH[channel])) ** 2;
+              }
+              pixels[at + channel] = value;
+            }
+            pixels[at + 3] = 1;
+          }
+        // The centre: the light a perfect lens keeps where it fell.
+        const centre = (MIDDLE * KERNEL + MIDDLE) * 4;
+        pixels.fill(6, centre, centre + 3);
+        return { width: KERNEL, height: KERNEL, pixels };
+      };
+
+      // THE DIRT. A picture of smudges, wipes and dust on the front glass, painted here on a 2D
+      // canvas of the view's usual shape, 16:10: the engine multiplies the glow by it
+      // (`effect.bloom`'s `dirtMask`, stretched over the image), so it shows only where a lamp's
+      // light spills over it, as dirt does on a real lens.
+      const DIRT = [1280, 800];
+      const dirtCanvas = document.createElement('canvas');
+      [dirtCanvas.width, dirtCanvas.height] = DIRT;
+      {
+        const pen = dirtCanvas.getContext('2d');
+        pen.fillStyle = '#000';
+        pen.fillRect(0, 0, ...DIRT);
+        const blot = (x, y, radius, alpha) => {
+          const fill = pen.createRadialGradient(x, y, 0, x, y, radius);
+          fill.addColorStop(0, `rgba(255,255,255,${alpha})`);
+          fill.addColorStop(0.6, `rgba(255,255,255,${alpha * 0.45})`);
+          fill.addColorStop(1, 'rgba(255,255,255,0)');
+          pen.fillStyle = fill;
+          pen.beginPath();
+          pen.arc(x, y, radius, 0, Math.PI * 2);
+          pen.fill();
+        };
+        for (let k = 0; k < 26; k++) blot(next() * DIRT[0], next() * DIRT[1], 60 + next() * 160, 0.08 + next() * 0.12);
+        // A thumb's wipe: arcs of grease across the upper left.
+        pen.filter = 'blur(3px)';
+        for (let k = 0; k < 14; k++) {
+          pen.strokeStyle = `rgba(255,255,255,${0.12 + next() * 0.1})`;
+          pen.lineWidth = 3 + next() * 4;
+          pen.beginPath();
+          pen.arc(300, 290, 120 + k * 9, Math.PI * 1.05, Math.PI * 1.75);
+          pen.stroke();
+        }
+        pen.filter = 'blur(1px)';
+        for (let k = 0; k < 160; k++) {
+          pen.fillStyle = `rgba(255,255,255,${0.2 + next() * 0.4})`;
+          pen.beginPath();
+          pen.arc(next() * DIRT[0], next() * DIRT[1], 0.8 + next() ** 3 * 6, 0, Math.PI * 2);
+          pen.fill();
+        }
+        // Two hairs, in the left half, away from the lamps' row and the boats' lights.
+        pen.lineWidth = 1.5;
+        pen.strokeStyle = 'rgba(255,255,255,0.7)';
+        for (const [x, y] of [[140, 110], [210, 620]]) {
+          pen.beginPath();
+          pen.moveTo(x, y);
+          pen.bezierCurveTo(x + 60, y + 40, x - 20, y + 90, x + 70, y + 140);
+          pen.stroke();
+        }
+      }
+      const dirt = await createImageBitmap(dirtCanvas);
+
+      // The bloom the world starts with, in its effect chain (`world.effects`): the page sets its
+      // method and its kernel, never adds a second one.
+      const bloom = world.effects.passes.find((pass) => pass.kind === 'bloom');
+      // The film settings the quality preset may lower are written at their top: below it, the
+      // tonemapper draws no grain (`tonemapperQuality` under 4) and no fringe
+      // (`chromaticAberrationQuality` 'off'), whatever the strength (`world.film`).
+      world.film = { tonemapperQuality: 5, chromaticAberrationQuality: 'high' };
+
+      let blades = 0;
+      const apply = (values) => {
+        // The glow: a convolution with the star (`method: 'convolution'`, which needs its kernel
+        // given first), or the engine's default sum of six Gaussian blurs at its default
+        // intensity. A pixel brighter than `preFilterMin` in exposed light is boosted before the
+        // transform, so the lamps, the moon, the boats' lights and the red beacons throw a star
+        // and a lit wall or a far window does not. The star's `size` is the kernel's width as a
+        // share of the image's: a new size, or a new kernel, has the engine make the kernel's
+        // transform again; otherwise it keeps it from image to image.
+        if (Number(values.blades) !== blades) {
+          blades = Number(values.blades);
+          bloom.convolution = { kernel: starKernel(blades), intensity: 1, preFilterMin: 6, preFilterMult: 12 };
+        }
+        bloom.convolution = { size: values.starSize };
+        bloom.method = values.star ? 'convolution' : 'gaussian';
+        bloom.intensity = values.star ? 1 : 0.675;
+        // The dirt: its picture and its strength, the glow at a pixel multiplied by
+        // `1 + mask × tint × intensity / the bloom's intensity`; 0 draws none.
+        bloom.dirtMask = { image: dirt, intensity: values.dirt ? 12 : 0, tint: [1, 0.92, 0.85] };
+        // The fringe moves the red and the green of a pixel toward the middle of the picture by
+        // their wavelengths, in percent of the pixel's distance to it, from `…StartOffset` out.
+        // The vignette's strength is the world's (`world.vignette`, 0.4 by default; 0 none), its
+        // shape the film's: the cosine-fourth law of a lens. The grain multiplies the light by a
+        // noise of mean 1, its share in the dark, middle and bright pixels each its own number.
+        world.vignette = values.vignette ? 0.6 : 0;
+        world.film = {
+          chromaticAberration: values.fringe ? values.fringeAmount : 0,
+          chromaticAberrationStartOffset: 0.1,
+          filmGrainIntensity: values.grain ? 0.8 : 0,
+          filmGrainIntensityShadows: values.grainShadows,
+          filmGrainIntensityMidtones: values.grainMidtones,
+          filmGrainIntensityHighlights: values.grainHighlights,
+        };
+        world.invalidate();
+      };
+      const ui = controls(
+        {
+          star: true,
+          blades: ['6', '5', '8'],
+          starSize: [0.3, 1, 0.9, 0.05],
+          dirt: true,
+          fringe: true,
+          fringeAmount: [0.5, 5, 1.2, 0.1],
+          vignette: true,
+          grain: true,
+          grainShadows: [0, 2, 1.2, 0.05],
+          grainMidtones: [0, 2, 0.8, 0.05],
+          grainHighlights: [0, 2, 0.2, 0.05],
+        },
+        apply,
+      );
+
+      // Keys 1 to 5 flip the five flaws — the star, the dirt, the fringe, the vignette, the grain —
+      // through the panel's own switches, which stay in step. They are read by their place on the
+      // keyboard (`event.code`), so a layout that types a digit with Shift works as well.
+      const FLAWS = { Digit1: 0, Digit2: 1, Digit3: 2, Digit4: 3, Digit5: 4, Numpad1: 0, Numpad2: 1, Numpad3: 2, Numpad4: 3, Numpad5: 4 };
+      addEventListener('keydown', (event) => {
+        const rank = FLAWS[event.code];
+        if (event.repeat || rank === undefined) return;
+        const toggles = document.querySelector('[data-example-overlay]')?.shadowRoot?.querySelectorAll('details [data-rows] input[type=checkbox]');
+        toggles?.[rank]?.click();
+      });
+
+      // What the engine draws now: the glow's method and its spikes, the share of the image's
+      // width the convolution runs at (`world.bloom`, the quality preset's), and the bloom's time
+      // on this GPU, read every half second from the engine's own frame timer. Where the browser
+      // times no GPU pass, it reads —.
+      const glow = readout('glow'), resolution = readout('resolution'), cost = readout('bloomMs');
+      const timer = await world.diagnostic.time.open({ every: 4 });
+      let sampled = 0;
+      world.onFrame(({ delta }) => {
+        glow(ui.star ? say('star', { spikes: blades % 2 ? blades * 2 : blades }) : say('gaussian'));
+        resolution(ui.star ? `${Math.round(world.bloom.bloomScreenPercentage)} %` : '—');
+        if ((sampled += delta) < 0.5) return;
+        sampled = 0;
+        const read = timer.read();
+        if (!read) return;
+        const pass = Object.values(read.gpu.stages).map((stage) => stage.passes).find((passes) => passes['Trillion3D bloom'])?.['Trillion3D bloom'];
+        cost(pass ? `${pass.mean.toFixed(2)} ms` : '—');
+      });
+
+      // The eye of someone standing on the quay, 1.65 m over the paving, looking down the harbour
+      // a little upward. The orbit turns about a point 6 m ahead, so a drag looks round from
+      // about where one stands; its arc and its reach keep the eye over the quay and the water,
+      // clear of the houses (x −9), and the polar limit lets it look up past the level.
+      world.camera.position.set(-3.4, 2.45, 13);
+      world.controls.target.set(-2.16, 2.87, 7.15);
+      world.controls.minDistance = 3;
+      world.controls.maxDistance = 10;
+      world.controls.minAzimuthAngle = -0.5;
+      world.controls.maxAzimuthAngle = 0.9;
+      world.controls.maxPolarAngle = Math.PI / 2 + 0.12;
+      addEventListener(
+        'pagehide',
+        () => {
+          timer.close();
+          world.dispose();
+        },
+        { once: true },
+      );
+    </script>
+  </body>
+</html>

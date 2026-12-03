@@ -1,0 +1,131 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>A ragdoll hit by a car</title>
+    <meta name="thumbnail" content="4" />
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #cfd6de;
+      }
+      canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+      }
+      p {
+        position: absolute;
+        bottom: 0;
+        margin: 0.5rem;
+        color: white;
+        font: 12px system-ui;
+      }
+      a {
+        color: inherit;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+    <p>
+      Hero © Alban Pasquelin —
+      <a href="https://polyformproject.org/licenses/noncommercial/1.0.0/">PolyForm Noncommercial 1.0.0</a>.
+    </p>
+    <script type="module">
+      import { animation, createWorld, geometry, light, material, math, object, texture, vehicle, wrap } from '../runtime/engine.js';
+      import { controls, language, readout, stage, vehicles, words } from '../runtime/kit.js';
+      const say = words();
+
+      // One idea: a car of 1,470 kg driven into an active ragdoll standing in its lane. The impact
+      // throws its parts as the physics answers it; its reflexes brace and guard its head as it
+      // falls, and get it up again once it lies at rest.
+      const world = createWorld('view', { controls: 'orbit', physics: true });
+      world.exposure = 1;
+      stage(world, { geometry, light, material, math, object, texture, wrap }, { width: 14, depth: 44 });
+      // The car's lane on the floor, a static body (stone, as the stage's floor).
+      const lane = object.mesh(geometry.box(2.6, 0.01, 40), material.meshStandard({ color: '#3d4654', roughness: 0.8, physics: 'stone' }));
+      lane.position.y = 0.005;
+      lane.physics = 'static';
+      world.scene.add(lane);
+
+      // Hero in the middle of the lane, facing the car.
+      const model = await world.scene.load('../assets/examples/hero/cache/native/full/manifest.json');
+      const clip = (name) => model.animations.find((each) => each.name === name);
+      animation.createMixer(model).clipAction(clip('idle')).play();
+      model.rotation.y = Math.PI;
+      const ragdoll = await model.ragdoll();
+      ragdoll.mode = 'active';
+      ragdoll.getUpClips = { faceUp: clip('getUpFaceUp'), faceDown: clip('getUpFaceDown') };
+
+      // The kit's car, parked 16 m down the lane and facing Hero. Driven, it takes the
+      // panel's throttle until it has passed where Hero stood, then brakes to a stop.
+      const { car, park } = vehicles(world, { geometry, material, object, math, vehicle }, { above: 4 });
+      const sedan = car();
+      sedan.body.name = 'car';
+      const START = [0, -16];
+      await park(sedan, START, Math.PI, 0);
+      world.scene.add(sedan.body);
+      world.physics.add(sedan.driver);
+      let driving = false;
+      const drive = () => (driving = true);
+      // The car back at its start, Hero up on its spot, eased onto its clip over
+      // `RECOVER` seconds (`'animated'`), active again after — the animation's, a car moves none.
+      const RECOVER = 0.5;
+      let recovering = 0;
+      const reset = async () => {
+        driving = false;
+        await park(sedan, START, Math.PI, 0);
+        model.position.set(0, 0, 0);
+        ragdoll.recover(RECOVER);
+        recovering = RECOVER;
+      };
+      world.beforeFrame(() => {
+        const passed = sedan.body.position.z > 4;
+        sedan.driver.drive({ throttle: driving && !passed ? ui.throttle : 0, brake: driving && passed ? 1 : 0, steer: 0, handbrake: !driving });
+      });
+
+      const ui = controls({
+        drive: () => drive(),
+        reset: () => reset(),
+        throttle: [0.2, 1, 0.6, 0.05],
+      });
+      // The keys the banner names: Space drives, R resets.
+      addEventListener('keydown', (event) => {
+        if (event.repeat) return;
+        if (event.code === 'Space') {
+          event.preventDefault();
+          drive();
+        } else if (event.code === 'KeyR') reset();
+      });
+
+      // What it does, and how fast the car goes.
+      const state = readout('state'),
+        told = readout('events'),
+        speed = readout('speed');
+      const recent = [];
+      const showState = () => state(say(ragdoll.mode === 'animated' ? 'gettingUp' : ragdoll.settled ? 'lying' : ragdoll.fallen ? 'down' : 'standing'));
+      for (const event of ['stumbled', 'lostBalance', 'braced', 'fallen', 'settled', 'gotUp'])
+        ragdoll.on(event, () => {
+          recent.push(say(event));
+          if (recent.length > 4) recent.shift();
+          told(recent.join(' → '));
+        });
+      world.onFrame(({ delta }) => {
+        if (recovering > 0 && (recovering -= delta) <= 0 && ragdoll.mode === 'animated') ragdoll.mode = 'active';
+        showState();
+        speed(`${Math.abs(sedan.driver.speed * 3.6).toLocaleString(language(), { maximumFractionDigits: 0 })} km/h`);
+      });
+
+      // From the lane's side: Hero near, the car coming from the back of the room.
+      world.camera.position.set(6.5, 2.4, 3.5);
+      world.controls.target.set(0, 0.9, -3);
+      world.controls.minDistance = 2;
+      world.controls.maxDistance = 30;
+      world.controls.maxPolarAngle = Math.PI / 2 - 0.05;
+      addEventListener('pagehide', () => world.dispose(), { once: true });
+    </script>
+  </body>
+</html>

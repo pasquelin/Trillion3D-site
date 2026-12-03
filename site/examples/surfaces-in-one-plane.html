@@ -1,0 +1,297 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Surfaces in one plane</title>
+    <meta name="thumbnail" content="3.5" />
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #1d2629;
+      }
+      canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+    <script type="module">
+      import { buffer, createWorld, geometry, light, material, math, object, texture } from '../runtime/engine.js';
+      import { controls, ease, latestOnly, onClick, opening, readout, seeded, words } from '../runtime/kit.js';
+      const say = words();
+
+      // One idea: surfaces that lie exactly in one plane and overlap — a poster flat on its wall, a
+      // flyer on the poster, a rug on the floor — show one of them, the same on every pixel and every
+      // image, with nothing to set. Of two that fight, the greater `renderOrder` shows; of two equal
+      // orders, the one placed later. A face over a face over a face goes up a step each, and a line
+      // lying on them, a chalk grid here, shows over all of them. The engine decides when an object
+      // is placed, moved, shown, hidden or given another order, never per image: the camera sways
+      // across the wall, and what shows holds at every angle.
+      const world = createWorld('view', { controls: 'orbit' });
+      world.exposure = 1;
+      world.scene.background = math.color('#1d2629');
+      const next = seeded(11);
+
+      // A picture painted once on a canvas, by `draw(pen)`.
+      const painted = (width, height, draw) => {
+        const canvas = document.createElement('canvas');
+        canvas.width = width;
+        canvas.height = height;
+        draw(canvas.getContext('2d'));
+        return texture.canvas(canvas);
+      };
+      // A filled shape on it: a rectangle, a polygon by its corners, x, y, x, y…, or a disc.
+      const block = (pen, colour, x, y, width, height) => ((pen.fillStyle = colour), pen.fillRect(x, y, width, height));
+      const polygon = (pen, colour, corners) => {
+        pen.fillStyle = colour;
+        pen.beginPath();
+        for (let k = 0; k < corners.length; k += 2) pen.lineTo(corners[k], corners[k + 1]);
+        pen.fill();
+      };
+      const disc = (pen, colour, x, y, radius) => {
+        pen.fillStyle = colour;
+        pen.beginPath();
+        pen.arc(x, y, radius, 0, Math.PI * 2);
+        pen.fill();
+      };
+      // Every surface of the page is one flat sheet (`geometry.plane`, facing +z as made), opaque.
+      const sheet = (width, height, look) => object.mesh(geometry.plane(width, height), material.meshStandard(look));
+
+      // THE ROOM: an oak floor, 8 m by 7, its boards painted on one canvas; the wall at z = 0, 8 m
+      // wide and 3.6 m high; a side wall on the left.
+      const floor = sheet(8, 7, {
+        roughness: 0.55,
+        map: painted(1024, 896, (pen) => {
+          block(pen, '#3e2a1d', 0, 0, 1024, 896);
+          for (let row = 0; row < 28; row++)
+            for (let x = -next() * 300; x < 1024; ) {
+              const length = 220 + next() * 320, tone = 0.82 + next() * 0.24;
+              block(pen, `rgb(${Math.round(156 * tone)}, ${Math.round(112 * tone)}, ${Math.round(74 * tone)})`, x, row * 32, length - 3, 29);
+              x += length;
+            }
+        }),
+      });
+      floor.rotation.x = -Math.PI / 2;
+      floor.position.set(0, 0, 3.5);
+      const wall = sheet(8, 3.6, { color: '#3f6266', roughness: 0.92 });
+      wall.position.set(0, 1.8, 0);
+      const side = sheet(7, 3.6, { color: '#33504f', roughness: 0.92 });
+      side.rotation.y = Math.PI / 2;
+      side.position.set(-4, 1.8, 3.5);
+
+      // THE STACK, every sheet at z = 0, in the wall's plane: a poster, a flyer over its lower
+      // corner, and a bill apart from both. Placed in that order, the poster is a step over the wall,
+      // the flyer a step over the poster, the bill a step over the wall.
+      const poster = sheet(1.3, 1.8, {
+        roughness: 0.65,
+        map: painted(520, 720, (pen) => {
+          const dusk = pen.createLinearGradient(0, 0, 0, 720);
+          dusk.addColorStop(0, '#f26a2e');
+          dusk.addColorStop(1, '#8a1f45');
+          block(pen, dusk, 0, 0, 520, 720);
+          disc(pen, '#ffd166', 260, 290, 170);
+          // The sun cut by bars that thicken as they go down, the dusk showing through.
+          for (let k = 0; k < 5; k++) block(pen, dusk, 60, 320 + k * 30, 400, 5 + k * 4);
+          block(pen, '#1f2a44', 0, 560, 520, 160);
+          for (const [y, width] of [[596, 300], [634, 220], [670, 260]]) block(pen, '#f4ecd8', 40, y, width, 14);
+        }),
+      });
+      poster.position.set(-0.35, 1.65, 0);
+      const flyer = sheet(0.75, 1, {
+        roughness: 0.65,
+        map: painted(300, 400, (pen) => {
+          block(pen, '#f4ecd8', 0, 0, 300, 400);
+          polygon(pen, '#2f6fd0', [0, 230, 300, 120, 300, 200, 0, 310]);
+          for (let k = 0; k < 12; k++) disc(pen, '#e0523c', 60 + (k % 4) * 60, 50 + Math.floor(k / 4) * 40, 14);
+          block(pen, '#1d2433', 30, 340, 240, 12);
+          block(pen, '#1d2433', 30, 364, 160, 12);
+        }),
+      });
+      flyer.position.set(0.28, 1.15, 0);
+      const bill = sheet(1.1, 1.5, {
+        roughness: 0.65,
+        map: painted(440, 600, (pen) => {
+          block(pen, '#2fa38f', 0, 0, 440, 600);
+          polygon(pen, '#f2b134', [0, 600, 220, 180, 440, 600]);
+          polygon(pen, '#1d2433', [120, 600, 300, 300, 440, 520, 440, 600]);
+          disc(pen, '#f4ecd8', 330, 130, 60);
+        }),
+      });
+      bill.position.set(2.15, 1.75, 0);
+      // A rug laid on the floor, in its plane too: placed after it, it shows.
+      const rug = sheet(2.8, 1.75, {
+        roughness: 1,
+        map: painted(512, 320, (pen) => {
+          block(pen, '#2b3d63', 0, 0, 512, 320);
+          pen.strokeStyle = '#d9a441';
+          pen.lineWidth = 10;
+          pen.strokeRect(22, 22, 468, 276);
+          for (let x = 96; x < 450; x += 80) polygon(pen, '#c8553d', [x, 110, x + 30, 160, x, 210, x - 30, 160]);
+        }),
+      });
+      rug.rotation.x = -Math.PI / 2;
+      rug.position.set(0.3, 0, 1.9);
+
+      // A bench under the bill, its shadow on the floor and the wall.
+      const oak = material.meshStandard({ color: '#6b4630', roughness: 0.6 });
+      const bench = [[1.6, 0.06, 0.4, 0, 0.45], [0.06, 0.42, 0.36, -0.7, 0.21], [0.06, 0.42, 0.36, 0.7, 0.21]].map(([w, h, d, x, y]) => {
+        const part = object.mesh(geometry.box(w, h, d), oak);
+        part.position.set(2.15 + x, y, 0.45);
+        return part;
+      });
+
+      // A CHALK GRID a metre apart, in the wall's plane as well: a line lying on faces shows over
+      // every one of them, whatever its step.
+      const grid = [];
+      for (let x = -3.5; x <= 3.5; x++) grid.push(x, 0, 0, x, 3.6, 0);
+      for (let y = 0.4; y < 3.6; y++) grid.push(-4, y, 0, 4, y, 0);
+      const chalk = object.lineSegments(geometry.createBuffer({ position: buffer.float32(grid, 3) }), material.line({ color: '#efe6d2' }));
+
+      // Placed in this order, each plane's sheets from the first to the last. A click puts up again
+      // the sheets that lie on another (`ON`); the wall and the floor stay first in their planes.
+      const PLANES = [[floor, rug], [wall, poster, flyer, bill]], STACK = [wall, poster, flyer], ON = [rug, poster, flyer, bill];
+      let placed = PLANES.flat();
+      world.scene.add(...placed, side, ...bench, chalk);
+
+      // Light: a low afternoon sun from the right casting the bench's shadow, a warm spot on the
+      // stack, the sky's fill.
+      world.scene.add(
+        light.directional({ color: '#ffe2c0', intensity: 2.6, position: [5, 7, 6], castShadow: true }),
+        light.spot({ color: '#ffd9a8', intensity: 40, intensityUnits: 'candelas', distance: 10, outerConeAngle: 0.55, innerConeAngle: 0.25, castShadow: false, position: [-0.2, 3.5, 2.6], target: [0, 1.5, 0] }),
+        light.hemisphere({ color: '#d6e4ff', groundColor: '#5a4030', intensity: 0.8 }),
+      );
+
+      // Each object's name, as the readouts say it.
+      const NAMES = new Map([[floor, 'floor'], [rug, 'rug'], [wall, 'wall'], [poster, 'poster'], [flyer, 'flyer'], [bill, 'bill'], [side, 'sideWall'], ...bench.map((part) => [part, 'bench'])]);
+      const nameOf = (hit) => say(NAMES.get(hit?.object) ?? 'nothing');
+
+      // A beat of the world's own frames, each one asked for: the engine sees what changed.
+      const beat = (seconds) =>
+        new Promise((done) => {
+          const off = world.onFrame(({ delta }) => {
+            if ((seconds -= Math.min(delta, 0.05)) > 0) return world.invalidate();
+            off();
+            done();
+          });
+          world.invalidate();
+        });
+      // The readouts are asked again at every image for half a second after what may change their
+      // answer — the camera moving, an order, a sheet taken off or put back —, never otherwise.
+      let asking = 0;
+      const ask = () => ((asking = 0.5), world.invalidate());
+
+      // PUT UP AGAIN: a sheet taken off the scene, then, a beat later, added back. Placed last now,
+      // it shows over every sheet of its plane whose order is not greater. One queue holds every
+      // put-up and every reset, each done whole before the next begins.
+      let turn = Promise.resolve(), played = false;
+      const showPlaced = () => order(placed.filter((each) => STACK.includes(each)).map((each) => say(NAMES.get(each))).join(' · '));
+      const putUpNow = async (piece) => {
+        world.scene.remove(piece);
+        ask();
+        await beat(0.3);
+        world.scene.add(piece);
+        placed = [...placed.filter((each) => each !== piece), piece];
+        showPlaced();
+        ask();
+      };
+      const putUp = (piece) => {
+        played = true;
+        turn = turn.then(() => putUpNow(piece));
+      };
+      // R puts each plane back in its first order — from the first sheet out of turn, every one put
+      // up again in order, in one job of the queue — and sways the camera again. The orders stay
+      // what the sliders show: what then shows follows them.
+      const reset = () => {
+        played = true;
+        turn = turn.then(async () => {
+          for (const plane of PLANES) {
+            const now = placed.filter((each) => plane.includes(each)), from = plane.findIndex((each, k) => now[k] !== each);
+            if (from >= 0) for (const each of plane.slice(from)) await putUpNow(each);
+          }
+        });
+        sway.restart();
+      };
+
+      // The panel: the `renderOrder` of the wall and of the poster — greater shows, whatever the
+      // order they were placed in —, the chalk grid, and the sheets to put up again.
+      controls(
+        {
+          wallOrder: [-2, 2, 0, 1],
+          posterOrder: [-2, 2, 0, 1],
+          chalk: true,
+          putPosterUp: () => putUp(poster),
+          putFlyerUp: () => putUp(flyer),
+          reset: () => reset(),
+        },
+        (values) => {
+          wall.renderOrder = values.wallOrder;
+          poster.renderOrder = values.posterOrder;
+          chalk.visible = values.chalk;
+          ask();
+        },
+      );
+      const overlap = readout('overlap'), under = readout('pointer'), order = readout('placed');
+      under(say('nothing'));
+      showPlaced();
+
+      // WHAT SHOWS where the poster and the flyer overlap, as the engine's pick names it
+      // (`world.raycast` reads each surface as the image draws it, lifted by its step): a ray from
+      // the camera to that point, one in flight. And what shows under the pointer, asked as it moves
+      // and again with the other. The chalk is passed by: a ray meets a line within a metre of it.
+      const MEET = math.vector3(0.1, 1.2, 0), toward = math.vector3(), sight = math.ray(), eye = math.vector3(), pointer = { x: 0, y: 0, inside: false };
+      const aimMeet = latestOnly(
+        () => world.raycast(sight.set(world.camera.position, toward.copy(MEET).sub(world.camera.position).normalize()), { skip: [chalk] }),
+        (hit) => overlap(nameOf(hit)),
+      );
+      const aimPointer = latestOnly((at) => world.raycast(at, { skip: [chalk] }), (hit) => pointer.inside && under(nameOf(hit)));
+      // A drag turns the camera and names nothing; its release names what is under the pointer again.
+      const track = (event) => {
+        Object.assign(pointer, { x: event.offsetX, y: event.offsetY, inside: !event.buttons });
+        if (pointer.inside) aimPointer({ x: pointer.x, y: pointer.y });
+      };
+      for (const type of ['pointermove', 'pointerup']) world.canvas.addEventListener(type, track);
+      world.canvas.addEventListener('pointerleave', () => ((pointer.inside = false), under(say('nothing'))));
+      world.onFrame(({ delta }) => {
+        if (!eye.equals(world.camera.position)) {
+          eye.copy(world.camera.position);
+          asking = 0.5;
+        }
+        if (asking <= 0) return;
+        asking -= Math.min(delta, 0.05);
+        aimMeet();
+        if (pointer.inside) aimPointer({ x: pointer.x, y: pointer.y });
+        if (asking > 0) world.invalidate();
+      });
+      // A click (not a drag) on a sheet lying on another puts it up again.
+      onClick(world.canvas, async (event) => {
+        const hit = await world.raycast({ x: event.offsetX, y: event.offsetY }, { skip: [chalk] });
+        if (ON.includes(hit?.object)) putUp(hit.object);
+      });
+      addEventListener('keydown', (event) => {
+        if (event.repeat || event.ctrlKey || event.metaKey || event.altKey) return;
+        if (event.code === 'KeyP') putUp(poster);
+        else if (event.code === 'KeyF') putUp(flyer);
+        else if (event.code === 'KeyR') reset();
+      });
+
+      // THE CAMERA glides in from the left, then sways across the wall, 34° to either side, rising
+      // and sinking a little. A press or a wheel on the canvas gives it to you; R sways it again.
+      // Six seconds into its first sway, the poster is put up again by itself, over the flyer,
+      // unless a sheet was put up or the page reset before.
+      const TARGET = math.vector3(0.2, 1.45, 0);
+      world.controls.target.copy(TARGET);
+      Object.assign(world.controls, { minDistance: 2, maxDistance: 9, minAzimuthAngle: -1.2, maxAzimuthAngle: 1.2, maxPolarAngle: Math.PI / 2 - 0.05 });
+      const sway = opening(world, (time) => {
+        const angle = 0.6 * Math.sin(time * 0.3 - 0.6), far = 5.2 + 2.4 * (1 - ease.out(time / 4)), up = 0.5 + 0.35 * Math.sin(time * 0.21);
+        world.camera.position.set(TARGET.x + far * Math.sin(angle), TARGET.y + up, TARGET.z + far * Math.cos(angle));
+        if (time >= 6 && !played) putUp(poster);
+      });
+      addEventListener('pagehide', () => world.dispose(), { once: true });
+    </script>
+  </body>
+</html>

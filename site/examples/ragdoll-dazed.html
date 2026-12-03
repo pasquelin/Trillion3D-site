@@ -1,0 +1,168 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Dazed</title>
+    <meta name="thumbnail" content="4" />
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #cfd6de;
+      }
+      canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+      }
+      p {
+        position: absolute;
+        bottom: 0;
+        margin: 0.5rem;
+        color: white;
+        font: 12px system-ui;
+      }
+      a {
+        color: inherit;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+    <p>
+      Hero © Alban Pasquelin —
+      <a href="https://polyformproject.org/licenses/noncommercial/1.0.0/">PolyForm Noncommercial 1.0.0</a>.
+    </p>
+    <script type="module">
+      import { RAGDOLL_BEHAVIOURS, RAGDOLL_TUNING, animation, createWorld, geometry, light, material, math, object, texture, wrap } from '../runtime/engine.js';
+      import { controls, onClick, readout, stage, words } from '../runtime/kit.js';
+      const say = words();
+
+      // One idea: dazed, the catalogue's row 'dazed' — its act 'sway', held until let go of. Hero
+      // stays on its feet, but its weight wanders, its head hangs, its arms go slack and it answers
+      // slowly. How low the head hangs and how far the weight wanders are the row's tuning
+      // (`ragdoll.tuning.sway`), live while it sways.
+      const DAZED = RAGDOLL_BEHAVIOURS.find((row) => row.id === 'dazed');
+      const SWAY = RAGDOLL_TUNING.sway;
+      const world = createWorld('view', { controls: 'orbit', physics: true });
+      world.exposure = 1;
+      stage(world, { geometry, light, material, math, object, texture, wrap }, { width: 12, depth: 8 });
+      const add = (shape, look, x, y, z) => {
+        const mesh = object.mesh(shape, look);
+        mesh.position.set(x, y, z);
+        world.scene.add(mesh);
+        return mesh;
+      };
+      // A boxing gym's corner: a mat, a static body Hero stands on (stone, as the stage's floor), a
+      // heavy bag on its bracket, a bench by the wall.
+      const mat = add(geometry.box(3, 0.01, 3), material.meshStandard({ color: '#24518c', roughness: 0.6, physics: 'stone' }), 0, 0.005, 0);
+      mat.castShadow = false;
+      mat.physics = 'static';
+      const steel = material.meshStandard({ color: '#3a3e44', metalness: 0.75, roughness: 0.45 });
+      add(geometry.box(0.08, 0.08, 1.9), steel, -2.6, 3.7, -3.05);
+      add(geometry.cylinder(0.012, 0.012, 1.2, 8), steel, -2.6, 3.1, -2.2);
+      add(geometry.capsule(0.19, 0.8, 8, 28), material.meshStandard({ color: '#6e2a22', roughness: 0.55 }), -2.6, 1.9, -2.2);
+      const wood = material.meshStandard({ color: '#b08a5a', roughness: 0.7 });
+      add(geometry.box(1.8, 0.06, 0.35), wood, 2.4, 0.45, -3.6);
+      for (const x of [1.7, 3.1]) add(geometry.box(0.06, 0.42, 0.3), wood, x, 0.21, -3.6);
+
+      // Stars over its head while it is dazed: drawn by the page, the cue alone.
+      const starShape = geometry.sphere(0.026, 8, 6),
+        starLook = material.meshBasic({ color: '#ffe680', transparent: true, opacity: 0.9, blending: 'additive', depthWrite: false });
+      const stars = Array.from({ length: 5 }, () => {
+        const star = add(starShape, starLook, 0, -1, 0);
+        star.castShadow = false;
+        star.visible = false;
+        return star;
+      });
+
+      // Hero, breathing in its idle clip, its ragdoll active.
+      const model = await world.scene.load('../assets/examples/hero/cache/native/full/manifest.json');
+      const clip = (name) => model.animations.find((each) => each.name === name);
+      animation.createMixer(model).clipAction(clip('idle')).play();
+      const ragdoll = await model.ragdoll();
+      ragdoll.mode = 'active';
+      ragdoll.getUpClips = { faceUp: clip('getUpFaceUp'), faceDown: clip('getUpFaceDown') };
+      const centreOf = (part) => math.vector3().fromArray(ragdoll.asset.parts[part.index].center).applyQuaternion(part.quaternion).add(part.position);
+
+      // The panel in real units: the tuning holds the droop in radians and the wander in the body's
+      // legs (`ragdoll.measures.leg`, metres), so that it reads the same on any body.
+      const { leg } = ragdoll.measures;
+      const degrees = (radians) => Math.round((radians * 180) / Math.PI);
+      const cm = (legs) => legs * leg * 100;
+      const ui = controls(
+        {
+          seconds: [2, 20, 8, 1],
+          droop: [degrees(SWAY.droop.minimum), degrees(SWAY.droop.maximum), degrees(ragdoll.tuning.sway.droop), 1],
+          wander: [0, Math.floor(cm(SWAY.reach.maximum)), Math.round(cm(ragdoll.tuning.sway.reach)), 1],
+          daze: () => daze(),
+          reset: () => reset(),
+        },
+        (values, key) => (key === 'droop' || key === 'wander') && (ragdoll.tuning = { sway: { droop: (values.droop * Math.PI) / 180, reach: values.wander / 100 / leg } }),
+      );
+
+      // DAZED: the row shown (`ragdoll.show('dazed')`: its act, held) for the panel's seconds,
+      // asked again while it sways only to last longer; then let go of (`ragdoll.act(act, null)`,
+      // the act its row names).
+      let dazed = false,
+        ever = false,
+        until = 0,
+        clock = 0;
+      function daze() {
+        if (ragdoll.mode !== 'active') return;
+        ragdoll.show(DAZED.id);
+        until = clock + ui.seconds;
+        dazed = ever = true;
+      }
+      function clear() {
+        if (dazed) ragdoll.act(DAZED.trigger.act, null);
+        dazed = false;
+      }
+      onClick(document.getElementById('view'), () => daze());
+
+      // Reset: clear-headed, back on its mark, eased onto its clip (`'animated'`), then active.
+      const RECOVER = 0.5;
+      let recovering = 0;
+      function reset() {
+        clear();
+        model.position.set(0, 0, 0);
+        model.quaternion.identity();
+        ragdoll.recover(RECOVER);
+        recovering = RECOVER;
+      }
+      addEventListener('keydown', (event) => {
+        if (event.repeat) return;
+        if (event.code === 'Space') {
+          event.preventDefault();
+          daze();
+        } else if (event.code === 'KeyR') reset();
+      });
+
+      // Each frame: a first daze 1.5 s in, its end, the stars circling over its head, the line.
+      const status = readout('status');
+      const stateNow = () => (ragdoll.mode === 'animated' ? 'gettingUp' : ragdoll.fallen ? 'down' : ragdoll.is('lostBalance') ? 'falling' : ragdoll.is('stumbling') ? 'stepping' : 'clear');
+      world.onFrame(({ delta }) => {
+        clock += delta;
+        if (clock > 1.5 && clock - delta <= 1.5) daze();
+        if (dazed && clock >= until) clear();
+        if (recovering > 0 && (recovering -= delta) <= 0 && ragdoll.mode === 'animated') ragdoll.mode = 'active';
+        const crown = centreOf(ragdoll.part('head'));
+        stars.forEach((star, k) => {
+          star.visible = dazed;
+          const turn = clock * 2.6 + (k * 2 * Math.PI) / stars.length;
+          if (dazed) star.position.set(crown.x + 0.2 * Math.cos(turn), crown.y + 0.24 + 0.03 * Math.sin(turn * 2), crown.z + 0.2 * Math.sin(turn));
+        });
+        status(dazed ? say('dazed', { left: Math.ceil(until - clock) }) : ever ? say(stateNow()) : say('ready'));
+      });
+
+      // From its front left, a little below its eyes: the head hanging, the arms slack.
+      world.camera.position.set(1.6, 1.45, 3.1);
+      world.controls.target.set(0, 1.05, 0);
+      world.controls.minDistance = 1.2;
+      world.controls.maxDistance = 9;
+      world.controls.maxPolarAngle = Math.PI / 2 - 0.05;
+      addEventListener('pagehide', () => world.dispose(), { once: true });
+    </script>
+  </body>
+</html>

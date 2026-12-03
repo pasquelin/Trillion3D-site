@@ -1,0 +1,278 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Pages streamed by hand</title>
+    <meta name="thumbnail" content="6" />
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #cfd6de;
+      }
+      canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+      }
+      p {
+        position: absolute;
+        bottom: 0;
+        margin: 0.5rem;
+        color: white;
+        font: 12px system-ui;
+      }
+      a {
+        color: inherit;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+    <p>
+      Hero © Alban Pasquelin —
+      <a href="https://polyformproject.org/licenses/noncommercial/1.0.0/">PolyForm Noncommercial 1.0.0</a>.
+    </p>
+    <script type="module">
+      import { buffer, createPageCache, createWorld, geometry, light, material, math, object, page, probeWorldDevice, texture, wrap } from '../runtime/engine.js';
+      import { controls, language, readout, stage, words } from '../runtime/kit.js';
+      const say = words();
+
+      // One idea: a compiled model's pages read by the page itself, not by the engine's own
+      // streaming — fetched through a page source over a host cache (`page.httpSource`), as many
+      // at once as its streamer says (`page.createStreamer`), each unpacked on the CPU
+      // (`page.decode`) and installed in a pool in GPU memory (`page.createCache`). The pool is
+      // made on the device the world draws on: the page asks for it first (`probeWorldDevice`)
+      // and hands it to the world (`device`).
+      const device = await probeWorldDevice();
+      const world = createWorld('view', { controls: 'orbit', device });
+      world.exposure = 1;
+      stage(world, { geometry, light, material, math, object, texture, wrap });
+
+      // Hero's compiled cache, read by the engine for its catalogue (`model.metadata`): every
+      // cluster page — where it lies, its size and fingerprint, its box, its level in the tree of
+      // detail — and the streaming pages that carry them, each a range of one file, read whole.
+      // Hero itself stands hidden in its rest pose, where its pages are: the panel shows it.
+      const model = await world.scene.load('../assets/examples/hero/cache/native/full/manifest.json');
+      model.visible = false;
+      const { primitives } = model.metadata;
+      const bundles = primitives.flatMap((each) => each.streams?.pages ?? []);
+      const stored = new Map(bundles.map((each) => [each.url, each.bytes]));
+      // Coarsest first, as a streamer asks them: the whole figure roughly, then ever finer pieces.
+      const listed = primitives.flatMap((each) => each.pages.filter((one) => one.geometry));
+      const clusters = [...new Map(listed.map((one) => [one.geometry.url, one])).values()].sort((a, b) => (b.level ?? 0) - (a.level ?? 0));
+      // What the source may read: the cluster pages, each a slice of its streaming page, and the
+      // streaming pages themselves.
+      const catalogue = [...clusters.map((each) => each.geometry), ...bundles];
+      // A slot of the pool holds the widest page once installed (`residentBytes`).
+      const pageBytes = Math.max(...clusters.map((each) => each.geometry.residentBytes));
+
+      // Each box a cluster page at its bounds: orange while the GPU pool holds it, faint once
+      // given up. A page decoded alone shows its own triangles, blue.
+      const EDGES = geometry.edges(geometry.box(1, 1, 1), 1);
+      const held = material.line({ color: '#e0622a', linewidth: 1.5 });
+      const given = material.line({ color: '#3b4656', transparent: true, opacity: 0.22 });
+      const solid = material.meshStandard({ color: '#2f7fe0', roughness: 0.55, side: 'double' });
+      const shown = object.group();
+      world.scene.add(shown);
+      const boxOf = ({ min, max }, look) => {
+        const box = object.lineSegments(EDGES, look);
+        box.position.set((min[0] + max[0]) / 2, (min[1] + max[1]) / 2, (min[2] + max[2]) / 2);
+        box.scale.set(...[0, 1, 2].map((axis) => Math.max(max[axis] - min[axis], 0.004)));
+        shown.add(box);
+        return box;
+      };
+      const meshOf = ({ indices, attributes }) => {
+        const shape = geometry.createBuffer({ position: buffer.float32(attributes.position, 3), index: buffer.uint32(indices, 1) });
+        if (attributes.normal) shape.setAttribute('normal', buffer.float32(attributes.normal, 3));
+        else shape.computeVertexNormals();
+        const mesh = object.mesh(shape, solid);
+        mesh.castShadow = true;
+        shown.add(mesh);
+        return mesh;
+      };
+
+      // The host cache every source over these pages shares (`createPageCache`): what one
+      // fetched, the next finds there. Space reads again through it; R starts from an empty one.
+      let hostCache = createPageCache();
+      let run = null;
+
+      // One reading of every page. The source reads the catalogue's pages over HTTP against the
+      // cache's folder (`model.record.base`), each checked by its size, its fingerprint and the
+      // page format as it lands: a streaming page is fetched once, by a Range of its file,
+      // inflated and kept in the host cache, and each cluster page is a slice of it. The pool
+      // holds `slots` pages, each slot as wide as the widest (`pageBytes`); every page takes one
+      // of its own here (no `units`), where the engine's pool keeps a streaming page together.
+      function start(fresh) {
+        run?.stop();
+        if (fresh) hostCache = createPageCache();
+        shown.clear();
+        const source = page.httpSource(model.record.base, { pages: catalogue, cache: hostCache });
+        const own = {
+          source,
+          cache: hostCache,
+          pool: page.createCache(device, source, { pageBytes, slots: ui.slots }),
+          // How the pages are fetched: from this source, by this many workers at once (128 when
+          // left out, `DEFAULT_PAGE_WORKERS`).
+          streamer: page.createStreamer({ source, workers: ui.workers }),
+          slots: ui.slots,
+          // Counted: pages begun, in flight, read, decoded alone and their triangles; the bytes
+          // and streaming pages fetched, and every streaming page met.
+          next: 0, flying: 0, read: 0, alone: 0, triangles: 0, fetched: 0, fetchedPages: 0, streamed: new Set(),
+          // The pages the pool holds, oldest first, with their boxes; the meshes decoded.
+          kept: new Map(), meshes: [], chain: Promise.resolve(), stopped: false,
+        };
+        own.stop = () => {
+          own.stopped = true;
+          source.dispose();
+          own.pool.dispose();
+          for (const mesh of own.meshes) mesh.geometry.dispose();
+        };
+        run = own;
+        requestAnimationFrame(() => pump(own));
+      }
+
+      // Each frame, as many reads begin as the streamer has workers free: on this site's server a
+      // read lands within its frame, so the pages are seen arriving at that pace.
+      function pump(own) {
+        if (own.stopped) return;
+        while (own.flying < own.streamer.workers && own.next < clusters.length) take(own, clusters[own.next++]);
+        tell(own);
+        if (own.next < clusters.length || own.flying) requestAnimationFrame(() => pump(own));
+      }
+
+      // One cluster page: read through the streamer's source, counted — its streaming page
+      // fetched, or found in the host cache —, unpacked, then queued for the pool.
+      async function take(own, cluster) {
+        const { url, bundle } = cluster.geometry,
+          carrier = bundle?.url ?? url;
+        own.flying++;
+        try {
+          const before = own.cache.page(carrier) !== undefined;
+          const bytes = await own.streamer.source.read(url);
+          if (own.stopped) return;
+          own.read++;
+          if (!own.streamed.has(carrier)) {
+            own.streamed.add(carrier);
+            if (!before) {
+              own.fetched += stored.get(carrier) ?? bytes.byteLength;
+              own.fetchedPages++;
+            }
+          }
+          // Its triangles and vertices, unpacked on the CPU — unless the page names vertices that
+          // other clusters hold (`GEOMETRY_PAGE_REFS`): most pages of a compiled cache, which only
+          // a pool holding their neighbours puts back together.
+          try {
+            const decoded = await page.decode(bytes);
+            if (own.stopped) return;
+            own.alone++;
+            own.triangles += decoded.indices.length / 3;
+            own.meshes.push(meshOf(decoded));
+          } catch (error) {
+            if (!/GEOMETRY_PAGE_REFS/.test(error?.message)) throw error;
+          }
+          own.chain = own.chain.then(() => install(own, cluster));
+        } catch (error) {
+          if (!own.stopped) throw error;
+        } finally {
+          own.flying--;
+        }
+      }
+
+      // Into the GPU pool, one after the other (`load`, which reads the page again from the
+      // source: the host cache answers). Full, it gives up its oldest page first (`unload`); a
+      // page it still has no room for (`POOL_FULL`) stays out, its box faint.
+      async function install(own, cluster) {
+        if (own.stopped) return;
+        for (const [url, box] of own.kept) {
+          if (own.kept.size < own.slots) break;
+          own.pool.unload(url);
+          box.material = given;
+          own.kept.delete(url);
+        }
+        try {
+          await own.pool.load(cluster.geometry.url);
+          if (!own.stopped) own.kept.set(cluster.geometry.url, boxOf(cluster, held));
+        } catch (error) {
+          if (own.stopped) return;
+          if (!/POOL_FULL/.test(error?.message)) throw error;
+          boxOf(cluster, given);
+        }
+        tell(own);
+      }
+
+      // The panel: reads at once, the pool's size in pages — resized live (`resize`, which
+      // answers the pages it gave up) —, and Hero as the engine draws it, among its pages.
+      const ui = controls(
+        {
+          workers: [1, 32, 4, 1],
+          slots: [32, 1024, 512, 32],
+          hero: false,
+          again: () => start(false),
+          reset: () => start(true),
+        },
+        (values, key) => {
+          model.visible = values.hero;
+          if (key === 'workers' && run) run.streamer = page.createStreamer({ source: run.source, workers: values.workers });
+          if (key === 'slots' && run && !run.stopped) {
+            const own = run;
+            own.slots = values.slots;
+            own.pool.resize(values.slots).then((gone) => {
+              for (const url of gone) {
+                const box = own.kept.get(url);
+                if (box) box.material = given;
+                own.kept.delete(url);
+              }
+              tell(own);
+            }, (error) => {
+              if (!own.stopped) throw error;
+            });
+          }
+          world.invalidate();
+        },
+      );
+      const lines = Object.fromEntries(['pages', 'decoded', 'fetched', 'held', 'pool'].map((key) => [key, readout(key)]));
+      const count = (value, digits = 0) => value.toLocaleString(language(), { maximumFractionDigits: digits });
+
+      // What this reading counted, and what the host cache and the pool hold now (`stats`).
+      function tell(own) {
+        if (own !== run) return;
+        const { residentPages, allocatedBytes } = own.pool.stats();
+        lines.pages(`${count(own.read)} / ${count(clusters.length)}`);
+        lines.decoded(say('decoded', { alone: count(own.alone), triangles: count(own.triangles) }));
+        lines.fetched(say('bytes', { kb: count(own.fetched / 1024), n: count(own.fetchedPages) }));
+        lines.held(say('bytes', { kb: count(own.cache.bytes / 1024), n: count(own.cache.pageCount) }));
+        lines.pool(say('pool', { resident: count(residentPages), slots: count(own.slots), mb: count(allocatedBytes / 1048576, 1) }));
+        world.invalidate();
+      }
+
+      // The keys the banner names: Space reads again through the host cache, R from nothing.
+      addEventListener('keydown', (event) => {
+        if (event.repeat) return;
+        if (event.code === 'Space') {
+          event.preventDefault();
+          start(false);
+        } else if (event.code === 'KeyR') start(true);
+      });
+
+      // Hero's rest pose framed whole, a little from its side.
+      world.camera.position.set(1.1, 1.3, 3.6);
+      world.controls.target.set(0, 0.95, 0);
+      world.controls.minDistance = 1;
+      world.controls.maxDistance = 9;
+      world.controls.maxPolarAngle = Math.PI / 2 - 0.05;
+      addEventListener(
+        'pagehide',
+        () => {
+          run?.stop();
+          world.dispose();
+        },
+        { once: true },
+      );
+
+      // Once by itself, a second after the catalogue is read.
+      setTimeout(() => run || start(true), 1000);
+    </script>
+  </body>
+</html>

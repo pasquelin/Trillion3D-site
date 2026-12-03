@@ -1,6 +1,6 @@
 // A translation left behind by its English: `check:i18n` holds every language to English's keys,
 // this gate to its text. `site/content/i18n/translation-sources.json` records, for each entry —
-// a portal section's key, an example, a reference entry — the hash of its English and of each
+// a portal section's key, an example, an example's prompt, a reference entry — the hash of its English and of each
 // language's translation. An entry whose English changed while a language's translation did not
 // fails; a record that does not match the text fails too, until `--write` records it, which it
 // refuses while a translation is left behind. An English change the translations do not need (a
@@ -16,6 +16,7 @@ import type { PortalEntry } from '../site/content/model.ts'
 import {
   DICTIONARIES,
   EXAMPLE_WORDS,
+  PROMPTS,
   REFERENCE_TRANSLATIONS,
   englishReferenceTexts,
 } from './i18n-keys.ts'
@@ -43,13 +44,17 @@ function entriesOf(code: string): [string, unknown][] {
   const examples = Object.entries(EXAMPLE_WORDS[code] ?? {}).map(
     ([id, words]): [string, unknown] => [`examples:${id}`, words],
   )
+  const prompts = Object.entries(PROMPTS[code] ?? {}).map(([id, prompt]): [string, unknown] => [
+    `prompts:${id}`,
+    prompt,
+  ])
   const reference = (generated as PortalEntry[]).map((entry): [string, unknown] => [
     `reference:${entry.id}`,
     code === DEFAULT_LANGUAGE
       ? Object.fromEntries(englishReferenceTexts(entry))
       : REFERENCE_TRANSLATIONS[code]?.[entry.id],
   ])
-  return [...portal, ...examples, ...reference]
+  return [...portal, ...examples, ...prompts, ...reference]
 }
 
 /** The hashes of today's text: every English entry, in every language. */

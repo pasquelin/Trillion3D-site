@@ -1,21 +1,12 @@
 import { useEffect, useState } from 'react'
 import type { RefObject } from 'react'
-import { keepsScroll, PORTAL, stepFrame } from './frameFocus.ts'
+import { keepsScroll, PORTAL, scrollsInside, stepFrame } from './frameFocus.ts'
 import type { FrameEvent } from './frameFocus.ts'
 import { typing } from './typing.ts'
 
 /** When a demo's frame takes the keyboard: as soon as it loads, where the demo is the page, or on
  * the first press inside it, where the page around must keep its scrolling keys until then. */
 export type FrameKeyboard = 'load' | 'press'
-
-/** Whether a wheel over `target` scrolls something of the demo's own, a panel or a list. */
-const scrollsInside = (target: EventTarget | null, view: Window) => {
-  for (let node = target as Element | null; node; node = node.parentElement) {
-    if (node.scrollHeight <= node.clientHeight) continue
-    if (/auto|scroll/.test(view.getComputedStyle(node).overflowY)) return true
-  }
-  return false
-}
 
 /**
  * Wires one loaded document of a frame to the keyboard, through `stepFrame`. A press inside hands
@@ -74,8 +65,11 @@ function bindFrame(frame: HTMLIFrameElement, take: boolean, held: (on: boolean) 
     down.delete(event.code)
     if (event.key === 'Escape') send('escapeUp')
   }
+  const overflowY = (element: Element) => view.getComputedStyle(element).overflowY
   const wheel = (event: WheelEvent) => {
-    if (focus.state !== 'portal' && !scrollsInside(event.target, view)) event.preventDefault()
+    if (focus.state === 'portal') return
+    // The path through the shadow roots: the kit's panels scroll inside one.
+    if (!scrollsInside(event.composedPath() as Element[], overflowY)) event.preventDefault()
   }
   view.addEventListener('keydown', keydown, listen)
   view.addEventListener('keyup', keyup, listen)

@@ -32,7 +32,7 @@
     <p data-words="credit"></p>
     <script type="module">
       import { createWorld, geometry, material, object, light, math, texture, side, loader, effect, buffer } from '../runtime/engine.js';
-      import { controls, readout, words, opening, ease, panoramaDirection, projectBands, turnBands, addSource, irradianceAt, luminance, srgbByte } from '../runtime/kit.js';
+      import { controls, readout, words, opening, ease, panoramaDirection, luminance, srgbByte } from '../runtime/kit.js';
 
       const say = words();
       // Three photographs of every direction at once, each from a camera bracketed over many
@@ -82,12 +82,16 @@
       // THE LIGHT IN IT. A pixel's direction is the kit's `panoramaDirection`, as the dome's sphere
       // lays its picture: across, the turn from +x toward +z; down, the angle from straight up.
       // Three things are read from the pixels once, when a picture arrives.
-      //  1. The sun, if there is one: the brightest pixels, kept if they lie close together. Their
-      //     light times the solid angle each covers is the sun's irradiance: a directional light,
-      //     with its colour, its strength and its sharp shadows.
-      //  2. All the rest, the sky, the clouds, the ground, the walls: projected into the nine
-      //     spherical-harmonic bands of a probe, the soft light from every side (`projectBands`,
-      //     the kit's, in the order the engine's probe reads them).
+      //  1. The brightest pixels, far above the ordinary sky: a sun's disc, a harbour's lamps.
+      //     Each is cut down to the threshold that found it, and what it held above that is kept
+      //     apart as light along its direction: its radiance times the solid angle it covers. If
+      //     they lie close together they are the sun, and their light summed is the sun's
+      //     irradiance — a directional light, with its colour, its strength and its sharp shadows.
+      //     The cut picture is the sky without its sun, which the cube is made from while the sun
+      //     is a light of its own.
+      //  2. The light the whole picture sends down on level ground, summed pixel by pixel, each
+      //     weighed by the solid angle it covers and the cosine of its height: what the ground's
+      //     colour is worked out from. The sun as a light and the sun in the cube give the same.
       //  3. The picture to look at: divided by a bright level and stored in 8-bit sRGB, multiplied
       //     back on the dome by its `emissiveIntensity`, so that it is radiance again on screen.
       function study({ width, height, pixels }) {
@@ -102,37 +106,32 @@
         sorted.sort((a, b) => a - b);
         // The darkest is read a thousandth of the way up, past the noise of the blackest pixels.
         const darkest = Math.max(sorted[Math.floor(sorted.length * 0.001)], 1e-6), typical = sorted[Math.floor(sorted.length * 0.5)], high = sorted[Math.floor(sorted.length * 0.995)];
-        // The sun's pixels: far above the brightest of the ordinary sky.
         const threshold = Math.max(high * 8, brightest * 0.05);
-        const sum = [0, 0, 0], axis = [0, 0, 0];
+        // `bright`: six numbers a pixel past the threshold, its direction and the light it held
+        // above it. `sum` and `axis`: that light summed, and its directions weighed by it.
+        const sum = [0, 0, 0], axis = [0, 0, 0], fallen = [0, 0, 0], bright = [], sky = new Float32Array(pixels);
         let weight = 0;
         for (let y = 0; y < height; y++) {
-          const a = area(y);
+          const a = area(y), up = Math.cos(((y + 0.5) / height) * Math.PI);
           for (let x = 0; x < width; x++) {
             const i = (y * width + x) * 3, l = luminance(pixels, i);
+            if (up > 0) for (let c = 0; c < 3; c++) fallen[c] += pixels[i + c] * up * a;
             if (l < threshold) continue;
-            const d = panoramaDirection((x + 0.5) / width, (y + 0.5) / height);
-            for (let c = 0; c < 3; c++) sum[c] += pixels[i + c] * a;
-            for (let c = 0; c < 3; c++) axis[c] += d[c] * l * a;
-            weight += l * a;
+            const d = panoramaDirection((x + 0.5) / width, (y + 0.5) / height), above = 1 - threshold / l;
+            bright.push(...d);
+            for (let c = 0; c < 3; c++) {
+              sky[i + c] = pixels[i + c] * (1 - above);
+              sum[c] += pixels[i + c] * above * a;
+              axis[c] += d[c] * l * above * a;
+              bright.push(pixels[i + c] * above * a);
+            }
+            weight += l * above * a;
           }
         }
         // Close together: the mean of their directions is nearly a unit vector. Lamps scattered
-        // round a harbour make no sun, and their light stays in the probe.
+        // round a harbour make no sun, and their light stays in the cube.
         const spread = Math.hypot(...axis) / Math.max(weight, 1e-9), found = weight > 0 && spread > 0.97;
-        // One pixel per cell of the projection's grid.
-        const light = [0, 0, 0];
-        const sh = projectBands((d, y, x) => {
-          const i = (y * width + x) * 3, l = luminance(pixels, i);
-          // A sun pixel given to the light keeps only the threshold in the probe.
-          const share = found && l >= threshold ? threshold / l : 1;
-          for (let c = 0; c < 3; c++) light[c] = pixels[i + c] * share;
-          return light;
-        }, height, width);
-        // The light falling on level ground: the sun's at its height, and the probe's from above,
-        // each band weighed by how a cosine spreads it (`irradianceAt`).
-        const fromProbe = irradianceAt(sh, [0, 1, 0]);
-        const fallen = [0, 1, 2].map((c) => Math.max((found ? sum[c] * Math.max(0, axis[1] / Math.hypot(...axis)) : 0) + fromProbe[c], 1e-6));
+        for (let c = 0; c < 3; c++) fallen[c] = Math.max(fallen[c], 1e-6);
         // The ground's colour: the light it sends back over the light it receives, times π.
         const soil = document.createElement('canvas');
         soil.width = width;
@@ -153,18 +152,89 @@
         }
         brush.putImageData(image, 0, 0);
         soilBrush.putImageData(soilImage, 0, 0);
-        // The sun's light against the sky's, the sky's counted from its constant band: π L₀₀.
-        const sunLight = luminance(sum), skyLight = Math.PI * luminance(sh);
+        // The sun's light at its height against the whole picture's, both as they fall on level ground.
+        const sunLight = found ? luminance(sum) * Math.max(0, axis[1] / Math.hypot(...axis)) : 0;
         return {
-          sh,
+          width,
+          height,
+          sky,
+          bright: Float32Array.from(bright),
           sun: found ? { direction: axis.map((v) => v / Math.hypot(...axis)), colour: sum.map((v) => v / Math.max(...sum)), strength: Math.max(...sum) } : null,
-          sunShare: found ? sunLight / (sunLight + skyLight) : 0,
+          sunShare: sunLight / luminance(fallen),
           stops: Math.log2(brightest / darkest),
           typical,
           map: texture.canvas(canvas),
           albedo: texture.canvas(soil),
           level,
         };
+      }
+
+      // THE CUBE. The engine's ambient cube map (`world.ambientCubemap`) takes the light of every
+      // direction as six square faces of linear colours, `+x, −x, +y, −y, +z, −z`, each read row by
+      // row from its top-left corner as a cube texture is (`SkyLightCubemap`). 128 texels a face:
+      // a texel spans some 0.7°, two of the panorama's pixels.
+      const SIDE = 128, cube = { size: SIDE, texels: new Float32Array(6 * SIDE * SIDE * 3) };
+      // The direction of the texel at (`s`, `t`), each from −1 to 1 across and down, on `face`.
+      const FACES = [
+        (s, t) => [1, -t, -s],
+        (s, t) => [-1, -t, s],
+        (s, t) => [s, 1, t],
+        (s, t) => [s, -1, -t],
+        (s, t) => [s, -t, 1],
+        (s, t) => [-s, -t, -1],
+      ];
+      // The way back: the face a direction leaves the cube through (its largest axis), and its
+      // (`s`, `t`) there.
+      function onCube(x, y, z) {
+        const ax = Math.abs(x), ay = Math.abs(y), az = Math.abs(z);
+        if (ax >= ay && ax >= az) return x > 0 ? [0, -z / ax, -y / ax] : [1, z / ax, -y / ax];
+        if (ay >= az) return y > 0 ? [2, x / ay, z / ay] : [3, x / ay, -z / ay];
+        return z > 0 ? [4, x / az, -y / az] : [5, -x / az, -y / az];
+      }
+      // The solid angle each texel of a face covers, the same on every face: exactly, from the
+      // corners of the texel on the face one unit from the centre.
+      const corner = (s, t) => Math.atan2(s * t, Math.hypot(s, t, 1));
+      const SOLID = new Float64Array(SIDE * SIDE);
+      for (let row = 0; row < SIDE; row++)
+        for (let column = 0; column < SIDE; column++) {
+          const s0 = (column / SIDE) * 2 - 1, s1 = ((column + 1) / SIDE) * 2 - 1, t0 = (row / SIDE) * 2 - 1, t1 = ((row + 1) / SIDE) * 2 - 1;
+          SOLID[row * SIDE + column] = corner(s1, t1) - corner(s0, t1) - corner(s1, t0) + corner(s0, t0);
+        }
+      // The cube of a place at a turn. Each texel's direction is turned back by the dome's turn and
+      // read in the cut picture, bilinearly. Then, with `withBright`, each bright pixel's light is
+      // added whole to the texel its direction (turned as the dome is) falls in, divided by the
+      // solid angle that texel covers: a read at the texels' centres would catch a sun of a few
+      // pixels or miss it as the turn moves it — the light of the place swinging by half — where
+      // this keeps every bit of it at every turn.
+      function fillCube({ width, height, sky, bright }, withBright, turn) {
+        const out = cube.texels;
+        let at = 0;
+        for (const face of FACES)
+          for (let row = 0; row < SIDE; row++)
+            for (let column = 0; column < SIDE; column++) {
+              const [x, y, z] = face(((column + 0.5) / SIDE) * 2 - 1, ((row + 0.5) / SIDE) * 2 - 1), length = Math.hypot(x, y, z);
+              // The panorama's place of that direction, the dome's turn taken back.
+              let u = (Math.atan2(z, x) - turn) / (2 * Math.PI);
+              u -= Math.floor(u);
+              const v = Math.acos(y / length) / Math.PI;
+              const fx = u * width - 0.5, fy = Math.min(Math.max(v * height - 0.5, 0), height - 1);
+              const x0 = Math.floor(fx), y0 = Math.floor(fy), ax = fx - x0, ay = fy - y0;
+              const xa = (x0 + width) % width, xb = (x0 + 1) % width, ya = y0, yb = Math.min(y0 + 1, height - 1);
+              for (let c = 0; c < 3; c++)
+                out[at++] =
+                  (sky[(ya * width + xa) * 3 + c] * (1 - ax) + sky[(ya * width + xb) * 3 + c] * ax) * (1 - ay) +
+                  (sky[(yb * width + xa) * 3 + c] * (1 - ax) + sky[(yb * width + xb) * 3 + c] * ax) * ay;
+            }
+        if (withBright) {
+          const c = Math.cos(turn), s = Math.sin(turn);
+          for (let k = 0; k < bright.length; k += 6) {
+            const [face, across, down] = onCube(c * bright[k] - s * bright[k + 2], bright[k + 1], s * bright[k] + c * bright[k + 2]);
+            const column = Math.min(Math.floor(((across + 1) / 2) * SIDE), SIDE - 1), row = Math.min(Math.floor(((down + 1) / 2) * SIDE), SIDE - 1);
+            const texel = row * SIDE + column, base = (face * SIDE * SIDE + texel) * 3;
+            for (let channel = 0; channel < 3; channel++) out[base + channel] += bright[k + 3 + channel] / SOLID[texel];
+          }
+        }
+        return cube;
       }
 
       const world = createWorld('view', { controls: 'orbit' });
@@ -177,14 +247,14 @@
       const EYE = 1.7, RADIUS = 80;
       const dome = object.mesh(geometry.sphere(RADIUS, 160, 80), material.meshLambert({ color: '#000000', emissive: '#ffffff', side: side.back }));
       dome.position.y = EYE;
-      dome.castShadow = dome.receiveShadow = false;
+      dome.castShadow = false;
 
       // THE GROUND: the picture's lower half pressed flat. Each direction under the horizon is
       // followed from the eye down to the plane y = 0 (out to the sphere, near the horizon), so the
       // photographed ground lies under the objects instead of at infinity. And it is lit, not
-      // shown: its colour is the photographed light divided by the light that fell on it — the
-      // sun's on a level plane and the probe's from above — so the sun and the probe bring the
-      // picture back where nothing stands, and the objects' shadows fall into it.
+      // shown: its colour is the photographed light divided by the light the whole picture sends
+      // down on a level plane, so the sun and the cube bring the picture back where nothing
+      // stands, and the objects' shadows fall into it.
       const ROWS = 48, COLUMNS = 160, at = [], uv = [], up = [], index = [];
       for (let i = 0; i <= ROWS; i++)
         for (let j = 0; j <= COLUMNS; j++) {
@@ -198,11 +268,24 @@
           const a = i * (COLUMNS + 1) + j, b = a + COLUMNS + 1;
           index.push(a, b, b + 1, a, b + 1, a + 1);
         }
+      // Its surface is a graph (`material.graph('surface')`): the colour read from the place's
+      // picture, a texture named so that each place sets its own (`set('albedo', …)`), roughness 1
+      // and a specular of 0 — no reflection at all. A Lambert material promises as much, but the
+      // ambient cube map still gives it a dielectric's reflection, 4 % head-on and growing toward
+      // grazing angles: the far ground, seen edge on, would take a share of the sky over its own
+      // colour and stand out as a pale band under the horizon.
+      const blank = document.createElement('canvas');
+      blank.width = blank.height = 1;
+      // Drawn once: the GPU copies a canvas only once it has a rendering context.
+      blank.getContext('2d').fillRect(0, 0, 1, 1);
+      const earth = material.graph('surface');
+      earth.output('baseColor', earth.channel(earth.textureSample(texture.canvas(blank), { uv: earth.texCoord(0), name: 'albedo' }), 'rgb'));
+      earth.output('roughness', earth.constant(1));
+      earth.output('specular', earth.constant(0));
       const ground = object.mesh(
         geometry.createBuffer({ position: buffer.float32(at, 3), uv: buffer.float32(uv, 2), normal: buffer.float32(up, 3), index: buffer.uint32(index, 1) }),
-        material.meshLambert({ color: '#ffffff' }),
+        material.meshStandard({ graph: earth }),
       );
-      ground.receiveShadow = true;
       ground.castShadow = false;
       // The ground turns with the sky: both hang from one pivot at the foot of the eye.
       const pivot = object.group();
@@ -210,11 +293,11 @@
       world.scene.add(pivot);
 
       // THE OBJECTS, one of each kind of surface: chalk, mirror, gold, glossy paint, terracotta,
-      // on a slate plinth. The matte ones show the probe's soft light; the shiny ones reflect the
-      // sky and the ground around them.
+      // on a slate plinth. The matte ones show the cube's diffuse light; the shiny ones its
+      // specular light — the sky and the ground around them, sharp on the mirror ball, softened
+      // on the brushed gold.
       const put = (mesh, x, y, z) => {
         mesh.position.set(x, y, z);
-        mesh.receiveShadow = true;
         world.scene.add(mesh);
         return mesh;
       };
@@ -225,13 +308,13 @@
       put(object.mesh(geometry.sphere(0.3, 96, 48), material.meshStandard({ color: '#b3122e', roughness: 0.25 })), 1.0, 0.3, 0.05);
       put(object.mesh(geometry.lathe([[0, 0], [0.2, 0], [0.26, 0.12], [0.16, 0.5], [0.1, 0.62], [0.13, 0.7], [0, 0.7]], 64), material.meshLambert({ color: '#c46a45' })), 1.75, 0, -0.55);
 
-      // The sun found in the picture, and the probe of the rest.
+      // The sun found in the picture: a directional light with its shadows.
       const sun = light.directional({ castShadow: true });
-      const probe = light.probe({ sh: new Array(27).fill(0) });
-      world.scene.add(sun, probe);
+      world.scene.add(sun);
       world.effects.add(effect.bloom({ intensity: 0.03 }));
 
-      world.controls.target.set(0, 0.35, 0);
+      // The pivot: the middle of the group, so that the objects fill the view's width.
+      world.controls.target.set(0.2, 0.35, -0.15);
       world.controls.minDistance = 1.6;
       world.controls.maxDistance = 6;
       world.controls.maxPolarAngle = Math.PI / 2 - 0.08;
@@ -249,29 +332,39 @@
       let place = null;
       const parts = {};
 
-      // The turn is applied to everything read from the picture: the sky and the ground turn, and
-      // the sun's direction and the probe's bands are turned with them (`turnBands`).
-      function apply(values) {
+      // EVERYTHING READ FROM THE PICTURE TURNS WITH IT: the sky and the ground, the sun's
+      // direction, and the cube, made again from the panorama at the new turn.
+      function apply(values, key) {
         if (!place) return;
         const turn = math.degToRad(values.turn), c = Math.cos(turn), s = Math.sin(turn);
         pivot.rotation.y = -turn;
         dome.material.emissiveMap = place.map;
         dome.material.emissiveIntensity = place.level;
-        ground.material.map = place.albedo;
+        if (key === undefined || key === 'place') earth.set('albedo', place.albedo);
         // A direction turned by `turn` about the vertical, as the dome is.
         const turned = ([x, y, z]) => [c * x - s * z, y, s * x + c * z];
-        sun.visible = Boolean(place.sun) && values.sunFromImage;
+        const sunLight = Boolean(place.sun) && values.sunFromImage;
+        sun.visible = sunLight;
         if (place.sun) {
           const d = turned(place.sun.direction);
           sun.position.set(d[0] * 20, d[1] * 20, d[2] * 20);
           sun.color.setRGB(...place.sun.colour);
           sun.intensity = place.sun.strength;
         }
-        // Without the sun as a light, its light goes back into the probe: the same energy, spread.
-        const sh = turnBands(place.sh, turn);
-        if (place.sun && !values.sunFromImage) addSource(sh, turned(place.sun.direction), place.sun.colour.map((v) => v * place.sun.strength));
-        probe.sh = sh;
-        probe.needsUpdate = true;
+        // THE AMBIENT CUBE MAP (`world.ambientCubemap`). Every lit
+        // surface takes from it, in its indirect light, two lights: its diffuse colour times the
+        // cube read along its normal at the mip where the engine has convolved it by the whole
+        // hemisphere, and its specular reflectance times the cube read along its reflection at
+        // the mip its roughness picks. The cube is the sky without its sun while the sun is a
+        // light of its own, the whole picture otherwise: then the sun's disc shines in the mirror
+        // ball and its light reaches everything, but casts no shadow — the same light, moved from
+        // the light to the cube. `ambientCubemapIntensity` scales the cube's light; the cube itself
+        // is only written again when the picture, its turn or the sun's place changed. The same
+        // object given again with its texels rewritten is read again: over the next few images
+        // the engine finds its brightest value, then filters its mips by angle on the GPU, a
+        // budget of texels an image, and takes no light from the new cube until they are whole.
+        if (key === undefined || key === 'place' || key === 'turn' || key === 'sunFromImage') world.ambientCubemap = { ambientCubemap: fillCube(place, !sunLight, turn), ambientCubemapIntensity: values.imageLight };
+        else world.ambientCubemap = { ambientCubemapIntensity: values.imageLight };
         world.exposure = (0.18 / place.typical) * 2 ** values.exposure;
         parts.sun(place.sun ? `${math.radToDeg(Math.asin(place.sun.direction[1])).toFixed(1)}°` : say('noSun'));
         parts.share(`${Math.round(place.sunShare * 100)} %`);
@@ -280,7 +373,7 @@
       }
 
       const ui = controls(
-        { place: PLACES, turn: [0, 360, 0, 1], exposure: [-3, 3, 0, 0.1], sunFromImage: true, spin: true },
+        { place: PLACES, turn: [0, 360, 0, 1], exposure: [-3, 3, 0, 0.1], imageLight: [0, 2, 1, 0.05], sunFromImage: true, spin: true },
         async (values, key) => {
           if (key === undefined || key === 'place') {
             const name = values.place;
@@ -289,17 +382,19 @@
             if (name !== values.place) return;
             place = studiedPlace;
           }
-          apply(values);
+          apply(values, key);
         },
-        world,
       );
       parts.sun = readout('sunFound');
       parts.share = readout('sunShare');
       parts.range = readout('range');
 
-      // The opening: close to the gold knot, the camera draws back to the whole group.
+      // The opening: close to the gold knot, the camera draws back to the whole group, 3.15 m away
+      // and 18° above it, so that the ground it shows is the one near the foot of the eye — where
+      // the picture pressed flat is sharpest; farther out each of its pixels spreads over several
+      // centimetres.
       opening(world, (time) => {
-        const azimuth = 0.15 + time * 0.05, settle = ease.out(time / 4), reach = 2.2 + 1.8 * settle, rise = 0.1 + 0.16 * settle, { target } = world.controls;
+        const azimuth = 0.15 + time * 0.05, settle = ease.out(time / 4), reach = 2 + 1.15 * settle, rise = 0.12 + 0.2 * settle, { target } = world.controls;
         world.camera.position.set(target.x + Math.sin(azimuth) * Math.cos(rise) * reach, target.y + Math.sin(rise) * reach, target.z + Math.cos(azimuth) * Math.cos(rise) * reach);
       });
       world.onFrame(({ delta }) => {
@@ -307,6 +402,7 @@
         knot.rotation.y += Math.min(delta, 0.05) * 0.5;
         world.invalidate();
       });
+      addEventListener('pagehide', () => world.dispose(), { once: true });
     </script>
   </body>
 </html>

@@ -1,0 +1,157 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>The physics step</title>
+    <meta name="thumbnail" content="3.5" />
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #cfd6de;
+      }
+      canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+    <script type="module">
+      import { createWorld, geometry, light, material, math, object, texture, wrap } from '../runtime/engine.js';
+      import { controls, language, onClick, readout, stage, words } from '../runtime/kit.js';
+      const say = words();
+
+      // One idea: the simulation's own clock and envelopes, all of `world.physics`. It moves in
+      // fixed steps (`fixedStep`, seconds), whatever the display's rate: a frame owes it its time in
+      // whole steps, four at most, the rest dropped (slow motion, never a spiral). A contact bounces
+      // only past a speed of approach, the restitution threshold (`restitutionThreshold`, m/s²)
+      // times that step: a landing slower than it is dead, so that a body at rest is not set
+      // shivering. Both are written live and read by the next step, no body made again; a world can
+      // start with its own (`createWorld(canvas, { physics: { step, restitutionThreshold } })`).
+      // `enabled` ends the simulation and starts it again; the budget (`world.physics.budget`, the
+      // same object as `world.budget.physics`) caps what it holds — a body past it is refused by
+      // name, and its mesh stays where it stands.
+      const world = createWorld('view', { controls: 'orbit', physics: true });
+      world.exposure = 1;
+      const HEIGHT = 3.2;
+      const { wall } = stage(world, { geometry, light, material, math, object, texture, wrap }, { width: 12, depth: 6, height: HEIGHT });
+      // The engine's own, read before the panel writes its: a step of 1/60 s, 10 m/s², 16 384 bodies.
+      const DEFAULTS = { rate: Math.round(1 / world.physics.fixedStep), threshold: world.physics.restitutionThreshold, bodies: world.physics.budget.bodies };
+
+      // A rubber mat along the back wall, static, and eight rubber balls over it, each dropped from
+      // its own height (metres from the mat to the ball's underside). Both bounce at 0.9 (a matter's
+      // `restitution` written over the rubber preset's): two bodies meet at the mean of theirs. The
+      // mat is a slab under the floor too, and each ball is swept along its step (`ccd`): at ten
+      // steps a second, a ball from 2 m moves 63 cm between two, and none goes through.
+      const MAT = 0.04,
+        ROW = -2.8,
+        RADIUS = 0.12,
+        HEIGHTS = [0.15, 0.3, 0.45, 0.65, 0.9, 1.2, 1.55, 2];
+      const mat = object.mesh(geometry.box(8, 0.4, 0.4), material.meshStandard({ color: '#2b3a4a', roughness: 0.8, physics: 'rubber', restitution: 0.9 }));
+      mat.position.set(0, MAT - 0.2, ROW);
+      mat.physics = 'static';
+      world.scene.add(mat);
+      const rubber = material.meshStandard({ color: '#e0572e', roughness: 0.45, physics: 'rubber', restitution: 0.9 });
+      const ballShape = geometry.sphere(RADIUS, 32, 16);
+      const place = (ball, i) => ball.position.set((i - 3.5) * 0.9, MAT + HEIGHTS[i] + RADIUS, ROW);
+      const balls = HEIGHTS.map((height, i) => {
+        const ball = object.mesh(ballShape, rubber);
+        place(ball, i);
+        ball.castShadow = true;
+        world.scene.add(ball);
+        return ball;
+      });
+      // The bodies held besides the balls: the stage's floor and wall, and the mat.
+      const STATIC = 3;
+
+      // A ruler on the wall, drawn only: a line every 25 cm over the mat, a heavier one each metre.
+      const ink = material.meshStandard({ color: '#5a5f66', roughness: 0.9 });
+      const face = wall.position.z + 0.11;
+      for (let cm = 25; cm <= 250; cm += 25) {
+        const line = object.mesh(geometry.box(8.4, cm % 100 ? 0.008 : 0.02, 0.004), ink);
+        line.position.set(0, MAT + cm / 100, face);
+        line.castShadow = false;
+        world.scene.add(line);
+      }
+      // The red line: the height a ball falls from to land at the threshold's speed, v² / 2g. A ball
+      // whose underside tops out below it lands dead; above it, it bounces, lower each time, until
+      // a bounce falls short of it.
+      const redLine = object.mesh(geometry.box(8.4, 0.03, 0.006), material.meshStandard({ color: '#ff3030', emissive: '#ff2020', emissiveIntensity: 1.5 }));
+      redLine.castShadow = false;
+      world.scene.add(redLine);
+      const number = (value, digits) => value.toLocaleString(language(), { maximumFractionDigits: digits });
+      let cutoff = null; // its readout, declared after the panel
+      function measure() {
+        const speed = world.physics.restitutionThreshold * world.physics.fixedStep,
+          fall = (speed * speed) / (2 * Math.abs(world.physics.gravity.y));
+        redLine.position.set(0, MAT + Math.min(fall, HEIGHT - 0.1), face + 0.004);
+        cutoff?.(say('cutoff', { speed: number(speed, 2), height: number(fall * 100, 0) }));
+      }
+
+      // Every ball back at its height and given a new body (`mesh.physics` set again), at rest.
+      let dropped = false;
+      function drop() {
+        dropped = true;
+        balls.forEach((ball, i) => {
+          place(ball, i);
+          ball.physics = { type: 'dynamic', ccd: true };
+        });
+      }
+
+      // The panel, written live: steps a second (`fixedStep = 1 / rate`), the threshold, the body
+      // budget (`budget.bodies`, which opens the session again on it, every body carried over, or
+      // refused past it), and the simulation on or off (`enabled`: off, every body stops where it
+      // is; on, a new session makes them again where they stand, moving as they moved).
+      controls({ rate: [10, 240, 60, 10], threshold: [0, 300, 180, 10], bodies: [STATIC, 16, 16, 1], on: true, drop }, (values) => {
+        world.physics.fixedStep = 1 / values.rate;
+        world.physics.restitutionThreshold = values.threshold;
+        world.physics.budget.bodies = values.bodies;
+        world.physics.enabled = values.on;
+        measure();
+      });
+      cutoff = readout('cutoff');
+      measure();
+      // What the simulation holds against its budget (`world.physics.stats.bodies`): those past it
+      // were refused (`world.physics.error`, `PHYSICS_BUDGET`) and hang where they were dropped.
+      const held = readout('held');
+      readout('defaults')(say('defaults', { rate: number(DEFAULTS.rate, 0), threshold: number(DEFAULTS.threshold, 1), bodies: number(DEFAULTS.bodies, 0) }));
+      function count() {
+        if (!world.physics.enabled) return held(say('off'));
+        const { bodies } = world.physics.stats,
+          budget = world.physics.budget.bodies,
+          refused = (dropped ? balls.length : 0) + STATIC - bodies;
+        held(bodies && refused > 0 && world.physics.error?.code === 'PHYSICS_BUDGET' ? say('refused', { bodies, budget, refused }) : say('held', { bodies, budget }));
+      }
+
+      // A click or Space drops them again; R too.
+      onClick(world.canvas, drop);
+      addEventListener('keydown', (event) => {
+        if (event.repeat || (event.code !== 'Space' && event.code !== 'KeyR')) return;
+        event.preventDefault();
+        drop();
+      });
+
+      world.camera.position.set(0.8, 1.5, 3.8);
+      world.controls.target.set(0, 0.9, ROW);
+      world.controls.minDistance = 2;
+      world.controls.maxDistance = 10;
+      world.controls.maxPolarAngle = Math.PI / 2 - 0.05;
+      addEventListener('pagehide', () => world.dispose(), { once: true });
+
+      // Each drawn frame: the count. Until the first drop, a frame is asked each time (a world with
+      // nothing moving draws none), and the balls fall a second after the physics holds its floor.
+      let clock = -1;
+      world.onFrame(({ delta }) => {
+        count();
+        if (dropped) return;
+        world.invalidate();
+        if (clock < 0 && world.physics.stats.bodies > 0) clock = 0;
+        if (clock >= 0 && (clock += delta) >= 1) drop();
+      });
+    </script>
+  </body>
+</html>

@@ -1,0 +1,226 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Punch the bag, shove the door</title>
+    <meta name="thumbnail" content="3" />
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #cfd6de;
+      }
+      canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+      }
+      p {
+        position: absolute;
+        bottom: 0;
+        margin: 0.5rem;
+        color: white;
+        font: 12px system-ui;
+      }
+      a {
+        color: inherit;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+    <p>
+      Hero © Alban Pasquelin —
+      <a href="https://polyformproject.org/licenses/noncommercial/1.0.0/">PolyForm Noncommercial 1.0.0</a>.
+    </p>
+    <script type="module">
+      import { RAGDOLL_BEHAVIOURS, RAGDOLL_TUNING, animation, createWorld, geometry, joint, light, material, math, object, texture, wrap } from '../runtime/engine.js';
+      import { controls, onClick, readout, stage, words } from '../runtime/kit.js';
+      const say = words();
+
+      // One idea: Hero throws its hands at a point with its weight behind them and brings them
+      // back (`ragdoll.act('strike')`) — a fist at a heavy bag (the catalogue's row 'strike'), or
+      // both hands at a swing door (the row 'shoveOther'). What it meets is simulated: the bag
+      // swings on its chain, the door opens on its hinge and its spring closes it again.
+      const row = (id) => RAGDOLL_BEHAVIOURS.find((each) => each.id === id);
+      const ROWS = ['strike', 'shoveOther'].map(row);
+      const world = createWorld('view', { controls: 'orbit', physics: true });
+      world.exposure = 1;
+      stage(world, { geometry, light, material, math, object, texture, wrap }, { width: 10, depth: 8 });
+      const v3 = (x = 0, y = 0, z = 0) => math.vector3(x, y, z);
+      const piece = (shape, matter, x, y, z, parent = world.scene) => {
+        const mesh = object.mesh(shape, matter);
+        mesh.position.set(x, y, z);
+        parent.add(mesh);
+        return mesh;
+      };
+      const steel = material.meshStandard({ color: '#d4d7dc', metalness: 1, roughness: 0.22 });
+      const gunmetal = material.meshStandard({ color: '#2b2f35', metalness: 0.85, roughness: 0.35 });
+      const leather = material.meshStandard({ color: '#7a2f22', roughness: 0.55 });
+      const grey = material.meshStandard({ color: '#5d6672', roughness: 0.8 });
+      // A unit cylinder laid from `a` to `b`, `thick` across: the stand's post and arm.
+      const unit = geometry.cylinder(0.5, 0.5, 1, 16);
+      const span = (matter, a, b, thick) => {
+        const way = v3().subVectors(b, a);
+        const mesh = piece(unit, matter, 0, 0, 0);
+        mesh.position.copy(a).addScaledVector(way, 0.5);
+        mesh.quaternion.setFromUnitVectors(v3(0, 1, 0), way.clone().normalize());
+        mesh.scale.set(thick, way.length(), thick);
+      };
+
+      // Hero, facing +z (its right is −x), at the station of the blow chosen: the bag's on the
+      // left of the room, the door's on the right.
+      const STATION = { strike: -1.5, shoveOther: 1.5 };
+      const model = await world.scene.load('../assets/examples/hero/cache/native/full/manifest.json');
+      model.position.x = STATION.strike;
+      const clip = (name) => model.animations.find((each) => each.name === name);
+      animation.createMixer(model).clipAction(clip('idle')).play();
+      const ragdoll = await model.ragdoll();
+      ragdoll.mode = 'active';
+      ragdoll.getUpClips = { faceUp: clip('getUpFaceUp'), faceDown: clip('getUpFaceDown') };
+      const { height, leg } = ragdoll.measures;
+      // Each row's point (`row.params.at.default`, a `RagdollBodyPoint` in Hero's heights: to its
+      // right, up, ahead) at its station: where the blow lands, and where its target's face is set.
+      const POINT = Object.fromEntries(ROWS.map(({ id, params: { at } }) => [id, v3(STATION[id] - at.default.right * height, at.default.up * height, at.default.front * height)]));
+
+      // The heavy bag: 20 kg of leather 1.05 m long, a simulated body (`object.mesh`, its trim
+      // children) held by a ball joint at its stand's hook (`joint.point(bag, null, { anchor })`):
+      // it swings and turns as a hung bag does. Hung again still, its near face on the punch's point.
+      const HEAVY = { radius: 0.17, length: 1.05, mass: 20, chain: 0.35 };
+      const P = POINT.strike;
+      const BAG = v3(P.x, Math.max(P.y, HEAVY.length / 2 + 0.15), P.z + HEAVY.radius);
+      const HOOK = v3(BAG.x, BAG.y + HEAVY.length / 2 + HEAVY.chain, BAG.z);
+      const bag = object.mesh(geometry.cylinder(HEAVY.radius, HEAVY.radius, HEAVY.length, 32), leather);
+      for (const y of [-0.4, 0.4]) piece(geometry.cylinder(HEAVY.radius + 0.003, HEAVY.radius + 0.003, 0.05, 32), gunmetal, 0, y, 0, bag);
+      piece(geometry.cylinder(0.006, 0.006, HEAVY.chain, 8), steel, 0, HEAVY.length / 2 + HEAVY.chain / 2, 0, bag);
+      const back = BAG.z + HEAVY.radius + 0.55, top = HOOK.y + 0.08;
+      piece(geometry.box(0.6, 0.04, 0.8), gunmetal, BAG.x, 0.02, back);
+      span(gunmetal, v3(BAG.x, 0, back), v3(BAG.x, top + 0.03, back), 0.07);
+      span(gunmetal, v3(BAG.x, top, back + 0.03), v3(BAG.x, top, BAG.z - 0.04), 0.06);
+      span(steel, v3(BAG.x, top, BAG.z), HOOK, 0.014);
+
+      // The swing door: a painted leaf of 18 kg, 0.9 × 2 m, in its frame, on a pin along its edge
+      // on Hero's left (`joint.hinge`, `axis` up). Its limits closed both ways with a spring
+      // past them (`limits: { min: 0, max: 0 }`, `spring`): it opens either way and swings shut,
+      // as a kitchen's swing door does. Hung again still, closed, its near face on the shove's point.
+      const LEAF = { width: 0.9, height: 2, thick: 0.045, mass: 18 };
+      const D = POINT.shoveOther;
+      const DOOR = v3(D.x, 0.012 + LEAF.height / 2, D.z + LEAF.thick / 2);
+      const door = object.mesh(geometry.box(LEAF.width, LEAF.height, LEAF.thick), material.meshStandard({ color: '#2f6d7a', roughness: 0.5 }));
+      for (const face of [-1, 1]) piece(geometry.box(0.42, 0.16, 0.003), steel, 0, D.y - DOOR.y, face * (LEAF.thick / 2 + 0.0015), door);
+      for (const side of [-1, 1]) piece(geometry.box(0.07, 2.04, 0.12), grey, D.x + side * 0.495, 1.02, DOOR.z);
+      piece(geometry.box(1.06, 0.07, 0.12), grey, D.x, 2.075, DOOR.z);
+
+      let pins = [];
+      function hang() {
+        for (const each of pins) world.physics.remove(each);
+        world.scene.remove(bag, door);
+        bag.position.copy(BAG);
+        door.position.copy(DOOR);
+        for (const body of [bag, door]) body.quaternion.set(0, 0, 0, 1);
+        bag.physics = { type: 'dynamic', mass: HEAVY.mass, friction: 0.8, restitution: 0.1, damping: { linear: 0.05, angular: 0.3 } };
+        door.physics = { type: 'dynamic', mass: LEAF.mass, friction: 0.6, restitution: 0.05, damping: { linear: 0.05, angular: 0.8 } };
+        world.scene.add(bag, door);
+        const hinge = { anchor: v3(D.x + LEAF.width / 2, DOOR.y, DOOR.z), axis: [0, 1, 0], limits: { min: 0, max: 0 }, spring: { frequency: 1, damping: 0.7 } };
+        pins = [joint.point(bag, null, { anchor: HOOK }), joint.hinge(door, null, hinge)];
+        for (const each of pins) world.physics.add(each);
+      }
+      hang();
+
+      // The world's own seconds, what its physics steps: the page's waits count them.
+      let clock = 0;
+      const waits = [];
+      const after = (seconds) => new Promise((done) => waits.push({ at: clock + seconds, done }));
+      world.beforeFrame(({ delta }) => {
+        clock += delta;
+        for (let k = waits.length - 1; k >= 0; k--) if (waits[k].at <= clock) waits.splice(k, 1)[0].done();
+      });
+
+      // A blow: the row shown (`ragdoll.show(id, { at, side })`) at the target's face as it is now.
+      // A punch takes the row's own hand first, then the other, by turns; the shove its default,
+      // both hands. The act is over by itself, out and back in `tuning.strike.time`.
+      let blow = null, hand = 0;
+      function throwBlow() {
+        const chosen = row(ui.blow);
+        const at = POINT[chosen.id].clone();
+        let side = chosen.params.side.default;
+        if (chosen.id === 'strike') {
+          side = hand = hand ? -hand : side;
+          [at.x, at.z] = [bag.position.x, bag.position.z - HEAVY.radius];
+        }
+        ragdoll.show(chosen.id, { at, side });
+        blow = { id: chosen.id, side, at: clock, swing: 0 };
+      }
+
+      // At the other station: Hero put back on its clip at once (`mode = 'animated'`), moved, and
+      // `'active'` again a moment later; the camera on that station, from its outer side.
+      async function goTo(id) {
+        ragdoll.mode = 'animated';
+        model.position.set(STATION[id], 0, 0);
+        const out = Math.sign(STATION[id]);
+        world.camera.position.set(STATION[id] + out * 2.5, 1.65, 1.6);
+        world.controls.target.set(STATION[id], 1.15, 0.45);
+        blow = null;
+        await after(0.4);
+        ragdoll.mode = 'active';
+      }
+      const reset = () => {
+        hang();
+        goTo(ui.blow);
+      };
+
+      // The panel: the blow, and the blow's own numbers (`ragdoll.tuning.strike`): how long it lasts
+      // out and back, the striking arm's muscle (a multiple of its own), and how far its weight
+      // goes in behind it (in Hero's legs, shown in centimetres).
+      const STRIKE = RAGDOLL_TUNING.strike, tuned = ragdoll.tuning.strike;
+      const ui = controls(
+        {
+          blow: ROWS.map((each) => each.id),
+          time: [STRIKE.time.minimum, STRIKE.time.maximum, tuned.time, 0.05],
+          tone: [STRIKE.tone.minimum, STRIKE.tone.maximum, tuned.tone, 0.5],
+          lean: [0, Math.floor(STRIKE.lean.maximum * leg * 100), Math.round(tuned.lean * leg * 100), 1],
+          reset: () => reset(),
+        },
+        (values, key) => {
+          if (key === 'blow') return goTo(values.blow);
+          const lean = Math.min(STRIKE.lean.maximum, values.lean / 100 / leg);
+          if (key) ragdoll.tuning = { strike: { time: values.time, tone: values.tone, lean } };
+        },
+      );
+      onClick(world.canvas, throwBlow);
+      addEventListener('keydown', (event) => {
+        if (event.repeat) return;
+        if (event.code === 'Space') {
+          event.preventDefault();
+          throwBlow();
+        } else if (event.code === 'KeyR') reset();
+      });
+
+      // One line: the blow, and what it did — how far the bag's middle swung from where it hung,
+      // or how far the door turned on its pin (its edge's way across the floor; +x closed).
+      const status = readout('status');
+      world.onFrame(() => {
+        if (!blow) return status(say('ready'));
+        if (blow.id === 'strike') {
+          blow.swing = Math.max(blow.swing, Math.hypot(bag.position.x - BAG.x, bag.position.z - BAG.z));
+          return status(say(blow.side < 0 ? 'punchLeft' : 'punchRight', { centimetres: Math.round(blow.swing * 100) }));
+        }
+        const edge = v3(1, 0, 0).applyQuaternion(door.quaternion);
+        blow.swing = Math.max(blow.swing, Math.abs(Math.atan2(-edge.z, edge.x)));
+        status(say('shove', { degrees: Math.round((blow.swing * 180) / Math.PI) }));
+      });
+
+      world.camera.position.set(STATION.strike - 2.5, 1.65, 1.6);
+      world.controls.target.set(STATION.strike, 1.15, 0.45);
+      world.controls.minDistance = 1.2;
+      world.controls.maxDistance = 10;
+      world.controls.maxPolarAngle = Math.PI / 2 - 0.05;
+      addEventListener('pagehide', () => world.dispose(), { once: true });
+
+      // The row played by itself a moment after Hero stands: a punch, the row's own hand.
+      await after(1.5);
+      if (!blow) throwBlow();
+    </script>
+  </body>
+</html>

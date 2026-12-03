@@ -1,0 +1,242 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>A room lit in advance</title>
+    <meta name="thumbnail" content="7" />
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #0b0d12;
+      }
+      canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+      }
+      p {
+        position: absolute;
+        bottom: 0;
+        margin: 0.5rem;
+        color: white;
+        font: 12px system-ui;
+      }
+      a {
+        color: inherit;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+    <p>
+      Hero © Alban Pasquelin —
+      <a href="https://polyformproject.org/licenses/noncommercial/1.0.0/">PolyForm Noncommercial 1.0.0</a>.
+    </p>
+    <script type="module">
+      import { animation, createWorld, math, metric } from '../runtime/engine.js';
+      import { controls, ease, opening, readout, words } from '../runtime/kit.js';
+      const say = words();
+
+      const world = createWorld('view', { controls: 'orbit' });
+      world.exposure = 1.6;
+      world.scene.background = math.color('#9fb7d6');
+      // No sky light and no atmosphere's light: the late sun is the only light, so whatever lights
+      // the room's shade has come off the floor or a wall. No height fog either: it would veil the
+      // garden seen through the windows.
+      world.scene.sky = { atmosphere: false, sun: false, skyLight: false, clouds: false, heightFog: false };
+
+      // The lightmap's file as this page downloads it beside the meshes (`baked-light-volume.bin`,
+      // the browser's resource timing, watched before the room loads): what baking the light costs,
+      // once, in bytes.
+      let lightmapBytes = 0;
+      new PerformanceObserver((list) => {
+        for (const entry of list.getEntries())
+          if (entry.name.endsWith('/baked-light-volume.bin')) lightmapBytes = entry.decodedBodySize || entry.encodedBodySize;
+      }).observe({ type: 'resource', buffered: true });
+
+      // THE ROOM, compiled with its light baked in advance. Its compile job asked for a baked light volume (`lightmapBake`): the
+      // compiler traced on the CPU the paths the sun's light takes once it has landed — off the oak
+      // boards, the red wall, the terrace outside — and kept what reaches each point of a sparse
+      // grid of samples as third-order spherical harmonics, a sample every 25 cm near the surfaces
+      // and coarser in the open air of the room. The file travels in the cache beside the meshes.
+      // The sun is the file's own light (`KHR_lights_punctual`, on `room.lights`): the engine draws
+      // its direct light and its shadow every frame, and the lightmap adds the bounce. The room is
+      // the first scene the world loads, so its cache's lightmap is the one the frame reads.
+      // THE BAKE, fine or coarse: the room was compiled twice from one source, its lightmap baked
+      // fine into `cache` and coarse into `cache-coarse` (`ROOM_BAKE_COARSE`,
+      // `scripts/docs/examples/room-lit-in-advance.ts`) — a sample every metre in place of every
+      // 25 cm (`detailCellSize`), 64 paths a sample in place of 2048 (`giSamples` ×
+      // `qualityMultiplier`), two levels of bricks in place of three (`maxRefinementLevels`), an
+      // irradiance cache of 32 passes in place of 256 (`irradianceCacheQuality`). A bake is the
+      // compiler's, and the frame keeps the lightmap of the first scene its world loaded: the page
+      // reads the bake from its address (`?bake=coarse`) and, asked for the other, opens again.
+      const address = new URL(location.href);
+      const BAKES = { fine: 'cache', coarse: 'cache-coarse' };
+      const bake = address.searchParams.get('bake') === 'coarse' ? 'coarse' : 'fine';
+      const room = await world.scene.load(`../assets/examples/a-room-lit-in-advance/${BAKES[bake]}/native/full/manifest.json`);
+      if (!room.lights.length) throw new Error('The room must keep its sun');
+
+      // Hero, the robot of Trillion3D: a body that moves, so a light baked onto surfaces could not
+      // light it. Each of its pixels reads the grid where it stands: it warms in the sun's patch and
+      // takes the red of the far wall as it passes.
+      const hero = await world.scene.load('../assets/examples/hero/cache/native/full/manifest.json');
+      const clips = Object.fromEntries(hero.animations.map((clip) => [clip.name, clip]));
+      for (const name of ['idle', 'walk']) if (!clips[name]) throw new Error(`Hero must keep its ${name}`);
+      const mixer = animation.createMixer(hero);
+      // Root motion: the walk's move of its `Root` joint carries the robot as far as its steps
+      // reach, and the page only turns it, so it walks a ring on the open floor.
+      mixer.rootBone = 'Root';
+      const walking = mixer.clipAction(clips.walk);
+      walking.rootMotion = true;
+      const standing = mixer.clipAction(clips.idle);
+      walking.play();
+      standing.play();
+
+      // THE THREE WAYS TO LIGHT THE SHADE, the same room under the same sun:
+      // - `baked`: the lightmap (`world.bakedLightVolume`, on by default where the cache has one).
+      //   One fullscreen pass reads the grid at each pixel and lights the pixel's diffuse colour by
+      //   it: a few texture reads, whatever the light did to get there.
+      // - `live`: the lightmap set aside, the engine's bounce (`world.bounce`, on by default, the
+      //   engine's own dynamic bounce) traces the sun's light again every frame, from probes laid over
+      //   the screen, against the coarse copy of the room the compiler wrote beside it.
+      // - `none`: neither; what the sun reaches, and darkness.
+      // The engine does not choose between the two: its indirect pass adds the lightmap's light to
+      // the environment's, and the bounce's on top of both. Both settings are on by default, so a
+      // baked scene left as it is gets its bounce twice. This page never leaves both on.
+      const MODES = {
+        baked: { lightmap: true, bounce: false },
+        live: { lightmap: false, bounce: true },
+        none: { lightmap: false, bounce: false },
+      };
+      const SPECS = { light: Object.keys(MODES), samples: false, walk: true, bake: Object.keys(BAKES) };
+
+      // A value the page sets, shown in the panel's own field without running the change again: the
+      // panel lives in the kit's overlay, one row per declared control, in their order.
+      const shown = (key, value) => {
+        const rows = document.querySelector('[data-example-overlay]')?.shadowRoot?.querySelector('[data-rows]');
+        const field = rows?.children[Object.keys(SPECS).indexOf(key)]?.querySelector('select, input');
+        if (field?.type === 'checkbox') field.checked = value;
+        else if (field) field.value = value;
+      };
+
+      // The GPU time of the indirect light, averaged over the images timed since the last change:
+      // those numbered after `switchedAt`, the image the change was made at (`metric.frame(world)
+      // .frame`, the number `gpuPassMs.frame` names an image by). `sampled`: the last one read.
+      let switchedAt = -Infinity, sampled = -Infinity, averageMs = null;
+      const apply = (values, key) => {
+        // The other bake: the room opened again on its cache, the address keeping the choice.
+        if (key === 'bake' && values.bake !== bake) {
+          address.searchParams.set('bake', values.bake);
+          return location.replace(address.href);
+        }
+        // The samples are the lightmap's: asking for them reads the lightmap, and another light
+        // puts them away, the panel following.
+        if (key === 'samples' && values.samples && values.light !== 'baked') shown('light', (values.light = 'baked'));
+        if (key === 'light' && values.light !== 'baked' && values.samples) shown('samples', (values.samples = false));
+        const mode = MODES[values.light];
+        switchedAt = metric.frame(world).frame ?? -Infinity;
+        averageMs = null;
+        // The lightmap's run-time setting: whether it is read at all, and its samples drawn, each a
+        // small sphere lit by the harmonics stored there, its radius a hundredth of the size of the brick it belongs to (the default
+        // `bakedLightVolumeVisualizeRadiusScale`): a grid of lit points, finer by the walls.
+        world.bakedLightVolume = {
+          bakedLightVolume: mode.lightmap,
+          bakedLightVolumeVisualize: values.samples,
+        };
+        world.bounce = mode.bounce;
+        world.invalidate();
+      };
+      const ui = controls(SPECS, apply);
+      if (bake !== 'fine') shown('bake', (ui.bake = bake));
+      // L: the next way of lighting, the panel's list following.
+      addEventListener('keydown', (event) => {
+        if (event.repeat || event.code !== 'KeyL') return;
+        const names = Object.keys(MODES);
+        shown('light', (ui.light = names[(names.indexOf(ui.light) + 1) % names.length]));
+        apply(ui, 'light');
+      });
+
+      // What the image spends on the room's indirect light, as the GPU measured it
+      // (`metric.frame(world).gpuPassMs`, pass by pass, each pass's own time less what a pass begun
+      // earlier covered): the lightmap's pass, or the bounce's and its view probes'. The surface
+      // atlas the bounce's rays read at their hits ('Trillion3D surface atlas' and its lighting) is
+      // left out: the reflections march the same field and keep it up in every mode, so it is not
+      // the bounce's alone. Averaged over the last samples; a browser that cannot time its GPU
+      // passes says so (`gpuTimer.supported`).
+      const INDIRECT_PASSES = ['Trillion3D baked light volume light', 'Trillion3D bounce v1', 'Trillion3D view probes'];
+      const cost = readout('cost'), file = readout('file');
+      const indirectMs = (timed) => {
+        if (!timed?.passes || timed.frame === sampled) return averageMs;
+        // A number below the last one read: the session was opened again (a lost device), and it
+        // numbers its images from 0 anew, under the same settings.
+        if (timed.frame < sampled) switchedAt = -Infinity;
+        sampled = timed.frame;
+        if (timed.frame <= switchedAt) return averageMs;
+        let ms = 0;
+        for (const pass of timed.passes) {
+          if (!INDIRECT_PASSES.includes(pass.name)) continue;
+          const own = pass.ownMs ?? pass.gpuMs;
+          // A pass the device left unmeasured: this image is not counted.
+          if (typeof own !== 'number') return averageMs;
+          ms += own;
+        }
+        return (averageMs = averageMs === null ? ms : averageMs + (ms - averageMs) * 0.1);
+      };
+
+      // The camera stands near the front wall and looks down the gallery: the windows on the left,
+      // the red wall the sun climbs on the right, the teal wall at the back. The orbit keeps it in
+      // the room: no pan, so it turns round one point, and at its farthest (5.2 m) and highest
+      // (1.2 rad from straight up) it stands 3.08 m up, under the beams (3.3 m); at its lowest
+      // 0.78 m, over the floor; and within its arc of azimuth inside the walls.
+      world.camera.fov = 62;
+      const target = [-0.2, 1.2, -1.5];
+      world.controls.target.set(...target);
+      world.controls.enablePan = false;
+      world.controls.minDistance = 2.5;
+      world.controls.maxDistance = 5.2;
+      world.controls.minPolarAngle = 1.2;
+      world.controls.maxPolarAngle = Math.PI / 2 + 0.08;
+      world.controls.minAzimuthAngle = -0.5;
+      world.controls.maxAzimuthAngle = 0.5;
+      // The opening: a slow walk-in from the front left corner.
+      opening(world, (time) => {
+        const t = ease.inOut(time / 6),
+          turn = -0.45 + 0.5 * t,
+          distance = 5.2 - 0.3 * t;
+        world.camera.position.set(target[0] + Math.sin(turn) * distance, 1.9 - 0.25 * t, target[2] + Math.cos(turn) * distance);
+        world.camera.lookAt(...target);
+        return time < 6;
+      });
+
+      // Hero's walk: a ring of 1 m on the open floor in the middle, the robot turned by as far as
+      // it went over the ring's radius; on every round it crosses the middle window's patch of sun.
+      const CENTRE = [0.1, -1.4], RADIUS = 1;
+      let heading = 0.9;
+      hero.position.set(CENTRE[0] - Math.cos(heading) * RADIUS, 0, CENTRE[1] + Math.sin(heading) * RADIUS);
+      hero.rotation.set(0, heading, 0);
+      const last = hero.position.clone();
+      world.onFrame(({ delta }) => {
+        // Walking or standing: the walk's weight eased toward the panel's choice.
+        walking.weight += ((ui.walk ? 1 : 0) - walking.weight) * (1 - Math.exp(-4 * delta));
+        standing.weight = 1 - walking.weight;
+        const went = hero.position.distanceTo(last);
+        heading += went / RADIUS;
+        hero.rotation.set(0, heading, 0);
+        last.copy(hero.position);
+        // Under a megabyte, as the coarse bake's file is, in kilobytes.
+        file(!lightmapBytes ? '—' : lightmapBytes < 1e6 ? `${Math.round(lightmapBytes / 1e3)} kB` : `${(lightmapBytes / 1e6).toFixed(1)} MB`);
+        // Under a tenth of a millisecond the timestamps' own step is the measure; a dash while the
+        // first images after a change come back.
+        const frame = metric.frame(world),
+          ms = indirectMs(frame.gpuPassMs);
+        if (ui.light === 'none') cost(say('noPass'));
+        else if (frame.gpuTimer && !frame.gpuTimer.supported) cost(say('untimed'));
+        else cost(ms === null ? '—' : ms < 0.1 ? '< 0.1 ms' : `${ms.toFixed(2)} ms`);
+        world.invalidate();
+      });
+      addEventListener('pagehide', () => world.dispose(), { once: true });
+    </script>
+  </body>
+</html>

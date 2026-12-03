@@ -1,0 +1,413 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Rays through the trees</title>
+    <meta name="thumbnail" content="7" />
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #6f6250;
+      }
+      canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+    <script type="module">
+      import { buffer, createWorld, geometry, light, material, math, object, side, texture, wrap } from '../runtime/engine.js';
+      import { controls, ease, leafTexture, opening, readout, seeded, srgbByte, valueNoise, words } from '../runtime/kit.js';
+      const say = words();
+
+      // A beech wood on a misty morning, in metres, north −z and east +x. The sun stands behind the
+      // crowns, and what draws its rays is a pair of settings of the directional light: its LIGHT
+      // SHAFTS, screen passes laid out round the place the sun has in the image:
+      // - `shaftBloom`: the image's bright pixels near the sun and far from the eye (half the
+      //   occlusion's depth range and beyond: here the sky seen through the gaps in the leaves)
+      //   are smeared away from the sun and added back onto the image: the golden streaks.
+      //   `shaftBloomThreshold` is the brightness a pixel must pass, after exposure;
+      //   `shaftBloomScale` how much is added; `shaftBloomTint` its colour;
+      // - `shaftOcclusion`: every pixel nearer than `shaftOcclusionDepthRange` (1 km by default)
+      //   hides the sun, the nearer the more; that mask is smeared toward the sun the same way, and the
+      //   mist's light is multiplied by it: the darker lanes between the streaks, where a trunk or
+      //   a crown stands between the mist and the sun. `shaftOcclusionDarkness` is what is left of
+      //   the mist's light where the sun is hidden.
+      // Both are drawn at half the image's size, blurred toward the sun in three passes and
+      // filtered over the frames; neither is drawn while the sun is behind the eye. They cost a
+      // few screen passes whatever the scene holds — and they only see what the screen shows: for
+      // shafts cut in the fog's volume by the shadows themselves, at any angle, see
+      // light-shafts-in-the-haze.html (the volumetric fog).
+      const world = createWorld('view', { controls: 'orbit' });
+      world.camera.near = 0.1;
+      world.camera.far = 6000;
+
+      // THE AIR: the sky module computes the sky and the sun's disc from the page's sun
+      // (`atmosphere`), sheds a twentieth of the sky on the wood (`skyLight`: under the leaves
+      // little of it reaches the floor), and lays a morning mist that thins with height
+      // (`heightFog`): dense on the floor, halved every 14 m up, glowing toward the sun
+      // (`directional`), taking little of the sky's blue (`skyContribution`). The shafts'
+      // occlusion darkens this mist's light.
+      const mistOf = (density) => ({
+        baseDensity: density,
+        falloff: 0.07,
+        directional: { exponent: 8, startDistance: 4, color: [0.6, 0.42, 0.22] },
+        skyContribution: [0.2, 0.2, 0.2],
+      });
+      const skyOf = (density) => ({ atmosphere: true, sun: false, skyLight: { intensity: 0.05 }, clouds: false, heightFog: mistOf(density) });
+      world.scene.sky = skyOf(0.03);
+
+      // THE SUN: the air's first light (`atmosphereSunIndex: 0`), so the sky and its disc follow
+      // it, with its shafts asked for. Its disc is twice as wide as the real sun's (`angularRadius`,
+      // in radians): the flecks of sunlight the gaps in the leaves let through
+      // land soft on the floor, as the shadows of a disc and not of a point.
+      const sun = light.directional({
+        intensity: 10,
+        castShadow: true,
+        angularRadius: 0.01,
+        atmosphereSunIndex: 0,
+        shaftOcclusion: true,
+        shaftOcclusionDarkness: 0.1,
+        shaftBloom: true,
+        shaftBloomScale: 0.25,
+        shaftBloomThreshold: 1,
+        shaftBloomTint: '#ffd9a8',
+      });
+      world.scene.add(sun);
+
+      // NUMBERS THAT REPEAT: value noise on a lattice that wraps every `period` cells, so a
+      // picture painted from it tiles with no seam.
+      const hash = (i, j, seed) => {
+        let h = Math.imul(i, 374761393) ^ Math.imul(j, 668265263) ^ Math.imul(seed + 1, 1597334677);
+        h = Math.imul(h ^ (h >>> 13), 1274126177);
+        return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
+      };
+      const tiled = (x, y, period, seed) => {
+        const i = Math.floor(x), j = Math.floor(y), u = ease.smooth(x - i), v = ease.smooth(y - j);
+        const at = (a, b) => hash(((a % period) + period) % period, ((b % period) + period) % period, seed);
+        return math.lerp(math.lerp(at(i, j), at(i + 1, j), u), math.lerp(at(i, j + 1), at(i + 1, j + 1), u), v);
+      };
+      const random = seeded(17);
+
+      // THE LITTER, painted once in the page (`texture.data`) and repeated every 4 m: dark soil,
+      // patches of moss, and three thousand fallen beech leaves 6 to 12 cm long, copper and tan,
+      // one over the other. Its colours are linear reflectances, written as sRGB bytes.
+      const LITTER = 512, REPEAT = 4;
+      const litter = new Float32Array(LITTER * LITTER * 3);
+      for (let y = 0; y < LITTER; y++)
+        for (let x = 0; x < LITTER; x++) {
+          const soil = tiled(x / 32, y / 32, LITTER / 32, 1) * 0.6 + tiled(x / 8, y / 8, LITTER / 8, 2) * 0.4;
+          const moss = math.clamp((tiled(x / 64, y / 64, LITTER / 64, 3) - 0.62) * 6, 0, 1);
+          const at = (y * LITTER + x) * 3;
+          litter[at] = math.lerp(0.07 + 0.04 * soil, 0.06, moss);
+          litter[at + 1] = math.lerp(0.045 + 0.025 * soil, 0.1, moss);
+          litter[at + 2] = math.lerp(0.028 + 0.012 * soil, 0.03, moss);
+        }
+      const LEAF_COLOURS = [[0.32, 0.15, 0.06], [0.4, 0.21, 0.08], [0.24, 0.11, 0.045], [0.46, 0.3, 0.13], [0.28, 0.17, 0.08]];
+      for (let leaf = 0; leaf < 3000; leaf++) {
+        const cx = random() * LITTER, cy = random() * LITTER, turn = random() * Math.PI;
+        const long = 5 + random() * 5, wide = long * (0.45 + random() * 0.15), shade = 0.75 + random() * 0.4;
+        const [r, g, b] = LEAF_COLOURS[Math.floor(random() * LEAF_COLOURS.length)];
+        const c = Math.cos(turn), s = Math.sin(turn);
+        for (let dy = -long; dy <= long; dy++)
+          for (let dx = -long; dx <= long; dx++) {
+            const along = (dx * c + dy * s) / long, across = (-dx * s + dy * c) / wide;
+            const inside = along * along + across * across;
+            if (inside > 1) continue;
+            // A darker rim and midrib, the leaf a little lighter in the middle.
+            const tone = shade * (inside > 0.75 || Math.abs(across) < 0.08 ? 0.75 : 1);
+            const px = ((Math.round(cx + dx) % LITTER) + LITTER) % LITTER, py = ((Math.round(cy + dy) % LITTER) + LITTER) % LITTER;
+            const at = (py * LITTER + px) * 3;
+            litter[at] = r * tone;
+            litter[at + 1] = g * tone;
+            litter[at + 2] = b * tone;
+          }
+      }
+      const litterBytes = new Uint8Array(LITTER * LITTER * 4);
+      for (let k = 0; k < LITTER * LITTER; k++) litterBytes.set([srgbByte(litter[k * 3]), srgbByte(litter[k * 3 + 1]), srgbByte(litter[k * 3 + 2]), 255], k * 4);
+      const litterMap = texture.data(litterBytes, LITTER, LITTER, 'rgba');
+      litterMap.colorSpace = 'srgb';
+      litterMap.wrap = wrap.repeat;
+
+      // THE FLOOR: the litter on gentle humps, one mesh 700 m square, flat in the glade the eye
+      // stands in.
+      const noise = valueNoise({ math });
+      const SIZE = 700, GLADE = 9;
+      const heightAt = (x, z) => (0.7 * noise(x / 23, z / 23) + 0.25 * noise(x / 7, z / 7, 0, 3)) * ease.smooth((Math.hypot(x, z) - 5) / 12);
+      const floor = geometry.plane(SIZE, SIZE, 280, 280).rotateX(-Math.PI / 2);
+      const ground = floor.attributes.position.array;
+      for (let i = 0; i < ground.length; i += 3) ground[i + 1] = heightAt(ground[i], ground[i + 2]);
+      floor.computeVertexNormals();
+      litterMap.repeat.set(SIZE / REPEAT, SIZE / REPEAT);
+      world.scene.add(object.mesh(floor, material.meshStandard({ map: litterMap, roughness: 0.95 })));
+
+      // A SHAPE WRITTEN BY HAND: a tree is many shapes merged into one, vertex by vertex, then drawn
+      // as one object (`geometry.createBuffer`). `add` copies a shape in, tipped by `tilt` toward
+      // its turn, turned about the vertical by `turn` and moved to `at`; `tube` sweeps a ring of
+      // `sides` along a path of points, its radius `radiusAt(ring, angle)`, each ring carried
+      // along the path from the one before so that a bending tube never twists.
+      function builder() {
+        const positions = [], normals = [], uvs = [], indices = [];
+        const add = (shape, { at = [0, 0, 0], scale = [1, 1, 1], tilt = 0, turn = 0 } = {}) => {
+          const p = shape.attributes.position.array, n = shape.attributes.normal.array, uv = shape.attributes.uv.array;
+          const base = positions.length / 3, ct = Math.cos(tilt), st = Math.sin(tilt), cy = Math.cos(turn), sy = Math.sin(turn);
+          const place = (x, y, z) => {
+            const tx = x * ct - y * st, ty = x * st + y * ct;
+            return [tx * cy + z * sy, ty, -tx * sy + z * cy];
+          };
+          for (let k = 0; k < p.length; k += 3) {
+            const [x, y, z] = place(p[k] * scale[0], p[k + 1] * scale[1], p[k + 2] * scale[2]);
+            positions.push(x + at[0], y + at[1], z + at[2]);
+            const [nx, ny, nz] = place(n[k] / scale[0], n[k + 1] / scale[1], n[k + 2] / scale[2]);
+            const length = Math.hypot(nx, ny, nz) || 1;
+            normals.push(nx / length, ny / length, nz / length);
+          }
+          for (let k = 0; k < uv.length; k++) uvs.push(uv[k]);
+          const index = shape.index ? shape.index.array : Array.from({ length: p.length / 3 }, (_, k) => k);
+          for (const i of index) indices.push(base + i);
+        };
+        const unit = (v) => {
+          const length = Math.hypot(v[0], v[1], v[2]) || 1;
+          return [v[0] / length, v[1] / length, v[2] / length];
+        };
+        const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+        const tube = (points, radiusAt, sides) => {
+          const base = positions.length / 3;
+          let across;
+          points.forEach((point, ring) => {
+            const ahead = points[Math.min(ring + 1, points.length - 1)], behind = points[Math.max(ring - 1, 0)];
+            const along = unit([ahead[0] - behind[0], ahead[1] - behind[1], ahead[2] - behind[2]]);
+            if (!across) across = unit(cross(Math.abs(along[1]) < 0.9 ? [0, 1, 0] : [1, 0, 0], along));
+            const kept = across[0] * along[0] + across[1] * along[1] + across[2] * along[2];
+            across = unit([across[0] - along[0] * kept, across[1] - along[1] * kept, across[2] - along[2] * kept]);
+            const up = cross(along, across);
+            for (let k = 0; k <= sides; k++) {
+              const angle = (k / sides) * Math.PI * 2, c = Math.cos(angle), s = Math.sin(angle);
+              const out = [across[0] * c + up[0] * s, across[1] * c + up[1] * s, across[2] * c + up[2] * s];
+              const r = radiusAt(ring, angle);
+              positions.push(point[0] + out[0] * r, point[1] + out[1] * r, point[2] + out[2] * r);
+              normals.push(out[0], out[1], out[2]);
+              uvs.push(k / sides, ring / (points.length - 1));
+            }
+          });
+          for (let ring = 0; ring < points.length - 1; ring++)
+            for (let k = 0; k < sides; k++) {
+              const a = base + ring * (sides + 1) + k, b = a + sides + 1;
+              indices.push(a, a + 1, b, a + 1, b + 1, b);
+            }
+        };
+        const shape = () =>
+          geometry.createBuffer({
+            position: buffer.float32(new Float32Array(positions), 3),
+            normal: buffer.float32(new Float32Array(normals), 3),
+            uv: buffer.float32(new Float32Array(uvs), 2),
+            index: buffer.uint32(new Uint32Array(indices), 1),
+          });
+        return { add, tube, shape };
+      }
+      // A point on a quadratic curve from `a` to `c`, pulled toward `b`.
+      const curve = (a, b, c, t) => [0, 1, 2].map((k) => (1 - t) ** 2 * a[k] + 2 * (1 - t) * t * b[k] + t * t * c[k]);
+
+      // THE TREES: three beeches, each a grey trunk that sweeps a little as it rises and spreads at
+      // its foot into buttress roots, limbs that leave the bark up the trunk and climb to the
+      // crown, and the crown: clusters of leaves. A leaf is one rectangle wearing the kit's
+      // painted leaf, cut to its outline (`alphaTest`): the sun shows through the gaps between the
+      // leaves, and the gaps are where the rays come from.
+      const leafCard = geometry.plane(0.65, 0.95);
+      leafCard.translate(0, 0.42, 0);
+      const RINGS = [0, 0.012, 0.03, 0.06, 0.1, 0.18, 0.3, 0.45, 0.6, 0.75, 0.9, 1];
+      const TREES = [
+        { height: 25, girth: 1.15, crown: [6.5, 8, 6.5], clusters: 120, lean: [0.05, 0.02] },
+        { height: 20, girth: 0.95, crown: [5.5, 7, 5.5], clusters: 95, lean: [-0.03, 0.05] },
+        { height: 16, girth: 0.8, crown: [4.5, 5.5, 4.5], clusters: 75, lean: [0.06, -0.03] },
+      ].map(({ height, girth, crown, clusters, lean }) => {
+        const wood = builder(), leaves = builder();
+        // The trunk's axis at the share `s` of its height, and its radius there.
+        const axis = (s) => [lean[0] * s * s * height, s * height, lean[1] * s * s * height];
+        const radius = (s) => girth * (0.38 - 0.18 * s);
+        const lobes = random() * Math.PI;
+        wood.tube(
+          RINGS.map((s) => axis(s)),
+          (ring, angle) => {
+            const s = RINGS[ring], flare = 0.9 * Math.exp((-s * height) / 0.7);
+            return radius(s) * (1 + flare * (0.55 + 0.45 * Math.cos(5 * angle + lobes)));
+          },
+          12,
+        );
+        const middle = height - crown[1] * 0.85;
+        for (let k = 0; k < clusters; k++) {
+          // A cluster of leaves on the crown's shell, round the trunk's axis at its height.
+          const turn = random() * Math.PI * 2, rise = random() * 2 - 0.6;
+          const out = Math.sqrt(Math.max(0, 1 - (rise / 1.4) ** 2)) * (0.55 + 0.45 * random());
+          const y = middle + rise * crown[1] * 0.6, centre = axis(y / height);
+          const at = [centre[0] + Math.cos(turn) * crown[0] * out, y, centre[2] + Math.sin(turn) * crown[2] * out];
+          const reach = Math.hypot(at[0] - centre[0], at[2] - centre[2]);
+          // One cluster in three is held by a limb: it leaves the bark between 40 % of the height
+          // and a few metres under the cluster, rises steeply, then bends out to it.
+          if (k % 3 === 0 && reach > 1.2) {
+            const from = math.clamp(y - 3 - random() * 4, 0.4 * height, 0.85 * height), s = from / height, foot = axis(s);
+            const dir = [Math.cos(turn), Math.sin(turn)];
+            const start = [foot[0] + dir[0] * radius(s) * 0.8, from, foot[2] + dir[1] * radius(s) * 0.8];
+            const end = [at[0] - dir[0] * 0.4, y - 0.3, at[2] - dir[1] * 0.4];
+            const pull = 0.2 + 0.3 * random();
+            const bend = [start[0] + (end[0] - start[0]) * pull, start[1] + (end[1] - start[1]) * (0.75 + 0.2 * random()), start[2] + (end[2] - start[2]) * pull];
+            const thick = girth * (0.07 + 0.05 * (reach / crown[0]));
+            wood.tube([0, 0.25, 0.5, 0.75, 1].map((t) => curve(start, bend, end, t)), (ring) => thick * (1 - 0.18 * ring) + 0.015, 6);
+          }
+          const count = 12 + Math.floor(random() * 6);
+          for (let leaf = 0; leaf < count; leaf++) {
+            const spread = 1.1;
+            leaves.add(leafCard, {
+              at: [at[0] + (random() - 0.5) * spread * 2, at[1] + (random() - 0.5) * spread, at[2] + (random() - 0.5) * spread * 2],
+              tilt: (random() - 0.5) * 2.4,
+              turn: random() * Math.PI * 2,
+            });
+          }
+        }
+        return { wood: wood.shape(), leaves: leaves.shape() };
+      });
+
+      // THE WOOD: the trees on a jittered grid 11 m apart out to 210 m round the glade, a cell in
+      // ten left empty for the small clearings, each kind drawn as one object of many placements
+      // (`object.instanced`), turned and sized by its matrix. The mist closes the view long before
+      // the last of them. One big beech stands where the morning sun is, its crown across it.
+      const bark = material.meshStandard({ color: '#77716a', roughness: 0.85 });
+      const foliage = material.meshStandard({ map: leafTexture({ texture }), color: '#7f9450', alphaTest: 0.5, side: side.double, roughness: 0.7 });
+      const stands = TREES.map(() => []);
+      const SUN_BEARING = 110, SUN_HEIGHT = 30, CELL = 11, REACH = 210;
+      const toward = (bearing) => [Math.sin(math.degToRad(bearing)), -Math.cos(math.degToRad(bearing))];
+      const [ex, ez] = toward(SUN_BEARING);
+      stands[0].push([ex * 27, heightAt(ex * 27, ez * 27) - 0.2, ez * 27, 0.6, 1.05]);
+      for (let i = -REACH; i <= REACH; i += CELL)
+        for (let j = -REACH; j <= REACH; j += CELL) {
+          const x = i + (random() - 0.5) * 7, z = j + (random() - 0.5) * 7, kind = Math.floor(random() * TREES.length), turn = random() * Math.PI * 2, size = 0.85 + random() * 0.3;
+          if (random() < 0.1 || Math.hypot(x, z) > REACH || Math.hypot(x, z) < GLADE || Math.hypot(x - ex * 27, z - ez * 27) < 8) continue;
+          stands[kind].push([x, heightAt(x, z) - 0.2, z, turn, size]);
+        }
+      const matrix = math.matrix4(), turnBy = math.quaternion(), up = math.vector3(0, 1, 0);
+      const place = (shape, wears, spots) => {
+        const many = object.instanced(shape, wears, spots.length);
+        spots.forEach(([x, y, z, turn, size], k) => {
+          matrix.compose(math.vector3(x, y, z), turnBy.setFromAxisAngle(up, turn), math.vector3(size, size, size));
+          many.setMatrixAt(k, matrix);
+        });
+        many.instanceMatrix.needsUpdate = true;
+        world.scene.add(many);
+      };
+      TREES.forEach((tree, k) => {
+        place(tree.wood, bark, stands[k]);
+        place(tree.leaves, foliage, stands[k]);
+      });
+      // Young beeches on the floor: a bush of sixty leaves, two metres across at most.
+      const bush = builder();
+      for (let leaf = 0; leaf < 60; leaf++) {
+        const turn = random() * Math.PI * 2, out = Math.sqrt(random()) * 0.9;
+        bush.add(leafCard, { at: [Math.cos(turn) * out, 0.15 + random() * 0.9 * (1 - out * 0.6), Math.sin(turn) * out], scale: [0.6, 0.6, 0.6], tilt: (random() - 0.5) * 2.2, turn: random() * Math.PI * 2 });
+      }
+      const saplings = [];
+      for (let k = 0; k < 900; k++) {
+        const far = 6 + Math.sqrt(random()) * 150, angle = random() * Math.PI * 2, x = Math.cos(angle) * far, z = Math.sin(angle) * far;
+        saplings.push([x, heightAt(x, z) - 0.1, z, random() * Math.PI * 2, 0.6 + random() * 0.8]);
+      }
+      place(bush.shape(), foliage, saplings);
+      // Fallen branches round the glade: a bough lying on the litter, two side branches off it.
+      const bough = builder();
+      bough.tube([[-2, 0.1, 0], [-0.7, 0.13, 0.12], [0.6, 0.11, -0.05], [2, 0.08, 0.1]], (ring) => 0.11 - ring * 0.025, 7);
+      bough.tube([[-0.6, 0.12, 0.08], [-0.2, 0.2, 0.7], [0.1, 0.25, 1.3]], (ring) => 0.045 - ring * 0.012, 5);
+      bough.tube([[0.8, 0.1, -0.02], [1.2, 0.12, -0.6], [1.4, 0.18, -1.1]], (ring) => 0.04 - ring * 0.012, 5);
+      const fallen = [];
+      for (let k = 0; k < 40; k++) {
+        const far = 5 + random() * 40, angle = random() * Math.PI * 2, x = Math.cos(angle) * far, z = Math.sin(angle) * far;
+        fallen.push([x, heightAt(x, z) - 0.06, z, random() * Math.PI * 2, 0.7 + random() * 0.6]);
+      }
+      place(bough.shape(), bark, fallen);
+
+      // THE SUN'S PLACE: `height` above the horizon and `bearing` from north toward east, in
+      // degrees.
+      const placeSun = (height, bearing) => {
+        const h = math.degToRad(height), [x, z] = toward(bearing);
+        sun.position.set(x * Math.cos(h) * 100, Math.sin(h) * 100, z * Math.cos(h) * 100);
+      };
+
+      controls(
+        {
+          bloom: true,
+          occlusion: true,
+          threshold: [0, 4, 1, 0.05],
+          strength: [0, 1, 0.25, 0.01],
+          tint: '#ffd9a8',
+          darkness: [0, 1, 0.1, 0.01],
+          sunHeight: [5, 50, SUN_HEIGHT, 0.5],
+          sunBearing: [50, 170, SUN_BEARING, 1],
+          mist: [0, 0.08, 0.03, 0.001],
+        },
+        (values, key) => {
+          // Every setting is a property of the light: a write reaches the next frame.
+          sun.shaftBloom = values.bloom;
+          sun.shaftOcclusion = values.occlusion;
+          sun.shaftBloomThreshold = values.threshold;
+          sun.shaftBloomScale = values.strength;
+          sun.shaftBloomTint.set(values.tint);
+          sun.shaftOcclusionDarkness = values.darkness;
+          placeSun(values.sunHeight, values.sunBearing);
+          if (key === 'mist') world.scene.sky = skyOf(values.mist);
+          world.invalidate();
+        },
+      );
+
+      // What the engine draws for the shafts, measured. Opening a reader of the frame's time
+      // (`world.diagnostic.time.open`, here one image in four) asks the device to time its
+      // passes; each sampled image's passes then come with the frame's metrics (`gpuPassMs`, a few
+      // images late). Every pass of the shafts is labelled `Trillion3D light shafts`: for each of
+      // bloom and occlusion, the reduction, the filter over time, the three blurs and the end. The
+      // page counts them and adds their own shares (`ownMs`); none at all while the sun is behind
+      // the eye, both switches are off, or the sky's quality turns the shafts off
+      // (`world.skyQuality.lightShafts`).
+      const passesShown = readout('shaftPasses'), timeShown = readout('shaftTime');
+      const printed = (ms) => (ms < 0.9995 ? `${(ms * 1000).toPrecision(3)} µs` : `${ms.toPrecision(3)} ms`);
+      passesShown(say('notMeasured'));
+      timeShown(say('notMeasured'));
+      world.onFrame(({ metrics }) => {
+        if (!metrics.gpuPassMs) return;
+        const passes = metrics.gpuPassMs.passes.filter((pass) => pass.name === 'Trillion3D light shafts');
+        passesShown(passes.length ? String(passes.length) : say('none'));
+        const timed = passes.every((pass) => pass.gpuMs != null);
+        timeShown(!passes.length ? '—' : timed ? printed(passes.reduce((sum, pass) => sum + (pass.ownMs ?? pass.gpuMs), 0)) : say('notMeasured'));
+      });
+
+      // THE EYE turns round a point 3 m in front of it, never leaving the glade: from 18° below
+      // the horizon to 40° above it, no slide (`enablePan`).
+      const target = math.vector3(0, 2.6, 0);
+      world.controls.target.set(target.x, target.y, target.z);
+      world.controls.minDistance = 1.5;
+      world.controls.maxDistance = 3.5;
+      world.controls.minPolarAngle = Math.PI * 0.4;
+      world.controls.maxPolarAngle = Math.PI * 0.72;
+      world.controls.enablePan = false;
+      // The opening: from the litter of the glade, the eye lifts toward the crowns, the sun
+      // a little left of the middle, high in the image.
+      const [lx, lz] = toward(SUN_BEARING + 8);
+      opening(world, (time) => {
+        const t = ease.inOut(time / 5), pitch = math.degToRad(-12 + 30 * t);
+        world.camera.position.set(target.x - lx * Math.cos(pitch) * 3, target.y - Math.sin(pitch) * 3, target.z - lz * Math.cos(pitch) * 3);
+        return t < 1;
+      });
+      let timer = null;
+      addEventListener(
+        'pagehide',
+        () => {
+          timer?.close();
+          world.dispose();
+        },
+        { once: true },
+      );
+      // The reader arrives with the engine's diagnostics code, loaded on demand.
+      timer = await world.diagnostic.time.open({ every: 4 });
+    </script>
+  </body>
+</html>

@@ -44,11 +44,12 @@
     <p data-words="credit"></p>
     <script type="module">
       import { createWorld, light } from '../runtime/engine.js';
-      import { controls, readout, language } from '../runtime/kit.js';
+      import { controls, ease, language, opening, readout, words } from '../runtime/kit.js';
+      const say = words();
 
       const lit = (world) => {
         world.scene.add(light.directional({ intensity: 3.5, color: '#ffeedd', position: [12, 14, 8], castShadow: true }));
-        world.scene.add(light.directional({ intensity: 0.8, color: '#8ca6e6', position: [-14, 4, 10] }));
+        world.scene.add(light.directional({ intensity: 0.8, color: '#8ca6e6', position: [-14, 4, 10], castShadow: false }));
       };
       // `?model=terrain-tiles` opens instead a terrain cooked tile by tile, the open world's path,
       // and `?model=terrain-tiles-none` its exact cook: a stretched triangle shows at once here.
@@ -60,15 +61,25 @@
         ['terrain-tiles-none', ['terrain-tiles/cache-none', ...terrain]],
         ['chalet', ['chalet/cache', [13, 7, 15], [0, 3.4, 0]]],
       ]).get(new URLSearchParams(location.search).get('model'));
-      const [cache, eye, target] = cook ?? [null, [0.36, 0.34, 0.64], [0, 0.25, 0]];
-      // The bust's path stays literal: the examples test reads it to check the file and its credit.
-      const load = (scene) => cache ? scene.load(`../assets/examples/${cache}/native/full/manifest.json`) : scene.load('../assets/examples/bust/cache/native/full/manifest.json');
+      // By default, the scanned bust four times along a gallery wall, 0.9 m apart: each copy was
+      // compiled with a smaller share of the scan's triangles kept at its finest level
+      // (`keptTriangles`, a mesh build setting of the compiler, `scripts/docs/examples/kept-triangles.ts`).
+      // The compiler keeps the coarsest cut that holds more than that share, so a copy keeps a
+      // little more than its label says (the readout gives the true share).
+      const KEPT = ['100', '25', '6', '1.5'], SPACING = 0.9;
+      const bustAt = (k) => (k - (KEPT.length - 1) / 2) * SPACING;
+      // The close view of copy `k`, and the view of the whole row the page opens on.
+      const closeUp = (k) => [[bustAt(k) + 0.36, 0.34, 0.64], [bustAt(k), 0.25, 0]];
+      const ROW = [[0, 0.42, 2.3], [0, 0.18, 0]];
+      const [cache, eye, target] = cook ?? ['kept-triangles/cache', ...ROW];
+      const load = (scene) => scene.load(`../assets/examples/${cache}/native/full/manifest.json`);
       // Only the bust is a scan: its credit is not shown over the scenes built in code.
       document.querySelector('[data-words="credit"]').hidden = Boolean(cook);
 
       // The scanned bust (or a scene built in code), drawn as its triangles: each its own colour.
       const world = createWorld('view', { controls: 'orbit' });
-      await load(world.scene);
+      world.exposure = 1;
+      const model = await load(world.scene);
       lit(world);
       world.camera.position.set(...eye);
       world.camera.lookAt(...target);
@@ -82,23 +93,59 @@
         lit(beauty);
       }
 
+      // How many triangles each copy's finest level holds, read from its compiled pages
+      // (`model.metadata.primitives`): the clusters whose error is 0 — the scan's own, or, where
+      // the compiler cut the finer levels away, the coarser ones it left as the new finest.
+      const leaves = (mesh) => model.metadata.primitives.filter((primitive) => primitive.mesh === mesh)
+        .flatMap((primitive) => primitive.pages).filter((page) => page.lodError === 0).reduce((sum, page) => sum + page.count / 3, 0);
+      const finest = cook ? [] : KEPT.map((_, k) => leaves(k)), scanned = finest[0];
+
       // `world.diagnostic.mode` swaps the image for a view of the engine's own work;
       // `world.pixelError` is how many pixels a coarser version may be off before a finer one
-      // is drawn: 0 draws the exact triangles, more draws fewer and bigger ones.
+      // is drawn: 0 draws the exact triangles, more draws fewer and bigger ones. `kept` turns to
+      // another copy of the bust, the camera moved with it: the same view of a bust built with
+      // a smaller finest level. Close up, its triangles stay larger; from far away all four draw
+      // the same coarse levels, since the compiler kept every level above the cut.
+      let shown = 0;
+      const turnTo = (k) => {
+        const step = bustAt(k) - bustAt(shown);
+        shown = k;
+        world.camera.position.x += step;
+        world.controls.target.x += step;
+        world.controls.update();
+        world.invalidate();
+      };
+
+      // The opening: the four copies side by side for four and a half seconds, each drawn as its
+      // finest triangles, then a glide to the copy chosen (the first), close up, where the
+      // difference is plain; a press or a wheel on the canvas hands the camera over at once.
+      if (!cook)
+        opening(world, (time) => {
+          const t = ease.inOut((time - 4.5) / 2.5), [to, at] = closeUp(shown);
+          const along = (from, end) => from.map((value, axis) => value + (end[axis] - value) * t);
+          world.camera.position.set(...along(ROW[0], to));
+          world.controls.target.set(...along(ROW[1], at));
+          return time < 7;
+        });
+
+      // The choice of copy only where the copies are: a scene opened by `?model=` has one.
       controls({
-        view: ['triangles', 'clusters', 'lod', 'pages', 'beauty'],
+        ...(cook ? {} : { kept: KEPT }),
+        view: ['triangles', 'clusters', 'lod', 'visibility', 'beauty'],
         pixelError: [0, 16, 0, 0.5],
         sideBySide: false,
-      }, (values) => {
+      }, (values, key) => {
+        if (key === 'kept' && !cook) turnTo(KEPT.indexOf(values.kept));
         world.diagnostic.mode = values.view;
         world.pixelError = values.pixelError;
         document.body.classList.toggle('split', values.sideBySide);
         if (values.sideBySide && !beauty) openBeauty();
         if (beauty) beauty.pixelError = values.pixelError;
         world.invalidate();
-      }, world);
-      const triangles = readout('trianglesDrawn'), pages = readout('pagesMemory');
+      });
+      const kept = cook ? null : readout('finestLevel'), triangles = readout('trianglesDrawn'), pages = readout('pagesMemory');
       world.onFrame(({ metrics }) => {
+        kept?.(say('finest', { kept: finest[shown].toLocaleString(language()), of: scanned.toLocaleString(language()), share: ((100 * finest[shown]) / scanned).toLocaleString(language(), { maximumFractionDigits: 1 }) }));
         triangles(metrics.selectedTriangles?.toLocaleString(language()) ?? '?');
         pages(String(metrics.residentPages ?? '?'));
         if (!beauty) return;
@@ -106,6 +153,14 @@
         beauty.camera.quaternion.copy(world.camera.quaternion);
       });
       world.invalidate();
+      addEventListener(
+        'pagehide',
+        () => {
+          beauty?.dispose();
+          world.dispose();
+        },
+        { once: true },
+      );
     </script>
   </body>
 </html>

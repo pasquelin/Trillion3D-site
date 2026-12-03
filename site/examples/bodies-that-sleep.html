@@ -1,0 +1,365 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Bodies that sleep</title>
+    <meta name="thumbnail" content="3.8" />
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #223046;
+      }
+      canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+        touch-action: none;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+    <script type="module">
+      import { createWorld, effect, geometry, light, material, math, object, texture, wrap } from '../runtime/engine.js';
+      import { canvasRay, controls, onClick, readout, words } from '../runtime/kit.js';
+      const say = words();
+
+      // A body at rest goes to sleep: the simulation stops solving it until something touches it,
+      // pushes it or wakes it. Jolt, the engine's physics, puts a body to sleep once it has moved
+      // less than a few centimetres a second for half a second, an island of bodies resting on each
+      // other together. Every body here shows its state, read each frame from
+      // `mesh.physics.asleep`: cool slate while it sleeps, glowing amber while it is simulated. A
+      // world whose bodies all sleep takes no step at all (`world.physics.stats.active` is 0).
+      const world = createWorld('view', { controls: 'orbit', physics: true });
+      world.exposure = 1;
+      const dusk = math.color('#223046');
+      world.scene.background = dusk;
+      world.scene.sky = { atmosphere: false, sun: false, skyLight: false, clouds: false, heightFog: { color: dusk.toArray(), near: 18, far: 46 } };
+      world.effects.add(effect.bloom({ intensity: 0.08 }));
+      world.camera.position.set(4.4, 3.7, 12.4);
+      world.controls.target.set(0.5, 2.7, -0.4);
+      world.controls.maxPolarAngle = 1.5;
+      world.controls.minDistance = 4;
+      world.controls.maxDistance = 30;
+
+      const canvasOf = (size, draw) => {
+        const sheet = document.createElement('canvas');
+        sheet.width = sheet.height = size;
+        draw(sheet.getContext('2d'));
+        return texture.canvas(sheet);
+      };
+      // The floor: slate tiles a metre wide, so that a fall reads by eye, reaching out to the haze
+      // on every side. It is a slab 4 m thick: a ball thrown at the click's speed meets it in any
+      // step, and only the thin pane can be tunnelled through.
+      const tiles = canvasOf(256, (pen) => {
+        pen.fillStyle = '#1d2026';
+        pen.fillRect(0, 0, 256, 256);
+        for (let x = 0; x < 2; x++)
+          for (let y = 0; y < 2; y++) {
+            const shade = 58 + ((x * 5 + y * 3) % 4) * 5;
+            pen.fillStyle = `rgb(${shade - 4}, ${shade + 2}, ${shade + 12})`;
+            pen.fillRect(x * 128 + 3, y * 128 + 3, 122, 122);
+          }
+      });
+      tiles.wrap = wrap.repeat;
+      tiles.repeat.set(80, 80);
+      const floor = object.mesh(geometry.box(160, 4, 160), material.meshStandard({ map: tiles, roughness: 0.55, physics: 'stone' }));
+      floor.position.y = -2;
+      floor.physics = 'static';
+      floor.castShadow = false;
+      world.scene.add(floor);
+      const sun = light.directional({ intensity: 3.2, color: '#ffe2c0', position: [-7, 15, 8], castShadow: true });
+      // A cool light from behind rims the blocks against the dusk.
+      const rim = light.directional({ intensity: 1.4, color: '#8fb6ff', position: [4, 6, -12] });
+      world.scene.add(sun, rim, light.hemisphere({ intensity: 0.9, color: '#a9c1e6', groundColor: '#26292e' }));
+
+      // Each body wears an instance of a parent material (`material.instance`)
+      // whose graph reads the matter's own picture — dressed stone, a crate's planks —
+      // and tints it by one parameter, `awake`: a cool slate light while the body sleeps, warm and
+      // glowing amber while it is simulated. A write to an instance's parameter
+      // (`instance.graph.set`) changes only the values the graph draws with: the mesh and its body
+      // stay as they are. A write to the material itself (`material.color`) or a new
+      // `mesh.material` is a change of the mesh, and its body is made again — awake.
+      const stoneFace = canvasOf(128, (pen) => {
+        pen.fillStyle = '#5d636b';
+        pen.fillRect(0, 0, 128, 128);
+        pen.fillStyle = '#979da5';
+        pen.fillRect(5, 5, 118, 118);
+        for (let k = 0; k < 420; k++) {
+          const s = 120 + ((k * 53) % 60);
+          pen.fillStyle = `rgba(${s}, ${s + 4}, ${s + 9}, 0.45)`;
+          pen.fillRect(6 + ((k * 41) % 114), 6 + ((k * 89) % 114), 2 + (k % 3), 2);
+        }
+      });
+      const crateFace = canvasOf(128, (pen) => {
+        for (let k = 0; k < 4; k++) (pen.fillStyle = k % 2 ? '#c8955c' : '#b98549'), pen.fillRect(0, k * 32, 128, 32);
+        pen.strokeStyle = '#7a4f28';
+        pen.lineWidth = 14;
+        pen.strokeRect(7, 7, 114, 114);
+      });
+      function sleepLook(picture, roughness, metallic, matter) {
+        const g = material.graph('surface');
+        const awake = g.scalarParameter('awake', 0);
+        const base = picture ? g.channel(g.textureSample(picture, { uv: g.texCoord(0) }), 'rgb') : g.constant(0.8, 0.82, 0.86);
+        g.output('baseColor', g.multiply(base, g.lerp(g.constant(0.5, 0.62, 0.85), g.constant(1, 0.74, 0.48), awake)));
+        g.output('emissive', g.multiply(g.multiply(base, g.constant(1, 0.28, 0.03)), g.multiply(awake, 1.2)));
+        // A graph draws every output itself: the roughness and the metalness are its own too.
+        g.output('roughness', g.constant(roughness));
+        g.output('metallic', g.constant(metallic));
+        return material.meshStandard({ graph: g, ...matter });
+      }
+      // What a body is made of (`PhysicsMatter`: density, friction, restitution): a preset named
+      // (`physics: 'stone'`), or a matter of its own, its three numbers written on the material —
+      // cork, 240 kg/m³: a ball of it weighs a thirtieth of the steel one, and barely shifts a block.
+      const corkFace = canvasOf(64, (pen) => {
+        pen.fillStyle = '#b48a5a';
+        pen.fillRect(0, 0, 64, 64);
+        for (let k = 0; k < 160; k++) (pen.fillStyle = k % 3 ? '#8a6238' : '#d2ae7c'), pen.fillRect((k * 37) % 64, (k * 23) % 64, 2, 2);
+      });
+      const parents = {
+        stone: sleepLook(stoneFace, 0.7, 0, { physics: 'stone' }),
+        wood: sleepLook(crateFace, 0.75, 0, { physics: 'wood' }),
+        steel: sleepLook(null, 0.3, 0.6, { physics: 'metal' }),
+        cork: sleepLook(corkFace, 0.9, 0, { density: 240, friction: 0.6, restitution: 0.5 }),
+      };
+      const shown = new Map();
+      const look = (matter) => material.instance(parents[matter]);
+      const paint = (mesh, on) => {
+        if (shown.get(mesh) === on) return;
+        shown.set(mesh, on);
+        mesh.material.graph.set('awake', on && ui.showSleep ? 1 : 0);
+      };
+
+      // ---- The lattice: 125 stone blocks hung in the air, 40 cm apart, made asleep
+      // (`startAwake: false`). A sleeping body is not simulated: gravity does not reach it, and it
+      // hangs where it was put until a body touches it, a push reaches it (`applyImpulse`) or
+      // `wake()` is called. A block struck falls onto the one below it, which wakes in turn: only
+      // the column under a blow comes down, the rest of the lattice sleeps on. How hard it falls is
+      // its own (`gravityScale`, the world's gravity times it, written live: 0 drifts, struck, until
+      // it sleeps again in the air) — a sleeping block hears it once it wakes. How hard every block
+      // and crate is to turn (`inertiaScale`, its inertia times it on each axis, at the same mass)
+      // is set when the body is made: a blow spins a light one, and slides a heavy one.
+      const blockShape = geometry.box(0.46, 0.46, 0.46);
+      const LATTICE = { n: 5, gap: 0.86, centre: [-1.6, 3.65, -0.6] };
+      const turning = () => [ui.inertia, ui.inertia, ui.inertia];
+      let bodies = [],
+        lattice = [];
+      const add = (mesh, options) => {
+        mesh.physics = options;
+        world.scene.add(mesh);
+        bodies.push(mesh);
+        return mesh;
+      };
+      function buildLattice(startAwake) {
+        const { n, gap, centre } = LATTICE;
+        for (let i = 0; i < n; i++)
+          for (let j = 0; j < n; j++)
+            for (let k = 0; k < n; k++) {
+              const block = object.mesh(blockShape, look('stone'));
+              block.position.set(centre[0] + (i - 2) * gap, centre[1] + (j - 2) * gap, centre[2] + (k - 2) * gap);
+              block.rotation.y = ((i * 7 + j * 3 + k * 5) % 5) * 0.06;
+              lattice.push(add(block, { type: 'dynamic', startAwake, gravityScale: ui.gravity, inertiaScale: turning() }));
+            }
+      }
+
+      // ---- A pyramid of crates made awake, as every body is by default: the simulation settles
+      // it, and a moment later, at rest, it falls asleep by itself. Its crates rest on each other,
+      // one island: a block falling on any of them wakes the whole pyramid.
+      const crateShape = geometry.box(0.62, 0.62, 0.62);
+      function buildPyramid() {
+        const rows = 5;
+        for (let row = 0; row < rows; row++)
+          for (let c = 0; c < rows - row; c++)
+            for (let d = 0; d < 2; d++) {
+              const crate = object.mesh(crateShape, look('wood'));
+              crate.position.set(2.4 + (c - (rows - row - 1) / 2) * 0.64, 0.31 + row * 0.63, -2.2 + d * 0.64);
+              add(crate, { type: 'dynamic', inertiaScale: turning() });
+            }
+      }
+
+      // ---- The pane: a sheet of glass 3 cm thick in a frame, facing the eye. At 60 steps a second
+      // a steel ball at 90 m/s moves 1.5 m between two steps, and a discrete collision test, made
+      // where each step ends, mostly finds it already past the glass: it tunnels through.
+      // Continuous collision (`ccd`, Jolt's linear cast)
+      // sweeps the ball along its whole step and stops it on the glass.
+      const PANE = { x: 4.6, z: 2.6, width: 2.2, height: 2.0, bottom: 0.45 };
+      const glass = material.meshPhysical({ color: '#d6ecff', roughness: 0.05, transmission: 0.85, thickness: 0.03, ior: 1.5, physics: 'glass' });
+      const pane = object.mesh(geometry.box(PANE.width, PANE.height, 0.03), glass);
+      pane.position.set(PANE.x, PANE.bottom + PANE.height / 2, PANE.z);
+      pane.physics = 'static';
+      pane.castShadow = false;
+      world.scene.add(pane);
+      const oak = material.meshStandard({ color: '#3a2c22', roughness: 0.7, physics: 'wood' });
+      const top = PANE.bottom + PANE.height;
+      for (const [sx, sy, x, y] of [
+        [0.12, top + 0.06, PANE.x - PANE.width / 2 - 0.06, (top + 0.06) / 2],
+        [0.12, top + 0.06, PANE.x + PANE.width / 2 + 0.06, (top + 0.06) / 2],
+        [PANE.width + 0.24, 0.12, PANE.x, PANE.bottom - 0.06],
+        [PANE.width + 0.24, 0.12, PANE.x, top + 0.06],
+      ]) {
+        const beam = object.mesh(geometry.box(sx, sy, 0.12), oak);
+        beam.position.set(x, y, PANE.z);
+        beam.physics = 'static';
+        world.scene.add(beam);
+      }
+      // The pane hears its contacts (`physics.on('contact')`): a ball it stopped. A ball found past
+      // it, within its frame, went through.
+      let stopped = 0,
+        through = 0;
+      pane.physics.on('contact', ({ other }) => {
+        const shot = shots.find((s) => s.ball === other);
+        if (shot && !shot.met) (shot.met = true), stopped++;
+      });
+      const side = (ball) => Math.sign(ball.position.z - PANE.z);
+
+      // ---- Thrown balls: a click throws a ball from the eye at the panel's speed — 30 m/s by
+      // default, half a metre a step, which no block and no floor can miss —, with or without
+      // continuous collision, of steel or of cork. A ball is a body like the others: it sleeps once
+      // at rest.
+      const ballShape = geometry.sphere(0.1, 32, 16);
+      let shots = [];
+      function launch(from, velocity) {
+        const ball = object.mesh(ballShape, look(ui.ball));
+        ball.position.copy(from);
+        add(ball, { type: 'dynamic', ccd: ui.ccd });
+        ball.physics.velocity.copy(velocity);
+        shots.push({ ball, side: side(ball), met: false });
+        if (shots.length > 16) {
+          const old = shots.shift().ball;
+          world.scene.remove(old);
+          bodies = bodies.filter((b) => b !== old);
+        }
+      }
+      function throwAt(x, y) {
+        const ray = canvasRay(world, x, y);
+        if (!ray) return;
+        const from = ray.origin.clone().addScaledVector(ray.direction, 0.8);
+        from.y -= 0.15;
+        launch(from, ray.direction.clone().multiplyScalar(ui.speed));
+      }
+      const throwFrom = (from, to, speed) => {
+        const start = math.vector3(...from);
+        launch(start, math.vector3(...to).sub(start).normalize().multiplyScalar(speed));
+      };
+      // At the pane, 90 m/s: a metre and a half between two steps, against 3 cm of glass. Each shot
+      // aims at another spot of it.
+      let fired = 0;
+      const fireAtPane = () => {
+        const k = fired++;
+        throwFrom([PANE.x + 0.4, 1.5, PANE.z + 7.4], [PANE.x + 0.6 * Math.sin(k * 2.4), PANE.bottom + PANE.height / 2 + 0.5 * Math.cos(k * 1.7), PANE.z], 90);
+      };
+      onClick(world.canvas, (event) => throwAt(event.offsetX, event.offsetY));
+
+      // ---- Debris (`decorative: true`): stone chips that meet the static world alone — they fall
+      // through the sleeping crates and wake none — and are simulated only in range and in view, at
+      // most `world.budget.physics.decorative` at once. A chip that falls asleep leaves the
+      // simulation for good, its mesh left where it came to rest: the bodies simulated count down.
+      const chipShape = geometry.box(0.14, 0.07, 0.1);
+      let chips = [];
+      function scatter() {
+        for (let k = 0; k < 48; k++) {
+          const chip = object.mesh(chipShape, look('stone'));
+          chip.position.set(1.2 + ((k * 37) % 29) / 10, 4.5 + (k % 6) * 0.35, -3 + ((k * 53) % 41) / 10);
+          chip.rotation.set(k * 0.7, k * 1.3, k * 0.4);
+          chips.push(add(chip, { type: 'dynamic', decorative: true }));
+        }
+        for (const old of chips.splice(0, Math.max(0, chips.length - 144))) {
+          world.scene.remove(old);
+          bodies = bodies.filter((b) => b !== old);
+        }
+      }
+      addEventListener('keydown', (event) => {
+        if (event.repeat) return;
+        if (event.code === 'KeyF') fireAtPane();
+        else if (event.code === 'KeyD') scatter();
+      });
+
+      function rebuild() {
+        for (const body of bodies) world.scene.remove(body);
+        bodies = [];
+        lattice = [];
+        chips = [];
+        shots = [];
+        shown.clear();
+        stopped = through = 0;
+        buildLattice(!ui.startAsleep);
+        buildPyramid();
+      }
+
+      const ui = controls(
+        {
+          startAsleep: true,
+          ccd: false,
+          speed: [5, 60, 30, 5],
+          ball: ['steel', 'cork'],
+          gravity: [0, 2, 1, 0.1],
+          inertia: [0.25, 4, 1, 0.25],
+          showSleep: true,
+          firePane: fireAtPane,
+          debris: scatter,
+          wakeAll: () => bodies.forEach((body) => body.physics.wake()),
+          rebuild,
+        },
+        (values, key) => {
+          if (key === 'showSleep') shown.clear();
+          if (key === 'gravity') for (const block of lattice) block.physics.gravityScale = values.gravity;
+          if (key === 'startAsleep' || key === 'inertia') rebuild();
+        },
+      );
+      const awakeLine = readout('awake'),
+        asleepLine = readout('asleep'),
+        stepLine = readout('step'),
+        paneLine = readout('pane'),
+        simulatedLine = readout('simulated');
+      rebuild();
+
+      // Each frame: every body's colour from its state, and the pane's tally — a ball past the
+      // pane's plane, within its frame, that it never stopped, went through.
+      world.onFrame(() => {
+        let asleep = 0;
+        for (const body of bodies) {
+          const sleeping = body.physics.asleep;
+          if (sleeping) asleep++;
+          paint(body, !sleeping);
+        }
+        for (const shot of shots) {
+          if (shot.met || shot.passed) continue;
+          const p = shot.ball.position;
+          if (side(shot.ball) !== shot.side && Math.abs(p.x - PANE.x) < PANE.width / 2 && p.y > PANE.bottom && p.y < top) {
+            shot.passed = true;
+            through++;
+          }
+        }
+        const { active, stepMs, bodies: simulated } = world.physics.stats;
+        simulatedLine(String(simulated));
+        awakeLine(String(active));
+        asleepLine(String(asleep));
+        stepLine(active ? say('ms', { ms: stepMs.toFixed(2) }) : say('resting'));
+        paneLine(say('pane', { stopped, through }));
+      });
+
+      // Until the first click, the page throws four balls of its own once its first image is
+      // drawn: one into the lattice, one at the base of the pyramid — asleep by then, it wakes
+      // whole —, another into the lattice, and one at the pane; then it scatters debris. Each throw
+      // at 25 m/s is aimed high by what gravity takes off it on the way.
+      const opening = [
+        [1.4, () => throwFrom([3.2, 6.2, 6.5], [-2.2, 3.9, -1.2], 25)],
+        [3.0, () => throwFrom([6, 1.2, 6], [2.4, 1.1, -1.9], 25)],
+        [4.4, () => throwFrom([-7, 5.6, 5], [-0.8, 5.2, -1.4], 25)],
+        [6.0, fireAtPane],
+        [7.5, scatter],
+      ];
+      let clock = -1;
+      world.canvas.addEventListener('pointerdown', () => (opening.length = 0), { once: true });
+      world.onFrame(({ delta, metrics }) => {
+        if (clock < 0 && metrics.frameVerdict === 'drawn' && world.physics.stats.bodies > 0) clock = 0;
+        if (clock < 0) return;
+        clock += delta;
+        while (opening.length && clock >= opening[0][0]) opening.shift()[1]();
+      });
+      addEventListener('pagehide', () => world.dispose(), { once: true });
+    </script>
+  </body>
+</html>

@@ -1,0 +1,190 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>A fatal shot</title>
+    <meta name="thumbnail" content="3" />
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #bcd4ec;
+      }
+      canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+        cursor: crosshair;
+      }
+      p {
+        position: absolute;
+        bottom: 0;
+        margin: 0.5rem;
+        color: white;
+        font: 12px system-ui;
+      }
+      a {
+        color: inherit;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+    <p>
+      Hero © Alban Pasquelin —
+      <a href="https://polyformproject.org/licenses/noncommercial/1.0.0/">PolyForm Noncommercial 1.0.0</a>.
+    </p>
+    <script type="module">
+      import { RAGDOLL_BEHAVIOURS, animation, createWorld, geometry, light, material, math, object } from '../runtime/engine.js';
+      import { controls, language, onClick, readout, words } from '../runtime/kit.js';
+      const say = words();
+
+      // One idea: a shot that kills. The engine's act `giveWay` lets every muscle go over a time:
+      // the legs give, the body falls and neither braces nor writhes. The catalogue's two rows of
+      // it: a bullet in the head drops it at once (`headShot`, 0 s), one in the body lets it sink
+      // (`shotRelax`, its muscles gone over 1.5 s). Both keep it down: no get-up.
+      const row = (id) => RAGDOLL_BEHAVIOURS.find((each) => each.id === id);
+      const HEAD = row('headShot'),
+        BODY = row('shotRelax');
+
+      const world = createWorld('view', { controls: 'orbit', physics: true });
+      world.exposure = 1;
+      world.scene.background = math.color('#bcd4ec');
+      world.scene.sky = { atmosphere: false, sun: false, skyLight: false, clouds: false };
+
+      // A WESTERN STREET AT NOON: dust underfoot, a saloon's false front behind Hero with its porch,
+      // windows and swing doors, a hitching rail and a barrel.
+      const look = (color, roughness = 0.85) => material.meshStandard({ color, roughness });
+      const put = (mesh, x, y, z) => (mesh.position.set(x, y, z), world.scene.add(mesh), mesh);
+      const block = (w, h, d, colour, x, y, z) => put(object.mesh(geometry.box(w, h, d), look(colour)), x, y, z);
+      const post = (r, h, colour, x, z) => put(object.mesh(geometry.cylinder(r, r, h, 12), look(colour)), x, h / 2, z);
+      block(16, 0.2, 12, '#c9a877', 0, -0.1, 0).physics = 'static';
+      block(7, 4.2, 0.25, '#8b5a3c', 0, 2.1, -4.0).physics = 'static';
+      block(7, 1.0, 0.25, '#7a4c31', 0, 4.7, -4.0);
+      for (const x of [-2.2, 2.2]) block(1.0, 1.1, 0.05, '#2a1d14', x, 2.0, -3.86);
+      block(1.3, 2.3, 0.05, '#1c130d', 0, 1.15, -3.86);
+      for (const x of [-0.32, 0.32]) block(0.6, 0.9, 0.04, '#a8754a', x, 1.3, -3.75);
+      block(7, 0.15, 1.6, '#7d5a3a', 0, 0.075, -3.1).physics = 'static';
+      block(7.2, 0.1, 1.8, '#6b4a30', 0, 3.0, -3.1);
+      for (const x of [-3.4, -1.2, 1.2, 3.4]) post(0.06, 2.95, '#6b4a30', x, -2.35);
+      for (const x of [2.0, 3.4]) post(0.05, 1.0, '#7a5a3a', x, -1.2);
+      block(1.5, 0.08, 0.08, '#7a5a3a', 2.7, 0.95, -1.2);
+      post(0.3, 0.85, '#6e4a2c', -2.6, -1.6).physics = 'static';
+      world.scene.add(
+        light.directional({ color: '#fff0d6', intensity: 3.2, castShadow: true, position: [3, 10, 4] }),
+        light.hemisphere({ color: '#cfe3ff', groundColor: '#a8885a', intensity: 1.1 }),
+      );
+
+      // The tracer, a tenth of a second from the gun — your hands, below and right of the eye.
+      const UP = math.vector3(0, 1, 0);
+      const tracer = put(object.mesh(geometry.cylinder(0.006, 0.006, 1, 6), material.meshBasic({ color: '#ffd27a', transparent: true, opacity: 0.95, blending: 'additive', depthWrite: false })), 0, -1, 0);
+      tracer.castShadow = false;
+      let flashing = 0;
+      const fire = (to) => {
+        const ahead = math.vector3().subVectors(world.controls.target, world.camera.position).normalize();
+        const from = math.vector3().copy(world.camera.position).addScaledVector(ahead, 0.4).addScaledVector(math.vector3().crossVectors(ahead, UP).normalize(), 0.15).addScaledVector(UP, -0.2);
+        tracer.position.copy(from).add(to).multiplyScalar(0.5);
+        tracer.scale.set(1, from.distanceTo(to), 1);
+        tracer.quaternion.setFromUnitVectors(UP, math.vector3().subVectors(to, from).normalize());
+        flashing = 0.1;
+      };
+
+      // HERO, breathing in its idle clip, facing you (+z); its ragdoll the one the compiler fitted to
+      // its skin, active: its muscles drive each part toward the clip.
+      const model = await world.scene.load('../assets/examples/hero/cache/native/full/manifest.json');
+      const clip = (name) => model.animations.find((each) => each.name === name);
+      animation.createMixer(model).clipAction(clip('idle')).play();
+      const ragdoll = await model.ragdoll();
+      ragdoll.mode = 'active';
+      ragdoll.getUpClips = { faceUp: clip('getUpFaceUp'), faceDown: clip('getUpFaceDown') };
+      // A push as the catalogue counts it, in the body's legs a second: `speed × leg × mass` N·s.
+      const SPEC = ragdoll.asset.parts;
+      const mass = SPEC.reduce((sum, part) => sum + part.mass, 0);
+      const pushOf = (speed) => speed * ragdoll.measures.leg * mass;
+
+      // THE PANEL: how long a body shot takes to let its muscles go — the row's own to start.
+      const ui = controls({
+        fade: [0, 5, BODY.params.seconds.default, 0.1],
+        reset: () => reset(),
+      });
+
+      // A CLICK fires from you, where the ray meets Hero, on the part the physics names there
+      // (`hit.part`). The head or the neck: the head shot's row; any other part: the body shot's.
+      // Its row's reflexes first (`reflexes: { getUp: 0 }`: it stays down), its act asked
+      // (`ragdoll.perform(id, { seconds })`: `giveWay`, the muscles gone over that time), then the
+      // bullet's plain push on that part, along the ray, at the row's own (`stimulus.speed`):
+      // `ragdoll.hit(point, impulse, part)`.
+      let clock = 0,
+        shot = null;
+      onClick(document.getElementById('view'), async (event) => {
+        const hit = await world.raycast({ x: event.offsetX, y: event.offsetY }, { exact: true, channels: ['prop'] });
+        if (hit?.object !== model || !hit.part) return;
+        const chosen = ['head', 'neck'].includes(hit.part.role) ? HEAD : BODY;
+        const seconds = chosen === BODY ? ui.fade : chosen.params.seconds.default;
+        ragdoll.reflexes = chosen.reflexes;
+        ragdoll.perform(chosen.id, { seconds });
+        const way = math.vector3().subVectors(hit.point, world.camera.position).normalize();
+        ragdoll.hit(hit.point, way.multiplyScalar(pushOf(chosen.stimulus.speed)), hit.part);
+        fire(hit.point);
+        shot ??= { part: hit.part, seconds };
+      });
+
+      // SPACE: the head shot as the catalogue shows it (`ragdoll.show('headShot')`): its reflexes,
+      // its act, then its bullet on the head, from in front.
+      function headShot() {
+        ragdoll.show(HEAD.id);
+        const head = ragdoll.part(HEAD.stimulus.role);
+        fire(math.vector3().fromArray(SPEC[head.index].center).applyQuaternion(head.quaternion).add(head.position).add(math.vector3(0, 0, SPEC[head.index].radius)));
+        shot ??= { part: head, seconds: HEAD.params.seconds.default };
+      }
+
+      // UP AGAIN on its spot: the act let go of, its reflexes back (`resetReflexes`: its get-up), the
+      // pose it lies in eased onto the clip over `RISE` s (`ragdoll.recover`, 'animated' meanwhile),
+      // then active again.
+      const RISE = 0.5;
+      let rising = 0;
+      function reset() {
+        shot = null;
+        if (ragdoll.acting('giveWay')) ragdoll.act('giveWay', null);
+        ragdoll.resetReflexes();
+        model.position.set(0, 0, 0);
+        model.quaternion.identity();
+        ragdoll.recover(RISE);
+        rising = RISE;
+      }
+      addEventListener('keydown', (event) => {
+        if (event.repeat) return;
+        if (event.code === 'Space') {
+          event.preventDefault();
+          headShot();
+        } else if (event.code === 'KeyR') reset();
+      });
+
+      // What it does, in a line: the first bullet, then how it lies.
+      const status = readout('status');
+      const partName = (part) => say(part.side < 0 ? 'left' : part.side > 0 ? 'right' : 'middle', { part: say(part.role) });
+      world.onFrame(({ delta }) => {
+        clock += delta;
+        tracer.visible = (flashing -= delta) > 0;
+        if (rising > 0 && (rising -= delta) <= 0 && ragdoll.mode === 'animated') ragdoll.mode = 'active';
+        if (!shot) status(say(ragdoll.mode === 'animated' ? 'gettingUp' : 'ready'));
+        else if (ragdoll.is('settled')) status(say('still'));
+        else if (shot.seconds === 0) status(say('dropped', { part: partName(shot.part) }));
+        else status(say('sinks', { part: partName(shot.part), seconds: shot.seconds.toLocaleString(language()) }));
+      });
+
+      // Down the street, as the other one in the duel: Hero, the saloon behind it.
+      world.camera.position.set(1.4, 1.5, 3.6);
+      world.controls.target.set(0, 0.9, -0.5);
+      world.controls.minDistance = 1.2;
+      world.controls.maxDistance = 9;
+      world.controls.maxPolarAngle = Math.PI / 2 - 0.05;
+      addEventListener('pagehide', () => world.dispose(), { once: true });
+
+      // Once by itself, a moment in: a bullet in the head.
+      while (clock < 1.5) await new Promise(requestAnimationFrame);
+      if (!shot) headShot();
+    </script>
+  </body>
+</html>
