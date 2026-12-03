@@ -62,7 +62,7 @@ test('the caches key is stable, and moves with the engine pin and with any scene
   assert.notEqual(cachesKey(downloaded, root), cachesKey(other, root), 'another downloaded source')
 })
 
-test('the clean-up keeps the release just published and main\'s, and deletes every draft', () => {
+test("the clean-up keeps the release just published and main's, and deletes every draft", () => {
   const published = (tagName: string) => ({ tagName, isDraft: false })
   const releases = [
     published('scenes-orca-1'),
