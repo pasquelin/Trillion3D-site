@@ -22,15 +22,16 @@
     <canvas id="view"></canvas>
     <script type="module">
       import { createWorld } from '../runtime/engine.js';
-      import { geometry, material, object, light, math, animation } from '../runtime/engine.js';
+      import { geometry, material, object, light, math, animation, pose } from '../runtime/engine.js';
       import { controls, readout } from '../runtime/kit.js';
 
       const world = createWorld('view');
+      world.exposure = 1;
       // A light haze down the canal: the far bridge pales into the sky. The fog is light, exposed
       // and tone-mapped like a surface, the background is not: this is the radiance the display
       // curve shows as #a8cfe6.
       world.scene.background = math.color('#a8cfe6');
-      world.scene.fog = { color: math.color([0.223, 0.607, 1.168]), density: 0.005 };
+      world.scene.sky = { atmosphere: false, sun: false, skyLight: false, clouds: false, heightFog: { color: [0.223, 0.607, 1.168], density: 0.005 } };
       const paint = (color, roughness = 0.75, metalness = 0) =>
         material.meshStandard({ color, roughness, metalness });
       const stone = paint('#b8aa91', 0.95);
@@ -95,40 +96,94 @@
       );
 
       const DURATION = 12;
-      world.camera.position.set(0, 4.6, 39);
-      world.camera.lookAt(0, 1.6, -50);
+      // The journey's five stops, 3 s apart: drifting from one quay toward the other and back, so
+      // the fronts slide past in parallax. The eye keeps one heading all the way, 89 m ahead, 3 m down.
+      const STOPS = [[0, 4.6, 39], [1.5, 4.4, 21], [-1.5, 4.8, 2], [1.2, 4.3, -19], [0, 4.6, -39]];
+      const ahead = (at) => [at[0], at[1] - 3, at[2] - 89];
+      world.camera.position.set(...STOPS[0]);
+      world.camera.lookAt(...ahead(STOPS[0]));
       world.scene.add(world.camera); // a scene descendant is advanced by the world's animation loop
       const mixer = animation.createMixer(world.camera);
       const journey = animation.clip('canal dolly', DURATION, [
-        animation.vectorTrack(
-          '.position',
-          [0, 3, 6, 9, 12],
-          // Drifting from one quay toward the other and back, so the fronts slide past in parallax.
-          [0, 4.6, 39, 1.5, 4.4, 21, -1.5, 4.8, 2, 1.2, 4.3, -19, 0, 4.6, -39],
-        ),
+        animation.vectorTrack('.position', STOPS.map((_, k) => (k * DURATION) / (STOPS.length - 1)), STOPS.flat()),
       ]);
       const action = mixer.clipAction(journey);
       action.loop = 'once';
       action.play();
 
+      // The same journey as views (`CameraPose`: where the eye stands, the point it looks at, and
+      // a field of view where it names one, else the camera's).
+      const VIEWS = STOPS.map((at) => ({ position: at, target: ahead(at) }));
+      // The view of image `k` of `images`, as `pose.runPath` spreads them: evenly over the path,
+      // eye and target in straight lines from one view to the next.
+      const viewAt = (k, images) => {
+        const span = (Math.min(k, images - 1) / (images - 1)) * (VIEWS.length - 1);
+        const i = Math.min(VIEWS.length - 2, Math.floor(span)), w = span - i;
+        const mix = (a, b) => a.map((v, j) => v + (b[j] - v) * w);
+        return { position: mix(VIEWS[i].position, VIEWS[i + 1].position), target: mix(VIEWS[i].target, VIEWS[i + 1].target) };
+      };
+      // The measured replay under way: the path's image drawn now (after four of warm-up) and the
+      // images asked; and whether it still comes by itself.
+      let path = null, auto = true;
+
       const values = controls(
-        { paused: false, replay: () => replay(), speed: [0.25, 2, 1] },
+        { paused: false, replay: () => replay(), speed: [0.25, 2, 1], measure: () => measure() },
         (next, key) => {
+          if (key) auto = false;
           if (!key || key === 'speed') action.timeScale = next.speed;
           if (key === 'paused') next.paused ? (action.playingNow = false) : action.play();
           world.invalidate();
         },
-        world,
       );
-      const progress = readout('progress');
+      const progress = readout('progress'), pathCpu = readout('pathCpu'), pathRate = readout('pathRate');
+      pathCpu('—');
+      pathRate('—');
       function replay() {
+        auto = false;
+        if (path) return;
         action.time = 0;
         action.play();
         mixer.update(0);
         if (values.paused) action.playingNow = false;
         world.invalidate();
       }
-      world.onFrame(() => progress(`${Math.round((action.clipTime() / DURATION) * 100)}%`));
+
+      // The journey replayed as a camera path and measured (`pose.runPath`): the views drawn through
+      // the world (a `PosedWorld`, whose camera lends the field and the near and far distances), one
+      // image a display frame after four to warm up, `images` of them over the path: 12 s on a 60 Hz
+      // screen at speed 1. It answers with each frame's metrics, their CPU time summarised (`cpu`)
+      // and the display's cadence (`cadence`). It draws the world's view itself while the world's
+      // own loop draws on beside it, and may leave out a display frame the path does not: the
+      // display frames are counted here, and the world's camera takes the path's view of the frame
+      // before each of the world's images (`camera.set` takes a CameraPose), so both draw one journey.
+      async function measure() {
+        auto = false;
+        if (path) return;
+        action.playingNow = false;
+        const mine = (path = { drawn: -4, images: Math.round((DURATION * 60) / values.speed) });
+        const count = () => {
+          if (path !== mine) return;
+          mine.drawn++;
+          requestAnimationFrame(count);
+        };
+        requestAnimationFrame(count);
+        const follow = world.beforeFrame(() => world.camera.set(viewAt(Math.max(0, path.drawn), path.images)));
+        pathCpu('…');
+        pathRate('…');
+        const run = await pose.runPath(world, VIEWS, { images: path.images }).finally(() => {
+          follow();
+          path = null;
+        });
+        action.seek(DURATION); // the dolly posed at its end, where the path left the eye
+        pathCpu(run.cpu ? run.cpu.p50.toFixed(2) : '—');
+        pathRate(run.cadence.fps ? run.cadence.fps.toFixed(0) : '—');
+      }
+      // The dolly once by itself, then, unless the panel was touched, the path measured.
+      world.onFrame(() => {
+        const done = path ? Math.max(0, path.drawn) / (path.images - 1) : action.clipTime() / DURATION;
+        progress(`${Math.round(Math.min(1, done) * 100)}%`);
+        if (auto && action.clipTime() >= DURATION) measure();
+      });
       world.invalidate();
       addEventListener('pagehide', () => world.dispose(), { once: true });
     </script>

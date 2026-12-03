@@ -1,0 +1,508 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Flames and a tornado</title>
+    <meta name="thumbnail" content="6" />
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #0e1424;
+      }
+      canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+    <script type="module">
+      import { buffer, createWorld, effect, geometry, light, material, math, object } from '../runtime/engine.js';
+      import { controls, language, onClick, pointerOnPlane, readout, seeded, valueNoise } from '../runtime/kit.js';
+
+      // A fire whirl crossing a field at night. Every flame, streamer, ember, wisp of smoke, cinder
+      // and leaf is a GPU particle, and what shapes the whirl are the emitters' force modules: a vortex that turns them about the eye and pulls them in (`vortex`), a point
+      // that draws the cinders and leaves in and burns them (`attractor`, its `killRadius`), a
+      // ceiling that ends the embers (`killVolume`), and flames that rise faster as they age
+      // (`speedOverLife`). Every force is placed in the emitter's frame: the page moves the
+      // emitters' origin, and the forces go with it.
+      const world = createWorld('view', { controls: 'orbit' });
+      world.exposure = 1;
+      const night = math.color('#0e1424');
+      world.scene.background = night;
+      world.scene.sky = { atmosphere: false, sun: false, skyLight: false, clouds: false, heightFog: { color: night.toArray(), near: 30, far: 85 } };
+      world.effects.add(effect.bloom({ intensity: 0.12 }));
+
+      // The field: dry earth, rocks, round hay bales and a fence, a cold moon, and the whirl's own
+      // light that goes with it and flickers.
+      const ground = object.mesh(geometry.cylinder(120, 120, 0.2, 128), material.meshStandard({ color: '#3a2f25', roughness: 0.95 }));
+      ground.position.y = -0.1;
+      world.scene.add(ground);
+      // Every rock is one unit sphere, flattened and sized by its scale; the bales, the posts and
+      // the rails likewise share one shape each.
+      const next = seeded(21);
+      const stone = material.meshStandard({ color: '#77706a', roughness: 0.85 }),
+        pebble = geometry.sphere(1, 14, 10);
+      for (let k = 0; k < 40; k++) {
+        const angle = next() * Math.PI * 2,
+          far = 4 + next() * 22,
+          size = 0.15 + next() ** 2 * 0.6;
+        const rock = object.mesh(pebble, stone);
+        rock.scale.set(1.3 * size, 0.6 * size, size);
+        rock.position.set(Math.cos(angle) * far, size * 0.25, Math.sin(angle) * far);
+        rock.rotation.y = next() * 3;
+        world.scene.add(rock);
+      }
+      // A round bale, written vertex by vertex: a profile from the middle of one end out to the
+      // rim, round its edge, along its side and in to the middle of the other end, turned about
+      // its axis. Its ends carry the roll's spiral, a ridge that steps out a layer of hay at every
+      // turn; its side, lumps of hay. Each ring's last vertex is its first again (an index that
+      // wraps), so the surface closes without a seam — the engine's `geometry.lathe` writes its
+      // last column apart from its first, which can show a hairline crack there —, and the engine
+      // finds its normals (`computeVertexNormals`). The colours, one a vertex (`vertexColors`),
+      // darken the spiral's grooves and streak the side.
+      const noise = valueNoise({ math });
+      const baleShape = () => {
+        const R = 0.75,
+          HALF = 0.6,
+          ROUND = 0.07,
+          AROUND = 64,
+          PITCH = 0.075,
+          RIDGE = 0.012,
+          ACROSS = 40;
+        const profile = [];
+        for (let k = 0; k <= ACROSS; k++) profile.push([((R - ROUND) * k) / ACROSS, -HALF, -1]);
+        for (let k = 1; k < 6; k++) profile.push([R - ROUND + ROUND * Math.sin((k / 6) * (Math.PI / 2)), -HALF + ROUND - ROUND * Math.cos((k / 6) * (Math.PI / 2)), 0]);
+        for (let k = 0; k <= 12; k++) profile.push([R, -HALF + ROUND + (2 * (HALF - ROUND) * k) / 12, 0]);
+        for (let k = 1; k < 6; k++) profile.push([R - ROUND + ROUND * Math.cos((k / 6) * (Math.PI / 2)), HALF - ROUND + ROUND * Math.sin((k / 6) * (Math.PI / 2)), 0]);
+        for (let k = ACROSS; k >= 0; k--) profile.push([((R - ROUND) * k) / ACROSS, HALF, 1]);
+        const at = [],
+          shade = [],
+          cuts = [];
+        for (const [r, y, end] of profile)
+          for (let j = 0; j < AROUND; j++) {
+            const phi = (j / AROUND) * Math.PI * 2,
+              [c, s] = [Math.cos(phi), Math.sin(phi)];
+            let radius = r,
+              height = y,
+              tone;
+            if (end) {
+              // The spiral fades out at the very middle, where every angle meets.
+              const groove = (0.5 + 0.5 * Math.sin((2 * Math.PI * r) / PITCH - end * phi)) * Math.min(1, r / 0.12);
+              height += end * (RIDGE * groove + 0.03 * (1 - (r / R) ** 2));
+              tone = 1 - 0.45 * Math.min(1, r / 0.12) + 0.45 * groove;
+            } else {
+              const lump = noise(c * 3 + 7, s * 3 + 7, y * 5);
+              radius += 0.012 * lump + 0.02 * (1 - (y / HALF) ** 2);
+              tone = 0.8 + 0.2 * noise(c * 9 + 3, s * 9 + 3, y * 1.5, 1);
+            }
+            at.push(radius * s, height, radius * c);
+            shade.push(tone, tone, tone);
+          }
+        for (let i = 0; i + 1 < profile.length; i++)
+          for (let j = 0; j < AROUND; j++) {
+            const a = i * AROUND + j,
+              b = i * AROUND + ((j + 1) % AROUND),
+              c = b + AROUND,
+              d = a + AROUND;
+            cuts.push(a, b, c, a, c, d);
+          }
+        const shape = geometry.createBuffer({ position: buffer.float32(new Float32Array(at), 3), color: buffer.float32(new Float32Array(shade), 3), index: buffer.uint32(cuts) });
+        shape.computeVertexNormals();
+        return shape;
+      };
+      const hay = material.meshStandard({ color: '#8a7a52', roughness: 1, vertexColors: true }),
+        roll = baleShape();
+      // Each bale laid on its side (its axis turned level), then turned about the upright.
+      for (const [x, z, turn] of [[-9, -6, 0.3], [-7.6, -7.4, 1.2], [8, -9, 0.7], [11, 4, 2.1], [-12, 7, 1.6]]) {
+        const bale = object.mesh(roll, hay),
+          lying = object.group();
+        bale.rotation.x = Math.PI / 2;
+        lying.add(bale);
+        lying.rotation.y = turn;
+        lying.position.set(x, 0.72, z);
+        world.scene.add(lying);
+      }
+      const wood = material.meshStandard({ color: '#4a3826', roughness: 0.9 }),
+        upright = geometry.box(0.14, 1.3, 0.14),
+        bar = geometry.box(3, 0.08, 0.06);
+      for (let k = 0; k < 13; k++) {
+        const post = object.mesh(upright, wood);
+        post.position.set(-18 + k * 3, 0.65, -14);
+        world.scene.add(post);
+        if (k < 12)
+          for (const y of [0.5, 1.05]) {
+            const rail = object.mesh(bar, wood);
+            rail.position.set(-16.5 + k * 3, y, -14);
+            world.scene.add(rail);
+          }
+      }
+      // The whirl's light: `FIRE` candelas, flickered about at every frame. It casts no shadow
+      // (`castShadow: false`): a lamp moved at every frame has its six shadow maps drawn afresh at
+      // every frame — a moved light's cached shadow pages are thrown away —, a cost the page
+      // spares the GPU for the particles.
+      const FIRE = 160;
+      const moon = light.directional({ color: '#7d93d6', intensity: 0.35, castShadow: false, position: [-8, 12, 6] });
+      const fireLight = light.point({ color: '#ff7b30', intensity: FIRE, intensityUnits: 'candelas', distance: 30, castShadow: false, position: [0, 2.5, 0] });
+      world.scene.add(moon, fireLight, light.hemisphere({ color: '#1c2540', groundColor: '#0d0907', intensity: 0.4 }));
+
+      // Far enough back that the whole column shows, from the field to the ceiling 12 m up, a
+      // third of the way down the view.
+      world.camera.position.set(-6, 2, 24);
+      world.controls.target.set(0, 7.5, 0);
+      world.controls.minDistance = 6;
+      world.controls.maxDistance = 50;
+      world.controls.maxPolarAngle = Math.PI / 2 - 0.04;
+      addEventListener('pagehide', () => world.dispose(), { once: true });
+
+      // The flames' picture, painted here: 8 × 8 frames of a tongue of fire, narrow as it rises,
+      // swaying, torn by noise, a white core in an orange body, its opacity straight.
+      const FRAME = 64,
+        GRID = 8;
+      const sheet = new Uint8ClampedArray(FRAME * GRID * FRAME * GRID * 4);
+      for (let frame = 0; frame < GRID * GRID; frame++) {
+        const t = frame / (GRID * GRID);
+        for (let y = 0; y < FRAME; y++)
+          for (let x = 0; x < FRAME; x++) {
+            const u = ((x + 0.5) / FRAME) * 2 - 1,
+              v = 1 - (y + 0.5) / FRAME;
+            const sway = 0.2 * Math.sin(v * 5 - t * Math.PI * 4) * v + 0.12 * noise(v * 3 - t * 4, t * 3);
+            const width = 0.6 * (1 - v) ** 0.7 * (0.85 + 0.15 * Math.sin(t * Math.PI * 2 + v * 4));
+            const away = Math.abs(u - sway) / Math.max(width, 1e-3) + 0.35 * Math.max(0, noise(u * 4, v * 6 - t * 10, 1));
+            const body = Math.max(0, 1 - away) * Math.min(1, v * 8) * Math.min(1, (1 - v) * 3);
+            const core = Math.max(0, 1 - away * 2.2) * Math.min(1, (1 - v) * 1.6);
+            const k = ((Math.floor(frame / GRID) * FRAME + y) * FRAME * GRID + (frame % GRID) * FRAME + x) * 4;
+            sheet[k] = 255;
+            sheet[k + 1] = 120 + 135 * core;
+            sheet[k + 2] = 40 + 200 * core * core;
+            sheet[k + 3] = 255 * body ** 1.3;
+          }
+      }
+      // The smoke's picture: four round puffs in a 2 × 2 grid, frayed by noise, white, their
+      // opacity straight; each puff draws one at its birth (`mode: 'random'`).
+      const PUFF = 64;
+      const puffs = new Uint8ClampedArray(PUFF * 2 * PUFF * 2 * 4);
+      for (let frame = 0; frame < 4; frame++)
+        for (let y = 0; y < PUFF; y++)
+          for (let x = 0; x < PUFF; x++) {
+            const u = ((x + 0.5) / PUFF) * 2 - 1,
+              v = ((y + 0.5) / PUFF) * 2 - 1;
+            const fray = 0.65 * noise(u * 2.5 + frame * 7, v * 2.5, 4) + 0.35 * noise(u * 6, v * 6 + frame * 5, 5);
+            const cover = Math.max(0, 1 - Math.hypot(u, v) - 0.3 * (0.5 - fray)) ** 1.5 * (0.6 + 0.6 * fray);
+            const k = (((frame >> 1) * PUFF + y) * PUFF * 2 + (frame & 1) * PUFF + x) * 4;
+            puffs[k] = puffs[k + 1] = puffs[k + 2] = 255;
+            puffs[k + 3] = 255 * Math.min(1, Math.max(0, cover));
+          }
+      const [flamePicture, puffPicture] = await Promise.all([
+        createImageBitmap(new ImageData(sheet, FRAME * GRID, FRAME * GRID), { premultiplyAlpha: 'none', colorSpaceConversion: 'none' }),
+        createImageBitmap(new ImageData(puffs, PUFF * 2, PUFF * 2), { premultiplyAlpha: 'none', colorSpaceConversion: 'none' }),
+      ]);
+
+      // The vortex, the same for every pool but for its share: how fast it turns the particles
+      // about the upright axis through the eye, radians a second (`vortex.speed`), and how hard it
+      // pulls them toward that axis, metres per second squared (`vortex.pull`). The flames are
+      // spun and pulled hardest; the streamers spun but hardly pulled, so they keep their radius;
+      // the smoke, the embers and the field's inflow less. The whirl starts at `SPIN` and `PULL`,
+      // which the controls then change.
+      const UP = [0, 1, 0],
+        SPIN = 4,
+        PULL = 5;
+      const SHARES = {
+        flames: [1, 1],
+        streamers: [1, 0.05],
+        smoke: [0.7, 0.25],
+        embers: [0.6, 0.15],
+        cinders: [0.35, 0.1],
+        leaves: [0.35, 0.1],
+      };
+      const vortexOf = (spin, pull, pool) => ({ axis: UP, center: [0, 0, 0], speed: spin * SHARES[pool][0], pull: pull * SHARES[pool][1] });
+
+      // Each pool's capacity holds what its rate gives over its longest life: none of its
+      // particles is cut short by the ring, so the counts below are what the forces leave.
+
+      // The flames: born on a disc round the eye, pulled into a column and spun round it; they
+      // rise slowly, then faster as they age (`speedOverLife` multiplies their motion), so the
+      // column thins and stretches upward — to some 8 m, under the embers' ceiling. Few and
+      // middling: every flame is a card drawn over the ones behind it, and the column's cost is
+      // the sum of their areas on the screen.
+      const flames = world.particles.add({
+        capacity: 1200,
+        rate: 560,
+        lifetime: [1.2, 2],
+        shape: { kind: 'disc', radius: 1.2 },
+        speed: [1, 2.5],
+        spread: 0.25,
+        acceleration: [0, 4, 0],
+        drag: 0.9,
+        vortex: vortexOf(SPIN, PULL, 'flames'),
+        curlNoise: { strength: 2.5, frequency: 0.3, pan: [0, 2, 0] },
+        speedOverLife: [{ at: 0, value: 0.4 }, { at: 0.4, value: 1 }, { at: 1, value: 2 }],
+        blend: 'additive',
+        size: [0.45, 0.75],
+        rotation: [-0.3, 0.3],
+        flipbook: { image: flamePicture, grid: [GRID, GRID], blend: true },
+        sizeOverLife: [{ at: 0, value: 0.7 }, { at: 0.3, value: 1.3 }, { at: 1, value: 0.9 }],
+        colorOverLife: [
+          { at: 0, color: [1.3, 1.05, 0.8, 1] },
+          { at: 0.35, color: [1, 0.5, 0.15, 0.9] },
+          { at: 0.75, color: [0.7, 0.2, 0.04, 0.6] },
+          { at: 1, color: [0.35, 0.05, 0.01, 0] },
+        ],
+        sortPriority: 1,
+        seed: 1,
+      });
+
+      // Streamers of fire: each a thin ribbon through the particles one emitter spawns at a point
+      // off the axis (`ribbon`, drawn through them in birth order, its half width their size).
+      // They rise, and the vortex turns them about the eye as they go: a stream that would rise
+      // straight comes out as a helix, orange at its foot, red and gone above. No flipbook on
+      // them: a ribbon spans its picture whole along its length, and the flames' tongue would be
+      // stretched into one long tongue; the band's own soft edges read as fire.
+      const STREAMERS = 4;
+      const streamers = Array.from({ length: STREAMERS }, (_, k) =>
+        world.particles.add({
+          capacity: 170,
+          rate: 80,
+          lifetime: 2,
+          shape: { kind: 'point', offset: [Math.cos((k * 2 * Math.PI) / STREAMERS) * 1.5, 0.4, Math.sin((k * 2 * Math.PI) / STREAMERS) * 1.5] },
+          speed: 3,
+          acceleration: [0, 1.5, 0],
+          drag: 0.3,
+          vortex: vortexOf(SPIN, PULL, 'streamers'),
+          speedOverLife: [{ at: 0, value: 0.6 }, { at: 1, value: 1.5 }],
+          ribbon: {},
+          blend: 'additive',
+          size: 0.1,
+          sizeOverLife: [{ at: 0, value: 0.4 }, { at: 0.15, value: 1 }, { at: 1, value: 0.5 }],
+          colorOverLife: [
+            { at: 0, color: [1.8, 0.9, 0.3, 0.9] },
+            { at: 0.3, color: [1.2, 0.4, 0.08, 0.7] },
+            { at: 0.7, color: [0.5, 0.08, 0.01, 0.25] },
+            { at: 1, color: [0.2, 0.02, 0, 0] },
+          ],
+          sortPriority: 1,
+          seed: 10 + k,
+        }),
+      );
+
+      // Smoke, the column the whirl draws up: big soft puffs from the top of the flames, spun by
+      // the same vortex, so the turning shows in the column itself. A particle is not lit — its
+      // colour is the light it gives —, so night smoke is given the dim colours of what the
+      // fire would show of it: warm and faint where it leaves the flames, near black above, a
+      // shade lighter than the sky behind. Drawn the farthest first from the eye (`sort:
+      // 'viewDistance'`) as cover (`premultiplied`), and under the fire whatever their places (a
+      // lower `sortPriority`).
+      const smoke = world.particles.add({
+        capacity: 170,
+        rate: 32,
+        lifetime: 5,
+        shape: { kind: 'disc', radius: 1, offset: [0, 2.5, 0] },
+        speed: [1, 2],
+        spread: 0.3,
+        acceleration: [0, 0.8, 0],
+        drag: 0.3,
+        vortex: vortexOf(SPIN, PULL, 'smoke'),
+        curlNoise: { strength: 1.2, frequency: 0.25, pan: [0, 1, 0] },
+        blend: 'premultiplied',
+        sort: 'viewDistance',
+        flipbook: { image: puffPicture, grid: [2, 2], mode: 'random' },
+        size: [0.6, 1],
+        rotation: [0, 6.28],
+        spin: [-0.3, 0.3],
+        sizeOverLife: [{ at: 0, value: 0.8 }, { at: 1, value: 2.6 }],
+        colorOverLife: [
+          { at: 0, color: [0.05, 0.025, 0.01, 0] },
+          { at: 0.12, color: [0.04, 0.024, 0.016, 0.5] },
+          { at: 0.5, color: [0.016, 0.015, 0.017, 0.4] },
+          { at: 1, color: [0.009, 0.009, 0.011, 0] },
+        ],
+        sortPriority: 0,
+        seed: 5,
+      });
+
+      // The embers: thrown up the column, spun by the vortex, streaked along their way; a
+      // ceiling 12 m up kills those that reach it (`killVolume`, a box in the emitter's frame,
+      // here 80 m wide and 6 m deep), so the column of sparks ends flat there. Without it they
+      // fly on, out of the top of the view.
+      const CEILING = { kind: 'box', center: [0, 15, 0], size: [80, 6, 80] };
+      const embers = world.particles.add({
+        capacity: 6400,
+        rate: 1400,
+        lifetime: 4.5,
+        shape: { kind: 'cylinder', radius: 1.3, height: 1.5, offset: [0, 0.8, 0] },
+        speed: [3, 6],
+        spread: 0.35,
+        acceleration: [0, 1.8, 0],
+        drag: 0.35,
+        vortex: vortexOf(SPIN, PULL, 'embers'),
+        curlNoise: { strength: 3, frequency: 0.4, pan: [0, 1.5, 0] },
+        speedOverLife: [{ at: 0, value: 1 }, { at: 1, value: 1.6 }],
+        killVolume: CEILING,
+        blend: 'additive',
+        size: [0.012, 0.028],
+        align: 'velocity',
+        stretch: 0.08,
+        color: [[1, 0.7, 0.3, 1], [1, 0.45, 0.12, 1]],
+        colorOverLife: [{ at: 0, color: [2.2, 1.8, 1.2, 1] }, { at: 0.6, color: [0.9, 0.5, 0.25, 0.8] }, { at: 1, color: [0.5, 0.1, 0.02, 0] }],
+        sortPriority: 1,
+        seed: 2,
+      });
+
+      // What the field gives the whirl: glowing cinders and dry leaves, born on a ring round the
+      // eye and drawn toward its foot by an attractor (`attractor`: metres per second squared
+      // toward a point, weakening to its `radius` by `falloff`) while the vortex spins them; one
+      // that reaches the fire burns (`killRadius`), so the inflow spirals into the flames and ends
+      // there. The stronger the pull, the more of them burn before their time.
+      const INFLOW = 4.5;
+      const inflow = (strength) => ({ position: [0, 0.8, 0], strength, radius: 14, falloff: 0.5, killRadius: 1.2 });
+      const cinders = world.particles.add({
+        capacity: 6800,
+        rate: 1200,
+        lifetime: 5.5,
+        shape: { kind: 'disc', radius: 10, innerRadius: 3, offset: [0, 0.15, 0] },
+        speed: [0.1, 0.6],
+        spread: 0.6,
+        acceleration: [0, 0.1, 0],
+        drag: 0.9,
+        vortex: vortexOf(SPIN, PULL, 'cinders'),
+        attractor: inflow(INFLOW),
+        blend: 'additive',
+        align: 'velocity',
+        stretch: 0.12,
+        size: [0.01, 0.02],
+        colorOverLife: [
+          { at: 0, color: [0.5, 0.16, 0.03, 0] },
+          { at: 0.25, color: [0.8, 0.32, 0.07, 0.8] },
+          { at: 1, color: [2, 1, 0.35, 1] },
+        ],
+        seed: 3,
+      });
+      // The leaves tumble as they come (a mesh a particle, `mesh`, its size its length in
+      // metres), the dim brown the fire shows of them against the field, and those longest in
+      // the whirl smoulder. A leaf is a pointed blade, its two triangles listed twice, once in
+      // each winding: the engine culls a mesh particle's faces turned away from the view and has
+      // no two-sided option, so the page gives the blade a back face of its own.
+      const leaf = {
+        positions: [0, 0, 0.55, 0.2, 0, 0.05, 0, 0, -0.45, -0.2, 0, 0.05],
+        indices: [0, 1, 2, 0, 2, 3, 0, 2, 1, 0, 3, 2],
+      };
+      const leaves = world.particles.add({
+        capacity: 1300,
+        rate: 220,
+        lifetime: 5.5,
+        shape: { kind: 'disc', radius: 10, innerRadius: 3, offset: [0, 0.3, 0] },
+        speed: [0.3, 1.5],
+        spread: 0.8,
+        acceleration: [0, 0.3, 0],
+        drag: 0.8,
+        vortex: vortexOf(SPIN, PULL, 'leaves'),
+        attractor: inflow(INFLOW),
+        curlNoise: { strength: 1.5, frequency: 0.5 },
+        mesh: leaf,
+        blend: 'premultiplied',
+        size: [0.25, 0.4],
+        rotation: [0, 6.28],
+        spin: [-8, 8],
+        color: [[0.07, 0.04, 0.018, 1], [0.045, 0.026, 0.012, 1]],
+        colorOverLife: [
+          { at: 0, color: [1, 1, 1, 0] },
+          { at: 0.08, color: [1, 1, 1, 1] },
+          { at: 0.8, color: [1.4, 1.1, 0.9, 1] },
+          { at: 1, color: [5, 2, 0.6, 1] },
+        ],
+        seed: 4,
+      });
+
+      const pools = [['flames', flames], ['smoke', smoke], ['embers', embers], ['cinders', cinders], ['leaves', leaves], ...streamers.map((each) => ['streamers', each])];
+
+      // Where the eye goes: under the pointer while it hovers over the field with no button down
+      // (a drag turns the view); a tap or a click puts it at a spot and leaves it there — a touch
+      // screen has no hover —; with neither, or 'Wander by itself' on, it wanders. It walks there
+      // at its own pace, and every emitter's origin with it: the particles already born stay
+      // where they are (a world-space pool), the forces go with the eye, so the column leans and
+      // catches up.
+      const eye = [0, 0, 0],
+        aim = [0, 0, 0];
+      let steer = 'wander';
+      const aimAt = (event) => {
+        const met = pointerOnPlane(world, event);
+        if (!met) return false;
+        const [x, z] = met,
+          keep = Math.min(1, 16 / Math.max(Math.hypot(x, z), 1e-6));
+        aim[0] = x * keep;
+        aim[2] = z * keep;
+        return true;
+      };
+      world.canvas.addEventListener('pointermove', (event) => {
+        if (event.buttons || event.pointerType === 'touch') return;
+        if (aimAt(event)) steer = 'pointer';
+      });
+      world.canvas.addEventListener('pointerleave', () => {
+        if (steer === 'pointer') steer = 'wander';
+      });
+      onClick(world.canvas, (event) => {
+        if (aimAt(event)) steer = 'placed';
+      });
+
+      const ui = controls(
+        {
+          spin: [0, 8, SPIN, 0.1],
+          pull: [0, 12, PULL, 0.1],
+          ceiling: true,
+          inflow: [0, 10, INFLOW, 0.1],
+          wander: false,
+        },
+        (values, key) => {
+          if (key === undefined || key === 'spin' || key === 'pull')
+            for (const [name, emitter] of pools) emitter.update({ vortex: vortexOf(values.spin, values.pull, name) });
+          if (key === 'ceiling') embers.update({ killVolume: values.ceiling ? CEILING : undefined });
+          if (key === 'inflow') for (const emitter of [cinders, leaves]) emitter.update({ attractor: inflow(values.inflow) });
+        },
+      );
+      // What the forces do, counted by the GPU (`alive`, a few images late): the embers the
+      // ceiling ends, and the cinders and leaves the attractor burns.
+      const alive = readout('alive'),
+        emberCount = readout('embers'),
+        drawnIn = readout('drawnIn'),
+        eyeAt = readout('eye');
+
+      let clock = 0;
+      world.beforeFrame(({ delta }) => {
+        clock += delta;
+        // Wandering: a slow loop across the field, widening from the middle over the first
+        // seconds.
+        if (ui.wander || steer === 'wander') {
+          const reach = Math.min(1, Math.max(0, (clock - 6) / 14));
+          aim[0] = -6 * reach * Math.sin(clock * 0.21);
+          aim[2] = 4 * reach * Math.sin(clock * 0.34);
+        }
+        const dx = aim[0] - eye[0],
+          dz = aim[2] - eye[2],
+          gap = Math.hypot(dx, dz),
+          step = Math.min(gap, 2.5 * delta);
+        if (gap > 1e-4) {
+          eye[0] += (dx / gap) * step;
+          eye[2] += (dz / gap) * step;
+        }
+        for (const [, emitter] of pools) emitter.update({ origin: eye });
+        fireLight.position.set(eye[0], 2.5, eye[2]);
+        fireLight.intensity = FIRE * (0.8 + 0.14 * noise(clock * 6, 0, 2) + 0.06 * noise(clock * 17, 0, 3));
+        world.invalidate();
+      });
+      let since = 1;
+      world.onFrame(({ delta }) => {
+        if ((since += delta) < 0.25) return;
+        since = 0;
+        const count = (n) => n.toLocaleString(language());
+        alive(count(pools.reduce((sum, [, each]) => sum + each.alive, 0)));
+        emberCount(count(embers.alive));
+        drawnIn(count(cinders.alive + leaves.alive));
+        eyeAt(`${eye[0].toFixed(1)} m, ${eye[2].toFixed(1)} m`);
+      });
+    </script>
+  </body>
+</html>

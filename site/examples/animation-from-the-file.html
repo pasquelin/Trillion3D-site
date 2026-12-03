@@ -3,7 +3,7 @@
   <head>
     <meta charset="utf-8" />
     <title>Animation from the file</title>
-    <meta name="thumbnail" content="4" />
+    <meta name="thumbnail" content="6" />
     <style>
       html,
       body {
@@ -31,137 +31,139 @@
   <body>
     <canvas id="view"></canvas>
     <p>
-      CesiumMan © 2017 Cesium —
-      <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>.
-      <a
-        href="https://github.com/KhronosGroup/glTF-Sample-Assets/blob/main/LICENSES/LicenseRef-LegalMark-Cesium.txt"
-        >Cesium logo notice</a
-      >.
+      Hero © Alban Pasquelin —
+      <a href="https://polyformproject.org/licenses/noncommercial/1.0.0/">PolyForm Noncommercial 1.0.0</a>.
     </p>
     <script type="module">
-      import {
-        createWorld,
-        animation,
-        effect,
-        geometry,
-        light,
-        material,
-        math,
-        object,
-      } from '../runtime/engine.js';
-      import { controls } from '../runtime/kit.js';
+      import { createWorld, animation, effect, geometry, light, material, math, object } from '../runtime/engine.js';
+      import { controls, readout, words } from '../runtime/kit.js';
+      const say = words();
 
+      // EVERY CLIP A FILE CARRIES. A model's file holds its animations beside its meshes and its
+      // skeleton; loaded, they are the model's `animations`: clips of tracks — a bone's position or
+      // rotation keyed over time — ready for a mixer to play. Nothing of the motion is written in
+      // this page: it asks the file what clips it holds and gives each one a Hero of its own, round
+      // a turntable that brings one to the front.
       const world = createWorld('view', { controls: 'orbit' });
+      world.exposure = 1;
       world.scene.background = math.color('#110e18');
 
-      // A zoetrope: a turntable, its rim of bulbs, and walkers in a ring on it. The walkers stand
-      // in place while the deck turns under them, back against their stride.
-      const RADIUS = 2.4;
+      const first = await world.scene.load('../assets/examples/hero/cache/native/full/manifest.json');
+      const clips = first.animations;
+      if (!clips.length) throw new Error('Hero must keep its clips');
+      const models = [first, ...(await Promise.all(clips.slice(1).map(() => world.scene.load('../assets/examples/hero/cache/native/full/manifest.json'))))];
+
+      // The turntable: a walnut deck under a rim of bulbs, a Hero facing out every 1.8 m or more,
+      // so that no two of them touch whatever they play. The brass of the hub and the rim is half
+      // a metal: a full metal shows only what it reflects, and this dark room gives it nothing.
+      const RADIUS = Math.max(2.4, (clips.length * 1.8) / (2 * Math.PI));
       const walnut = material.meshPhysical({ color: '#5a3424', roughness: 0.35, clearcoat: 0.8 });
-      const brass = material.meshStandard({ color: '#d9a74e', roughness: 0.25, metalness: 0.9 });
-      const floor = object.mesh(
-        geometry.cylinder(14, 14, 0.2, 96),
-        material.meshStandard({ color: '#1a1622', roughness: 0.6 }),
-      );
+      const brass = material.meshStandard({ color: '#c9973f', roughness: 0.32, metalness: 0.45 });
+      const floor = object.mesh(geometry.cylinder(30, 30, 0.2, 96), material.meshStandard({ color: '#1a1622', roughness: 0.6 }));
       floor.position.y = -0.3;
-      const carousel = object.group();
-      const deck = object.mesh(geometry.cylinder(3.3, 3.4, 0.2, 128), walnut);
-      deck.position.y = -0.1;
-      const rim = object.mesh(geometry.torus(3.35, 0.04, 12, 192), brass);
+      const deck = object.group();
+      const top = object.mesh(geometry.cylinder(RADIUS + 0.9, RADIUS + 1, 0.2, 192), walnut);
+      top.position.y = -0.1;
+      const rim = object.mesh(geometry.torus(RADIUS + 0.95, 0.04, 12, 320), brass);
       rim.rotation.x = Math.PI / 2;
-      const hub = object.mesh(geometry.cylinder(0.25, 0.35, 1.6, 48), brass);
+      const hub = object.mesh(geometry.cylinder(0.3, 0.42, 1.6, 48), brass);
       hub.position.y = 0.8;
-      const finial = object.mesh(geometry.sphere(0.32, 48, 32), brass);
-      finial.position.y = 1.75;
-      carousel.add(deck, rim, hub, finial);
+      const finial = object.mesh(geometry.sphere(0.36, 48, 32), brass);
+      finial.position.y = 1.78;
+      deck.add(top, rim, hub, finial);
       const bulb = geometry.sphere(0.05, 16, 12);
-      const glow = material.meshStandard({
-        color: '#000000',
-        emissive: '#ffcf7a',
-        emissiveIntensity: 7,
-      });
-      for (let i = 0; i < 64; i++) {
-        const angle = (i / 64) * Math.PI * 2;
+      const glow = material.meshStandard({ color: '#000000', emissive: '#ffcf7a', emissiveIntensity: 7 });
+      const BULBS = Math.round(RADIUS * 26);
+      for (let i = 0; i < BULBS; i++) {
+        const angle = (i / BULBS) * Math.PI * 2;
         const lamp = object.mesh(bulb, glow);
-        lamp.position.set(Math.sin(angle) * 3.42, -0.1, Math.cos(angle) * 3.42);
-        carousel.add(lamp);
+        lamp.position.set(Math.sin(angle) * (RADIUS + 1.02), -0.1, Math.cos(angle) * (RADIUS + 1.02));
+        lamp.castShadow = false;
+        deck.add(lamp);
       }
-      world.scene.add(floor, carousel);
+      world.scene.add(floor, deck);
 
-      // The walkers are the file's: each loads the model and plays the clip it carries, the walk
-      // the file was saved with. Nothing of the motion is written here.
-      const MOST = 16;
-      const walkers = await Promise.all(
-        Array.from({ length: MOST }, async () => {
-          const model = await world.scene.load(
-            '../assets/examples/cesium-man/cache/native/full/manifest.json',
-          );
-          const clip = model.animations[0];
-          if (!clip) throw new Error('The compiled sample must retain its animation');
-          const holder = object.group();
-          holder.add(model);
-          world.scene.add(holder);
-          return { holder, action: animation.createMixer(model).clipAction(clip).play(), clip };
-        }),
-      );
+      // What each clip asks of its player, read from the clip itself:
+      //  - one that moves `Root` (a walk, the jog, the run) carries the robot at its feet: that
+      //    motion is taken out (`action.rootMotion`), and it walks on the spot;
+      //  - one that turns `Root` (the quarter turns) has its turn applied
+      //    (`mixer.applyRootMotion`): the robot turns a quarter at a time where it stands;
+      //  - one that ends where it starts loops, again from its start (`loop: 'repeat'`); one that
+      //    ends elsewhere — getting up from the floor — would snap back each lap, so it plays back
+      //    and forth (`'pingpong'`). Its tracks' first and last keys tell, but the root joint's,
+      //    whose move is root motion (a rotation's two signs are one turn).
+      const turns = (clip) => clip.tracks.some((track) => track.name === 'Root.quaternion');
+      const endsAsItStarts = (clip) =>
+        clip.tracks.every((track) => {
+          if (track.name.startsWith('Root.')) return true;
+          const width = track.values.length / track.times.length, last = track.values.length - width;
+          if (width === 4) {
+            let dot = 0;
+            for (let c = 0; c < 4; c++) dot += track.values[c] * track.values[last + c];
+            return Math.abs(dot) > 0.9995;
+          }
+          for (let c = 0; c < width; c++) if (Math.abs(track.values[c] - track.values[last + c]) > 0.01) return false;
+          return true;
+        });
 
-      world.scene.add(
-        light.spot({
-          color: '#fff1dc',
-          intensity: 90,
-          position: [0, 8, 0],
-          target: [0, 0, 0],
-          angle: 0.62,
-          penumbra: 0.5,
-          castShadow: true,
-        }),
-        light.directional({ color: '#8fb2ff', intensity: 1.2, position: [-5, 3, -6] }),
-        light.hemisphere({ color: '#b9b3ff', groundColor: '#1a1622', intensity: 0.35 }),
-      );
-      world.effects.add(effect.bloom({ intensity: 0.08, radius: 1.2 }));
-      world.camera.position.set(4.3, 2.5, 5.1);
-      world.controls.target.set(0, 0.8, 0);
-      world.controls.maxPolarAngle = Math.PI / 2 - 0.08;
-      world.controls.maxDistance = 20;
-
-      // The walkers stand round the ring, each facing along it, and each starts the clip a share
-      // of its length later than the one before: round the ring, the poses read as one stride.
-      // A planted foot goes back under its walker at the pace the walk covers ground — 0.9 m a
-      // second at speed 1, measured off the file's clip —, and the deck turns back under the feet at that pace, so they hold
-      // on it; a negative speed plays the clip backwards and turns the deck forward.
-      const WALK = 0.9;
-      // The deck follows the first walker's clip time, so it keeps step with the feet whatever
-      // the frame rate: `played` is the time it has turned for.
-      const lead = walkers[0].action;
-      let played = 0;
-      controls(
-        { walkers: [1, MOST, 12, 1], speed: [-1.5, 2, 1] },
-        (values, key) => {
-          walkers.forEach(({ holder, action, clip }, index) => {
-            const shown = index < values.walkers;
-            holder.visible = shown;
-            action.timeScale = values.speed;
-            if (key !== undefined && key !== 'walkers') return;
-            // A hidden walker stops playing; the shown ones are laid out round the ring again.
-            if (!shown) {
-              action.stop();
-              return;
-            }
-            const angle = (index / values.walkers) * Math.PI * 2;
-            holder.position.set(Math.sin(angle) * RADIUS, 0, Math.cos(angle) * RADIUS);
-            holder.rotation.y = angle + Math.PI / 2;
-            action.play().seek((index / values.walkers) * clip.duration);
-          });
-          played = lead.time;
-          world.invalidate();
-        },
-        world,
-      );
-      // Ahead of each frame, after the clips have stepped: the deck is drawn where the feet are.
-      world.beforeFrame(() => {
-        carousel.rotation.y -= (WALK / RADIUS) * (lead.time - played);
-        played = lead.time;
+      // Each Hero plays one clip of the file, on a mixer of its own, from a moment of its own.
+      const actions = models.map((model, i) => {
+        const angle = (i / clips.length) * Math.PI * 2;
+        model.position.set(Math.sin(angle) * RADIUS, 0, Math.cos(angle) * RADIUS);
+        model.rotation.y = angle;
+        deck.add(model);
+        const mixer = animation.createMixer(model);
+        mixer.rootBone = 'Root';
+        mixer.applyRootMotion = turns(clips[i]);
+        const action = mixer.clipAction(clips[i]);
+        action.rootMotion = true;
+        action.loop = endsAsItStarts(clips[i]) ? 'repeat' : 'pingpong';
+        return action.play().seek((i * 0.37) % clips[i].duration);
       });
+
+      // The light is the front place's: a narrow spotlight on the Hero there, a cool edge from
+      // behind; the rest of the table stays in the bulbs' glow.
+      world.scene.add(
+        light.spot({ color: '#fff1dc', intensity: 220, intensityUnits: 'candelas', position: [0, 6.5, RADIUS + 3], target: [0, 0.8, RADIUS], outerConeAngle: 0.2, innerConeAngle: 0.1, castShadow: true }),
+        light.spot({ color: '#ffd7a0', intensity: 18, intensityUnits: 'candelas', position: [0, 9, 0], target: [0, 0, 0], outerConeAngle: 0.75, innerConeAngle: 0.4, castShadow: false }),
+        light.directional({ color: '#8fb2ff', intensity: 0.6, position: [-5, 3, -6], castShadow: false }),
+        light.hemisphere({ color: '#b9b3ff', groundColor: '#1a1622', intensity: 0.15 }),
+      );
+      world.effects.add(effect.bloom({ intensity: 0.08, sizeScale: 4.8 }));
+      // Close on the front place, a little from the right: its Hero whole, its neighbours at the
+      // edges of the frame.
+      world.camera.position.set(0.9, 1.7, RADIUS + 3.4);
+      world.controls.target.set(0, 0.95, RADIUS - 0.1);
+      world.controls.maxPolarAngle = Math.PI / 2 - 0.08;
+      world.controls.maxDistance = 24;
+
+      // The panel: which clip comes to the front — or each in turn, four seconds at the front —,
+      // and how fast every clip plays (a negative speed plays them backwards). The readouts say
+      // what the file holds for the clip at the front: its length, its tracks and their keys.
+      const names = clips.map((clip) => clip.name);
+      const ui = controls({ clip: ['all', ...names], speed: [-1, 2, 1, 0.05] }, (values) => {
+        for (const action of actions) action.timeScale = values.speed;
+      });
+      const held = readout('clips'), front = readout('front'), length = readout('length'), tracks = readout('tracks'), keys = readout('keys');
+      held(`${clips.length}`);
+      let turn = 0, tour = 0;
+      world.beforeFrame(({ delta }) => {
+        // The deck's angle that brings Hero `i` to the front (+z) is −its angle round the deck.
+        tour += delta;
+        const chosen = names.indexOf(ui.clip);
+        const shown = chosen >= 0 ? chosen : Math.floor(tour / 4) % clips.length;
+        const want = -(shown / clips.length) * Math.PI * 2;
+        const gap = Math.atan2(Math.sin(want - turn), Math.cos(want - turn));
+        turn += gap * (1 - Math.exp(-2.5 * delta));
+        deck.rotation.y = turn;
+        const at = (((Math.round((-turn / (Math.PI * 2)) * clips.length) % clips.length) + clips.length) % clips.length);
+        const clip = clips[at];
+        front(say(clip.name));
+        length(`${clip.duration.toFixed(2)} s`);
+        tracks(`${clip.tracks.length}`);
+        keys(`${clip.tracks.reduce((sum, track) => sum + track.times.length, 0)}`);
+      });
+      addEventListener('pagehide', () => world.dispose(), { once: true });
     </script>
   </body>
 </html>

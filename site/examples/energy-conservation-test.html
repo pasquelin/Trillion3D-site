@@ -1,0 +1,280 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Energy conservation test</title>
+    <meta name="thumbnail" content="9" />
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #1a1d24;
+      }
+      canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+      }
+      #kept {
+        position: absolute;
+        inset: 0;
+        pointer-events: none;
+        font: 600 13px/1 ui-monospace, SFMono-Regular, Menlo, monospace;
+        color: #f4f6fa;
+      }
+      #kept span {
+        position: absolute;
+        padding: 3px 6px;
+        border-radius: 6px;
+        background: #000a;
+        white-space: nowrap;
+      }
+      @media (max-width: 700px) {
+        #kept {
+          font-size: 10px;
+        }
+        #kept span {
+          padding: 2px 4px;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+    <div id="kept"></div>
+    <script type="module">
+      import { createWorld, geometry, material, object, light, math, capture } from '../runtime/engine.js';
+      import { controls, readout } from '../runtime/kit.js';
+
+      const world = createWorld('view', { controls: 'orbit' });
+      world.exposure = 1;
+      // The display curve and the lens's vignette off (`world.toneMapping`, `world.vignette`): a
+      // pixel's bytes are its light times the exposure, sRGB-encoded, the same over the whole
+      // picture, so the eye can compare a ball with the grey round it and the page can read back how
+      // much light each ball returns (below).
+      world.toneMapping = 'none';
+      world.vignette = 0;
+      world.scene.background = math.color('#1a1d24');
+
+      // THE BALLS: twenty-one, all white. The top row is a white metal — a mirror that reflects
+      // every colour whole, F0 = 1 —, the middle row a white paint: a diffuse base of albedo 1 under
+      // a dielectric's highlight; the bottom row the same paint (roughness ½) under a clear varnish
+      // (`meshPhysical`, `clearcoat` 1). Left to right the roughness climbs from 0 to 1: the metal's,
+      // the paint's, the varnish's. A ball that neither makes nor loses light returns, from a world
+      // that shines the same from every side, exactly what that world shines: it vanishes into it.
+      // That is the white furnace test.
+      // The rows stand 1.45 m apart, room under each ball for its figure.
+      const COLUMNS = 7, SPACING = 1.08, RADIUS = 0.44;
+      const ROWS = [
+        { y: 1.45, matter: (roughness) => material.meshStandard({ color: '#ffffff', metalness: 1, roughness }) },
+        { y: 0, matter: (roughness) => material.meshStandard({ color: '#ffffff', metalness: 0, roughness }) },
+        {
+          y: -1.45,
+          matter: (roughness) =>
+            material.meshPhysical({ color: '#ffffff', metalness: 0, roughness: 0.5, clearcoat: 1, clearcoatRoughness: roughness }),
+        },
+      ];
+      const ball = geometry.sphere(RADIUS, 96, 48);
+      const balls = [];
+      for (const [row, { y, matter }] of ROWS.entries())
+        for (let column = 0; column < COLUMNS; column++) {
+          const mesh = object.mesh(ball, matter(column / (COLUMNS - 1)));
+          mesh.position.set((column - (COLUMNS - 1) / 2) * SPACING, y, 0);
+          world.scene.add(mesh);
+          balls.push({ mesh, row, column });
+        }
+
+      // The studio the balls hang in when the test is off, with nothing behind them, so that in
+      // the furnace they are seen against its light alone: two softboxes (`rectArea`) for long
+      // highlights, a warm key light from the right, and a sky and floor fill (`hemisphere`).
+      for (const [width, height, at] of [[9, 1.2, [0, 4.5, 3]], [1.4, 4, [-7, 0.5, 2]]]) {
+        const softbox = light.rectArea({ color: '#fff4e6', intensity: 3, intensityUnits: 'nits', width, height, position: at });
+        softbox.lookAt(0, 0, 0);
+        world.scene.add(softbox);
+      }
+      world.scene.add(light.directional({ intensity: 1.6, color: '#fff1de', position: [5, 6, 6] }));
+      world.scene.add(light.hemisphere({ color: '#a9b8d6', groundColor: '#3a3430', intensity: 1 }));
+      // The balls are measured where they stand: their outline drawn from their finest clusters
+      // (`world.pixelError`, the error a coarser cluster may show, in pixels), not a coarser cut.
+      world.pixelError = 0.25;
+
+      // The camera faces the grid's middle, as far as fills about 80 % of the view's width with it
+      // (6.4 m on a wide screen; farther on a narrow one, so all seven columns show).
+      const GRID = (COLUMNS - 1) * SPACING + 2 * RADIUS;
+      {
+        const { clientWidth: w, clientHeight: h } = world.canvas;
+        const across = 2 * Math.tan((world.camera.fov * Math.PI) / 360) * (w / Math.max(1, h));
+        world.camera.position.set(0, 0.1, Math.max(6.4, GRID / 0.82 / across));
+      }
+      world.controls.target.set(0, -0.1, 0);
+      world.controls.minDistance = 3;
+      world.controls.maxDistance = 26;
+
+      // THE FURNACE (`world.shading`): the engine replaces every
+      // pixel of the lit image by the light its surface sends to the eye from a uniform world of
+      // radiance 0.5, worked out by sampling the surface's own lobes — the specular lobe's half
+      // vectors, the cosine hemisphere and the clear coat's lobe, `shadingFurnaceTestSampleCount`
+      // samples each, weighed by the power heuristic. What no surface covers shows the 0.5 itself.
+      // It runs only where the project allows it (`shadingFurnaceTestEnableForProject`).
+      // Two other shading settings change what the balls return: `shadingRoughDiffuse`, the
+      // energy-preserving rough diffuse (Lambert's where off), and `shadingAccurate`, the exact
+      // height-correlated Smith visibility of the GGX lobe (its cheaper approximation where off).
+      //
+      // WHAT IT FINDS. Each sample lights the surface as a lamp does (a directional light through
+      // the lit pass's own surface term), so the furnace tests the lamps' lobes. The rough metals
+      // come back darker: a GGX lobe scatters the light once, and what the microfacets would bounce
+      // on to one another is lost — at roughness 1 two thirds of it, as the engine's own GGX energy
+      // table says (its directional albedo E is about 0.33 there). The engine gives that light back
+      // to the environment's reflections by the table (× 1 + F0 (1 − E) / E), not to the lamps'.
+      // The white paint comes back a few percent brighter: its diffuse base is not dimmed by the
+      // share its highlight already took; the varnish adds its own highlight over the paint, which
+      // sees it through the coat's absorption alone. The mirror (roughness 0, held at the engine's
+      // floor of 0.02) is a spike the furnace samples badly: its disc is speckled, and its figure
+      // wanders with the samples — that figure is the furnace's sampling error, not light the
+      // metal makes.
+      //
+      // A write of `world.shading` is read by the next image, but it moves none of the revisions
+      // that tell the world its view changed, so a still view stays held on the image before it
+      // (reported to the engine). The page moves the camera a micrometre, one way then the other,
+      // to have that next image drawn.
+      let nudge = 1e-6;
+      const redraw = () => {
+        world.camera.position.x += nudge = -nudge;
+        world.invalidate();
+      };
+      let measureSoon = () => {};
+      // `furnace` stays the first toggle of the panel: the F key below clicks the first checkbox.
+      const ui = controls(
+        {
+          furnace: true,
+          samples: ['64', '16', '256', '1024'],
+          roughDiffuse: true,
+          exactVisibility: true,
+        },
+        (values) => {
+          world.shading = {
+            shadingFurnaceTest: values.furnace,
+            shadingFurnaceTestEnableForProject: true,
+            shadingFurnaceTestSampleCount: Number(values.samples),
+            shadingRoughDiffuse: values.roughDiffuse,
+            shadingAccurate: values.exactVisibility,
+          };
+          redraw();
+          measureSoon();
+        },
+      );
+      addEventListener('keydown', (event) => {
+        if (event.code !== 'KeyF' || event.repeat) return;
+        const panel = [...document.querySelectorAll('[data-example-overlay]')].find((host) => host.shadowRoot)?.shadowRoot;
+        panel?.querySelector('details [data-rows] input[type=checkbox]')?.click();
+      });
+      const metalKept = readout('metalKept'), paintKept = readout('paintKept'), coatKept = readout('coatKept');
+      const samplesRead = readout('samples');
+
+      // THE MEASURE. The page asks the engine for the view again, offscreen and small
+      // (`capture.buffer`, display bytes, top row first), and reads each ball's disc: undoing the sRGB
+      // encoding, and the exposure, gives its light, which divided by the furnace's 0.5 is the share
+      // of the light the ball returns (the grey round the balls reads 0.5 exactly). It reads the view
+      // once the world holds every page it draws (`world.awaitPages`), then each time the camera
+      // stops and a setting changes.
+      const FURNACE = 0.5;
+      const toLinear = (byte) => {
+        const c = byte / 255;
+        return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+      };
+      const labels = document.getElementById('kept');
+      for (const entry of balls) labels.append((entry.tag = document.createElement('span')));
+      let left = 0, top = 0, width = 1, height = 1;
+      const fit = () => {
+        ({ left, top, width, height } = world.canvas.getBoundingClientRect());
+        world.camera.aspect = width / Math.max(1, height);
+      };
+      fit();
+      new ResizeObserver(fit).observe(world.canvas);
+      const eye = math.vector3();
+      // Where a world point lands, 0 to 1 across and down the view, and its depth; null behind.
+      const onView = (x, y, z) => {
+        eye.set(x, y, z).applyMatrix4(world.camera.matrixWorldInverse);
+        if (-eye.z <= world.camera.near) return null;
+        const depth = -eye.z;
+        eye.applyMatrix4(world.camera.projectionMatrix);
+        return { u: (1 + eye.x) / 2, v: (1 - eye.y) / 2, depth };
+      };
+      let measuring = false, wanted = false, measured = false;
+      async function measure() {
+        if (measuring) return void (wanted = true);
+        measuring = true;
+        wanted = false;
+        const w = 480, h = Math.max(1, Math.round((480 * height) / Math.max(1, width)));
+        const { data } = await capture.buffer(world, { width: w, height: h });
+        const lightAt = (u, v) => {
+          const x = Math.min(w - 1, Math.max(0, Math.round(u * w - 0.5))), y = Math.min(h - 1, Math.max(0, Math.round(v * h - 0.5)));
+          const at = (y * w + x) * 4;
+          return (toLinear(data[at]) + toLinear(data[at + 1]) + toLinear(data[at + 2])) / 3;
+        };
+        world.camera.updateWorldMatrix(true, false);
+        for (const entry of balls) {
+          const { x, y, z } = entry.mesh.position;
+          const centre = onView(x, y, z);
+          if (!centre) continue;
+          // The disc: a grid of points within half the ball's radius on the view, its mean.
+          const reach = (RADIUS * 0.5) / (centre.depth * Math.tan((world.camera.fov * Math.PI) / 360) * 2);
+          let sum = 0, count = 0;
+          for (let i = -5; i <= 5; i++)
+            for (let j = -5; j <= 5; j++) {
+              if (i * i + j * j > 25) continue;
+              sum += lightAt(centre.u + (i / 5) * reach * (height / width), centre.v + (j / 5) * reach);
+              count++;
+            }
+          entry.kept = sum / count / (FURNACE * world.exposure);
+        }
+        measured = true;
+        const shares = (row) => balls.filter((entry) => entry.row === row).map((entry) => entry.kept * 100);
+        const range = (values) => `${Math.min(...values).toFixed(0)}–${Math.max(...values).toFixed(0)} %`;
+        metalKept(range(shares(0)));
+        paintKept(range(shares(1)));
+        coatKept(range(shares(2)));
+        place();
+        measuring = false;
+        if (wanted) measureSoon();
+      }
+      // A measure is asked half a second after the last change, of a setting or of the camera.
+      let timer = 0, ready = false;
+      measureSoon = () => {
+        measured = false;
+        clearTimeout(timer);
+        if (ready) timer = setTimeout(() => ui.furnace && measure(), 500);
+      };
+      world.awaitPages().then(() => ((ready = true), measureSoon()));
+
+      // The labels follow the balls on the page; a camera that moved asks for a new measure.
+      function place() {
+        world.camera.updateWorldMatrix(true, false);
+        for (const entry of balls) {
+          const { x, y, z } = entry.mesh.position;
+          const below = onView(x, y - RADIUS - 0.12, z);
+          const show = ui.furnace && measured && below !== null && entry.kept !== undefined;
+          entry.tag.style.display = show ? '' : 'none';
+          if (!show) continue;
+          entry.tag.textContent = `${(entry.kept * 100).toFixed(width < 700 ? 0 : 1)} %`;
+          entry.tag.style.transform = `translate(${(left + below.u * width).toFixed(1)}px, ${(top + below.v * height).toFixed(1)}px) translate(-50%, 0)`;
+        }
+      }
+      const lastPose = [];
+      world.onFrame(() => {
+        samplesRead(ui.furnace ? `3 × ${ui.samples}` : '—');
+        if (!ui.furnace) for (const line of [metalKept, paintKept, coatKept]) line('—');
+        world.camera.updateWorldMatrix(true, false);
+        const pose = world.camera.matrixWorld.elements;
+        if (pose.some((value, k) => value !== lastPose[k])) {
+          lastPose.splice(0, pose.length, ...pose);
+          measureSoon();
+        }
+        place();
+      });
+      addEventListener('pagehide', () => world.dispose(), { once: true });
+      world.invalidate();
+    </script>
+  </body>
+</html>

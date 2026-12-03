@@ -1,0 +1,205 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>A joint that breaks</title>
+    <meta name="thumbnail" content="3" />
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #cfd6de;
+      }
+      canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+      }
+      p {
+        position: absolute;
+        bottom: 0;
+        margin: 0.5rem;
+        color: white;
+        font: 12px system-ui;
+      }
+      a {
+        color: inherit;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+    <p>
+      Hero © Alban Pasquelin —
+      <a href="https://polyformproject.org/licenses/noncommercial/1.0.0/">PolyForm Noncommercial 1.0.0</a>.
+    </p>
+    <script type="module">
+      import { RAGDOLL_BEHAVIOURS, animation, createWorld, geometry, light, material, math, object, texture, wrap } from '../runtime/engine.js';
+      import { controls, onClick, readout, stage, words } from '../runtime/kit.js';
+      const say = words();
+
+      // One idea: a joint that breaks. Given a strength, the engine's ragdoll breaks a joint forced
+      // past its limits harder than its bone stands: the joint turns loose beyond them and all that
+      // hangs below it goes limp, the body standing on if it can — a leg or its back broken, it
+      // falls. At a strength of 0 every joint is whole again. The catalogue's row `fracture` sets it
+      // (`ragdoll.tuning = { fracture }`) and shows it with a blow on the right hand.
+      const FRACTURE = RAGDOLL_BEHAVIOURS.find((row) => row.id === 'fracture');
+
+      const world = createWorld('view', { controls: 'orbit', physics: true });
+      world.exposure = 1;
+      stage(world, { geometry, light, material, math, object, texture, wrap }, { width: 12, depth: 10 });
+
+      // A ROBOT TEST BAY: a square of hazard tiles Hero stands in, a steel gantry over it, and a
+      // work lamp on a stand lighting it from the front.
+      const look = (color, roughness = 0.6, metalness = 0) => material.meshStandard({ color, roughness, metalness });
+      const put = (mesh, x, y, z) => (mesh.position.set(x, y, z), world.scene.add(mesh), mesh);
+      const tiles = [look('#e0b21c'), look('#1d1f22')];
+      for (let k = 0; k < 12; k++)
+        for (const [x, z, w, d] of [[-1.1 + k * 0.2, -1.2, 0.2, 0.12], [-1.1 + k * 0.2, 1.2, 0.2, 0.12], [-1.2, -1.1 + k * 0.2, 0.12, 0.2], [1.2, -1.1 + k * 0.2, 0.12, 0.2]])
+          put(object.mesh(geometry.box(w, 0.004, d), tiles[k % 2]), x, 0.002, z).castShadow = false;
+      const steel = look('#5d646d', 0.4, 0.7);
+      for (const x of [-1.7, 1.7]) put(object.mesh(geometry.box(0.14, 3.2, 0.14), steel), x, 1.6, -1.6).physics = 'static';
+      put(object.mesh(geometry.box(3.54, 0.16, 0.16), steel), 0, 3.2, -1.6);
+      put(object.mesh(geometry.cylinder(0.02, 0.02, 2.2, 8), steel), 2.2, 1.1, 1.7);
+      const lamp = put(object.mesh(geometry.box(0.32, 0.22, 0.12), look('#202327', 0.5, 0.4)), 2.2, 2.25, 1.7);
+      lamp.lookAt(0, 1, 0);
+      world.scene.add(light.spot({ color: '#fff1d8', intensity: 40, intensityUnits: 'candelas', distance: 10, outerConeAngle: 0.6, innerConeAngle: 0.3, castShadow: true, position: [2.1, 2.2, 1.55], target: [0, 1, 0] }));
+
+      // HERO, breathing in its idle clip, facing the eye (+z); its ragdoll the one the compiler
+      // fitted to its skin, active: its muscles drive each part toward the clip.
+      const model = await world.scene.load('../assets/examples/hero/cache/native/full/manifest.json');
+      const clip = (name) => model.animations.find((each) => each.name === name);
+      animation.createMixer(model).clipAction(clip('idle')).play();
+      const ragdoll = await model.ragdoll();
+      ragdoll.mode = 'active';
+      ragdoll.getUpClips = { faceUp: clip('getUpFaceUp'), faceDown: clip('getUpFaceDown') };
+      const SPEC = ragdoll.asset.parts;
+      // A push as the catalogue counts it, in the body's legs a second: `speed × leg × mass` N·s.
+      const mass = SPEC.reduce((sum, part) => sum + part.mass, 0);
+      const pushOf = (speed) => speed * ragdoll.measures.leg * mass;
+      const centreOf = (part) => math.vector3().fromArray(SPEC[part.index].center).applyQuaternion(part.quaternion).add(part.position);
+
+      // A clock of the frames to wait on: `await after(s)` says whether the turn is still the latest.
+      let clock = 0,
+        turn = 0;
+      const waits = [];
+      const after = (seconds, mine = turn) => new Promise((done) => waits.push({ at: clock + seconds, done: () => done(mine === turn) }));
+
+      // A flash where a blow lands, for a moment.
+      const flash = put(object.mesh(geometry.sphere(0.06, 12, 8), material.meshBasic({ color: '#ffe08a', transparent: true, opacity: 0.9, blending: 'additive', depthWrite: false })), 0, -1, 0);
+      flash.castShadow = false;
+      let flashing = 0;
+      const flashAt = (point) => (flash.position.copy(point), (flashing = 0.15));
+
+      // ITS BONES, as strong as the panel says: the row's trigger, `ragdoll.perform('fracture',
+      // { strength })`, sets the tuning group `fracture` — its give and its time at the row's own
+      // defaults. The blow a click lands starts at the row's own push (`stimulus.speed`).
+      const ui = controls(
+        {
+          strike: () => play(),
+          reset: () => reset(),
+          bones: [0, 2, FRACTURE.params.strength.default, 0.05],
+          blow: [2, 80, Math.min(80, Math.max(2, Math.round(pushOf(FRACTURE.stimulus.speed)))), 1],
+        },
+        (values, key) => (!key || key === 'bones') && ragdoll.perform('fracture', { strength: values.bones }),
+      );
+
+      // WHOLE AGAIN and up: its bones' strength 0 — every broken joint whole —, the pose it lies in
+      // eased onto the clip (`ragdoll.recover`, 'animated' meanwhile), active again, then its
+      // strength given back. The module reads the tuning once a frame: the 0 lands before it.
+      const RISE = 0.5;
+      async function reset() {
+        const mine = ++turn;
+        touched = true;
+        ragdoll.perform('fracture', { strength: 0 });
+        model.position.set(0, 0, 0);
+        model.quaternion.identity();
+        ragdoll.recover(RISE);
+        if (!(await after(RISE + 0.05, mine))) return false;
+        ragdoll.mode = 'active';
+        ragdoll.perform('fracture', { strength: ui.bones });
+        return after(0.6, mine);
+      }
+
+      // THE ROW'S OWN BLOW, on a body whole and on its feet: `ragdoll.show('fracture', { strength })`
+      // sets the bones' strength, then strikes the right hand toward Hero's back — it straightens
+      // the elbow into its stop, and past it.
+      const broken = () => ragdoll.parts.filter((part) => part.broken);
+      let touched = false;
+      async function play() {
+        touched = true;
+        if ((broken().length || ragdoll.mode !== 'active' || !ragdoll.is('standing')) && !(await reset())) return;
+        ragdoll.show(FRACTURE.id, { strength: ui.bones });
+        flashAt(centreOf(ragdoll.part(FRACTURE.stimulus.role, FRACTURE.stimulus.side)));
+      }
+
+      // A CLICK strikes the part the ray meets, where it meets it, along the ray: the physics names
+      // the part (`hit.part`), and `ragdoll.hit(point, impulse, part)` pushes that very part.
+      onClick(document.getElementById('view'), async (event) => {
+        const hit = await world.raycast({ x: event.offsetX, y: event.offsetY }, { exact: true, channels: ['prop'] });
+        if (hit?.object !== model || !hit.part) return;
+        touched = true;
+        const way = math.vector3().subVectors(hit.point, world.camera.position).normalize();
+        ragdoll.hit(hit.point, way.multiplyScalar(ui.blow), hit.part);
+        flashAt(hit.point);
+      });
+      addEventListener('keydown', (event) => {
+        if (event.repeat) return;
+        if (event.code === 'Space') {
+          event.preventDefault();
+          play();
+        } else if (event.code === 'KeyR') reset();
+      });
+
+      // WHAT IS BROKEN, from the engine's own word (`part.broken`: the part's joint to the part
+      // above it): a red glow pulsing on that joint (its place in the part's frame, `joint.position`).
+      const glow = material.meshBasic({ color: '#ff3b2f', transparent: true, opacity: 0.6, blending: 'additive', depthWrite: false });
+      const cracks = SPEC.map(() => {
+        const crack = put(object.mesh(geometry.sphere(1, 16, 12), glow), 0, -1, 0);
+        crack.castShadow = false;
+        crack.visible = false;
+        return crack;
+      });
+      // A joint by the part below it — a forearm's is the elbow —, on its side.
+      const jointName = (part) => say(part.side < 0 ? 'left' : part.side > 0 ? 'right' : 'middle', { joint: say(part.role) });
+      const status = readout('status');
+      let wasBroken = false;
+      world.onFrame(({ delta }) => {
+        clock += delta;
+        for (let k = waits.length - 1; k >= 0; k--) if (waits[k].at <= clock) waits.splice(k, 1)[0].done();
+        flash.visible = (flashing -= delta) > 0;
+        const now = broken();
+        for (const part of ragdoll.parts) {
+          const crack = cracks[part.index];
+          crack.visible = part.broken;
+          if (!part.broken) continue;
+          crack.position.fromArray(SPEC[part.index].joint.position).applyQuaternion(part.quaternion).add(part.position);
+          crack.scale.setScalar(SPEC[part.index].radius * (1.2 + 0.3 * Math.sin(clock * 8)));
+        }
+        // Broken, it stays down (no get-up on a loose limb); whole, its reflexes back (`resetReflexes`).
+        if (now.length > 0 !== wasBroken) {
+          wasBroken = now.length > 0;
+          if (wasBroken) ragdoll.reflexes = { getUp: 0 };
+          else ragdoll.resetReflexes();
+        }
+        const joints = [...new Set(now.map(jointName))].join(', ');
+        if (ragdoll.mode === 'animated') status(say('mending'));
+        else if (joints) status(say(ragdoll.is('standing') ? 'brokeStanding' : 'brokeDown', { joints }));
+        else status(say(ui.bones === 0 ? 'unbreakable' : 'whole'));
+      });
+
+      // In front of the bay, a little to Hero's right: its right arm toward the eye.
+      world.camera.position.set(-1.6, 1.45, 2.7);
+      world.controls.target.set(0, 1.0, 0);
+      world.controls.minDistance = 1.2;
+      world.controls.maxDistance = 9;
+      world.controls.maxPolarAngle = Math.PI / 2 - 0.05;
+      addEventListener('pagehide', () => world.dispose(), { once: true });
+
+      // Once by itself, a moment in: the row's blow breaks its elbow.
+      await after(1.5);
+      if (!touched) play();
+    </script>
+  </body>
+</html>

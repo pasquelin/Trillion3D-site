@@ -3,7 +3,8 @@ name: Quality
 # The gates of every pull request to main, in one job whose name is the one required check
 # (`.github/ruleset.json`): the sources' format, lint and unused code, the types of the site and of
 # its scripts against the pinned engine, the links, words and translations, the unit tests, and the
-# site build. The install's `prepare` checks the pinned engine out and writes the API files first.
+# site build. The install's `prepare` checks the pinned engine out and writes the API files first;
+# the native compiler and the compiler module are built for what the example pages' tests load.
 on:
   pull_request:
     branches: [develop, main]
@@ -22,7 +23,16 @@ permissions:
 jobs:
   validate:
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    # A cold build of the two compilers (the Rust cache evicted, or the pin moved past the compiler
+    # module's cache) takes most of it; a run that restores them stays well under it.
+    timeout-minutes: 60
+    env:
+      # The wasi-sdk the compiler module is built with: the release the engine's maintainer builds it
+      # with, and the SHA-256 GitHub lists for its x86_64 Linux archive.
+      WASI_SDK_VERSION: '34.0'
+      WASI_SDK_SHA256: b761e3a0721dbae9c09a0059e5fdb2bf917d1b4a8a7b430fb3b5aafb0984b2c4
+      # Where the engine's page loader reads the compiler module (`prepareInBrowser`).
+      COMPILER_MODULE: .engine/packages/sdk-browser/src/compiler/trillion3d-compiler.wasm
     steps:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/node
@@ -38,6 +48,64 @@ jobs:
       # A count of French words below the baseline is written there: the diff refuses a stale one.
       - run: pnpm run check:english && git diff --exit-code -- scripts/english-baseline.json
       - run: pnpm run check:thumbnails
-      - run: pnpm run test:docs
+      # The site built before any compiler exists, as the Site workflow builds a pull request: its
+      # build compiles every stale scene cache when the native compiler is there (`compileSiteCaches`
+      # in `scripts/docs/site.ts`), and the HLOD scenes' `approximate` and `merge` layers need a GPU
+      # this runner lacks (`GPU_UNAVAILABLE`). Without the compiler it names the caches it leaves.
       - run: pnpm run build:docs
       - run: pnpm run check:docs-bundles
+      # The unit tests run example pages that load what neither git nor the engine's checkout holds:
+      # scene caches, which `test:docs` compiles with the native compiler of the pinned engine (as
+      # the Site workflow's deploy builds it), and the compiler module a page runs
+      # (`trillion3d-compiler.wasm`, `fitting-a-ragdoll`), built below from `.engine` at the pin.
+      # The engine's stable toolchain, with the threads' WebAssembly target of the module.
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-wasip1-threads
+      # One cache of the crate's target folder for both builds: the native one and the module's.
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: .engine/packages/asset-compiler-rust
+      # Also fetches the physics submodule both compilers link.
+      - run: pnpm run build:native
+      # The compiler module. The editor's deploy (Trillion3D-Editor, `.github/workflows/deploy.yml`)
+      # builds the same file by the same recipe, which is kept the same here; both go once the engine
+      # publishes the module itself. It depends on the pinned commit alone, so it is cached under it:
+      # a run whose pin did not move restores it, and the steps that build it run only on a miss.
+      - name: Read the engine's pin
+        id: pin
+        run: echo "commit=$(node -p "require('./package.json').trillion3d.commit")" >> "$GITHUB_OUTPUT"
+      - name: Restore the compiler module of the pinned engine
+        id: compiler
+        uses: actions/cache/restore@v6
+        with:
+          path: ${{ env.COMPILER_MODULE }}
+          key: compiler-wasm-${{ steps.pin.outputs.commit }}-wasi-sdk-${{ env.WASI_SDK_VERSION }}
+      # Its C and C++ compilers and libraries, for ufbx, meshoptimizer and the physics cook: an exact
+      # release, its archive checked against the digest GitHub lists for it. CMake, which builds the
+      # cook, is on the runner.
+      - name: Install wasi-sdk
+        if: steps.compiler.outputs.cache-hit != 'true'
+        run: |
+          archive="wasi-sdk-$WASI_SDK_VERSION-x86_64-linux.tar.gz"
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/$archive" \
+            "https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-${WASI_SDK_VERSION%%.*}/$archive"
+          echo "$WASI_SDK_SHA256  $RUNNER_TEMP/$archive" | sha256sum --check --strict
+          mkdir "$RUNNER_TEMP/wasi-sdk"
+          tar -xzf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP/wasi-sdk" --strip-components 1
+          rm "$RUNNER_TEMP/$archive"
+          echo "WASI_SDK_PATH=$RUNNER_TEMP/wasi-sdk" >> "$GITHUB_ENV"
+          cmake --version
+      # The engine's recipe (`pnpm run build:compiler-wasm`), run by Node alone from `.engine`,
+      # which holds the script and the files it imports. Saved at once, so that a later step failing
+      # does not lose the compile.
+      - name: Build the compiler module
+        if: steps.compiler.outputs.cache-hit != 'true'
+        working-directory: .engine
+        run: node scripts/build/build-compiler-wasm.ts
+      - if: steps.compiler.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: ${{ env.COMPILER_MODULE }}
+          key: ${{ steps.compiler.outputs.cache-primary-key }}
+      - run: pnpm run test:docs

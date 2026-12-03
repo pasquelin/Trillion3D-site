@@ -1,0 +1,319 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Box-projected reflections</title>
+    <meta name="thumbnail" content="6" />
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #08090c;
+      }
+      canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+    <script type="module">
+      import { createWorld, effect, geometry, light, material, math, object, texture, wrap } from '../runtime/engine.js';
+      import { controls, readout, words } from '../runtime/kit.js';
+      const say = words();
+
+      const world = createWorld('view', { controls: 'orbit' });
+      world.exposure = 1.4;
+      world.scene.background = math.color('#08090c');
+      world.effects.add(effect.bloom({ intensity: 0.06 }));
+
+      // Every surface here reflects the cube captures, not traced rays: no lobe traces one
+      // (`reflectionMaxRoughnessToTrace: 0`), so the floor's mirror is the captures' rough light
+      // and the projection is what there is to see (where the bounce's view probes light a pixel,
+      // the engine adds their own rough reflection to it). The cubes are 512 texels a side, for a
+      // sharp floor.
+      world.reflections = { reflectionMaxRoughnessToTrace: 0 };
+      world.cubeCapture = { cubeCaptureResolution: 512 };
+
+      // TWO ROOMS IN A LINE, joined by an arch: the far one warm (oxblood walls, brass lamps), the
+      // near one cool (slate walls, tall windows of daylight). One black floor of lacquered stone
+      // runs through both: everything on the walls and the ceiling shows in it.
+      const W = 7, H = 4, L = 8;
+      const put = (mesh, x, y, z) => (mesh.position.set(x, y, z), world.scene.add(mesh), mesh);
+      const matte = (color, roughness = 0.85) => material.meshStandard({ color, roughness });
+      const painted = (width, height, draw) => {
+        const canvas = new OffscreenCanvas(width, height);
+        draw(canvas.getContext('2d'), width, height);
+        const picture = texture.canvas(canvas);
+        picture.colorSpace = 'srgb';
+        return picture;
+      };
+      // Stone slabs of 1 m, a fine joint between them, nearly black.
+      const slabs = painted(128, 128, (g, w) => {
+        g.fillStyle = '#3a3a3e';
+        g.fillRect(0, 0, w, w);
+        g.fillStyle = '#0b0b0d';
+        g.fillRect(1, 1, w - 2, w - 2);
+      });
+      slabs.wrap = wrap.repeat;
+      slabs.repeat.set(W, 2 * L);
+      const stone = material.meshStandard({ map: slabs, roughness: 0.06 });
+      put(object.mesh(geometry.box(W, 0.2, 2 * L), stone), 0, -0.1, 0);
+
+      const rooms = {
+        far: { z: -L / 2, wall: '#4a1a1c', ceiling: '#2a2220', light: '#ffc98f' },
+        near: { z: L / 2, wall: '#222b38', ceiling: '#1f242c', light: '#dfe9ff' },
+      };
+      for (const room of Object.values(rooms)) {
+        put(object.mesh(geometry.box(W, 0.2, L), matte(room.ceiling)), 0, H + 0.1, room.z);
+        for (const side of [-1, 1]) put(object.mesh(geometry.box(0.2, H, L), matte(room.wall)), side * (W / 2 + 0.1), H / 2, room.z);
+        // Ceiling panels in two rows, each in its own light: long streaks in the floor.
+        const panel = material.meshStandard({ color: '#000000', emissive: room.light, emissiveIntensity: 9 });
+        for (const x of [-1.5, 1.5]) for (const dz of [-2.4, 0, 2.4]) put(object.mesh(geometry.box(0.5, 0.04, 1.6), panel), x, H - 0.02, room.z + dz);
+        world.scene.add(light.point({ position: [0, H - 0.4, room.z], color: room.light, intensity: 9, intensityUnits: 'candelas', distance: 12, castShadow: true }));
+      }
+      // The end walls: far, a deep red with a gilded frame of light; near, behind the camera, slate.
+      put(object.mesh(geometry.box(W, H, 0.2), matte('#3a1316')), 0, H / 2, -L - 0.1);
+      put(object.mesh(geometry.box(W, H, 0.2), matte('#1a2029')), 0, H / 2, L + 0.1);
+      const gold = material.meshStandard({ color: '#d9b25f', metalness: 1, roughness: 0.3 });
+      const brass = material.meshStandard({ color: '#000000', emissive: '#ffd39a', emissiveIntensity: 12 });
+      const art = painted(256, 160, (g, w, h) => {
+        const field = g.createLinearGradient(0, 0, w, h);
+        field.addColorStop(0, '#f6d58a');
+        field.addColorStop(0.5, '#e7814e');
+        field.addColorStop(1, '#5a2346');
+        g.fillStyle = field;
+        g.fillRect(0, 0, w, h);
+        g.fillStyle = '#fff4dd';
+        g.beginPath();
+        g.arc(w * 0.3, h * 0.45, 26, 0, Math.PI * 2);
+        g.fill();
+      });
+      put(object.mesh(geometry.box(3.1, 2.1, 0.06), gold), 0, 2, -L + 0.03);
+      put(object.mesh(geometry.plane(2.8, 1.8), material.meshStandard({ color: '#000000', emissive: '#ffffff', emissiveMap: art, emissiveIntensity: 2.4 })), 0, 2, -L + 0.065);
+      // The arch: the wall between the rooms, open 3 m wide and 3 m high, its jambs and lintel white.
+      const divider = matte('#4d4741');
+      for (const side of [-1, 1]) put(object.mesh(geometry.box(2, H, 0.4), divider), side * 2.5, H / 2, 0);
+      put(object.mesh(geometry.box(3, 1, 0.4), divider), 0, 3.5, 0);
+
+      // The far room's walls: brass lamps in pairs, their warm pools of light, a dado rail.
+      for (const side of [-1, 1]) {
+        for (const z of [-6.2, -4, -1.8]) {
+          put(object.mesh(geometry.cylinder(0.09, 0.09, 0.5, 20), brass), side * (W / 2 - 0.08), 2.3, z);
+          world.scene.add(light.point({ position: [side * (W / 2 - 0.4), 2.3, z], color: '#ffc98f', intensity: 4, intensityUnits: 'candelas', distance: 4, castShadow: false }));
+        }
+        put(object.mesh(geometry.box(0.06, 0.08, L), gold), side * (W / 2 - 0.03), 1.0, -L / 2);
+      }
+      // The near room's windows: tall panes of daylight in the left wall, a rectangle light each.
+      const daylight = painted(64, 256, (g, w, h) => {
+        const sky = g.createLinearGradient(0, 0, 0, h);
+        sky.addColorStop(0, '#9fc3ff');
+        sky.addColorStop(1, '#e8f1ff');
+        g.fillStyle = sky;
+        g.fillRect(0, 0, w, h);
+      });
+      const pane = material.meshStandard({ color: '#000000', emissive: '#ffffff', emissiveMap: daylight, emissiveIntensity: 5 });
+      const mullion = matte('#ffffff', 0.5);
+      for (const z of [1.6, 4, 6.4]) {
+        const window = put(object.mesh(geometry.plane(1.2, 2.6), pane), -W / 2 + 0.005, 1.9, z);
+        window.rotation.y = Math.PI / 2;
+        for (const [w, h, y] of [[0.08, 2.7, 1.9], [1.3, 0.08, 3.2], [1.3, 0.08, 0.6], [1.2, 0.05, 1.9]]) put(object.mesh(geometry.box(0.08, h, w), mullion), -W / 2 + 0.03, y, z);
+        const sun = light.rectArea({ color: '#e3eeff', intensity: 3, intensityUnits: 'nits', width: 1.2, height: 2.6, position: [-W / 2 + 0.05, 1.9, z] });
+        sun.lookAt(0, 1.9, z);
+        world.scene.add(sun);
+      }
+      // Opposite them, three prints on the right wall, each under a small picture light.
+      const prints = ['#2e86ab', '#e85d75', '#f2c14e'].map((ink, k) =>
+        painted(96, 160, (g, w, h) => {
+          g.fillStyle = '#f3efe6';
+          g.fillRect(0, 0, w, h);
+          g.fillStyle = ink;
+          for (let band = 0; band < 3 + k; band++) g.fillRect(12, 14 + band * (h - 28) / (3 + k), w - 24, (h - 28) / (3 + k) - 8);
+        }),
+      );
+      const strip = material.meshStandard({ color: '#000000', emissive: '#fff1dc', emissiveIntensity: 8 });
+      [1.6, 4, 6.4].forEach((z, k) => {
+        put(object.mesh(geometry.box(0.05, 1.7, 1.06), matte('#15181d', 0.4)), W / 2 - 0.025, 1.8, z);
+        const print = put(object.mesh(geometry.plane(0.9, 1.5), material.meshStandard({ map: prints[k], roughness: 0.6 })), W / 2 - 0.055, 1.8, z);
+        print.rotation.y = -Math.PI / 2;
+        put(object.mesh(geometry.box(0.12, 0.04, 0.7), strip), W / 2 - 0.1, 2.8, z);
+        const lamp = light.spot({ position: [W / 2 - 0.25, 2.8, z], target: [W / 2, 1.6, z], color: '#ffe9c8', intensity: 6, intensityUnits: 'candelas', outerConeAngle: 0.7, innerConeAngle: 0.3, castShadow: false });
+        world.scene.add(lamp);
+      });
+      // Either side of the arch, on the daylit room's side, a pair of tall brass sconces.
+      for (const side of [-1, 1]) {
+        put(object.mesh(geometry.cylinder(0.08, 0.08, 0.6, 20), brass), side * 2.3, 2.2, 0.28);
+        world.scene.add(light.point({ position: [side * 2.3, 2.2, 0.6], color: '#ffc98f', intensity: 3, intensityUnits: 'candelas', distance: 4, castShadow: false }));
+      }
+      // A thin trim of old brass round the arch.
+      const trim = material.meshStandard({ color: '#9c7a3c', metalness: 1, roughness: 0.4 });
+      for (const [w, h, x, y] of [[0.05, 3, -1.5, 1.5], [0.05, 3, 1.5, 1.5], [3.05, 0.05, 0, 3]]) put(object.mesh(geometry.box(w, h, 0.42), trim), x, y, 0);
+      world.scene.add(light.hemisphere({ color: '#c8d2e6', groundColor: '#2a2420', intensity: 0.12 }));
+
+      // THE CAPTURES (`object.cubeCapture`), one a room, each captured from its room's middle
+      // (the node's place plus `captureOffset`). The engine draws a capture when it is added, and
+      // again only when that point moves or the cube's side changes: its shape, its reach and its
+      // transition change no pixel of the cube and are read at the next image. So both are added
+      // once, while the view stands still, and the three projections below only change those:
+      // - box: each the box of its room — the node's scale its
+      //   half extents. The floor's reflected ray is cut where it leaves the box, at the wall or the
+      //   ceiling it would really meet, so a lamp's mirror stays under the lamp from wherever it is
+      //   seen. A box fades out over `boxTransitionDistance` inside its faces, a surface lying on a
+      //   face keeping a fifth of the cube: each box reaches 60 cm under the floor, more than half
+      //   the greatest fade, so the floor takes its room's whole cube but along the side walls (its
+      //   rays go up, and meet the walls and the ceiling where the boxes do). The warm room's box
+      //   ends 15 cm past the arch and the daylit room's reaches 90 cm into the warm room: the
+      //   smaller box is read first, and where it fades, under the arch, the other takes over —
+      //   the two cross-fade;
+      // - sphere (Sphere Cube Capture): each a sphere that reaches its room's far corners,
+      //   which reads the cube as if the room were round and fades from 0.6 of its radius to its
+      //   edge: the floor near the walls loses its mirror, and a sphere grown to keep it spills
+      //   into the next room — which is why box captures exist;
+      // - distant: one capture, the daylit room's, made a sphere of 500 m, read as if its cube were
+      //   infinitely far, as a sky is: the reflection no longer depends on where the surface is,
+      //   and slides as you walk; in the warm room the floor mirrors the daylit room. The other
+      //   capture is held to a reach of 8 cm in mid-air, the least a sphere has.
+      const UNDER = 0.6;
+      const roomBox = (from, to, middle) => {
+        const capture = object.cubeCapture({ shape: 'box', boxTransitionDistance: 0.6 });
+        const centre = [0, (H - UNDER) / 2, (from + to) / 2];
+        capture.position.set(...centre);
+        capture.scale.set(W / 2, (H + UNDER) / 2, (to - from) / 2);
+        capture.settings.captureOffset = [0, H / 2 - centre[1], middle - centre[2]];
+        return capture;
+      };
+      const far = roomBox(-L, 0.15, rooms.far.z), near = roomBox(-0.9, L, rooms.near.z);
+      const SPHERE = Math.hypot(W / 2, H / 2, L / 2);
+      const project = (projection) => {
+        for (const capture of [far, near])
+          Object.assign(
+            capture.settings,
+            projection === 'box'
+              ? { shape: 'box' }
+              : { shape: 'sphere', influenceRadius: projection === 'sphere' ? SPHERE : capture === near ? 500 : 0.08 },
+          );
+        world.invalidate();
+      };
+
+      // The reach of each capture as lines when asked, drawn over the whole image (`foreground`):
+      // the walls stand in front of them. The boxes' edges, the spheres' great circles.
+      const outlineOf = (capture, shape) => {
+        const positions = [];
+        const [cx, cy, cz] = [capture.position.x, capture.position.y, capture.position.z];
+        const [sx, sy, sz] = [capture.scale.x, capture.scale.y, capture.scale.z];
+        if (shape === 'box')
+          for (const [a, b] of [[0, 1], [1, 3], [3, 2], [2, 0], [4, 5], [5, 7], [7, 6], [6, 4], [0, 4], [1, 5], [2, 6], [3, 7]])
+            for (const k of [a, b]) positions.push(cx + (k & 1 ? sx : -sx), cy + (k & 2 ? sy : -sy), cz + (k & 4 ? sz : -sz));
+        else
+          for (let axis = 0; axis < 3; axis++)
+            for (let k = 0; k < 96; k++)
+              for (const s of [k, k + 1]) {
+                const t = (s / 96) * Math.PI * 2, c = SPHERE * Math.cos(t), d = SPHERE * Math.sin(t);
+                const [x, y, z] = [[c, d, 0], [c, 0, d], [0, c, d]][axis];
+                positions.push(cx + x, cy + y, cz + z);
+              }
+        return world.guides.lines({ positions, color: shape === 'box' ? '#7ef0d8' : '#ffb86b', width: 2, foreground: true });
+      };
+      const outlines = { box: [far, near].map((c) => outlineOf(c, 'box')), sphere: [far, near].map((c) => outlineOf(c, 'sphere')), distant: [] };
+
+      // THE WALK: the view stands at the daylit room's end while the captures are drawn, then goes
+      // down the hall into the warm room and back, looking ahead and a little down at the floor.
+      // A drag takes the view: the orbit's held flight on the main button (`gestures.fly`) turns it
+      // about the eye — W, A, S, D, E and Q move it while the button is held —, and the page keeps
+      // the eye inside the rooms and through the arch.
+      const path = (t) => {
+        const along = 0.5 - 0.5 * Math.cos((t / 48) * Math.PI * 2);
+        const z = 7.2 - along * 9.7, x = 0.9 * Math.cos(t * 0.35);
+        return { eye: { x, y: 1.65, z }, look: { x: x * 0.4 - 0.2, y: 1.1, z: z - 3 } };
+      };
+      const start = path(0);
+      world.camera.position.copy(start.eye);
+      world.controls.target.copy(start.look);
+      world.camera.lookAt(world.controls.target);
+      world.controls.gestures = { fly: [{ button: 0 }] };
+      world.controls.enablePan = false;
+      world.controls.enableZoom = false;
+      world.controls.movementSpeed = 1.2;
+      world.controls.minDistance = 0.5;
+      world.controls.maxDistance = 4;
+      world.controls.minPolarAngle = 0.5;
+      world.controls.maxPolarAngle = Math.PI / 2 + 0.35;
+      // Where the eye may stand: 40 cm from the walls, under the ceiling, and across the dividing
+      // wall only through the arch (3 m wide, 3 m high).
+      const keepInside = (eye) => {
+        const x = math.clamp(eye.x, -W / 2 + 0.4, W / 2 - 0.4), y = math.clamp(eye.y, 0.4, H - 0.4);
+        let z = math.clamp(eye.z, -L + 0.4, L - 0.4);
+        if (Math.abs(z) < 0.45 && (Math.abs(x) > 1.2 || y > 2.7)) z = z < 0 ? -0.45 : 0.45;
+        return { x, y, z };
+      };
+
+      // The captures join the scene once the world has drawn what it holds (`world.awaitPages`): a
+      // capture draws the scene aside, and the rooms' pages must be there to be drawn. The walk
+      // waits five seconds after they join: a capture drawn while the view moves may not gather
+      // its pages in time, and is then left undrawn.
+      let projection = 'box', walking = true, walkFrom = Infinity;
+      world.awaitPages().then(() => {
+        world.scene.add(far, near);
+        walkFrom = performance.now() + 5000;
+        world.invalidate();
+      });
+      const panel = controls(
+        {
+          projection: ['box', 'sphere', 'distant'],
+          transition: [0, 1, 0.6, 0.05],
+          floorRoughness: [0, 0.4, 0.06, 0.01],
+          showReach: false,
+          walk: () => ((walking = true), world.invalidate()),
+        },
+        (values, key) => {
+          if (!key || key === 'projection') {
+            projection = values.projection;
+            project(projection);
+          }
+          for (const capture of [far, near]) capture.settings.boxTransitionDistance = values.transition;
+          stone.roughness = values.floorRoughness;
+          for (const [name, lines] of Object.entries(outlines)) for (const line of lines) line.setVisible(values.showReach && name === projection);
+          world.invalidate();
+        },
+      );
+      // Keys 1, 2, 3 pick the projection through the panel's own list, so that the panel shows it.
+      addEventListener('keydown', (event) => {
+        const pick = { Digit1: 'box', Digit2: 'sphere', Digit3: 'distant' }[event.code];
+        const list = document.querySelector('[data-example-overlay]')?.shadowRoot?.querySelector('[data-rows] select');
+        if (!pick || event.repeat || !list) return;
+        list.value = pick;
+        list.dispatchEvent(new Event('change'));
+      });
+      world.canvas.addEventListener('pointerdown', () => (walking = false));
+
+      // Which room the eye stands in, and the cubes the projection reads.
+      const room = readout('room'), cubes = readout('cubes');
+      let time = 0;
+      world.beforeFrame(({ delta }) => {
+        const step = Math.min(delta, 0.05);
+        const eye = world.camera.position, target = world.controls.target;
+        // Frames keep coming while the walk waits for its start, and while it walks.
+        if (walking && walkFrom < Infinity) world.invalidate();
+        if (walking && performance.now() > walkFrom) {
+          time += step;
+          // The eye follows the path, and glides back onto it after the reader has taken it away.
+          const { eye: there, look } = path(time), follow = 1 - Math.exp(-step * 3);
+          eye.lerp(there, follow);
+          target.lerp(look, follow);
+          world.invalidate();
+        }
+        const kept = keepInside(eye);
+        if (kept.x !== eye.x || kept.y !== eye.y || kept.z !== eye.z) {
+          target.set(target.x + kept.x - eye.x, target.y + kept.y - eye.y, target.z + kept.z - eye.z);
+          eye.copy(kept);
+        }
+        room(say(eye.z < 0 ? 'far' : 'near'));
+        cubes(say('cubes', { n: projection === 'distant' ? 1 : 2 }));
+      });
+      addEventListener('pagehide', () => world.dispose(), { once: true });
+    </script>
+  </body>
+</html>

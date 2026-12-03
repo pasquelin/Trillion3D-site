@@ -16,11 +16,22 @@ import {
   statSync,
   writeFileSync,
 } from 'node:fs'
-import { resolve } from 'node:path'
+import { basename, resolve } from 'node:path'
 import { firstNewer } from '#engine/packages/sdk-node/src/compiler/freshness.mts'
+import { resolveHlod } from '#engine/packages/sdk-core/src/contracts/hlodOptions.ts'
+import { materialJob } from '#engine/packages/sdk-core/src/contracts/materialOptions.ts'
+import { lightmapBakeJob } from '#engine/packages/sdk-core/src/contracts/lightmapBakeOptions.ts'
+import { partitionJobFields } from '#engine/packages/sdk-core/src/contracts/partitionOptions.ts'
+import { COASTAL_CITY_HLOD, COASTAL_CITY_PARTITION } from './docs/examples/coastal-city.ts'
+import { DISTRICT_HLOD } from './docs/examples/district.ts'
+import { HAMLETS_HLOD } from './docs/examples/hamlets.ts'
+import { ISLAND_HLOD, ISLAND_PARTITION } from './docs/examples/island-world.ts'
+import { ROOM_BAKE, ROOM_BAKE_COARSE } from './docs/examples/room-lit-in-advance.ts'
+import { SPARKS_MATERIALS, SPARKS_RESPONSIVE } from './docs/examples/sparks.ts'
+import { MODEL_LIBRARY, placeLibraryFiles } from './docs/examples/library.ts'
 import { modelScenes } from './docs/examples/models.ts'
 import { ROOT } from './engine.ts'
-import { heavyStep } from './heavy-lock.ts'
+import { heavyStep } from '#engine/scripts/native/heavy-lock.ts'
 import {
   compileFullCache,
   type FullCompile,
@@ -40,7 +51,18 @@ export interface Download {
  *  `download` scene's source is that file instead, and its folder holds only the cache. */
 export interface CookedScene extends Pick<
   FullCompile,
-  'source' | 'cache' | 'simplification' | 'stdio' | 'threads' | 'ramMb'
+  | 'source'
+  | 'cache'
+  | 'simplification'
+  | 'hlod'
+  | 'temporalAntialiasing'
+  | 'responsive'
+  | 'materials'
+  | 'lightmapBake'
+  | 'partition'
+  | 'stdio'
+  | 'threads'
+  | 'ramMb'
 > {
   directory: string
   download?: Download
@@ -76,7 +98,6 @@ const orca = (name: string, download: Download): CookedScene => ({
 /** The examples whose source is committed as is, written by no script. */
 const COMMITTED_SOURCES = [
   'hall',
-  'cesium-man',
   'animated-morph-cube',
   'compressed-mesh-input',
   'light-that-bounces',
@@ -88,6 +109,46 @@ export const COOKED_SCENES: Record<string, CookedScene> = {
   ...Object.fromEntries(
     [...Object.keys(modelScenes), ...COMMITTED_SOURCES].map((name) => [name, example(name)]),
   ),
+  // The district's HLOD is written in its example's code (`DISTRICT_HLOD`).
+  'long-district': { ...example('long-district'), hlod: DISTRICT_HLOD },
+  // The sparks' responsive materials are named in their example's code (`sparks.ts`).
+  'particles-responsive': {
+    ...example('particles-responsive'),
+    responsive: SPARKS_RESPONSIVE,
+    materials: SPARKS_MATERIALS,
+  },
+  // The room's baked light volume is baked by the compiler as its example's code names it
+  // (`ROOM_BAKE`).
+  'a-room-lit-in-advance': { ...example('a-room-lit-in-advance'), lightmapBake: ROOM_BAKE },
+  // The same room baked coarse, into a cache of its own beside the fine one
+  // (`ROOM_BAKE_COARSE`): the page opens one or the other.
+  'a-room-lit-in-advance-coarse': {
+    ...example('a-room-lit-in-advance'),
+    cache: 'cache-coarse',
+    lightmapBake: ROOM_BAKE_COARSE,
+  },
+  // The hamlets' three chains of HLOD layers are written in their example's code
+  // (`HAMLETS_HLOD`).
+  'hlod-layers': { ...example('hlod-layers'), hlod: HAMLETS_HLOD },
+  // The horse and the crane, each cooked alone: a compile fits one skeleton's ragdoll.
+  animals: { ...example('animals'), source: 'source/horse.gltf', cache: 'cache-horse' },
+  'animals-crane': { ...example('animals'), source: 'source/crane.gltf', cache: 'cache-crane' },
+  // The island's world file is cut into the grids and built into the HLOD its writer names
+  // (`island-world.ts`).
+  'a-world-from-a-world-file': {
+    ...example('a-world-from-a-world-file'),
+    hlod: ISLAND_HLOD,
+    partition: ISLAND_PARTITION,
+    threads: 4,
+  },
+  // The city's world file is cut into the grids and built into the HLOD its writer names
+  // (`coastal-city.ts`).
+  'coastal-city': {
+    ...example('coastal-city'),
+    hlod: COASTAL_CITY_HLOD,
+    partition: COASTAL_CITY_PARTITION,
+    threads: 4,
+  },
   'terrain-tiles-none': {
     ...example('terrain-tiles'),
     cache: 'cache-none',
@@ -97,10 +158,16 @@ export const COOKED_SCENES: Record<string, CookedScene> = {
     file: 'emerald-day.glb',
     sha256: '06866a47db0a96ae53024fbfb0ebfb8309165083f69243e5131d3ba1734bddb5',
   }),
-  bistro: orca('bistro', {
-    file: 'bistro-exterior-uv.glb',
-    sha256: '296f71e62f9de576d2ba1b93cdb2b4efea589cbc773e9084e2f4253829edaf8d',
-  }),
+  // The Bistro takes the district's HLOD: without it the `HLOD` view of its walk shows no cell. Emerald
+  // Square has none yet: a merged cell of its gives a ray tracing tree deeper than the walk's stack
+  // (`RAY_TRACING_TREE_TOO_DEEP`), a compiler fault to mend before it gets one.
+  bistro: {
+    ...orca('bistro', {
+      file: 'bistro-exterior-uv.glb',
+      sha256: '296f71e62f9de576d2ba1b93cdb2b4efea589cbc773e9084e2f4253829edaf8d',
+    }),
+    hlod: DISTRICT_HLOD,
+  },
   observatory: {
     directory: 'site/assets/gallery/signature-architecture',
     source: 'source/geometry.gltf',
@@ -112,14 +179,24 @@ export const COOKED_SCENES: Record<string, CookedScene> = {
 export const sourceOf = ({ directory }: CookedScene, root = ROOT) =>
   resolve(root, directory, 'source')
 
+/** Places in the source folder of `scene` the model library's files it serves (`LIBRARY_FILES`),
+ *  listed in the scene's git ignore file: before its stamp, its freshness or its cook reads the
+ *  folder. */
+const placeLibrary = (scene: CookedScene) =>
+  placeLibraryFiles(basename(scene.directory), sourceOf(scene), resolve(ROOT, MODEL_LIBRARY))
+
+/** The cooked scene whose cache holds `manifest`, a path under `site/`; none for another file. */
+export const sceneOfManifest = (manifest: string): CookedScene | undefined =>
+  Object.values(COOKED_SCENES).find((cooked) =>
+    `site/${manifest}`.startsWith(`${cooked.directory}/${cacheOf(cooked)}/`),
+  )
+
 /** Whether `manifest`, under `site/`, is in the cache of a scene `compile:caches` cooks, and exists
  *  once that cache is compiled: a checkout without the compiler (a documentation-only run) has
  *  none. */
 export function isCookedManifest(manifest: string, root = ROOT): boolean {
   const path = `site/${manifest}`
-  const scene = Object.values(COOKED_SCENES).find((cooked) =>
-    path.startsWith(`${cooked.directory}/${cacheOf(cooked)}/`),
-  )
+  const scene = sceneOfManifest(manifest)
   if (!scene) return false
   return (
     !existsSync(resolve(root, scene.directory, cacheOf(scene))) || existsSync(resolve(root, path))
@@ -131,11 +208,30 @@ export function isCookedManifest(manifest: string, root = ROOT): boolean {
 const stampPath = (scene: CookedScene, root = ROOT) =>
   resolve(root, scene.directory, cacheOf(scene), 'compiled-with.json')
 const stampOf = (scene: CookedScene, root = ROOT) => {
-  const { source, simplification = 'none', download } = scene
+  const { source, simplification = 'none', hlod, download } = scene
+  const { temporalAntialiasing, responsive, materials, lightmapBake, partition = {} } = scene
   const files = download
     ? [download.sha256]
     : readdirSync(sourceOf(scene, root), { recursive: true }).map(String).sort()
-  return JSON.stringify({ source, simplification, budget: TRIANGLE_BUDGET, files })
+  // The HLOD as the compiler reads it, absent for a scene naming none: its stamp is unchanged.
+  const wire = hlod === undefined ? undefined : resolveHlod(hlod)
+  // The temporal anti-aliasing options likewise, each absent for a scene naming none.
+  const named = materialJob.fields({ temporalAntialiasing, responsive, materials })
+  // The lightmap's bake as the compiler reads it, absent for a scene naming none.
+  const baked = lightmapBakeJob.fields({ lightmapBake })
+  // The partition's grids likewise, absent for a scene naming none.
+  const grids = partitionJobFields(partition)
+  return JSON.stringify({
+    source,
+    simplification,
+    budget: TRIANGLE_BUDGET,
+    files,
+    hlod: wire,
+    ...named,
+    ...baked,
+    ...grids,
+    implementation: compilerIdentity(),
+  })
 }
 
 /** The sha256 of the file at `path`, read a chunk at a time: a source may pass a gigabyte. */
@@ -174,14 +270,24 @@ export function fetchDownload(download: Download, root = ROOT, release = DOWNLOA
   renameSync(partial, path)
 }
 
-/** When the compiler was built, or null when there is none to compare with; a compiler older than
- *  its sources makes every cache stale, so the run refuses it instead of keeping its output. */
-function compilerTime(): number | null {
+/** The compiler's implementation hash (`--version`): a cache keeps it in its stamp, so a compiler
+ *  built again from the same sources, a newer file with the same hash, leaves every cache fresh.
+ *  Null where there is no compiler to ask, or one older than its sources (`COMPILER_STALE`), which
+ *  a cook refuses: every cache is stale then. Asked once a process. */
+let identity: { hash: string | null } | undefined
+function compilerIdentity(): string | null {
+  if (identity) return identity.hash
+  let hash: string | null = null
   try {
-    return statSync(nativeCompiler()).mtimeMs
-  } catch (error) {
-    return String(error).includes('COMPILER_STALE') ? Infinity : null
+    const compiler = nativeCompiler()
+    const run = spawnSync(compiler, ['--version'], { encoding: 'utf8', timeout: 30_000 })
+    if (run.status === 0)
+      hash = (JSON.parse(run.stdout) as { implementationHash?: string }).implementationHash ?? null
+  } catch {
+    hash = null
   }
+  identity = { hash }
+  return hash
 }
 
 /** Compiles the cache of `scene` again, from nothing, and stamps it. */
@@ -190,6 +296,7 @@ export function compileCache(scene: CookedScene): void {
   if (download) fetchDownload(download)
   const cwd = resolve(ROOT, directory),
     cache = cacheOf(scene)
+  placeLibrary(scene)
   rmSync(resolve(cwd, cache), { recursive: true, force: true })
   // A downloaded scene's folder holds only its cache, so nothing in git makes it.
   mkdirSync(cwd, { recursive: true })
@@ -198,21 +305,33 @@ export function compileCache(scene: CookedScene): void {
   writeFileSync(stampPath(scene), stampOf(scene))
 }
 
-/** Whether the cache of `scene` is missing, compiled with other options, or older than a file of
- *  its source or than the compiler built at `compiled`. */
-export function isStale(scene: CookedScene, root = ROOT, compiled = compilerTime()): boolean {
+/** A stamp without the compiler's hash: what a checkout with no compiler compares. */
+const withoutImplementation = (stamp: string) => {
+  const { implementation: _, ...rest } = JSON.parse(stamp) as Record<string, unknown>
+  return JSON.stringify(rest)
+}
+
+/** Whether the cache of `scene` is missing, compiled with other options or by another
+ *  implementation of the compiler, or older than a file of its source. A checkout with no compiler
+ *  (a documentation-only run) cannot tell the implementation, and compares the rest. */
+export function isStale(scene: CookedScene, root = ROOT): boolean {
   const stamp = stampPath(scene, root)
-  if (!existsSync(stamp) || readFileSync(stamp, 'utf8') !== stampOf(scene, root)) return true
+  if (!existsSync(stamp)) return true
+  const recorded = readFileSync(stamp, 'utf8'),
+    current = stampOf(scene, root)
+  if (recorded !== current) {
+    if (existsSync(nativeCompiler())) return true
+    if (withoutImplementation(recorded) !== withoutImplementation(current)) return true
+  }
   const since = statSync(stamp).mtimeMs
-  if ((compiled ?? 0) > since) return true
   return !scene.download && firstNewer(sourceOf(scene, root), since) !== null
 }
 
 /** Compiles every stale cache of `scenes`. Without a compiler, a `required` run throws; another
  *  names what it left and goes on, for a caller that may read none of them. */
 export function compileSiteCaches(required = true, scenes = Object.values(COOKED_SCENES)): void {
-  const compiled = compilerTime()
-  const stale = scenes.filter((scene) => isStale(scene, ROOT, compiled))
+  for (const scene of scenes) placeLibrary(scene)
+  const stale = scenes.filter((scene) => isStale(scene, ROOT))
   if (!stale.length) return
   try {
     requireNativeCompiler()

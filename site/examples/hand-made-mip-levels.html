@@ -1,0 +1,186 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Hand-made mip levels</title>
+    <meta name="thumbnail" content="10" />
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #e8c6a2;
+      }
+      canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+      }
+      body > p {
+        position: absolute;
+        bottom: 0;
+        margin: 0.5rem;
+        color: #3a2a1e;
+        font: 12px system-ui;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+    <p data-words="credit"></p>
+    <script type="module">
+      import { createWorld, light, math, loader } from '../runtime/engine.js';
+      import { controls, readout, words, opening, ease, mix, flights } from '../runtime/kit.js';
+      const say = words();
+
+      // A MIP CHAIN is a picture and its smaller copies, each half the size of the one before, down
+      // to one texel. Where a surface is far away or seen at a slant, a screen pixel covers many of
+      // its texels: read from the full-size picture, it would land on one of them at random and the
+      // far tiles would sparkle. So the engine reads a smaller copy there — a LEVEL — whose texels
+      // are about as wide as the pixel's footprint. Usually the smaller copies are computed from the
+      // full picture, each texel the mean of four. But a DDS file can carry its own levels, as its
+      // author drew them, and the engine keeps them as they are.
+      // Trillion3D's compiler keeps the levels a DDS stores and computes only
+      // those it lacks (`texture/reduce.rs`); of a KTX2 it reads the full size alone.
+      //
+      // The plaza below is two halves wearing the same tiles at full size, each from a DDS file of
+      // BC1 blocks. The right half's file stores that one level: the compiler computes the nine
+      // smaller ones. The left half's file stores all ten, the nine smaller ones painted by hand,
+      // each its own colour with its number in every cell: the left half shows, band by band, which
+      // level the engine reads at each distance.
+      const world = createWorld('view', { controls: 'orbit' });
+      world.exposure = 1;
+      const haze = math.color('#e8c6a2');
+      world.scene.background = haze;
+      // A warm haze from 90 m on, whole at 420 m: the plaza, 800 m wide and 670 m long, melts into
+      // the background at its far end and at its sides alike.
+      world.scene.sky = { atmosphere: false, sun: false, skyLight: false, clouds: false, heightFog: { color: haze.toArray(), near: 90, far: 420 } };
+      world.camera.near = 0.05;
+      world.camera.far = 700;
+
+      // A low evening sun ahead and to the right: its glint on the right half, the posts' shadows
+      // reaching across the strip onto the left.
+      world.scene.add(
+        light.directional({ color: '#ffd09a', intensity: 3.2, position: [45, 14, -50], castShadow: true }),
+        light.hemisphere({ color: '#a9c2e6', groundColor: '#8a6446', intensity: 0.9 }),
+      );
+
+      // The scene is cooked from a glTF written in code (`scripts/docs/examples/hand-made-mips.ts`),
+      // its two DDS files beside it. The compiler decoded each file's BC1 blocks, kept the levels it
+      // stores, computed the ones it lacks, and stored each chain again: its large levels in BC7
+      // blocks — the family every cook stores; a device that samples no BC block decodes them to
+      // RGBA8 (`texture/blockDecode.ts`), and ASTC or ETC2 are cooked beside them only when the cook
+      // is asked (`--textures-format`) — its small ones, the tail, in the model's sidecar.
+      const SCENE = '../assets/examples/hand-made-mip-levels/';
+      const plaza = await world.scene.load(`${SCENE}cache/native/full/manifest.json`);
+
+      // HOW THE ENGINE PICKS THE LEVEL (`world.textureFiltering`; `materials/texture/samplingFootprint.ts`).
+      // A pixel's footprint on the floor is long and thin: narrow across the view, long along it,
+      // the longer the lower the eye. By default (`virtualTextureAnisotropicFiltering` off) each
+      // pixel reads its map ONCE, at one whole level: the level of the footprint's longer side,
+      // moved finer by how elongated it is — by at most the logarithm of `virtualTextureMaxAnisotropy`,
+      // 8 by default, so three levels. Where that falls between two levels, a noise that changes with
+      // each pixel and each image picks one of the two, and the temporal antialiasing averages the
+      // picks: the soft edges of the coloured bands are that noise, resolved. One read is cheap, and
+      // the tiles a pixel asks the streamer for are that read's. But at a slant it reads finer than
+      // the footprint's longer side, and far away the grout lines can break into moiré. Turned on,
+      // the engine instead takes as many reads (taps) along the longer side as the footprint is
+      // elongated, up to that ceiling, each at the level of the shorter side, and mixes the two
+      // levels around it — a GPU's anisotropic filtering, done by the shader. A ceiling of 1 reads the level of the
+      // longer side alone: the bands come nearer, and the far tiles blur. The plaza's textures ask
+      // for 8 themselves (`Texture.anisotropy`, a texture's default), and a texture keeps the lower
+      // of its own and the ceiling: the ceiling can lower it here, not raise it. A quality preset
+      // writes a lower ceiling (4 at smooth and balanced); the page's own value wins over it.
+
+      // THE VIEWS. Where each level begins depends on how far the floor is and how steeply the eye
+      // looks at it: low, the full-size tiles hold the foreground and the bands crowd toward the
+      // horizon; high and looking down, they spread into wide bands, and the numbers can be read.
+      const VIEWS = {
+        crouching: { position: [1.1, 0.9, 5], target: [0.93, 0, -2.3] },
+        standing: { position: [1.1, 1.7, 5], target: [0.85, 0, -5.7] },
+        balcony: { position: [0.8, 6, 15], target: [0, 0, -24] },
+        tower: { position: [0, 42, 30], target: [0, 0, -10] },
+      };
+      world.controls.minDistance = 0.3;
+      world.controls.maxDistance = 120;
+      world.controls.maxPolarAngle = Math.PI / 2 - 0.01;
+      const flyTo = flights({ math }, world);
+      const FLIGHT = 2.2;
+
+      // The opening: from the tower down to a crouching eye, the bands sliding away toward the
+      // horizon as the eye drops, until the full-size tiles hold the foreground on both halves.
+      const START = VIEWS.tower, END = VIEWS.crouching;
+      const glide = opening(world, (time) => {
+        const t = ease.inOut((time - 0.8) / 6.5);
+        world.camera.position.set(...mix({ math }, START.position, END.position, t));
+        world.controls.target.set(...mix({ math }, START.target, END.target, t));
+        return t < 1;
+      });
+
+      // A WALK down the strip at 1.4 m/s: the bands stay where they are from the eye, the tiles pass
+      // under them — a tile changes number as the walker comes nearer. After 160 m it begins again.
+      // A view chosen while walking is flown to first, and the walk goes on from there.
+      let walked = 0, flying = 0;
+
+      // The filtering written over the quality preset: whether the reads take taps, and their ceiling.
+      let showReads = () => {};
+      const ui = controls({ view: Object.keys(VIEWS), taps: false, maxAnisotropy: ['8', '4', '2', '1'], walk: false }, (values, key) => {
+        world.textureFiltering = { virtualTextureAnisotropicFiltering: values.taps, virtualTextureMaxAnisotropy: Number(values.maxAnisotropy) };
+        showReads();
+        if (key === 'view') {
+          glide.stop();
+          flyTo(VIEWS[values.view], FLIGHT);
+          flying = FLIGHT;
+          walked = 0;
+        }
+        world.invalidate();
+      });
+
+      // WHAT THE FILES HOLD, read from their own headers: a DDS keeps its level count at byte 28
+      // (`dwMipMapCount`). Then what the compiler made of them, read from the cooked model
+      // (`metadata.texturePreviews`): each chain's full size and its levels, its finest first.
+      const DDS = { left: 'tiles-hand-made.dds', right: 'tiles.dds' };
+      const counts = await Promise.all(Object.values(DDS).map(async (file) => {
+        const bytes = await loader.file(`${SCENE}source/${file}`, 'arraybuffer');
+        return Math.max(1, new DataView(bytes).getUint32(28, true));
+      }));
+      readout('inTheFiles')(say('leftRight', { left: counts[0], right: counts[1] }));
+      const [chain] = plaza.metadata.texturePreviews ?? [];
+      if (chain) {
+        readout('fullSize')(say('texels', { width: chain.width, height: chain.height }));
+        readout('levelsCooked')(say('eachChain', { count: chain.firstLevel + chain.levels.length }));
+      }
+
+      // WHAT THE ENGINE IS DOING NOW: the eye's height, and the filtering in force, read back from
+      // `world.textureFiltering` — the setting resolved over the preset —, its ceiling held to the
+      // power of two at or below it, as the engine holds it.
+      const eye = readout('eyeHeight'), reads = readout('reads');
+      showReads = () => {
+        const filtering = world.textureFiltering;
+        const ceiling = 2 ** Math.floor(Math.log2(Math.max(1, filtering.virtualTextureMaxAnisotropy)));
+        if (filtering.virtualTextureAnisotropicFiltering) reads(ceiling > 1 ? say('taps', { taps: ceiling }) : say('tapsLonger'));
+        else reads(ceiling > 1 ? say('oneRead', { levels: Math.log2(ceiling) }) : say('oneReadLonger'));
+      };
+      showReads();
+      world.onFrame(({ delta }) => {
+        eye(`${world.camera.position.y.toFixed(2)} m`);
+        // A flight under way keeps the camera; its time is counted as the kit counts it.
+        if (flying > 0) flying -= Math.min(delta, 0.05);
+        if (!ui.walk || flying > 0) return;
+        glide.stop();
+        let step = -1.4 * Math.min(delta, 0.05);
+        walked -= step;
+        if (walked > 160) {
+          step += walked;
+          walked = 0;
+        }
+        world.camera.position.z += step;
+        world.controls.target.z += step;
+        world.controls.update();
+        world.invalidate();
+      });
+
+      addEventListener('pagehide', () => world.dispose(), { once: true });
+    </script>
+  </body>
+</html>

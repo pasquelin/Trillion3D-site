@@ -1,0 +1,244 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Sobel edges</title>
+    <meta name="thumbnail" content="3" />
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #1d2430;
+      }
+      canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+      }
+      p {
+        position: absolute;
+        bottom: 0;
+        margin: 0.5rem;
+        color: white;
+        font: 12px system-ui;
+      }
+      a {
+        color: inherit;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+    <p>
+      Hero © Alban Pasquelin —
+      <a href="https://polyformproject.org/licenses/noncommercial/1.0.0/">PolyForm Noncommercial 1.0.0</a>.
+    </p>
+    <script type="module">
+      import { animation, createWorld, geometry, light, material, math, object } from '../runtime/engine.js';
+      import { controls, readout, words } from '../runtime/kit.js';
+      const say = words();
+
+      // Edges found by the Sobel operator, in a post-process material: a graph run once a pixel
+      // over the finished image (`material.graph('postProcess')`), joined to it as a blendable
+      // (`world.effects.blendables`). At each pixel it
+      // reads the eight around it twice — their brightness in the image so far
+      // (`sceneTexture('postProcessInput0')`) and their distance in the scene's depth
+      // (`sceneTexture('sceneDepth')`) — and weighs them by Sobel's two 3 × 3 kernels, one for the
+      // change across, one for the change down: where either changes fast, an edge. The edges
+      // then draw a pencil drawing, ink over the image, a blueprint or neon.
+      const world = createWorld('view', { controls: 'orbit' });
+      world.exposure = 1.25;
+      world.camera.position.set(6.0, 2.7, 12.5);
+      world.controls.target.set(-2.2, 2.0, 0.6);
+      world.controls.minDistance = 4;
+      world.controls.maxDistance = 22;
+      world.controls.maxPolarAngle = Math.PI / 2 - 0.08;
+      // A clear afternoon in the engine's sky: the air scattering the light of the page's sun (the
+      // directional light below, the air's first sun: `atmosphereSunIndex`), the light the sky
+      // sheds on the land (`skyLight`), and a haze that thins with the height and takes the sky's
+      // colour, so the meadow pales into it at the horizon.
+      world.scene.sky = { atmosphere: true, sun: false, skyLight: true, clouds: false, heightFog: { baseDensity: 0.004, falloff: 0.03 } };
+      world.scene.add(light.directional({ color: '#fff1dc', intensity: 6, castShadow: true, position: [-9, 11, 7], atmosphereSunIndex: 0 }));
+
+      // A small temple in a meadow: three steps, a ring of columns, the beam and the roof with its
+      // gables, cypresses and boulders round it — straight lines, curves and creases for the edges.
+      const paint = (color, roughness = 0.8) => material.meshStandard({ color, roughness });
+      const add = (parent, shape, look, [x, y, z], [rx, ry, rz] = [0, 0, 0]) => {
+        const mesh = object.mesh(shape, look);
+        mesh.position.set(x, y, z);
+        mesh.rotation.set(rx, ry, rz);
+        parent.add(mesh);
+        return mesh;
+      };
+      // The meadow, one ground of grass out to 1.5 km every way: its colour from smooth noises of
+      // the world position (`noise` with nothing wired), greener and paler patches some ten metres
+      // across, so the grass has life but no edge of its own.
+      {
+        const g = material.graph('surface');
+        const patches = g.noise({ scale: 0.09, levels: 3, turbulence: false, outputMin: 0, outputMax: 1 });
+        const broad = g.noise({ scale: 0.015, levels: 2, turbulence: false, outputMin: 0.88, outputMax: 1.1 });
+        g.output('baseColor', g.multiply(g.lerp(g.constant(0.07, 0.13, 0.03), g.constant(0.12, 0.18, 0.045), patches), broad));
+        g.output('roughness', g.constant(1));
+        g.output('specular', g.constant(0.2));
+        add(world.scene, geometry.box(3000, 0.4, 3000), material.meshStandard({ graph: g }), [0, -0.2, 0]).castShadow = false;
+      }
+      const marble = paint('#e9e4da', 0.55), shade = paint('#cfc6b6', 0.6), roofTiles = paint('#b0533a', 0.7);
+      const temple = object.group();
+      world.scene.add(temple);
+      [[7.2, 4.8], [6.6, 4.2], [6, 3.6]].forEach(([w, d], step) => add(temple, geometry.box(w, 0.22, d), step === 1 ? shade : marble, [0, 0.11 + step * 0.22, 0]));
+      const floorTop = 0.66;
+      const shaft = geometry.cylinder(0.19, 0.22, 2.3, 24), base = geometry.cylinder(0.27, 0.29, 0.12, 24), capital = geometry.box(0.52, 0.14, 0.52), echinus = geometry.cylinder(0.3, 0.2, 0.12, 24);
+      const columns = [];
+      for (let i = 0; i < 6; i++) for (const z of [-1.4, 1.4]) columns.push([-2.5 + i, z]);
+      for (const z of [-0.47, 0.47]) for (const x of [-2.5, 2.5]) columns.push([x, z]);
+      for (const [x, z] of columns) {
+        add(temple, base, marble, [x, floorTop + 0.06, z]);
+        add(temple, shaft, marble, [x, floorTop + 1.27, z]);
+        add(temple, echinus, marble, [x, floorTop + 2.48, z]);
+        add(temple, capital, marble, [x, floorTop + 2.61, z]);
+      }
+      const top = floorTop + 2.68;
+      add(temple, geometry.box(5.7, 0.32, 3.4), marble, [0, top + 0.16, 0]);
+      add(temple, geometry.box(5.8, 0.26, 3.5), shade, [0, top + 0.45, 0]);
+      // The gables: a triangle pushed out, at each end; the roof's two slopes over them.
+      const gable = math.shape([[-1.75, 0], [1.75, 0], [0, 0.75]]);
+      for (const x of [-2.85, 2.75]) add(temple, geometry.extrude(gable, { depth: 0.1, bevelEnabled: false }), marble, [x, top + 0.58, 0], [0, Math.PI / 2, 0]);
+      const slope = Math.atan2(0.75, 1.75);
+      for (const side of [-1, 1]) add(temple, geometry.box(5.9, 0.08, 1.98), roofTiles, [0, top + 0.98, side * 0.88], [side * slope, 0, 0]);
+      // A grove of cypresses on the left, two more behind the temple, and boulders lying back from
+      // the eye, none of them between it and the temple.
+      const leaves = paint('#3f5b33', 0.9), bark = paint('#5b4331', 0.9), rock = paint('#8d877c', 0.85);
+      for (const [x, z, h] of [[-8.5, -1.5, 3.4], [-9.6, 1.2, 2.6], [-7.2, 3.8, 2.2], [-3.8, -5.2, 3.2], [3.2, -5.6, 3.0], [5.6, -8.5, 2.6]]) {
+        add(world.scene, geometry.cylinder(0.08, 0.1, 0.6, 8), bark, [x, 0.3, z]);
+        add(world.scene, geometry.cone(0.55, h, 20), leaves, [x, 0.5 + h / 2, z]);
+      }
+      for (const [x, z, r] of [[-4.8, -3.4, 0.5], [-6.6, 2.0, 0.42], [1.6, -4.4, 0.36]]) add(world.scene, geometry.sphere(r, 20, 14), rock, [x, r * 0.35, z]).scale.set(1.3, 0.8, 1);
+
+      // Hero beside the temple's front corner, idling, waving now and then: curves of another
+      // kind.
+      const hero = await world.scene.load('../assets/examples/hero/cache/native/full/manifest.json');
+      const clips = Object.fromEntries(hero.animations.map((clip) => [clip.name, clip]));
+      for (const name of ['idle', 'wave']) if (!clips[name]) throw new Error(`Hero must keep its ${name}`);
+      hero.position.set(4.8, 0, 3.0);
+      hero.rotation.y = 0.3;
+      const mixer = animation.createMixer(hero);
+      mixer.play(clips.idle);
+      let since = 4;
+      world.onFrame(({ delta }) => {
+        since += delta;
+        if (since < 8) return;
+        since = 0;
+        mixer.playMontage(clips.wave, { blendIn: 0.3, blendOut: 0.4 });
+      });
+
+      // THE GRAPH. `step` is the width of a pixel times the line's width: the neighbours read
+      // that far apart draw lines that wide.
+      const g = material.graph('postProcess');
+      const uv = g.texCoord(0);
+      const step = g.multiply(g.sceneTextureSize('postProcessInput0', true), g.scalarParameter('width', 1));
+      const at = (id, dx, dy) => g.sceneTexture(id, g.add(uv, g.multiply(step, g.constant(dx, dy))));
+      const here = g.channel(g.sceneTexture('postProcessInput0'), 'rgb');
+      const brightness = (dx, dy) => g.dot(g.channel(at('postProcessInput0', dx, dy), 'rgb'), g.constant(0.2126, 0.7152, 0.0722));
+      // The depth read relative to this pixel's: a jump of a tenth is as strong wherever it is.
+      const centreDepth = g.channel(g.sceneTexture('sceneDepth'), 'r');
+      const depth = (dx, dy) => g.divide(g.channel(at('sceneDepth', dx, dy), 'r'), centreDepth);
+      // Sobel: the right column minus the left, the row below minus the row above, each column or
+      // row weighted 1, 2, 1; the edge is the length of the two.
+      const sobel = (read) => {
+        const n = {};
+        for (const dx of [-1, 0, 1]) for (const dy of [-1, 0, 1]) if (dx || dy) n[`${dx},${dy}`] = read(dx, dy);
+        const column = (dx) => g.add(g.add(n[`${dx},-1`], g.multiply(n[`${dx},0`], 2)), n[`${dx},1`]);
+        const row = (dy) => g.add(g.add(n[`-1,${dy}`], g.multiply(n[`0,${dy}`], 2)), n[`1,${dy}`]);
+        const across = g.subtract(column(1), column(-1)), down = g.subtract(row(1), row(-1));
+        return g.sqrt(g.add(g.multiply(across, across), g.multiply(down, down)));
+      };
+      // The depth's edges fade out from 25 to 45 m: a ground seen nearly edge-on changes its
+      // depth fast from row to row, and would ink the horizon.
+      const nearby = g.saturate(g.divide(g.subtract(45, centreDepth), 20));
+      const strength = g.add(g.multiply(sobel(brightness), g.scalarParameter('fromColour', 1)), g.multiply(g.multiply(sobel(depth), nearby), g.scalarParameter('fromDepth', 1)));
+      const threshold = g.scalarParameter('threshold', 0.25);
+      const edge = g.saturate(g.multiply(g.subtract(strength, threshold), 6));
+      const lum = g.dot(here, g.constant(0.2126, 0.7152, 0.0722));
+
+      // The four looks, each worked out, one kept by `look` (0 to 3): pencil on paper toned by the
+      // image's light, ink over the image, white lines on a blueprint's grid, neon that turns from
+      // pink near the eye to cyan far away (from 9 to 21 m).
+      const inkOver = g.lerp(here, g.constant(0.04, 0.035, 0.05), edge);
+      const paper = g.multiply(g.constant(0.97, 0.95, 0.9), g.add(0.82, g.multiply(lum, 0.18)));
+      const pencil = g.lerp(paper, g.constant(0.18, 0.18, 0.22), g.multiply(edge, 0.92));
+      const pixel = g.divide(uv, g.sceneTextureSize('postProcessInput0', true));
+      const gridLine = (cell) => g.saturate(g.subtract(1, g.multiply(g.min(g.componentMask(g.frac(g.divide(pixel, cell)), 'r'), g.componentMask(g.frac(g.divide(pixel, cell)), 'g')), cell)));
+      const blueField = g.add(g.constant(0.06, 0.2, 0.42), g.multiply(g.constant(0.06, 0.1, 0.16), g.max(gridLine(24), g.multiply(gridLine(120), 2))));
+      const blueprint = g.lerp(blueField, g.constant(0.86, 0.94, 1), edge);
+      const nearFar = g.saturate(g.divide(g.subtract(centreDepth, 9), 12));
+      const neon = g.multiply(g.lerp(g.constant(1.0, 0.25, 0.85), g.constant(0.2, 0.9, 1.0), nearFar), g.multiply(edge, 1.3));
+      const look = g.scalarParameter('look', 0);
+      const keep = (n) => g.saturate(g.subtract(1, g.abs(g.subtract(look, n))));
+      const drawn = g.add(g.add(g.multiply(pencil, keep(0)), g.multiply(inkOver, keep(1))), g.add(g.multiply(blueprint, keep(2)), g.multiply(neon, keep(3))));
+      // Left of the split the image as the scene drew it, right of it the edges, a thin dark line
+      // between.
+      const split = g.scalarParameter('split', 0.3);
+      const fromSplit = g.abs(g.divide(g.subtract(g.componentMask(uv, 'r'), split), g.componentMask(g.sceneTextureSize('postProcessInput0', true), 'r')));
+      const divider = g.multiply(g.saturate(g.subtract(1.5, fromSplit)), g.saturate(g.multiply(split, 1000)));
+      g.output('emissive', g.lerp(g.if(g.componentMask(uv, 'r'), split, drawn, drawn, here), g.constant(0.05, 0.05, 0.07), divider));
+      const edges = material.postProcess({ graph: g });
+      world.effects.blendables.add(edges);
+
+      // THE PANEL: the look, what the edges are found in, how strong a change must be, how wide
+      // the lines are, and the split between the plain image and the drawn one. L: the next look.
+      const LOOKS = ['pencil', 'ink', 'blueprint', 'neon'];
+      let current = 0;
+      let shownLook = () => {};
+      const nextLook = () => {
+        current = (current + 1) % LOOKS.length;
+        g.set('look', current);
+        shownLook(say(LOOKS[current]));
+        world.invalidate();
+      };
+      controls(
+        {
+          nextLook,
+          fromColour: [0, 2, 1, 0.05],
+          fromDepth: [0, 4, 1.5, 0.05],
+          threshold: [0, 1, 0.22, 0.01],
+          width: [1, 3, 1, 0.25],
+          split: [0, 1, 0.3, 0.01],
+        },
+        (values) => {
+          for (const key of ['fromColour', 'fromDepth', 'threshold', 'width', 'split']) g.set(key, values[key]);
+          world.invalidate();
+        },
+      );
+      shownLook = readout('look');
+      shownLook(say(LOOKS[current]));
+      addEventListener('keydown', (event) => event.code === 'KeyL' && !event.repeat && nextLook());
+
+      // Every half second, the GPU's time on the material's full-screen pass
+      // (`Trillion3D post-process material`), from the frame's metrics (`gpuPassMs`): eighteen
+      // reads a pixel, so it grows with the window's size, and its wider lines read further apart.
+      // The device times its passes only for a reader of the frame's time
+      // (`world.diagnostic.time.open`, one image in four here); until it has, and where the browser
+      // times no GPU pass, it reads —.
+      const cost = readout('cost');
+      let timer = null, sampled = 0;
+      world.diagnostic.time.open({ every: 4 }).then((opened) => (timer = opened));
+      world.onFrame(({ delta, metrics }) => {
+        if ((sampled += delta) < 0.5) return;
+        sampled = 0;
+        // A pass the driver skipped, empty, wrote no time: it cost none.
+        const timed = (metrics.gpuPassMs?.passes ?? []).filter((pass) => pass.name.startsWith('Trillion3D post-process material') && pass.gpuMs != null);
+        cost(timed.length ? `${timed.reduce((sum, pass) => sum + pass.gpuMs, 0).toFixed(2)} ms` : '—');
+      });
+
+      addEventListener(
+        'pagehide',
+        () => {
+          timer?.close();
+          world.dispose();
+        },
+        { once: true },
+      );
+    </script>
+  </body>
+</html>

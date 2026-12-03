@@ -155,7 +155,7 @@ export const MATRIX_DEMOS: Record<string, DemoDef> = {
             ? 'singular: the adjugate as-is, so the flattened surface keeps a normal'
             : factor === null
               ? 'no finite scale: nine zeros'
-              : 'regular: the inverse-transpose, at the reference bits',
+              : 'regular: the inverse-transpose, at the classical bits',
         ),
       ]
     },

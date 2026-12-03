@@ -1,0 +1,224 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>A short film</title>
+    <meta name="thumbnail" content="8.5" />
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #000000;
+      }
+      canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+      }
+      p {
+        position: absolute;
+        bottom: 0;
+        margin: 0.5rem;
+        color: white;
+        font: 12px system-ui;
+      }
+      a {
+        color: inherit;
+      }
+      #card {
+        position: absolute;
+        inset: auto 0 16% 0;
+        text-align: center;
+        color: #f4ead8;
+        font: 300 clamp(18px, 3.2vw, 40px) Georgia, serif;
+        letter-spacing: 0.2em;
+        text-shadow: 0 2px 12px #000000;
+        pointer-events: none;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+    <div id="card"></div>
+    <p>
+      Hero © Alban Pasquelin —
+      <a href="https://polyformproject.org/licenses/noncommercial/1.0.0/">PolyForm Noncommercial 1.0.0</a>.
+    </p>
+    <script type="module">
+      import { animation, camera, createWorld, effect, geometry, light, material, math, object } from '../runtime/engine.js';
+      import { controls, readout, words } from '../runtime/kit.js';
+      const say = words();
+
+      // A ten-second film played as a sequence: tracks on a clock, the head moved by
+      // the world's frames. Two film cameras shoot it, letterboxed to 2.39:1; the robot turns and
+      // greets, a lamp flickers on and warms from red to amber, confetti falls on its own clock, the
+      // music swells, and title cards open and close it.
+      const world = createWorld('view');
+      world.exposure = 1;
+      const dusk = math.color('#141a2a');
+      world.scene.background = dusk;
+      world.scene.sky = { atmosphere: false, sun: false, skyLight: false, clouds: false, heightFog: { color: dusk.toArray(), near: 12, far: 30 } };
+      world.effects.add(effect.bloom({ intensity: 0.08 }));
+
+      // The set: a round stage, Hero — the robot of Trillion3D — on it, a street lamp behind it,
+      // unlit.
+      const stage = object.mesh(geometry.cylinder(5, 5, 0.3, 96), material.meshStandard({ color: '#2b3142', roughness: 0.7 }));
+      stage.position.y = -0.15;
+      world.scene.add(stage);
+      const robot = await world.scene.load('../assets/examples/hero/cache/native/full/manifest.json');
+      const clips = Object.fromEntries(robot.animations.map((clip) => [clip.name, clip]));
+      if (!clips.idle || !clips.greet) throw new Error('Hero must keep its idle and its greeting');
+      robot.rotation.y = Math.PI / 3;
+      const post = object.mesh(geometry.cylinder(0.06, 0.08, 4, 16), material.meshStandard({ color: '#1c1f26', metalness: 0.7, roughness: 0.4 }));
+      post.position.set(-3.2, 2, -2.6);
+      const bulb = material.meshStandard({ color: '#000000', emissive: '#ffd59a', emissiveIntensity: 0 });
+      const globe = object.mesh(geometry.sphere(0.22, 24, 16), bulb);
+      globe.position.set(-3.2, 4.1, -2.6);
+      const lamp = light.point({ color: '#ffcf8a', intensity: 60, intensityUnits: 'candelas', distance: 16, castShadow: true, position: [-3.2, 4.1, -2.6] });
+      lamp.visible = false;
+      world.scene.add(post, globe, lamp, light.hemisphere({ color: '#4a5a8a', groundColor: '#1a1410', intensity: 0.5 }), light.directional({ color: '#9fb0ff', intensity: 0.6, castShadow: false, position: [6, 8, 5] }));
+
+      // Two film cameras, each a lens on a film: a wide 24 mm that dollies in, and an 85 mm close-up
+      // that racks its focus from the lamp to the robot and zooms out. Both crop the film to
+      // 2.39:1, the picture kept in that shape with black bars (`constrainAspectRatio`). The
+      // depth of field pass takes each one's lens while it shoots.
+      const defocus = effect.depthOfField();
+      world.effects.add(defocus);
+      const wide = await camera.cine({ focalLength: 24, aperture: 5.6, focusDistance: 7, cropAspectRatio: 2.39, depthOfField: defocus, near: 0.1, far: 60 });
+      const close = await camera.cine({ focalLength: 85, aperture: 1.8, focusDistance: 11.4, cropAspectRatio: 2.39, depthOfField: defocus, near: 0.1, far: 60 });
+      close.position.set(4.1, 1.6, 6.2);
+      close.lookAt(-0.4, 1.25, -0.6);
+      const steady = close.quaternion.clone();
+      world.scene.add(wide, close);
+
+      // The sounds, made here: a chord that swells under the whole film, and a chime as the robot
+      // greets. Each a voice the audio track plays, starts, seeks and stops on the film's clock.
+      const RATE = 44100;
+      const samples = (seconds, sample) => {
+        const buffer = new AudioBuffer({ numberOfChannels: 1, length: Math.round(seconds * RATE), sampleRate: RATE });
+        const out = buffer.getChannelData(0);
+        for (let k = 0; k < out.length; k++) out[k] = sample(k / RATE);
+        return buffer;
+      };
+      const chord = samples(10, (t) => 0.06 * [220, 277.2, 329.6, 440].reduce((sum, f, k) => sum + Math.sin(2 * Math.PI * f * t + k) * (1 + 0.3 * Math.sin(t * (1 + k))), 0));
+      const chime = samples(2, (t) => 0.25 * Math.exp(-t * 2.5) * (Math.sin(2 * Math.PI * 1318.5 * t) + 0.4 * Math.sin(2 * Math.PI * 3637 * t) * Math.exp(-t * 6)));
+      const music = object.sound(chord, { autoplay: false, attenuation: null });
+      const bell = object.sound(chime, { autoplay: false, attenuation: null });
+      world.scene.add(music, bell);
+
+      // Confetti falling from above the stage: an effect whose clock the film sets, so a scrub back
+      // replays the very same fall.
+      const confetti = world.particles.add({
+        capacity: 600,
+        origin: [0, 4.5, 0],
+        rate: 220,
+        lifetime: [2.5, 3.5],
+        speed: [0.2, 0.8],
+        direction: [0, -1, 0],
+        spread: 1.2,
+        shape: { kind: 'disc', radius: 1.8 },
+        acceleration: [0, -1.2, 0],
+        drag: 0.6,
+        curlNoise: { strength: 1.5, frequency: 0.8 },
+        size: [0.035, 0.06],
+        aspect: 0.6,
+        spin: [-6, 6],
+        color: [[1, 0.35, 0.3, 1], [0.3, 0.6, 1, 1]],
+        active: false,
+        seed: 7,
+      });
+
+      // The film: every track the head writes. A track whose target the page also writes would
+      // fight it: here only the film moves these.
+      const mixer = animation.createMixer(robot);
+      // A curve of `[time, value]` keys, cubic between them with automatic tangents.
+      const curve = (...keys) => ({ keys: keys.map(([time, value]) => ({ time, value })) });
+      // The lamp starting: on, off, on, off, then on until 9.9 s — a boolean held from key to key
+      // (a bool track on the light's `visible`), and the globe's glow keyed alike, each key held
+      // to the next (`interpolation: 'constant'`).
+      const FLICKER = [[0, false], [2.2, true], [2.3, false], [2.45, true], [2.6, false], [2.75, true], [9.9, false]];
+      // Then its warming, as a sodium lamp's: from a deep red to its amber, three curves of linear
+      // components (a colour track), on the light and on the globe.
+      const red = math.color('#ff5a30'), amber = math.color('#ffcf8a');
+      const warming = Object.fromEntries(['r', 'g', 'b'].map((c) => [c, curve([2.75, red[c]], [5.5, amber[c]])]));
+      // The title cards: one name of a list held from key to key (an enum track), written on an
+      // object of the page's own, which each frame shows.
+      const titles = { card: 'none' };
+      const film = await animation.sequence(world.scene, {
+        end: 10,
+        loopCount: -1,
+        tracks: [
+          { kind: 'cameraCut', view: world, sections: [{ start: 0, end: 5, camera: wide }, { start: 5, end: 8.5, camera: close }, { start: 8.5, end: 10, camera: wide }] },
+          { kind: 'transform', target: wide, position: { x: curve([0, -5.5], [5, -2.2], [8.5, 4.5], [10, 5]), y: curve([0, 2.2], [5, 1.3], [8.5, 1.8]), z: curve([0, 9], [5, 6], [8.5, 6.5], [10, 6]) }, rotation: { y: curve([0, -30], [5, -18], [8.5, 30], [10, 36]), x: curve([0, -9], [5, -4], [8.5, -8]) } },
+          { kind: 'number', target: close, property: 'focusDistance', channel: curve([5, 11.4], [5.4, 11.4], [6.2, 7.5]) },
+          { kind: 'number', target: close, property: 'focalLength', channel: curve([5, 85], [6.6, 85], [8.5, 55]) },
+          { kind: 'transform', target: robot, rotation: { y: curve([0, 60], [3.4, 60], [4.6, 18]) } },
+          { kind: 'bool', target: lamp, property: 'visible', channel: { keys: FLICKER.map(([time, value]) => ({ time, value })) } },
+          { kind: 'number', target: bulb, property: 'emissiveIntensity', channel: { keys: FLICKER.map(([time, on]) => ({ time, value: on ? 8 : 0, interpolation: 'constant' })) } },
+          { kind: 'color', target: lamp, property: 'color', channels: warming },
+          { kind: 'color', target: bulb, property: 'emissive', channels: warming },
+          { kind: 'enum', target: titles, property: 'card', values: ['none', 'opening', 'theEnd'], channel: { keys: [{ time: 0, value: 'none' }, { time: 0.4, value: 'opening' }, { time: 2, value: 'none' }, { time: 9.1, value: 'theEnd' }] } },
+          // The greeting a little slower than its clip (`playRate`); the idle after it picking up
+          // where it would stand had it never stopped (`firstLoopStartOffset`: its seconds at 7.5 s
+          // of a loop started at 0).
+          { kind: 'animation', mixer, sections: [{ clip: clips.idle, start: 0, end: 5.2, easeOut: 0.2 }, { clip: clips.greet, start: 5.2, end: 7.8, playRate: 0.8, easeIn: 0.2, easeOut: 0.4 }, { clip: clips.idle, start: 7.5, end: 10, firstLoopStartOffset: 7.5 % clips.idle.duration, easeIn: 0.3 }] },
+          // Events at an instant, told playing forwards only (`fireBackwards: false`: played back,
+          // the lamp would be said to go out as it comes on); and a repeater, told at every frame
+          // the head stands within it: the close-up held by hand.
+          { kind: 'event', keys: [{ time: 2.2, name: 'lampOn' }, { time: 5.2, name: 'hello' }, { time: 9.9, name: 'lampOff' }], repeaters: [{ start: 5, end: 8.5, name: 'handheld' }], fireBackwards: false },
+          { kind: 'particles', effect: confetti, start: 5.4, end: 7.6, ageUpdate: 'desiredAge' },
+          { kind: 'audio', sections: [{ start: 0, end: 10, voice: music, easeIn: 1.5, easeOut: 1.5 }, { start: 5.2, end: 7.2, voice: bell }] },
+        ],
+      });
+
+      // Play, play backwards (`playReverse`: the confetti rises, the sound is silent) and pause; a
+      // scrub writes the frame under the head at once (`seek`, telling no event). Looping, or
+      // played once and paused on its last frame (`loopCount`, `pauseAtEnd`), which it tells
+      // (`onFinished`).
+      controls(
+        {
+          play: () => film.play(),
+          backwards: () => film.playReverse(),
+          pause: () => film.pause(),
+          time: [0, 10, 0, 0.05],
+          loop: true,
+        },
+        (values, key) => {
+          film.loopCount = values.loop ? -1 : 0;
+          film.pauseAtEnd = !values.loop;
+          if (key !== 'time') return;
+          film.pause();
+          film.seek(values.time);
+          world.invalidate();
+        },
+      );
+      const head = readout('time'),
+        shot = readout('shot'),
+        lens = readout('lens'),
+        told = readout('event');
+      // The events the head passes: the lamp lit and put out, the greeting told. The repeater's
+      // frames sway the close-up a few tenths of a degree off its aim, by the head's time.
+      film.onEvent((name, payload, time) => {
+        if (name !== 'handheld') return told(say(name));
+        close.quaternion.copy(steady);
+        close.rotateX(0.004 * Math.sin(time * 2.3) + 0.0015 * Math.sin(time * 6.1));
+        close.rotateY(0.005 * Math.sin(time * 1.7 + 1) + 0.0015 * Math.sin(time * 4.9));
+      });
+      film.onFinished(() => told(say('finished')));
+      // The shot under the head and its lens, as the camera cut lends it to the world; the title
+      // card the enum track holds.
+      const card = document.getElementById('card');
+      world.onFrame(() => {
+        const shooting = world.camera === close ? close : wide;
+        head(`${film.time.toFixed(2)} s`);
+        shot(say(shooting === close ? 'closeUp' : 'wide'));
+        lens(`${Math.round(shooting.focalLength)} mm · f/${shooting.aperture} · ${shooting.focusDistance.toFixed(1)} m`);
+        const text = titles.card === 'none' ? '' : say(titles.card);
+        if (card.textContent !== text) card.textContent = text;
+      });
+      film.play();
+      addEventListener('pagehide', () => world.dispose(), { once: true });
+    </script>
+  </body>
+</html>

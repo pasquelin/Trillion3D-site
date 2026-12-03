@@ -1,0 +1,212 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Tied and pinned</title>
+    <meta name="thumbnail" content="6" />
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #cfd6de;
+      }
+      canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+      }
+      p {
+        position: absolute;
+        bottom: 0;
+        margin: 0.5rem;
+        color: white;
+        font: 12px system-ui;
+      }
+      a {
+        color: inherit;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+    <p>
+      Hero © Alban Pasquelin —
+      <a href="https://polyformproject.org/licenses/noncommercial/1.0.0/">PolyForm Noncommercial 1.0.0</a>.
+    </p>
+    <script type="module">
+      import { animation, createWorld, geometry, light, material, math, object, ragdollBehaviour, texture, wrap } from '../runtime/engine.js';
+      import { controls, language, onClick, readout, stage, words } from '../runtime/kit.js';
+      const say = words();
+      const metres = (value) => value.toLocaleString(language(), { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+
+      // One idea: a body held at one point by a rope, as the engine's catalogue
+      // (`RAGDOLL_BEHAVIOURS`) holds it in two rows. 'bound': both wrists drawn to a post's ring and
+      // tied there (the act 'drag', its rope reeled in and held). 'pinned': its chest held where it
+      // is — an arrow through it — by a rope reeled at no speed (the act 'lift'). Thrown, the tied
+      // body goes no further than its arms let it; the pinned one goes nowhere and hangs from it.
+      const world = createWorld('view', { controls: 'orbit', physics: true });
+      world.exposure = 1;
+      stage(world, { geometry, light, material, math, object, texture, wrap }, { width: 10, depth: 8 });
+      const paint = (color, roughness = 0.8, metalness = 0) => material.meshStandard({ color, roughness, metalness });
+      // A mesh made at a place; `solid`, a static body of the physics once in the scene.
+      const make = (shape, look, x, y, z, solid = false) => {
+        const mesh = object.mesh(shape, look);
+        mesh.position.set(x, y, z);
+        mesh.castShadow = true;
+        if (solid) mesh.physics = 'static';
+        return mesh;
+      };
+      // A rope: a cylinder one metre long, laid from one point to another.
+      const UP = math.vector3(0, 1, 0);
+      const rod = geometry.cylinder(1, 1, 1, 8);
+      const lay = (mesh, from, to, radius) => {
+        const along = math.vector3().subVectors(to, from);
+        const length = Math.max(along.length(), 1e-4);
+        mesh.position.copy(from).addScaledVector(along, 0.5);
+        mesh.quaternion.setFromUnitVectors(UP, along.multiplyScalar(1 / length));
+        mesh.scale.set(radius, length, radius);
+      };
+
+      // Hero, the robot of Trillion3D: its idle clip drives its active ragdoll, and its get-up
+      // clips raise it from where it lies.
+      const model = await world.scene.load('../assets/examples/hero/cache/native/full/manifest.json');
+      const clip = (name) => model.animations.find((each) => each.name === name);
+      animation.createMixer(model).clipAction(clip('idle')).play();
+      const ragdoll = await model.ragdoll();
+      ragdoll.mode = 'active';
+      ragdoll.getUpClips = { faceUp: clip('getUpFaceUp'), faceDown: clip('getUpFaceDown') };
+      // Its own measures, metres: a row counts its points in the body's heights and its pushes in
+      // its legs a second, so it does the same on any body.
+      const { height, leg } = ragdoll.measures;
+
+      // The two rows, and each one's point (`params.at`: heights to the body's right, up and to its
+      // front, from its soles under its pelvis) in the world: Hero stands at the origin facing +z,
+      // its right toward −x. The ring and the arrow are put there.
+      const ROWS = Object.fromEntries(['bound', 'pinned'].map((id) => [id, ragdollBehaviour(id)]));
+      const AT = Object.fromEntries(
+        Object.values(ROWS).map(({ id, params }) => {
+          const { right, up, front } = params.at.default;
+          return [id, math.vector3(-right * height, up * height, front * height)];
+        }),
+      );
+
+      // Each row's scenery, in the scene only for its own row. For 'bound', a tie post just beyond
+      // the point, its iron ring there on a bolt; for 'pinned', a target board behind the body and
+      // the arrow through the point into it — the arrow drawn only while the pin holds.
+      const timber = paint('#7a5a3c'),
+        iron = paint('#3a3633', 0.55, 0.7);
+      const ring = AT.bound,
+        pin = AT.pinned;
+      const tall = Math.max(1.2, ring.y + 0.4);
+      const bolt = make(geometry.cylinder(0.008, 0.008, 0.08, 8), iron, ring.x, ring.y + 0.045, ring.z + 0.04);
+      bolt.rotation.x = Math.PI / 2;
+      const arrow = object.group();
+      arrow.add(make(geometry.cylinder(0.006, 0.006, 0.9, 8), paint('#3b2a1c', 0.6), 0, 0, 0));
+      // Its three red vanes near the nock, a third of a turn apart about the shaft.
+      for (let k = 0; k < 3; k++) {
+        const angle = (k * Math.PI * 2) / 3;
+        const vane = make(geometry.box(0.002, 0.1, 0.03), paint('#b3261e', 0.7), 0.016 * Math.sin(angle), 0.36, 0.016 * Math.cos(angle));
+        vane.rotation.y = angle;
+        arrow.add(vane);
+      }
+      // Laid along +z: from 0.4 m inside the board, through the point, to its fletching in front.
+      arrow.rotation.x = Math.PI / 2;
+      arrow.position.set(pin.x, pin.y, pin.z + 0.05);
+      const SCENERY = {
+        bound: [make(geometry.box(0.18, tall, 0.18), timber, ring.x, tall / 2, ring.z + 0.17, true), make(geometry.torus(0.045, 0.009, 8, 24), iron, ring.x, ring.y, ring.z), bolt],
+        pinned: [make(geometry.box(1.4, 2.2, 0.12), paint('#a07c55', 0.85), pin.x, 1.1, pin.z - 0.44, true), arrow],
+      };
+      const ropes = [make(rod, paint('#b89a68', 0.9), 0, 0, 0), make(rod, paint('#b89a68', 0.9), 0, 0, 0)];
+      world.scene.add(...ropes);
+
+      // The page's waits, in the world's own seconds: a slow frame never cuts one short.
+      const timers = new Set();
+      const after = (seconds) => new Promise((done) => timers.add({ left: seconds, done }));
+
+      // Tied or pinned: Hero on its spot again — the last rope let go of and eased out, its bodies
+      // put on the clip's pose (`'animated'`), driven again (`'active'`) —, the row's scenery put
+      // in, and the row shown (`ragdoll.show`) at its point with nothing done to the body yet
+      // (`{ kind: 'none' }` in place of what the row does to it).
+      let turn = 0;
+      async function setUp() {
+        const mine = ++turn;
+        for (const { trigger } of Object.values(ROWS)) ragdoll.act(trigger.act, null);
+        await after(ragdoll.tuning.body.ease);
+        if (mine !== turn) return;
+        model.position.set(0, 0, 0);
+        model.rotation.set(0, 0, 0);
+        ragdoll.mode = 'animated';
+        for (const [id, meshes] of Object.entries(SCENERY)) for (const mesh of meshes) id === ui.how ? world.scene.add(mesh) : world.scene.remove(mesh);
+        await after(0.2);
+        if (mine !== turn) return;
+        ragdoll.mode = 'active';
+        ragdoll.show(ui.how, { at: AT[ui.how] }, { kind: 'none' });
+      }
+      // Thrown: the same row shown again — its rope, asked as it stands, changes nothing — with a
+      // shove on its trunk at the panel's speed, in its legs a second: away from the post, or the
+      // way the row's own shove goes.
+      const AWAY = { bound: 'back', pinned: ROWS.pinned.stimulus.toward };
+      const throwIt = () => ragdoll.show(ui.how, { at: AT[ui.how] }, { kind: 'shove', toward: AWAY[ui.how], speed: ui.push / leg });
+
+      const ui = controls(
+        {
+          how: Object.keys(ROWS),
+          throw: () => throwIt(),
+          // The shove, m/s given to the whole body: the pinned row's own to start.
+          push: [0.5, 5, Math.round(ROWS.pinned.stimulus.speed * leg * 10) / 10, 0.1],
+          reset: () => setUp(),
+        },
+        (values, key) => key === 'how' && setUp(),
+      );
+      // The keys the banner names, and a click anywhere: throw it.
+      addEventListener('keydown', (event) => {
+        if (event.repeat) return;
+        if (event.code === 'Space') {
+          event.preventDefault();
+          throwIt();
+        } else if (event.code === 'KeyR') setUp();
+      });
+      onClick(document.getElementById('view'), throwIt);
+
+      // What holds it, told in a line: tied — how far its hips are from the ring —, or pinned.
+      const status = readout('status');
+      const said = () => {
+        if (!ragdoll.is('pulled')) return say('free');
+        const [hips] = ragdoll.parts;
+        if (ui.how === 'bound') return ragdoll.is('standing') ? say('tied') : say('heldBack', { metres: metres(Math.hypot(hips.position.x - ring.x, hips.position.z - ring.z)) });
+        return say(ragdoll.is('hanging') ? 'hangsFromArrow' : 'pinned');
+      };
+      world.onFrame(({ delta }) => {
+        for (const timer of timers)
+          if ((timer.left -= delta) <= 0) {
+            timers.delete(timer);
+            timer.done();
+          }
+        // While the engine says a rope holds (`ragdoll.is('pulled')`): the tie from the ring to
+        // each wrist — where the engine ties a rope on a hand —, or the arrow.
+        const held = ragdoll.is('pulled');
+        const wrists = [ragdoll.part('hand', -1), ragdoll.part('hand', 1)];
+        ropes.forEach((rope, k) => {
+          rope.visible = held && ui.how === 'bound';
+          if (rope.visible) lay(rope, ring, wrists[k].position, 0.01);
+        });
+        arrow.visible = held && ui.how === 'pinned';
+        status(said());
+      });
+
+      // From its side: the post before it, the board behind it.
+      world.camera.position.set(3.6, 1.6, 2.2);
+      world.controls.target.set(0, 1, 0);
+      world.controls.minDistance = 1.5;
+      world.controls.maxDistance = 10;
+      world.controls.maxPolarAngle = Math.PI / 2 - 0.05;
+      addEventListener('pagehide', () => world.dispose(), { once: true });
+      // It plays once by itself — tied, then thrown —, then waits for the reader.
+      after(0.5)
+        .then(setUp)
+        .then(() => after(1.5))
+        .then(() => turn === 1 && throwIt());
+    </script>
+  </body>
+</html>

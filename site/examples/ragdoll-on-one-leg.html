@@ -1,0 +1,210 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>On one leg</title>
+    <meta name="thumbnail" content="5" />
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #cfd6de;
+      }
+      canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+      }
+      p {
+        position: absolute;
+        bottom: 0;
+        margin: 0.5rem;
+        color: white;
+        font: 12px system-ui;
+      }
+      a {
+        color: inherit;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+    <p>
+      Hero © Alban Pasquelin —
+      <a href="https://polyformproject.org/licenses/noncommercial/1.0.0/">PolyForm Noncommercial 1.0.0</a>.
+    </p>
+    <script type="module">
+      import { animation, createWorld, geometry, light, material, math, object, ragdollBehaviour, texture, wrap } from '../runtime/engine.js';
+      import { controls, onClick, readout, stage, words } from '../runtime/kit.js';
+      const say = words();
+
+      // One idea: an active ragdoll balancing on one foot, with no clip to do it. Asked to stand on
+      // one leg (`oneLeg`), it brings its weight over that foot before the other lifts and spreads
+      // its arms; asked to hop (`hop`), it crouches, pushes off, gathers its legs in the air and
+      // lands on giving knees, again and again. Both are acts of the engine's catalogue
+      // (`RAGDOLL_BEHAVIOURS`), held until let go of. Shoved, its ankle and hips take a light push;
+      // a harder one makes it put the other foot down, then lift it again once it is steady.
+      const ONE_LEG = ragdollBehaviour('oneLeg'),
+        HOP = ragdollBehaviour('hop');
+      const ACTS = [ONE_LEG, HOP].map((row) => row.trigger.act);
+      // The leg it stands on: the row's own side (-1, its left), kept for the hop on one leg.
+      const SIDE = ONE_LEG.params.side.default;
+      const CHOICES = {
+        oneLeg: { row: ONE_LEG, side: SIDE },
+        hop: { row: HOP, side: HOP.params.side.default },
+        hopOneLeg: { row: HOP, side: SIDE },
+      };
+
+      const world = createWorld('view', { controls: 'orbit', physics: true });
+      world.exposure = 1;
+      stage(world, { geometry, light, material, math, object, texture, wrap });
+      // A dance studio: a wooden floor, its top a millimetre over the stage's floor Hero stands on,
+      // a mirror and a barre, all drawn only.
+      const add = (shape, color, x, y, z, roughness = 0.7) => {
+        const mesh = object.mesh(shape, material.meshStandard({ color, roughness }));
+        mesh.position.set(x, y, z);
+        mesh.castShadow = true;
+        world.scene.add(mesh);
+      };
+      add(geometry.box(7, 0.01, 6), '#a0764a', 0, -0.004, -2);
+      add(geometry.box(5, 2, 0.04), '#dfe8ee', 0, 1.4, -4.97, 0.15);
+      add(geometry.cylinder(0.025, 0.025, 5.2, 12).rotateZ(Math.PI / 2), '#8a6239', 0, 1, -4.7);
+      for (const x of [-2.4, 0, 2.4]) add(geometry.box(0.04, 0.04, 0.3), '#5a5a5a', x, 1, -4.85);
+
+      // Hero in the middle of the floor, facing the camera: its standing breath of a clip, which an
+      // active ragdoll's muscles drive each part toward, and its get-up clips.
+      const model = await world.scene.load('../assets/examples/hero/cache/native/full/manifest.json');
+      const clip = (name) => model.animations.find((each) => each.name === name);
+      animation.createMixer(model).clipAction(clip('idle')).play();
+      const ragdoll = await model.ragdoll();
+      ragdoll.mode = 'active';
+      ragdoll.getUpClips = { faceUp: clip('getUpFaceUp'), faceDown: clip('getUpFaceDown') };
+      // Its leg (`ragdoll.measures`, metres): the catalogue counts a push in its legs a second.
+      const { leg, height } = ragdoll.measures;
+      // Its soles — its feet, else its shins' ends — and how high they stand on both feet.
+      const SOLE = ragdoll.parts.some((part) => part.role === 'foot') ? 'foot' : 'calf';
+      const sole = (side) => ragdoll.part(SOLE, side).position.y;
+
+      // Waits `seconds` of the world's own time (`onFrame`'s `time`), or until `test` holds.
+      const after = (seconds, test = () => false) =>
+        new Promise((done) => {
+          let end;
+          const stop = world.onFrame(({ time }) => {
+            end ??= time + seconds;
+            if (time >= end || test()) {
+              stop();
+              done();
+            }
+          });
+        });
+      await after(5, () => ragdoll.parts[0].position.y > height * 0.3);
+      const GROUND = sole(SIDE);
+
+      // What it does, asked whole of the catalogue (`ragdoll.show`): the act its row names, on the
+      // side chosen, the other act let go of. Asked again as it stands, a held act changes nothing.
+      const chosen = () => CHOICES[ui.does];
+      function play() {
+        const { row, side } = chosen();
+        for (const act of ACTS) if (act !== row.trigger.act) ragdoll.act(act, null);
+        ragdoll.show(row.id, { side });
+        hops = 0;
+      }
+
+      // The way across the ground nearest `direction` (world), in Hero's own frame as the engine
+      // reads it: its right from its left hip to its right one, its front the world's up across it.
+      function wayOf(direction) {
+        const right = ragdoll.part('thigh', 1).position.clone().sub(ragdoll.part('thigh', -1).position);
+        const ahead = direction.x * right.z - direction.z * right.x,
+          aside = direction.x * right.x + direction.z * right.z;
+        return Math.abs(ahead) > Math.abs(aside) ? (ahead > 0 ? 'front' : 'back') : aside > 0 ? 'right' : 'left';
+      }
+      // A shove through its trunk, away from you: the same row shown again with a push in place of
+      // its own (none), the panel's metres a second turned into its legs a second.
+      function shove(direction) {
+        const { row, side } = chosen();
+        ragdoll.show(row.id, { side }, { kind: 'shove', toward: wayOf(direction), speed: ui.shove / leg });
+        tell('shoved');
+      }
+      const shoveFromEye = () => shove(math.vector3().subVectors(ragdoll.part('chest').position, world.camera.position));
+
+      // Back on its spot on both feet: every act let go of, its bodies put on its clip at once
+      // (`'animated'`), active again a moment later, then asked the chosen act anew.
+      let turn = 0;
+      async function reset() {
+        const mine = ++turn;
+        for (const act of ACTS) ragdoll.act(act, null);
+        model.position.set(0, 0, 0);
+        model.rotation.set(0, 0, 0);
+        ragdoll.mode = 'animated';
+        await after(0.2);
+        if (mine !== turn) return;
+        ragdoll.mode = 'active';
+        await after(1);
+        if (mine === turn) play();
+      }
+
+      const ui = controls(
+        {
+          does: Object.keys(CHOICES),
+          shove: [0.05, 1, 0.3, 0.05],
+          push: () => shoveFromEye(),
+          reset: () => reset(),
+        },
+        (values, key) => key === 'does' && play(),
+      );
+
+      // One line: what it tells as it does it (`ragdoll.on`) for a moment, else where it stands —
+      // the foot held up, or the hops counted as the soles it hops on leave the ground.
+      const line = readout('now');
+      let note = '',
+        until = 0,
+        now = 0,
+        hops = 0,
+        aloft = false;
+      const tell = (key) => ((note = key), (until = now + 1.5));
+      ragdoll.on('stumbled', () => tell(ragdoll.acting('oneLeg') ? 'footDown' : 'stepped'));
+      ragdoll.on('lostBalance', () => tell('lost'));
+      ragdoll.on('gotUp', () => tell('up'));
+      world.onFrame(({ time }) => {
+        now = time;
+        const { row, side } = chosen();
+        const up = (side ? [side] : [-1, 1]).every((each) => sole(each) > GROUND + 0.04);
+        if (up && !aloft && ragdoll.acting('hop')) hops++;
+        aloft = up;
+        if (time < until) return line(say(note));
+        if (ragdoll.is('fallen')) return line(say('down'));
+        if (!ragdoll.acting(row.trigger.act)) return line(say('standing'));
+        if (row === HOP) return line(say('hops', { n: hops }));
+        line(say(sole(-side) - sole(side) > 0.08 ? 'oneLeg' : 'lifting'));
+      });
+
+      // A click on Hero shoves it away from you: the physics answers the ray on its capsules
+      // (`channels: ['prop']`), the bodies its model owns.
+      onClick(world.canvas, async (event) => {
+        const hit = await world.raycast({ x: event.offsetX, y: event.offsetY }, { exact: true, channels: ['prop'] });
+        if (hit?.object === model) shove(math.vector3().subVectors(hit.point, world.camera.position));
+      });
+      // The keys the banner names: Space shoves, R resets.
+      addEventListener('keydown', (event) => {
+        if (event.repeat) return;
+        if (event.code === 'Space') {
+          event.preventDefault();
+          shoveFromEye();
+        } else if (event.code === 'KeyR') reset();
+      });
+
+      // The figure framed whole, a little from its side.
+      world.camera.position.set(1.6, 1.3, 3.3);
+      world.controls.target.set(0, 0.85, 0);
+      world.controls.minDistance = 1.5;
+      world.controls.maxDistance = 9;
+      world.controls.maxPolarAngle = Math.PI / 2 - 0.05;
+      addEventListener('pagehide', () => world.dispose(), { once: true });
+
+      // Once by itself, a moment after it stands; then it waits for you.
+      await after(1.5);
+      if (turn === 0) play();
+    </script>
+  </body>
+</html>

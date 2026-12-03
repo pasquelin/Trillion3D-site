@@ -1,0 +1,279 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>What it collides with</title>
+    <meta name="thumbnail" content="4" />
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #cfd6de;
+      }
+      canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+      }
+      p {
+        position: absolute;
+        bottom: 0;
+        margin: 0.5rem;
+        color: white;
+        font: 12px system-ui;
+      }
+      a {
+        color: inherit;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+    <p>
+      Hero © Alban Pasquelin —
+      <a href="https://polyformproject.org/licenses/noncommercial/1.0.0/">PolyForm Noncommercial 1.0.0</a>.
+    </p>
+    <script type="module">
+      import { animation, createWorld, geometry, light, material, math, object, texture, wrap } from '../runtime/engine.js';
+      import { controls, language, onClick, readout, stage, words } from '../runtime/kit.js';
+      const say = words();
+
+      // One idea: what Hero's parts collide with, chosen while it lives. `selfCollision`: whether
+      // its parts meet each other — off, a limb folds through its own body. A part's own
+      // `collision`: what that part alone answers each channel — its right arm passes through a
+      // glass wall that stops the rest of it. `struckBy`: which kinds of moving body its reflexes
+      // take as a blow — a cart that strikes it is a hit it reels from, or a plain push.
+      const world = createWorld('view', { controls: 'orbit', physics: true });
+      world.exposure = 1;
+      stage(world, { geometry, light, material, math, object, texture, wrap }, { width: 9, depth: 6 });
+
+      // Hero facing +z (its right toward −x), on its idle clip; its get-up clips; its height
+      // (metres) and mass (kg), which the scene is sized by.
+      const model = await world.scene.load('../assets/examples/hero/cache/native/full/manifest.json');
+      const clip = (name) => model.animations.find((each) => each.name === name);
+      animation.createMixer(model).clipAction(clip('idle')).play();
+      const ragdoll = await model.ragdoll();
+      ragdoll.mode = 'active';
+      ragdoll.getUpClips = { faceUp: clip('getUpFaceUp'), faceDown: clip('getUpFaceDown') };
+      const { height } = ragdoll.measures;
+      const mass = ragdoll.asset.parts.reduce((sum, part) => sum + part.mass, 0);
+
+      // THE GLASS WALL at Hero's right, a static body on a channel of its own. The fifty
+      // `custom` channels are the game's to name: this one is the glass's alone, so that a part
+      // can answer the glass apart from the floor (`scenery`, every static body's).
+      const GLASS = 'custom1';
+      const steel = material.meshStandard({ color: '#2b2f35', metalness: 0.6, roughness: 0.4 });
+      const pane = material.meshStandard({ color: '#a8dcef', roughness: 0.08, transparent: true, opacity: 0.35, depthWrite: false, physics: 'glass' });
+      const glass = object.mesh(geometry.box(0.06, 2.2, 2.8), pane);
+      glass.position.set(-0.3 * height - 0.03, 1.1, 0);
+      glass.physics = { type: 'static', collision: { channel: GLASS } };
+      world.scene.add(glass);
+      for (const z of [-1.43, 1.43]) {
+        const post = object.mesh(geometry.box(0.08, 2.3, 0.08), steel);
+        post.position.set(glass.position.x, 1.15, z);
+        post.castShadow = true;
+        world.scene.add(post);
+      }
+
+      // ITS RIGHT ARM: the upper arm and every part hanging from it (`below`). Given its own
+      // collision — its ragdoll's profile (`ragdoll`) but for the glass's channel, which it
+      // senses: it passes through and the glass is told —; `null` gives it its ragdoll's again.
+      const RIGHT_ARM = ragdoll.below(ragdoll.part('upperArm', 1));
+      const THROUGH_GLASS = { responses: { [GLASS]: 'sense' } };
+
+      // THE CART: a basket on castors, half Hero's weight, a dynamic body (the basket's box; its
+      // wheels and handle drawn pieces it carries) on no friction, so that it rolls on. It comes
+      // from Hero's left at `SPEED`. Its channel is every simulated object's, `prop`.
+      const SPEED = 3; // m/s
+      const WHEEL = 0.07;
+      const [long, tall, wide] = [0.8, 0.5 * height, 0.55];
+      const START = math.vector3(2.4, tall / 2, 0);
+      const cart = object.mesh(geometry.box(long, tall, wide), material.meshStandard({ color: '#3f7fbf', roughness: 0.6, physics: 'metal' }));
+      const wheels = [];
+      for (const x of [-0.28, 0.28])
+        for (const z of [-1, 1]) {
+          const wheel = object.mesh(geometry.cylinder(WHEEL, WHEEL, 0.04, 16).rotateX(Math.PI / 2), steel);
+          wheel.position.set(x, WHEEL - tall / 2, z * (wide / 2 + 0.025));
+          wheels.push(wheel);
+        }
+      const handle = object.mesh(geometry.box(0.04, 0.04, wide), steel);
+      handle.position.set(long / 2 + 0.06, tall / 2 + 0.05, 0);
+      cart.add(...wheels, handle);
+      cart.castShadow = true;
+      world.scene.add(cart);
+      // Back at its start, still: set again, its body is made anew there, and listened to anew.
+      // Its touch on Hero (`contact`, a real touch, however soft) names the part it met (`part`): a
+      // push, unless Hero's reflexes took it as a blow.
+      function cartBack() {
+        cart.position.copy(START);
+        cart.quaternion.identity();
+        cart.physics = { type: 'dynamic', mass: 0.5 * mass, friction: 0, restitution: 0.1 };
+        cart.physics.on('contact', ({ other, part }) => other === model && part && struck(part, 'push'));
+      }
+      cartBack();
+      // The blow its reflexes answer, told by the ragdoll (`on('struck', part, by)`): the part
+      // struck and what struck it — none for a body of a type `struckBy` leaves out, nor for a
+      // touch too light to count —, told over the push.
+      ragdoll.on('struck', (part, by) => by === cart && struck(part, 'blow'));
+      // The glass's `enter`: a part it stops, or one passing through it (no `contact` then).
+      glass.physics.on('enter', ({ other, part }) => other === model && part && touchedGlass(part));
+
+      // INSIDE ITSELF, read by the page off the parts' capsules: a limb whose axis runs within
+      // another part — what self collision off lets through. A capsule from its asset: its centre
+      // and its axis (its rotation's y, `halfHeight` each way), turned and placed with the part.
+      const shapes = ragdoll.asset.parts;
+      const ends = shapes.map(() => [math.vector3(), math.vector3()]);
+      const P = math.vector3(),
+        Q = math.vector3();
+      function capsules() {
+        ragdoll.parts.forEach((part, k) => {
+          const { center, rotation, halfHeight } = shapes[k];
+          const axis = math.vector3(0, halfHeight, 0).applyQuaternion(math.quaternion(...rotation)).applyQuaternion(part.quaternion);
+          P.fromArray(center).applyQuaternion(part.quaternion).add(part.position);
+          ends[k][0].copy(P).sub(axis);
+          ends[k][1].copy(P).add(axis);
+        });
+      }
+      // How far parts `i` and `j` sink into each other, m: their radii past the nearest of seven
+      // points along each axis (below 0, apart).
+      function sunk(i, j) {
+        let near = Infinity;
+        for (let s = 0; s <= 6; s++)
+          for (let t = 0; t <= 6; t++) near = Math.min(near, P.lerpVectors(ends[i][0], ends[i][1], s / 6).distanceTo(Q.lerpVectors(ends[j][0], ends[j][1], t / 6)));
+        return shapes[i].radius + shapes[j].radius - near;
+      }
+      // The pairs to watch: a limb and each part its make lets it meet — not those it keeps apart
+      // whatever `selfCollision` says (`partsApart`, read with it on: a part and its parent, and
+      // two that overlap at rest; a part torn off meets what it left, and none is torn here). The
+      // pairs of a make never change: read once, the first time they are needed, `selfCollision`
+      // on for the read and set back to the panel's after: off, every pair reads apart.
+      const LIMBS = ['upperArm', 'lowerArm', 'hand', 'thigh', 'calf', 'foot'];
+      let pairs = null;
+      function watch() {
+        if (pairs) return;
+        ragdoll.selfCollision = true;
+        const apart = new Set(ragdoll.partsApart.flatMap(([a, b]) => [`${a.index} ${b.index}`, `${b.index} ${a.index}`]));
+        ragdoll.selfCollision = ui.self;
+        pairs = [];
+        for (const [i, { role }] of shapes.entries())
+          for (const j of shapes.keys()) if (LIMBS.includes(role) && j !== i && !apart.has(`${i} ${j}`)) pairs.push([i, j]);
+      }
+      const inside = () => (capsules(), pairs.find(([i, j]) => sunk(i, j) > Math.min(shapes[i].radius, shapes[j].radius)));
+
+      // THE PANEL. Whether its parts meet each other (all but the pairs its make keeps apart);
+      // whether its right arm is solid to the glass, or passes through it; whether the cart's blow
+      // is a hit its reflexes answer.
+      const apply = ({ self, arm, felt }) => {
+        ragdoll.selfCollision = self;
+        for (const part of RIGHT_ARM) part.collision = arm ? null : THROUGH_GLASS;
+        // By channel: `null`, every moving body's blow; a list, those channels' alone — here a
+        // car's (`vehicle`), and the cart (`prop`) only pushes it. A static body never strikes.
+        ragdoll.struckBy = felt ? null : ['vehicle'];
+      };
+      const ui = controls({ self: true, arm: false, felt: true, roll: () => play(), reset: () => reset() }, (values) => apply(values));
+      const line = readout('now');
+      const tell = (key, values) => line(say(key, values));
+      const nameOf = (part) => (part.side ? say('sided', { side: say(part.side < 0 ? 'left' : 'right'), part: say(part.role) }) : say(part.role));
+
+      // What touched what, told once each in a showing (`seen`): the cart's first part — its push,
+      // or its blow, which a push told before gives way to —, the glass's first arm part and first
+      // other part, the first limb found inside its body.
+      let turn = 0,
+        seen = null;
+      function struck(part, how) {
+        if (!seen || seen.cart === 'blow' || (seen.cart && how === 'push')) return;
+        seen.cart = how;
+        tell(how, { part: nameOf(part) });
+      }
+      function touchedGlass(part) {
+        if (!seen) return;
+        const arm = RIGHT_ARM.includes(part);
+        if (arm && !seen.arm) tell(ui.arm ? 'armStopped' : 'armThrough');
+        else if (!arm && !seen.rest) tell(seen.arm && !ui.arm ? 'restStopped' : 'metGlass', { part: nameOf(part) });
+        seen[arm ? 'arm' : 'rest'] = true;
+      }
+
+      // Waits `seconds` of the world's own time (`onFrame`'s `time`), or until `test` holds.
+      const after = (seconds, test = () => false) =>
+        new Promise((done) => {
+          let end;
+          const stop = world.onFrame(({ time }) => {
+            if (time >= (end ??= time + seconds) || test()) {
+              stop();
+              done();
+            }
+          });
+        });
+
+      // THE SHOWING: the cart rolled at Hero's left side; once it struck, a moment for the blow
+      // and the glass, then Hero let go (`fall`, limp: it stays down), its arms falling across it.
+      async function play() {
+        if (seen || ragdoll.mode !== 'active' || ragdoll.fallen) await reset();
+        const mine = ++turn;
+        seen = {};
+        watch();
+        await after(0.3);
+        if (mine !== turn) return;
+        cart.physics.velocity.set(-SPEED, 0, 0);
+        tell('rolling', { kmh: (SPEED * 3.6).toLocaleString(language(), { maximumFractionDigits: 0 }) });
+        await after(3, () => seen?.cart);
+        await after(1.2);
+        if (mine !== turn) return;
+        ragdoll.fall();
+        await after(5, () => ragdoll.settled);
+        if (mine !== turn) return;
+        if (!seen.inside) tell(ui.self ? 'keptOut' : 'noneCrossed');
+        seen.done = true;
+      }
+
+      // Back on its spot: its pose eased onto its clip (`recover`, `'animated'`), then active
+      // again; the cart at its start.
+      async function reset() {
+        const mine = ++turn;
+        seen = null;
+        cartBack();
+        model.position.set(0, 0, 0);
+        model.rotation.set(0, 0, 0);
+        ragdoll.recover(0.5);
+        await after(0.5);
+        ragdoll.mode = 'active';
+        if (mine === turn) tell('ready');
+      }
+
+      // Each frame: the wheels turned as the cart rolls; from the cart's blow until Hero lies
+      // still, a limb inside its body looked for.
+      world.onFrame(({ delta }) => {
+        for (const wheel of wheels) wheel.rotation.z -= (cart.physics.velocity.x * delta) / WHEEL;
+        if (!seen?.cart || seen.inside || seen.done) return;
+        const pair = inside();
+        if (!pair) return;
+        seen.inside = true;
+        tell('inside', { part: nameOf(ragdoll.parts[pair[0]]), other: nameOf(ragdoll.parts[pair[1]]) });
+      });
+
+      // A click anywhere, or Space, rolls the cart; R resets.
+      onClick(world.canvas, () => play());
+      addEventListener('keydown', (event) => {
+        if (event.repeat) return;
+        if (event.code === 'Space') {
+          event.preventDefault();
+          play();
+        } else if (event.code === 'KeyR') reset();
+      });
+
+      // From Hero's front left: the cart coming from the right, the glass behind Hero's right side.
+      world.camera.position.set(2.2, 2.2, 4.2);
+      world.controls.target.set(0, 0.8, 0);
+      world.controls.minDistance = 1.5;
+      world.controls.maxDistance = 10;
+      world.controls.maxPolarAngle = Math.PI / 2 - 0.05;
+      addEventListener('pagehide', () => world.dispose(), { once: true });
+
+      // Once by itself, a moment after it stands; then it waits for you.
+      tell('ready');
+      await after(1.5);
+      if (turn === 0) play();
+    </script>
+  </body>
+</html>

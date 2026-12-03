@@ -1,0 +1,174 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Shadow quality settings</title>
+    <meta name="thumbnail" content="6" />
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #d8c3a0;
+      }
+      canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+    <script type="module">
+      import { createWorld, geometry, light, material, math, object } from '../runtime/engine.js';
+      import { controls, ease, opening, readout, seeded, words } from '../runtime/kit.js';
+      const say = words();
+
+      // THE VIEW'S SHADOW SETTINGS (`world.shadows`), written as one family and applied from the
+      // next frame over the quality preset: how far down a long avenue the sun's shadow reaches,
+      // drawn how, and what drawing it costs. A cypress avenue 1.3 km long at sundown, in metres,
+      // north −z and east +x; every tree's shadow lies across the road and the fields.
+      // - `shadowVirtualEnable: false`: the sun's shadow is drawn the classic way, in shadow-map
+      //   cascades out to its `shadowDistance` (150 m), then, where the scene has distance fields,
+      //   in one distance-field cascade traced toward the sun on to its
+      //   `fieldShadowDistance` (600 m). The virtual pages, the default, shadow every tree
+      //   at every distance: the settings below that shape the distance would change nothing;
+      // - `runtimeMeshFields`: the trees are made in the page, so the engine builds the
+      //   field of their one shape on this device, once, shared by all two hundred.
+      // The view's other far-shadow settings — `farShadowCulling`, `shadowNearLevels`,
+      // `shadowOverlapScale`, `shadowFarField` — shape only the edge of the far-shadow test, which
+      // reaches casters the engine does not draw (every caster is made of clusters, drawn at any
+      // distance): on this engine nothing you can see changes with them, so they are not on the
+      // panel. Nor is `shadowMultipassViews`, which splits many lights' maps into passes, the pages
+      // the same either way: one sun has nothing to split.
+      const world = createWorld('view', { controls: 'orbit' });
+      world.worldField = { runtimeMeshFields: true };
+      world.shadows = { shadowVirtualEnable: false };
+      world.camera.near = 0.2;
+      world.camera.far = 20000;
+      // The air, a sky light, and a thin haze that pales the far end of the avenue.
+      world.scene.sky = { atmosphere: true, sun: false, skyLight: true, clouds: false, heightFog: { baseDensity: 0.0003, falloff: 0.01 } };
+
+      // THE GROUND: fields in strips a hundred metres deep across the avenue, wheat and grass by
+      // turns — a ruler for how far a shadow reaches —, a gravel road seven metres wide down the
+      // middle, and grass on to the horizon. Flat, they shadow nothing: they cast none
+      // (`castShadow`), and stay out of the distance fields' scene (`affectDistanceFieldLighting`),
+      // no field built for them.
+      const flat = (width, depth, x, z, y, color) => {
+        const piece = object.mesh(geometry.plane(width, depth).rotateX(-Math.PI / 2), material.meshStandard({ color, roughness: 0.95 }));
+        piece.position.set(x, y, z);
+        piece.castShadow = piece.affectDistanceFieldLighting = false;
+        world.scene.add(piece);
+      };
+      flat(30000, 30000, 0, 0, -0.3, '#6f7a3c');
+      for (let k = 0; k < 16; k++) flat(4000, 100, 0, 50 - k * 100, 0, k % 2 ? '#7f8c44' : '#b9a259');
+      flat(7, 1650, 0, -725, 0.06, '#cdbf9d');
+
+      // THE CYPRESSES: a hundred a side, every thirteen metres, each a tapering column of eight
+      // faces 13 to 18 m tall — one shape for all, so one field. One slice of height: a shape made
+      // here of more casts no field shadow (an engine defect, reported). Two hundred in
+      // the fields' scene, under the 256 past which the engine draws none.
+      const column = geometry.cylinder(0.1, 1, 1, 8, 1).translate(0, 0.5, 0);
+      const leaves = material.meshStandard({ color: '#2b4527', roughness: 0.9 });
+      const random = seeded(7);
+      for (let k = 0; k < 100; k++)
+        for (const side of [-1, 1]) {
+          const tree = object.mesh(column, leaves), width = 1.1 + random() * 0.3;
+          tree.position.set(side * (6.5 + random() * 0.6), 0, 30 - k * 13 + (random() - 0.5) * 2);
+          tree.scale.set(width, 13 + random() * 5, width);
+          world.scene.add(tree);
+        }
+
+      // THE SUN, low in the west-south-west, 8° up: a 16 m tree's shadow runs some 110 m across
+      // the road. Its distances are its own, the view's settings scale them; a ray of the
+      // distance-field cascade goes 150 m toward it, past the tallest tree's top.
+      const MAPS = 150, FIELDS = 600;
+      const sun = light.directional({
+        intensity: 10,
+        castShadow: true,
+        atmosphereSunIndex: 0,
+        shadowDistance: MAPS,
+        fieldShadowDistance: FIELDS,
+        fieldShadowTraceDistance: 150,
+      });
+      const height = math.degToRad(8), bearing = math.degToRad(250);
+      sun.position.set(Math.sin(bearing) * Math.cos(height) * 100, Math.sin(height) * 100, -Math.cos(bearing) * Math.cos(height) * 100);
+      world.scene.add(sun);
+
+      // THE PANEL, four of the view's settings:
+      // - `shadowDistanceScale` (0 to 2): the factor on every sun's `shadowDistance`, where the
+      //   shadow maps end; the lower quality presets write 0.6 to 0.85;
+      // - `distanceFieldShadowing`, the distance-field cascade's master switch, and
+      //   `fieldShadowQuality`, the steps of each of its rays: 64, 32 or 20;
+      // - `distanceFieldDistanceScale`: the factor on every sun's `fieldShadowDistance`;
+      // - `shadowOcclusionCulling`: whether casters hidden in a map behind what it already holds
+      //   are left undrawn. Nothing on the image changes; what drawing the maps costs may.
+      const RAYS = { fine: 3, medium: 2, coarse: 1, off: 3 };
+      const ui = controls(
+        { mapsReach: [0, 2, 1, 0.05], fields: Object.keys(RAYS), fieldsReach: [0.1, 2, 1, 0.05], occlusion: true },
+        (values) => {
+          world.shadows = {
+            shadowDistanceScale: values.mapsReach,
+            distanceFieldShadowing: values.fields !== 'off',
+            fieldShadowQuality: RAYS[values.fields],
+            distanceFieldDistanceScale: values.fieldsReach,
+            shadowOcclusionCulling: values.occlusion,
+          };
+          world.invalidate();
+        },
+      );
+
+      // How far each part reaches: the maps to their distance; the distance-field cascade from
+      // there to its own, where it passes the maps' end (else the engine lays none). The shadow
+      // fades out over the last tenth of the farther (`shadowDistanceFadeoutFraction`).
+      // Then what each costs, measured: a reader of the frame's time (`world.diagnostic.time.open`,
+      // one image in four, `drawStill` so a still view is drawn again and timed) asks the device
+      // to time its passes, which come with the frame's metrics a few images late (`gpuPassMs`),
+      // each with its own share (`ownMs`). The maps are every pass labelled `pagedShadow.…`, the
+      // distance-field cascade the passes labelled `Trillion3D sun distance-field …`.
+      const mapsEnd = readout('mapsEnd'), fieldsEnd = readout('fieldsEnd'), mapsTime = readout('mapsTime'), fieldsTime = readout('fieldsTime');
+      const metres = (value) => (value > 0 ? `${Math.round(value)} m` : say('none'));
+      const printed = (ms) => (ms < 0.9995 ? `${(ms * 1000).toPrecision(3)} µs` : `${ms.toPrecision(3)} ms`);
+      const timeOf = (passes) => {
+        if (!passes.length) return say('none');
+        if (passes.some((pass) => pass.gpuMs == null)) return say('notMeasured');
+        return printed(passes.reduce((sum, pass) => sum + (pass.ownMs ?? pass.gpuMs), 0));
+      };
+      for (const shown of [mapsTime, fieldsTime]) shown(say('notMeasured'));
+      world.onFrame(({ metrics }) => {
+        const maps = MAPS * ui.mapsReach, fields = ui.fields === 'off' ? 0 : FIELDS * ui.fieldsReach;
+        mapsEnd(metres(maps));
+        fieldsEnd(metres(fields > maps ? fields : 0));
+        if (!metrics.gpuPassMs) return;
+        const passes = metrics.gpuPassMs.passes;
+        mapsTime(timeOf(passes.filter((pass) => pass.name.startsWith('pagedShadow.'))));
+        fieldsTime(timeOf(passes.filter((pass) => pass.name.startsWith('Trillion3D sun distance-field'))));
+      });
+
+      // The opening: from high over the near end of the avenue down behind its west row, the sun
+      // at your back and the shadows striping the road and the fields as far as they reach. A
+      // press or a wheel on the canvas hands it to the viewer.
+      world.controls.target.set(10, 0, -260);
+      world.controls.minDistance = 15;
+      world.controls.maxDistance = 2500;
+      world.controls.maxPolarAngle = Math.PI / 2 - 0.03;
+      opening(world, (time) => {
+        const t = ease.inOut(time / 5);
+        world.camera.position.set(math.lerp(-380, -55, t), math.lerp(420, 40, t), math.lerp(420, 95, t));
+        return t < 1;
+      });
+      let timer = null;
+      addEventListener(
+        'pagehide',
+        () => {
+          timer?.close();
+          world.dispose();
+        },
+        { once: true },
+      );
+      // The reader arrives with the engine's diagnostics code, loaded on demand.
+      timer = await world.diagnostic.time.open({ every: 4, drawStill: true });
+    </script>
+  </body>
+</html>

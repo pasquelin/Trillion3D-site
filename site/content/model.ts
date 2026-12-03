@@ -121,7 +121,7 @@ export const FAMILIES = [...SCENE_FAMILIES, ...CONSTANT_FAMILIES, ...ENGINE_FAMI
 
 /** The sections of the portal, in sidebar order: the course, the guides and how it works, then the
  *  reference — the world and its families first, the constants gathered in one section, then the
- *  low-level maths, the Node compiler and every other public type. A family section is titled by
+ *  low-level maths, the Node compiler, the schemas and tools for agents and every other public type. A family section is titled by
  *  the family's own name; the others by `section.<id>` in each language's dictionary. */
 export const SECTIONS = [
   'course',
@@ -133,6 +133,7 @@ export const SECTIONS = [
   ...ENGINE_FAMILIES,
   'math-utilities',
   'node',
+  'llm',
   'types',
 ]
 

@@ -1,0 +1,227 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>It looks at you</title>
+    <meta name="thumbnail" content="4" />
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #cfd6de;
+      }
+      canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+      }
+      p {
+        position: absolute;
+        bottom: 0;
+        margin: 0.5rem;
+        color: white;
+        font: 12px system-ui;
+      }
+      a {
+        color: inherit;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+    <p>
+      Hero © Alban Pasquelin —
+      <a href="https://polyformproject.org/licenses/noncommercial/1.0.0/">PolyForm Noncommercial 1.0.0</a>.
+    </p>
+    <script type="module">
+      import { RAGDOLL_BEHAVIOURS, animation, createWorld, geometry, light, material, math, object, texture, wrap } from '../runtime/engine.js';
+      import { controls, pointerRay, readout, stage, words } from '../runtime/kit.js';
+      const say = words();
+
+      // One idea: Hero turns its head toward a point and follows it as a neck does — so far round
+      // and no further, so fast and no faster (`ragdoll.lookAt`, the catalogue's row 'lookAt').
+      // The point is a small drone the reader drags about its head.
+      const LOOK = RAGDOLL_BEHAVIOURS.find((row) => row.id === 'lookAt');
+      const world = createWorld('view', { controls: 'orbit', physics: true });
+      world.exposure = 1;
+      stage(world, { geometry, light, material, math, object, texture, wrap }, { width: 10, depth: 8, daylight: 0.6 });
+      const v3 = (x = 0, y = 0, z = 0) => math.vector3(x, y, z);
+
+      // The drone: a body, a glowing ring, four rotors, and a light that lights the face turned to
+      // it. Scenery the page moves, with no physics body.
+      const gunmetal = material.meshStandard({ color: '#2b2f35', metalness: 0.85, roughness: 0.35 });
+      const glow = material.meshStandard({ color: '#9fe8ff', emissive: '#59d6ff', emissiveIntensity: 6 });
+      const drone = object.group();
+      const piece = (shape, matter, x = 0, y = 0, z = 0) => {
+        const mesh = object.mesh(shape, matter);
+        mesh.position.set(x, y, z);
+        drone.add(mesh);
+        return mesh;
+      };
+      piece(geometry.sphere(0.075, 24, 16), gunmetal);
+      piece(geometry.torus(0.1, 0.012, 8, 40), glow).rotation.x = Math.PI / 2;
+      for (let k = 0; k < 4; k++) {
+        const bearing = (k + 0.5) * (Math.PI / 2);
+        piece(geometry.cylinder(0.05, 0.05, 0.006, 20), gunmetal, Math.cos(bearing) * 0.16, 0.03, Math.sin(bearing) * 0.16);
+      }
+      drone.add(light.point({ color: '#8fe3ff', intensity: 2.5, intensityUnits: 'candelas', distance: 4, castShadow: false }));
+      world.scene.add(drone);
+
+      // Hero in its idle clip at the middle of the room, facing +z. `'active'`: its muscles drive
+      // each part toward the clip and its reflexes keep its balance — its head is free to turn.
+      const model = await world.scene.load('../assets/examples/hero/cache/native/full/manifest.json');
+      const clip = (name) => model.animations.find((each) => each.name === name);
+      animation.createMixer(model).clipAction(clip('idle')).play();
+      const ragdoll = await model.ragdoll();
+      ragdoll.mode = 'active';
+      ragdoll.getUpClips = { faceUp: clip('getUpFaceUp'), faceDown: clip('getUpFaceDown') };
+      const head = ragdoll.part('head');
+
+      // Where the drone waits: the row's own point (`LOOK.params.at.default`, a `RagdollBodyPoint`
+      // in the body's heights: to its right, −x; up from its soles; ahead, +z), on Hero's measures.
+      const { height } = ragdoll.measures;
+      const { right, up, front } = LOOK.params.at.default;
+      const HOME = v3(-right * height, up * height, front * height);
+      drone.position.copy(HOME);
+
+      // The world's own seconds, what its physics steps: the page's waits count them.
+      let clock = 0;
+      const waits = [];
+      const after = (seconds) => new Promise((done) => waits.push({ at: clock + seconds, done }));
+
+      // The row played: `ragdoll.show('lookAt', { at })` turns the head to the drone. Then, each
+      // frame, `ragdoll.lookAt(point)` again as the drone moves — a call asking the point the head
+      // already has changes nothing, so asking every frame costs nothing.
+      let looking = false;
+      const look = () => {
+        if (!looking) ragdoll.show(LOOK.id, { at: drone.position.clone() });
+        looking = true;
+      };
+
+      // A lap: the drone flies once round Hero's head in 8 s, behind it too, rising and dipping —
+      // past how far a neck turns (`tuning.look.most`), the head waits on the side it turned to.
+      const LAP = 8;
+      let lap = null;
+      const fly = () => {
+        look();
+        const { x, y, z } = drone.position;
+        lap = { t: 0, bearing: Math.atan2(x, z), radius: Math.hypot(x, z), y };
+      };
+      world.beforeFrame(({ delta }) => {
+        clock += delta;
+        for (let k = waits.length - 1; k >= 0; k--) if (waits[k].at <= clock) waits.splice(k, 1)[0].done();
+        if (lap) {
+          const k = Math.min((lap.t += delta) / LAP, 1);
+          const bearing = lap.bearing - k * Math.PI * 2;
+          const radius = lap.radius + (1.5 - lap.radius) * Math.min(k * 4, 1);
+          drone.position.set(Math.sin(bearing) * radius, lap.y + 0.35 * Math.sin(k * Math.PI * 4), Math.cos(bearing) * radius);
+          if (k === 1) lap = null;
+        }
+        if (looking) ragdoll.lookAt(drone.position);
+        drone.rotation.y += delta * 3;
+      });
+
+      // Dragging the drone: a press whose ray passes within 25 cm of it takes it, the orbit let go
+      // meanwhile; it then moves on the upright plane through it that faces the camera, kept
+      // between 45 cm and 3.5 m from Hero, and between 40 cm and 2.6 m above the floor.
+      const plane = math.plane();
+      let dragging = null;
+      const near = (ray) => {
+        const to = v3().subVectors(drone.position, ray.origin);
+        const along = to.dot(ray.direction);
+        return along > 0 && to.addScaledVector(ray.direction, -along).length() < 0.25;
+      };
+      world.canvas.addEventListener('pointerdown', (event) => {
+        const ray = pointerRay(world, event);
+        if (event.button !== 0 || !ray || !near(ray)) return;
+        dragging = event.pointerId;
+        lap = null;
+        look();
+        const facing = v3().subVectors(world.camera.position, drone.position);
+        facing.y = 0;
+        plane.setFromNormalAndCoplanarPoint(facing.normalize(), drone.position);
+        world.controls.enabled = false;
+        world.canvas.setPointerCapture(event.pointerId);
+      });
+      world.canvas.addEventListener('pointermove', (event) => {
+        const ray = pointerRay(world, event);
+        if (dragging === null) return void (world.canvas.style.cursor = ray && near(ray) ? 'grab' : '');
+        const reach = event.pointerId === dragging && ray ? ray.distanceToPlane(plane) : null;
+        if (reach === null) return;
+        const at = ray.at(reach, v3());
+        const out = Math.hypot(at.x, at.z);
+        const kept = Math.min(3.5, Math.max(0.45, out)) / (out || 1);
+        drone.position.set(at.x * kept, Math.min(2.6, Math.max(0.4, at.y)), at.z * kept);
+      });
+      const drop = (event) => {
+        if (event.pointerId !== dragging) return;
+        dragging = null;
+        world.controls.enabled = true;
+      };
+      for (const type of ['pointerup', 'pointercancel', 'lostpointercapture']) world.canvas.addEventListener(type, drop);
+
+      // R: the drone home again, the lap stopped; the head follows it back.
+      const reset = () => {
+        lap = null;
+        drone.position.copy(HOME);
+      };
+
+      // The neck's own numbers, live (`ragdoll.tuning.look`, radians and radians a second): how far
+      // the head turns from its animated turn at most, and how fast. Shown in degrees.
+      const DEGREES = 180 / Math.PI;
+      const tuned = ragdoll.tuning.look;
+      const ui = controls(
+        {
+          most: [0, 179, Math.round(tuned.most * DEGREES), 1],
+          speed: [10, 1000, Math.min(1000, Math.round(tuned.speed * DEGREES)), 1],
+          lap: () => fly(),
+          reset: () => reset(),
+        },
+        (values, key) => {
+          if (key === 'most' || key === 'speed') ragdoll.tuning = { look: { [key]: values[key] / DEGREES } };
+        },
+      );
+      addEventListener('keydown', (event) => {
+        if (event.repeat) return;
+        if (event.code === 'Space') {
+          event.preventDefault();
+          fly();
+        } else if (event.code === 'KeyR') reset();
+      });
+
+      // What the head does, in one line: on the drone, on its way to it, or stopped short because
+      // the drone is further round than a neck turns. The head's way now is its turn since it stood
+      // facing +z (`rest`, read once it stands) applied to +z.
+      const status = readout('status');
+      const angle = (a, b) => Math.acos(Math.min(1, Math.max(-1, a.dot(b) / (a.length() * b.length() || 1))));
+      const turn = math.quaternion();
+      let rest = null;
+      world.onFrame(() => {
+        if (!rest || !looking) return status(say('waiting'));
+        const facing = v3(0, 0, 1).applyQuaternion(turn.multiplyQuaternions(head.quaternion, rest));
+        const toward = v3().subVectors(drone.position, head.position);
+        const off = Math.round(angle(facing, toward) * DEGREES);
+        const round = Math.abs(Math.atan2(toward.x, toward.z));
+        if (off <= 10) status(say('looking'));
+        else if (round > ui.most / DEGREES + 0.1) status(say('tooFar', { degrees: ui.most }));
+        else status(say('turning', { degrees: off }));
+      });
+
+      // From ahead and to its right, on the lit side, a little above the eyes: the face turned
+      // toward the drone, and the drone about it.
+      world.camera.position.set(-1, 1.9, 3.6);
+      world.controls.target.set(-0.4, 1.45, 0.3);
+      world.controls.minDistance = 1.2;
+      world.controls.maxDistance = 9;
+      world.controls.maxPolarAngle = Math.PI / 2 - 0.05;
+      addEventListener('pagehide', () => world.dispose(), { once: true });
+
+      // Its head's rest read once it stands, then the row played by itself and a lap flown.
+      await after(0.5);
+      rest = head.quaternion.clone().invert();
+      await after(1);
+      if (!looking) fly();
+    </script>
+  </body>
+</html>

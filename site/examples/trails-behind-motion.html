@@ -1,0 +1,232 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Motion trails</title>
+    <meta name="thumbnail" content="6" />
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #070a14;
+      }
+      canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+      }
+      p {
+        position: absolute;
+        bottom: 0;
+        margin: 0.5rem;
+        color: white;
+        font: 12px system-ui;
+      }
+      a {
+        color: inherit;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+    <p>
+      Hero © Alban Pasquelin —
+      <a href="https://polyformproject.org/licenses/noncommercial/1.0.0/">PolyForm Noncommercial 1.0.0</a>.
+    </p>
+    <script type="module">
+      import { animation, createWorld, effect, geometry, light, material, math, object } from '../runtime/engine.js';
+      import { controls, readout, words } from '../runtime/kit.js';
+      const say = words();
+
+      // Trails left behind what moves, drawn as a ribbon: an emitter that
+      // follows a moving point leaves particles where it passes (`world.particles.add`, its pool in
+      // the world's space), and the pool is drawn as one ribbon through its live particles from the
+      // oldest to the newest (`ribbon`), each as wide as its size and coloured by its age — the
+      // trail is the last seconds of the way, and fades and thins at its tail. Each image adds one
+      // joint to the ribbon where the emitter stands then, so the trail is as smooth as the frame
+      // rate.
+      const world = createWorld('view', { controls: 'orbit' });
+      world.exposure = 1;
+      world.camera.position.set(0.8, 2.1, 6.6);
+      world.controls.target.set(0, 1.0, 0);
+      world.controls.minDistance = 3;
+      world.controls.maxDistance = 18;
+      world.controls.maxPolarAngle = Math.PI / 2 - 0.04;
+      const night = math.color('#070a14');
+      world.scene.background = night;
+      world.scene.sky = { atmosphere: false, sun: false, skyLight: false, clouds: false, heightFog: { color: night.toArray(), near: 12, far: 40 } };
+      world.effects.add(effect.bloom({ intensity: 0.5 }));
+
+      // A dark square at night: polished stone under the moon, a ring of low posts round it.
+      const floor = object.mesh(geometry.cylinder(60, 60, 0.2, 96), material.meshStandard({ color: '#151925', roughness: 0.32 }));
+      floor.position.y = -0.1;
+      world.scene.add(floor);
+      const post = geometry.cylinder(0.06, 0.08, 0.5, 12), postLook = material.meshStandard({ color: '#2a3040', roughness: 0.6 });
+      const cap = geometry.sphere(0.06, 12, 8), capLook = material.meshStandard({ color: '#000000', emissive: '#7f9cff', emissiveIntensity: 1.2 });
+      for (let k = 0; k < 16; k++) {
+        const a = (k / 16) * Math.PI * 2;
+        const p = object.mesh(post, postLook), c = object.mesh(cap, capLook);
+        p.position.set(Math.cos(a) * 5.2, 0.25, Math.sin(a) * 5.2);
+        c.position.set(Math.cos(a) * 5.2, 0.54, Math.sin(a) * 5.2);
+        world.scene.add(p, c);
+      }
+      world.scene.add(
+        light.directional({ color: '#9fb4ff', intensity: 0.7, castShadow: true, position: [-5, 9, 4] }),
+        light.hemisphere({ color: '#33416a', groundColor: '#0b0d12', intensity: 0.9 }),
+      );
+
+      // Hero, its clips by name. It runs a ring, walks it, or stands and waves.
+      const hero = await world.scene.load('../assets/examples/hero/cache/native/full/manifest.json');
+      const clips = Object.fromEntries(hero.animations.map((clip) => [clip.name, clip]));
+      for (const name of ['run', 'walk', 'wave', 'idle']) if (!clips[name]) throw new Error(`Hero must keep its ${name}`);
+      const mixer = animation.createMixer(hero);
+      mixer.rootBone = 'Root';
+
+      // A trail: an emitter whose particles are born still, live `length` seconds, need no gravity,
+      // and are drawn as a ribbon — bright and full at birth, thin and gone at death. Exactly one
+      // birth an image, whatever the display's rate: the pool takes one birth a frame at most
+      // (`emitPerFrame: 1`), and its rate asks more than any screen draws
+      // (240 a second), the births past the first of an image dropped. Each image is then one
+      // joint of the ribbon, never a bunch of joints born together; 1024 particles hold the
+      // longest comet's trail at 120 images a second.
+      const trail = (colour) =>
+        world.particles.add({
+          capacity: 1024,
+          emitPerFrame: 1,
+          rate: 240,
+          lifetime: 1.2,
+          speed: 0,
+          acceleration: [0, 0, 0],
+          size: 0.05,
+          ribbon: {},
+          blend: 'additive',
+          colorOverLife: [
+            { at: 0, color: [...colour, 1] },
+            { at: 0.5, color: [...colour.map((c) => c * 0.7), 0.6] },
+            { at: 1, color: [...colour.map((c) => c * 0.3), 0] },
+          ],
+          sizeOverLife: [{ at: 0, value: 1 }, { at: 1, value: 0.15 }],
+        });
+
+      // Hero's trails: one from each hand and each foot, followed through the bones the clip
+      // moves (`model.bone`): each frame, the bone's place in the world is the emitter's origin.
+      const LIMBS = [
+        ['LeftHand', [0.4, 1.4, 2.6]],
+        ['RightHand', [2.6, 0.5, 2.0]],
+        ['LeftFoot', [2.2, 1.2, 0.3]],
+        ['RightFoot', [2.2, 1.2, 0.3]],
+      ];
+      const limbs = LIMBS.map(([name, colour]) => {
+        const bone = hero.bone(name);
+        if (!bone) throw new Error(`Hero must keep the bone ${name}`);
+        return { bone, emitter: trail(colour), at: math.vector3() };
+      });
+
+      // The comets: three glowing orbs on looping paths round Hero, each with a light of its colour
+      // and a long trail.
+      const COMETS = [
+        ['#5fd2ff', 0.9, [3.4, 1.4, 2.7], [1, 2, 1], 0],
+        ['#ff7ad0', 0.7, [2.9, 1.1, 3.6], [2, 3, 1], 2],
+        ['#ffc861', 0.55, [3.8, 0.9, 3.1], [1, 3, 2], 4],
+      ];
+      const comets = COMETS.map(([hex, speed, [rx, ry, rz], [fx, fy, fz], phase]) => {
+        const colour = math.color(hex);
+        const orb = object.mesh(geometry.sphere(0.08, 20, 12), material.meshStandard({ color: '#000000', emissive: colour, emissiveIntensity: 9 }));
+        const glow = light.point({ color: colour, intensity: 3, intensityUnits: 'candelas', distance: 6, castShadow: false });
+        orb.add(glow);
+        world.scene.add(orb);
+        const [r, g, b] = colour.toArray();
+        return { orb, emitter: trail([r * 1.6, g * 1.6, b * 1.6]), speed, radius: [rx, ry, rz], freq: [fx, fy, fz], phase };
+      });
+
+      // THE MOTIONS: a run round a ring of 2.6 m at the run's own 2.4 m/s, a walk at 0.8 m/s, or a
+      // wave where Hero stands on the ring, turned to the eye; the clips play on the spot
+      // (`rootMotion`), the page carries Hero round. Hero is never moved at a jump: the limbs'
+      // emitters live in the world's space and draw the way they are carried, so a jump would draw
+      // a straight streak across the square.
+      const MOTIONS = { run: [clips.run, 2.4], walk: [clips.walk, 0.8], wave: [clips.wave, 0] };
+      let action = null, pace = 0, turn = 0, waving = false;
+      const move = (name) => {
+        const [clip, speed] = MOTIONS[name];
+        const next = mixer.clipAction(clip);
+        next.rootMotion = true;
+        if (action && action !== next) action.crossFadeTo(next, 0.3);
+        else next.play();
+        action = next;
+        pace = speed;
+        waving = name === 'wave';
+      };
+
+      // THE PANEL: what Hero does, how long and wide the trails are, which trails are drawn, and the
+      // comets' pace. M: the next motion.
+      const NAMES = Object.keys(MOTIONS);
+      let current = 0, comet = 1;
+      // Filled once the panel is declared: the kit lays a readout under the panel's controls.
+      let motionShown = () => {};
+      const shownMotion = (name) => motionShown(say(name));
+      const nextMotion = () => {
+        current = (current + 1) % NAMES.length;
+        move(NAMES[current]);
+        shownMotion(NAMES[current]);
+      };
+      controls(
+        {
+          nextMotion,
+          length: [0.2, 4, 1.6, 0.1],
+          width: [0.01, 0.15, 0.06, 0.005],
+          heroTrails: true,
+          comets: true,
+          cometPace: [0, 2, 1, 0.05],
+        },
+        (values) => {
+          comet = values.cometPace;
+          for (const { emitter } of limbs) emitter.update({ lifetime: values.length, size: values.width, active: values.heroTrails });
+          for (const c of comets) {
+            c.emitter.update({ lifetime: values.length * 1.4, size: values.width * 0.8, active: values.comets });
+            c.orb.visible = values.comets;
+          }
+          world.invalidate();
+        },
+      );
+      motionShown = readout('motion');
+      const points = readout('points'), alive = readout('alive');
+      move(NAMES[current]);
+      shownMotion(NAMES[current]);
+      addEventListener('keydown', (event) => event.code === 'KeyM' && !event.repeat && nextMotion());
+
+      // Hero round the ring, facing the way it goes; waving, it stays where it stopped and turns to
+      // the eye. A turn of more than a few degrees in one image — the start or the end of a wave —
+      // is eased over a fraction of a second, so the hands' trails curve round instead of jumping.
+      const RING = 2.6;
+      const around = (angle) => angle - Math.PI * 2 * Math.round(angle / (Math.PI * 2));
+      let clock = 0, facing = Math.PI;
+      world.onFrame(({ delta }) => {
+        turn += (pace / RING) * delta;
+        hero.position.set(Math.cos(turn) * RING, 0, -Math.sin(turn) * RING);
+        const eye = world.camera.position;
+        const aim = waving ? Math.atan2(eye.x - hero.position.x, eye.z - hero.position.z) : Math.PI + turn;
+        const step = around(aim - facing);
+        facing += Math.abs(step) < 0.06 ? step : step * Math.min(1, delta * 6);
+        hero.rotation.y = facing;
+        // Each limb's emitter where its bone stands now.
+        for (const limb of limbs) {
+          limb.bone.getWorldPosition(limb.at);
+          limb.emitter.update({ origin: limb.at });
+        }
+        // The comets along their loops.
+        clock += delta * comet;
+        for (const c of comets) {
+          const t = clock * c.speed + c.phase;
+          c.orb.position.set(Math.sin(t * c.freq[0]) * c.radius[0], 1.4 + Math.sin(t * c.freq[1]) * c.radius[1], Math.cos(t * c.freq[2]) * c.radius[2]);
+          c.emitter.update({ origin: c.orb.position });
+        }
+        // The live particles of one hand's trail and of every trail, as the GPU last counted them
+        // (`alive`, a few images late): one an image for `length` seconds.
+        points(String(limbs[0].emitter.alive));
+        alive(String([...limbs, ...comets].reduce((sum, { emitter }) => sum + emitter.alive, 0)));
+      });
+      addEventListener('pagehide', () => world.dispose(), { once: true });
+    </script>
+  </body>
+</html>

@@ -1,0 +1,383 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Six views at once</title>
+    <meta name="thumbnail" content="6" />
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        overflow: hidden;
+        background: #07090d;
+      }
+      #view {
+        position: absolute;
+        inset: 0;
+        display: block;
+        width: 100%;
+        height: 100%;
+        touch-action: none;
+      }
+      /* One canvas per eye of the rig, laid over the right of the world's canvas. A face of a cube
+         camera is drawn as a cube texture stores it — the four round the horizon upside down — so
+         those four are turned a half-turn on the page, and the six read as one unfolded cube. */
+      .eye {
+        position: absolute;
+        display: block;
+        pointer-events: none;
+      }
+      .eye.turned {
+        transform: rotate(180deg);
+      }
+      p {
+        position: absolute;
+        bottom: 0;
+        margin: 0.5rem;
+        color: white;
+        font: 12px system-ui;
+        text-shadow: 0 1px 2px #0008;
+      }
+      a {
+        color: inherit;
+      }
+      .tag {
+        position: absolute;
+        padding: 2px 6px;
+        border-radius: 3px;
+        background: #000a;
+        color: #f2f4f8;
+        font: 600 11px/1.3 ui-monospace, monospace;
+        pointer-events: none;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+    <p>
+      Hero © Alban Pasquelin —
+      <a href="https://polyformproject.org/licenses/noncommercial/1.0.0/">PolyForm Noncommercial 1.0.0</a>.
+    </p>
+    <script type="module">
+      import { animation, camera, createWorld, geometry, helper, light, material, math, object } from '../runtime/engine.js';
+      import { controls, ease, mix, opening, readout, seeded, words } from '../runtime/kit.js';
+      const say = words();
+
+      // A camera that sees all round a point at once. `camera.cube({ near, far })` makes six
+      // perspective eyes of 90°, children of one node, each looking down one axis — `+x, −x, +y,
+      // −y, +z, −z`, the order of a cube texture's faces (`texture.cube`) — and turned as a cube
+      // map's faces are.
+      // `camera.array(eyes)` makes the same kind of node from any eyes the page gives it: here a
+      // ring of eight, as the 360° rigs of a street-view car. Each eye is drawn by a view of the one
+      // world (`world.addView`), into a canvas of its own laid over the world's: one scene, one set
+      // of shadows and pages, drawn by seven cameras or nine.
+      const world = createWorld('view', { controls: 'orbit' });
+      world.exposure = 1;
+      const random = seeded(5);
+
+      // A small square at the end of the afternoon, under the engine's own sky: a sun low in the
+      // west, the air that warms it and the sky light it sheds (`world.scene.sky`). Each side of
+      // the square has its own colour, so each eye can be told by what it sees.
+      world.scene.sky = { atmosphere: true, sun: false, skyLight: true, clouds: false, heightFog: false };
+      const sun = light.directional({ intensity: 9, color: '#ffffff', castShadow: true });
+      sun.position.set(-62, 26, 30);
+      world.scene.add(sun);
+
+      const paint = (color, roughness = 0.85, metalness = 0) => material.meshStandard({ color, roughness, metalness });
+      const add = (shape, look, [x, y, z], parent = world.scene) => {
+        const mesh = object.mesh(shape, look);
+        mesh.position.set(x, y, z);
+        parent.add(mesh);
+        return mesh;
+      };
+      add(geometry.box(200, 0.2, 200), paint('#7d8a52', 0.95), [0, -0.1, 0]);
+      add(geometry.box(36, 0.06, 36), paint('#b7a68a', 0.9), [0, 0.03, 0]);
+      add(geometry.box(30, 0.08, 30), paint('#cdbfa4', 0.85), [0, 0.04, 0]);
+      // The houses: four rows of five, one colour a side, windows and a cornice on each, their
+      // fronts to the square. One wall block, one cornice and one pane shared by all.
+      const SIDES = [['#e2b65c', '#d6a94e'], ['#c9714f', '#b9654a'], ['#a9c3a0', '#98b391'], ['#9fb3c9', '#8ea3ba']];
+      const block = geometry.box(6.6, 1, 7), ledge = geometry.box(7, 0.5, 7.4), pane = geometry.box(1.1, 1.5, 0.2), door = geometry.box(1.4, 2.4, 0.2);
+      const cornice = paint('#f2ece0', 0.7), glass = paint('#2b3647', 0.15, 0.6), wood = paint('#5a3b28', 0.7);
+      SIDES.forEach((colours, side) => {
+        const angle = (side * Math.PI) / 2, [ax, az] = [Math.sin(angle), Math.cos(angle)];
+        // A point `along` the row and `out` from the middle, at height `y`: the row faces the middle.
+        const at = (along, out, y) => [along * az + out * ax, y, -along * ax + out * az];
+        for (let slot = 0; slot < 5; slot++) {
+          const along = (slot - 2) * 7, high = 7 + Math.floor(random() * 3) * 2.5;
+          const house = add(block, paint(colours[slot % 2]), at(along, 19.5, high / 2));
+          house.scale.y = high;
+          house.rotation.y = angle;
+          add(ledge, cornice, at(along, 19.5, high + 0.25)).rotation.y = angle;
+          add(door, wood, at(along, 15.95, 1.2)).rotation.y = angle;
+          for (let floor = 1; floor < high / 2.6; floor++)
+            for (const k of [-1.8, 0, 1.8]) add(pane, glass, at(along + k, 15.95, 1.1 + floor * 2.6)).rotation.y = angle;
+        }
+      });
+      // A bell tower in the north-west corner, a fountain, trees, benches and lamp posts.
+      add(geometry.box(5, 22, 5), paint('#d8c7a6'), [-18, 11, -18]);
+      add(geometry.cone(4.2, 6, 4).rotateY(Math.PI / 4), paint('#7a3d2c', 0.6), [-18, 25, -18]);
+      add(geometry.lathe([[3.2, 0], [3.2, 0.7], [2.8, 0.7], [2.8, 0.35]], 64), paint('#e3d9c6', 0.6), [-6, 0.08, -6]);
+      add(geometry.cylinder(2.8, 2.8, 0.06, 64), material.meshStandard({ color: '#3a7fae', roughness: 0.05, metalness: 0.2 }), [-6, 0.6, -6]);
+      add(geometry.lathe([[0.5, 0], [0.35, 1.8], [1.3, 2.1], [1.35, 2.3], [0.25, 2.3], [0.2, 3]], 40), paint('#e3d9c6', 0.6), [-6, 0.08, -6]);
+      const trunk = geometry.cylinder(0.2, 0.3, 2.6, 8), crown = geometry.sphere(2, 20, 14), leaf = paint('#557d36', 0.9), bark = paint('#5b4331');
+      const seat = geometry.box(2, 0.12, 0.6), post = geometry.cylinder(0.07, 0.09, 3.6, 8), lantern = geometry.box(0.4, 0.55, 0.4);
+      const iron = paint('#2a2d33', 0.5, 0.6), glow = material.meshStandard({ color: '#fff0c8', emissive: '#ffcf70', emissiveIntensity: 1.2 });
+      for (let k = 0; k < 8; k++) {
+        const a = (k / 8) * Math.PI * 2 + 0.2, x = Math.cos(a) * 11.5, z = Math.sin(a) * 11.5;
+        add(trunk, bark, [x, 1.38, z]);
+        add(crown, leaf, [x, 4, z]).scale.set(1, 0.85, 1);
+        add(seat, wood, [Math.cos(a + 0.35) * 9, 0.5, Math.sin(a + 0.35) * 9]).rotation.y = -a - 0.35 + Math.PI / 2;
+        add(post, iron, [Math.cos(a - 0.4) * 13.5, 1.88, Math.sin(a - 0.4) * 13.5]);
+        add(lantern, glow, [Math.cos(a - 0.4) * 13.5, 3.9, Math.sin(a - 0.4) * 13.5]);
+      }
+
+      // Strings of pennants across the square, from roof to roof over the tripod: what the eye
+      // looking up sees, and lines that run on from one face into the next.
+      const pennant = geometry.cone(0.3, 0.6, 3).rotateX(Math.PI).scale(1, 1, 0.08);
+      const cloths = ['#d1495b', '#f2c14e', '#2e86ab', '#ffffff', '#57a773'].map((colour) => paint(colour, 0.8));
+      const cord = paint('#3a3a3a', 0.8);
+      for (const [from, to] of [[[-15.8, 8.6, -6], [15.8, 8.6, 9]], [[-7, 8.6, 15.8], [9, 8.6, -15.8]], [[-15.8, 8.6, 8], [12, 8.6, -15.8]]]) {
+        const span = Math.hypot(to[0] - from[0], to[2] - from[2]), heading = Math.atan2(to[0] - from[0], to[2] - from[2]);
+        const at = (t) => [from[0] + (to[0] - from[0]) * t, from[1] - 2.8 * (1 - (2 * t - 1) ** 2), from[2] + (to[2] - from[2]) * t];
+        const pieces = Math.round(span / 0.8);
+        for (let k = 0; k <= pieces; k++) {
+          const t = k / pieces, here = at(t), next = at(Math.min(1, t + 1 / pieces));
+          if (k < pieces) {
+            const piece = add(geometry.cylinder(0.012, 0.012, 1, 4), cord, here.map((value, i) => (value + next[i]) / 2));
+            const d = next.map((value, i) => value - here[i]), length = Math.hypot(...d);
+            piece.rotation.order = 'YXZ';
+            piece.rotation.set(Math.acos(d[1] / length), Math.atan2(d[0], d[2]), 0);
+            piece.scale.set(1, length, 1);
+          }
+          add(pennant, cloths[k % cloths.length], [here[0], here[1] - 0.3, here[2]]).rotation.y = heading + Math.PI / 2;
+        }
+      }
+
+      // The tripod in the square, its head a little black box with a lens on each face: where the
+      // rig stands when it is not carried.
+      const TRIPOD = [3, 0.08, 3];
+      const tripod = object.group();
+      tripod.position.set(...TRIPOD);
+      const metal = paint('#30343b', 0.4, 0.8), black = paint('#121418', 0.35, 0.2), lensGlass = paint('#0a0c10', 0.05, 0.9);
+      for (let k = 0; k < 3; k++) {
+        const leg = add(geometry.cylinder(0.015, 0.02, 1.5, 8).translate(0, -0.75, 0), metal, [0, 1.42, 0], tripod);
+        leg.rotation.order = 'YXZ';
+        leg.rotation.set(0, (k * Math.PI * 2) / 3, 0.32);
+      }
+      add(geometry.cylinder(0.018, 0.018, 0.24, 8), metal, [0, 1.52, 0], tripod);
+      world.scene.add(tripod);
+      // The rig's head: a box of 10 cm, its six lenses. The eyes stand at its middle and must not
+      // see it from inside, so every eye lists it as hidden (`Camera.hidden`), with what carries it — the tripod or the backpack —, as a 360°
+      // photographer patches the stand out of the ground under the camera.
+      const box = object.group();
+      add(geometry.box(0.1, 0.1, 0.1), black, [0, 0, 0], box);
+      for (const [x, y, z] of [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]]) {
+        const lens = add(geometry.cylinder(0.028, 0.028, 0.012, 24), lensGlass, [x * 0.052, y * 0.052, z * 0.052], box);
+        lens.rotation.set(z ? Math.PI / 2 : 0, 0, x ? Math.PI / 2 : 0);
+      }
+
+      // Hero walks a ring round the tripod, close enough to fill a face as it passes and to cross
+      // from one face into the next. Its walk's root motion is taken out of its pose
+      // (`action.rootMotion`) and read after each update (`mixer.rootMotion`): as far as its steps
+      // carried it, it goes on along the ring, its feet never sliding. The walk's speed
+      // (`action.timeScale`) stops it, root motion and all.
+      const hero = await world.scene.load('../assets/examples/hero/cache/native/full/manifest.json');
+      const clips = Object.fromEntries(hero.animations.map((clip) => [clip.name, clip]));
+      if (!clips.walk) throw new Error('Hero must keep its walk');
+      const mixer = animation.createMixer(hero);
+      mixer.rootBone = 'Root';
+      const walking = mixer.clipAction(clips.walk);
+      walking.rootMotion = true;
+      walking.play();
+      // A backpack rig, as a street-view backpack carries its camera: a pack strapped to Hero's
+      // upper chest (`model.bone('UpperChest')`, the socket that follows the walk) and a mast from it, behind the head and over it. The rig rides every sway of the
+      // walk. Hero wears it only while it carries the rig.
+      const chest = hero.bone('UpperChest');
+      if (!chest) throw new Error('Hero must keep its bone UpperChest');
+      const pack = object.group();
+      add(geometry.box(0.3, 0.36, 0.26), paint('#3d4a5c', 0.8), [0, -0.02, -0.24], pack);
+      add(geometry.box(0.1, 0.08, 0.1), metal, [0, 0.18, -0.35], pack);
+      add(geometry.cylinder(0.012, 0.014, 1.08, 8), metal, [0, 0.76, -0.36], pack);
+      chest.add(pack);
+      const RING = 1.6;
+      let around = 0.4;
+      const onTheRing = () => {
+        hero.position.set(TRIPOD[0] + Math.cos(around) * RING, TRIPOD[1], TRIPOD[2] + Math.sin(around) * RING);
+        hero.rotation.y = -around;
+      };
+      onTheRing();
+
+      // The eyes and where they hang. `holder` carries the rig: the tripod's head, or the top of the
+      // mast — 1.36 m over the chest's joint, about 2.6 m off the ground.
+      const holder = object.group();
+      holder.add(box);
+      const TOPS = { tripod: [tripod, [0, 1.7, 0]], backpack: [pack, [0, 1.36, -0.36]] };
+      const RIGS = {
+        // Six faces, as the engine lays them out. In the cross: the sky over the front, the four
+        // round the horizon in a row, the ground under the front.
+        cube: {
+          make: () => camera.cube({ near: 0.06, far: 120 }),
+          outline: () => camera.cube({ near: 0.06, far: 0.6 }),
+          cells: [[2, 1, 'px'], [0, 1, 'nx'], [1, 0, 'py'], [1, 2, 'ny'], [3, 1, 'pz'], [1, 1, 'nz']],
+          columns: 4, rows: 3,
+          turned: (index) => index !== 2 && index !== 3,
+        },
+        // Eight eyes of 45° turned an eighth of a turn apart round the vertical: two strips of half
+        // the horizon each, the second going on where the first ends.
+        ring: {
+          make: () => camera.array(eyesOfRing(120)),
+          outline: () => camera.array(eyesOfRing(0.6)),
+          cells: [[2, 0, 'e0'], [3, 0, 'e1'], [0, 1, 'e2'], [1, 1, 'e3'], [2, 1, 'e4'], [3, 1, 'e5'], [0, 0, 'e6'], [1, 0, 'e7']],
+          columns: 4, rows: 2,
+          turned: () => false,
+        },
+      };
+      function eyesOfRing(far) {
+        return Array.from({ length: 8 }, (_, k) => {
+          const eye = camera.perspective({ fov: 45, near: 0.06, far });
+          eye.rotation.y = (-k * Math.PI) / 4;
+          return eye;
+        });
+      }
+
+      // A rig in place: its eyes, a view and a canvas for each, its outline in the main view.
+      let rig = null;
+      function mount(kind) {
+        if (rig) {
+          for (const { view, canvas, tag } of rig.eyes) {
+            view.dispose();
+            canvas.remove();
+            tag.remove();
+          }
+          rig.outlines.forEach((guide) => guide.remove());
+          holder.remove(rig.node);
+        }
+        const spec = RIGS[kind], node = spec.make(), outline = spec.outline();
+        const faces = [...node.children];
+        holder.add(node);
+        node.add(outline);
+        const eyes = faces.map((eye, index) => {
+          const canvas = document.createElement('canvas');
+          canvas.className = spec.turned(index) ? 'eye turned' : 'eye';
+          document.body.append(canvas);
+          const tag = document.createElement('span');
+          tag.className = 'tag';
+          tag.dataset.exampleOverlay = '';
+          tag.textContent = say(spec.cells[index][2]);
+          document.body.append(tag);
+          // The small eyes draw at three quarters of the display's resolution. Each frame draws
+          // only some of them, in turn (`world.beforeFrame`, below).
+          const view = world.addView({ canvas, camera: eye, renderScale: 0.75 });
+          view.onFrame(({ metrics }) => {
+            images++;
+            lastEye = metrics;
+          });
+          return { view, canvas, tag, cell: spec.cells[index] };
+        });
+        // Each eye's pyramid, from its near plane to 60 cm, drawn in the main view alone.
+        const outlines = outline.children.map((eye) => world.guides.add(helper.camera(eye), { camera: world.camera, width: 1.5 }));
+        rig = { kind, spec, node, eyes, outlines };
+        layout();
+      }
+
+      // The world's own view on the left, the eyes' canvases on the right in their cells, down at
+      // the foot of the screen, below the band the banner and the panel take at its top; on a
+      // narrow screen, the world on top and the eyes under it.
+      function layout() {
+        if (!rig) return;
+        const { innerWidth: width, innerHeight: height } = window, gap = 4, margin = 12, band = 170;
+        const { columns, rows } = rig.spec;
+        const wide = width >= height;
+        const side = Math.floor(wide ? Math.min((width * 0.55 - margin) / columns, (height - band - margin) / rows) : Math.min((width - 2 * margin) / columns, (height * 0.5) / 3)) - gap;
+        const across = columns * (side + gap) - gap, down = rows * (side + gap) - gap;
+        const left = wide ? width - across - margin : (width - across) / 2;
+        const top = height - down - margin;
+        world.viewport = wide ? { x: 0, y: 0, width: left - margin, height } : { x: 0, y: 0, width, height: top - margin };
+        for (const { canvas, tag, cell: [column, row] } of rig.eyes) {
+          const x = left + column * (side + gap), y = top + row * (side + gap);
+          Object.assign(canvas.style, { left: `${x}px`, top: `${y}px`, width: `${side}px`, height: `${side}px` });
+          Object.assign(tag.style, { left: `${x + 4}px`, top: `${y + 4}px` });
+        }
+      }
+      addEventListener('resize', layout);
+
+      // What the eyes drew: how many images, counted by each view's frame hook (`view.onFrame`),
+      // and the metrics of the last one — its size in pixels as drawn (`renderWidth`,
+      // `renderHeight`), before its temporal antialiasing brings it to its canvas.
+      let images = 0, lastEye = null;
+      // A change the eyes see — the rig turned or moved — is drawn by every eye: the frames it
+      // asks are as many as the turns the eyes take.
+      const TURNS = 3;
+      let owed = 0;
+      const refresh = () => {
+        owed = TURNS - 1;
+        world.invalidate();
+      };
+      const ui = controls({
+        rig: ['cube', 'ring'],
+        carriedBy: ['tripod', 'backpack'],
+        turn: [-180, 180, 0, 1],
+        walk: true,
+        outlines: true,
+      }, (values, key) => {
+        if (!key || key === 'rig') mount(values.rig);
+        const [parent, at] = TOPS[values.carriedBy];
+        if (holder.parent !== parent) parent.add(holder);
+        pack.visible = parent === pack;
+        for (const { view } of rig.eyes) view.camera.hidden = [box, parent];
+        holder.position.set(...at);
+        holder.rotation.set(0, math.degToRad(values.turn), 0);
+        for (const guide of rig.outlines) guide.setVisible(values.outlines);
+        walking.timeScale = values.walk ? 1 : 0;
+        refresh();
+      });
+      const rate = readout('eyeImages'), size = readout('eyeSize');
+      layout();
+      // Once a second, the eyes' images in that second: a steady number, where a count per frame
+      // would flicker with the turns.
+      setInterval(() => {
+        rate(`${images}`);
+        images = 0;
+      }, 1000);
+
+      // The world's camera: an orbit round the tripod, which glides in at the start and comes to
+      // rest seven metres away, the rig, its pyramids and Hero's ring in the frame.
+      const target = [3, 1.1, 3], start = [6, 16, 32], landed = [0.9, 3.4, 9.3];
+      world.camera.fov = 50;
+      world.camera.position.set(...start);
+      world.controls.target.set(...target);
+      world.controls.maxPolarAngle = Math.PI / 2 - 0.04;
+      world.controls.minDistance = 2;
+      world.controls.maxDistance = 45;
+      opening(world, (time) => {
+        world.camera.position.set(...mix({ math }, start, landed, ease.inOut(time / 4)));
+        world.camera.lookAt(...target);
+        return time < 4;
+      });
+
+      // Ahead of each frame, after the clips moved (`world.beforeFrame`): as far as this update's
+      // steps carried Hero, it goes on along its ring, so its place and its pose are drawn
+      // together. Then the eyes whose turn it is: a view is drawn in a frame of the world it is
+      // due in (`view.maxFrameRate`), so the page lifts the cap of a third of the eyes and sets the
+      // others' out of reach. Each frame draws the world's view and two or three eyes, never all
+      // of them at once: the load is the same from frame to frame, and each eye is drawn at a
+      // third of the world's rate — twenty images a second on a 60 Hz screen.
+      let turn = 0;
+      world.beforeFrame(() => {
+        around += mixer.rootMotion.position.length() / RING;
+        onTheRing();
+        turn = (turn + 1) % TURNS;
+        rig.eyes.forEach(({ view }, k) => (view.maxFrameRate = k % TURNS === turn ? Infinity : 0.001));
+        if (owed > 0) {
+          owed--;
+          world.invalidate();
+        }
+      });
+      world.onFrame(() => {
+        if (lastEye) size(`${lastEye.renderWidth} × ${lastEye.renderHeight} px`);
+      });
+      addEventListener('pagehide', () => world.dispose(), { once: true });
+    </script>
+  </body>
+</html>

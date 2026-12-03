@@ -1,0 +1,217 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Throw and catch</title>
+    <meta name="thumbnail" content="4" />
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #cfd6de;
+      }
+      canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+      }
+      p {
+        position: absolute;
+        bottom: 0;
+        margin: 0.5rem;
+        color: white;
+        font: 12px system-ui;
+      }
+      a {
+        color: inherit;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+    <p>
+      Hero © Alban Pasquelin —
+      <a href="https://polyformproject.org/licenses/noncommercial/1.0.0/">PolyForm Noncommercial 1.0.0</a>.
+    </p>
+    <script type="module">
+      import { animation, createWorld, geometry, light, material, math, object, ragdollBehaviour, texture, wrap } from '../runtime/engine.js';
+      import { canvasRay, controls, onClick, readout, stage, words } from '../runtime/kit.js';
+      const say = words();
+
+      // One idea: a box thrown, and a box caught. Two behaviours of the engine's catalogue, each
+      // staged and played by `ragdoll.show(id, params, stimulus, world)`: the engine builds the
+      // row's box on its stand (`needs`) and brings Hero to where the row starts. Hero throws the
+      // box it carries at a point ('throwObject', `{ at }`, started 'carrying': the box taken up
+      // first), and catches a box thrown at its chest ('catchObject': the throw is the row's own,
+      // `{ kind: 'throw', speed }`, here at the panel's speed). Driven by its joints alone: no clip.
+      const THROW = ragdollBehaviour('throwObject'), CATCH = ragdollBehaviour('catchObject');
+
+      const world = createWorld('view', { controls: 'orbit', physics: true });
+      world.exposure = 1;
+      stage(world, { geometry, light, material, math, object, texture, wrap }, { width: 12, depth: 14 });
+      const v3 = (x = 0, y = 0, z = 0) => math.vector3(x, y, z);
+      const look = (color, roughness = 0.8) => material.meshStandard({ color, roughness });
+      const add = (shape, finish, x, y, z) => {
+        const mesh = object.mesh(shape, finish);
+        mesh.position.set(x, y, z);
+        mesh.castShadow = true;
+        world.scene.add(mesh);
+        return mesh;
+      };
+
+      // A back garden: a lawn, a static body Hero and the boxes come down on; a fence along its side
+      // and a hoop on the grass to throw at, drawn only.
+      const lawn = add(geometry.box(6, 0.01, 12), look('#5f8a3e', 0.95), 0, 0.005, 0);
+      lawn.material.physics = 'stone'; // as the stage's floor
+      lawn.physics = 'static';
+      for (let z = -5.5; z <= 5.5; z += 0.5) add(geometry.box(0.08, 1.1, 0.1), look('#c9b48f'), -3.2, 0.55, z);
+      for (const y of [0.35, 0.9]) add(geometry.box(0.04, 0.08, 12), look('#b39c74'), -3.15, y, 0);
+      const HOOP = 0.45; // the hoop's radius, m
+      const hoop = add(geometry.ring(HOOP - 0.04, HOOP, 48).rotateX(-Math.PI / 2), material.meshStandard({ color: '#e04f3a', roughness: 0.6 }), 0, 0.012, 0);
+      hoop.castShadow = false;
+
+      // Hero at the garden's end, facing down it (+z): its idle clip, its get-up clips.
+      const model = await world.scene.load('../assets/examples/hero/cache/native/full/manifest.json');
+      const clip = (name) => model.animations.find((each) => each.name === name);
+      animation.createMixer(model).clipAction(clip('idle')).play();
+      const ragdoll = await model.ragdoll();
+      ragdoll.mode = 'active';
+      ragdoll.getUpClips = { faceUp: clip('getUpFaceUp'), faceDown: clip('getUpFaceDown') };
+      const { height, leg } = ragdoll.measures;
+      const PLACE = v3(0, 0, -3);
+      // The throw row's point (`params.at`, by Hero's body: its heights to its right, up, ahead):
+      // where the hoop lies at first. Hero's right is −x.
+      const { right, up, front } = THROW.params.at.default;
+      hoop.position.set(PLACE.x - right * height, up * height + 0.012, PLACE.z + front * height);
+      // The box and its stand, built by the staging in cardboard (`look.crate`); the box's side, m.
+      const LOOK = { crate: look('#c49a62', 0.9) };
+      const SIDE = THROW.needs.find((need) => need.kind === 'crate').size * height;
+
+      // Waits `seconds` of the world's own time (`onFrame`'s `time`).
+      let clock = 0;
+      const after = (seconds) =>
+        new Promise((done) => {
+          let end;
+          const stop = world.onFrame(({ time }) => {
+            end ??= time + seconds;
+            if (time >= end) stop(), done();
+          });
+        });
+
+      // The staging under way stopped, the last one taken away (`staged.dispose()`: its box and
+      // stand, the carry and the catch let go of), the tuning given back (the catch sets a
+      // person's grip, `ragdoll.tuning.grip`), Hero's model on its spot; a new signal.
+      let staged = null, stop = null, doing = null, thrown = -1, top = 0, last = null;
+      function clear() {
+        stop?.abort();
+        staged?.dispose();
+        [staged, doing] = [null, null];
+        ragdoll.resetTuning();
+        hoop.visible = ui.does === 'throw';
+        model.position.copy(PLACE);
+        stop = new AbortController();
+        return stop.signal;
+      }
+      // R: Hero on its spot at once (`'animated'`: its bodies on its clip's pose), then active.
+      async function place() {
+        const signal = clear();
+        ragdoll.mode = 'animated';
+        await after(0.2);
+        if (signal.aborted) return;
+        ragdoll.mode = 'active';
+        tell('ready');
+      }
+
+      // The panel's choice, staged and shown (`ragdoll.show(id, params, stimulus, world, { look,
+      // signal })`): to throw, the box taken up from its stand, then thrown at the hoop's middle on
+      // the grass; to catch, the box thrown from its stand at Hero's chest at the panel's km/h (in
+      // Hero's legs a second, as the catalogue counts a throw), judged when the row's time is up.
+      async function play() {
+        const signal = clear(), catching = ui.does === 'catch';
+        const params = catching ? {} : { at: v3(hoop.position.x, 0, hoop.position.z) };
+        const stimulus = catching ? { kind: 'throw', speed: ui.speed / 3.6 / leg } : undefined;
+        if (!catching) tell('taking');
+        try {
+          staged = await ragdoll.show((catching ? CATCH : THROW).id, params, stimulus, world, { look: LOOK, signal });
+        } catch (error) {
+          if (signal.aborted) return;
+          console.warn(error);
+          return tell('missed');
+        }
+        if (!catching) {
+          [doing, thrown, top] = ['throw', -1, 0];
+          return tell('throwing');
+        }
+        doing = 'catch';
+        tell('coming');
+        await after(CATCH.within);
+        if (!signal.aborted) tell(ragdoll.gripping ? 'held' : ragdoll.fallen ? 'knocked' : 'dropped');
+      }
+
+      // The panel: throw or catch, and how fast the box comes at Hero to be caught — at first the
+      // catch row's own throw.
+      const ui = controls(
+        {
+          does: ['throw', 'catch'],
+          speed: [2, 40, Math.round(CATCH.stimulus.speed * leg * 3.6), 1],
+          go: () => play(),
+          reset: () => place(),
+        },
+        (values, key) => key === 'does' && place(),
+      );
+      const line = readout('now');
+      const tell = (key, values) => line(say(key, values));
+
+      // What it does, told as it does it (`ragdoll.on`): the box let go — the carry let go of too
+      // —, the box's speed as it leaves the hand, and where it lands; the box caught.
+      ragdoll.on('released', () => {
+        if (doing !== 'throw') return;
+        ragdoll.act('carry', null);
+        [thrown, last] = [clock, staged.object.position.clone()];
+      });
+      ragdoll.on('grabbed', () => doing === 'catch' && tell('caught'));
+      world.onFrame(({ time, delta }) => {
+        clock = time;
+        if (doing !== 'throw' || thrown < 0) return;
+        const box = staged.object;
+        if (time - thrown < 0.15) top = Math.max(top, box.position.distanceTo(last) / Math.max(delta, 1e-3));
+        last = box.position.clone();
+        if (time - thrown < 0.3 || box.position.y > SIDE) return;
+        doing = null;
+        const off = Math.hypot(box.position.x - hoop.position.x, box.position.z - hoop.position.z);
+        tell(off < HOOP ? 'inHoop' : 'landed', { kmh: Math.round(top * 3.6), metres: off.toFixed(1) });
+      });
+
+      // A click: to throw, on the grass — the hoop is put there and Hero throws at it —; to catch,
+      // anywhere. Space: go. R: back to the start.
+      onClick(world.canvas, (event) => {
+        const ray = canvasRay(world, event.offsetX, event.offsetY);
+        const reach = ray ? -ray.origin.y / ray.direction.y : -1;
+        if (ui.does === 'throw' && reach > 0) {
+          const at = ray.at(reach, v3());
+          hoop.position.set(Math.max(-2.6, Math.min(2.6, at.x)), hoop.position.y, Math.max(PLACE.z + 1.5, Math.min(6, at.z)));
+        }
+        play();
+      });
+      addEventListener('keydown', (event) => {
+        if (event.repeat) return;
+        if (event.code === 'Space') {
+          event.preventDefault();
+          play();
+        } else if (event.code === 'KeyR') place();
+      });
+
+      // From the garden's side: Hero, its stand, and the grass to the hoop.
+      world.camera.position.set(5.2, 2.4, -0.6);
+      world.controls.target.set(0, 0.8, -0.6);
+      world.controls.minDistance = 1.5;
+      world.controls.maxDistance = 14;
+      world.controls.maxPolarAngle = Math.PI / 2 - 0.05;
+      addEventListener('pagehide', () => world.dispose(), { once: true });
+
+      // Once by itself: it takes up the box and throws it at the hoop; then it waits for you.
+      play();
+    </script>
+  </body>
+</html>

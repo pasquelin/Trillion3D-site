@@ -21,7 +21,7 @@ type Box6 = [number, number, number, number, number, number]
 
 /**
  * A little world of four boxes in front of the camera — the engine's camera looks down its
- * own −z, like the reference, so everything it can see has a negative z.
+ * own −z, so everything it can see has a negative z.
  */
 const BOXES: Box6[] = [
   [-1, -0.5, -3, 0.4, 0.5, -2],
@@ -42,7 +42,7 @@ function frustumOf(state: DemoState) {
   composeMatrix4(world, [0, 0, 0], turnAboutY(state.turn), [1, 1, 1])
   perspectiveProjection(projection, state.fov, ASPECT, 0.1, 1)
   const frame = createCameraFrame()
-  updateCameraFrame(frame, projection, world, 100)
+  updateCameraFrame(frame, projection, world)
   multiplyMatrix4(clip, projection, frame.view)
   return { clip, planes: frame.planes }
 }

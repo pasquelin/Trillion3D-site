@@ -1,0 +1,275 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Sounds in a courtyard</title>
+    <meta name="thumbnail" content="4" />
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #c9d6e3;
+      }
+      canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+    <script type="module">
+      import { createWorld, geometry, light, material, math, object } from '../runtime/engine.js';
+      import { controls, readout, seeded, words } from '../runtime/kit.js';
+      const say = words();
+
+      // A courtyard heard through the engine's sound: each source is a node placed in the scene,
+      // faded by its attenuation's shape, muffled by the walls between it and the listener, and
+      // echoed by the hall the listener stands in. The listener is the camera: the sounds turn
+      // round your head as you look about. The physics answers the occlusion's rays on the walls.
+      const world = createWorld('view', { controls: 'orbit', physics: true });
+      world.exposure = 1;
+      const sky = math.color('#c9d6e3');
+      world.scene.background = sky;
+      world.scene.sky = { atmosphere: false, sun: false, skyLight: false, clouds: false, heightFog: { color: sky.toArray(), near: 40, far: 90 } };
+      world.scene.add(
+        light.directional({ color: '#fff1dc', intensity: 3, castShadow: true, position: [12, 20, 9] }),
+        light.hemisphere({ color: '#d6e4ff', groundColor: '#8a7a68', intensity: 1 }),
+      );
+
+      // The courtyard's paving, and the hall: thick stone walls, a roof and a doorway toward the
+      // fountain. Solid, so that they stop the rays the occlusion casts.
+      const paving = material.meshStandard({ color: '#b3a894', roughness: 0.85 }),
+        walls = material.meshStandard({ color: '#d8cdb8', roughness: 0.9 }),
+        roof = material.meshStandard({ color: '#8c4b3a', roughness: 0.8 });
+      const solid = (size, at, look) => {
+        const mesh = object.mesh(geometry.box(...size), look);
+        mesh.position.set(...at);
+        mesh.physics = 'static';
+        world.scene.add(mesh);
+        return mesh;
+      };
+      solid([60, 0.2, 60], [0, -0.1, 0], paving);
+      const HALL = { x: 12, z: -8, width: 10, depth: 8, height: 4.5 };
+      const { x: hx, z: hz, width, depth, height } = HALL;
+      solid([width, height, 0.4], [hx, height / 2, hz - depth / 2], walls);
+      solid([0.4, height, depth], [hx - width / 2, height / 2, hz], walls);
+      solid([0.4, height, depth], [hx + width / 2, height / 2, hz], walls);
+      // The front wall either side of a doorway 2 m wide, and over it.
+      const side = (width - 2) / 2;
+      solid([side, height, 0.4], [hx - 1 - side / 2, height / 2, hz + depth / 2], walls);
+      solid([side, height, 0.4], [hx + 1 + side / 2, height / 2, hz + depth / 2], walls);
+      solid([2, height - 2.6, 0.4], [hx, (height + 2.6) / 2, hz + depth / 2], walls);
+      solid([width + 0.8, 0.3, depth + 0.8], [hx, height + 0.15, hz], roof);
+
+      // The sounds, made here sample by sample: water over stone, a music box, a drone's two rotors
+      // and three bells — loops of whole cycles, so they turn round without a click.
+      const RATE = 44100,
+        random = seeded(3);
+      const samples = (seconds, fill) => {
+        const buffer = new AudioBuffer({ numberOfChannels: 1, length: Math.round(seconds * RATE), sampleRate: RATE });
+        fill(buffer.getChannelData(0));
+        return buffer;
+      };
+      const pluck = (out, at, frequency, decay, level) => {
+        for (let k = Math.round(at * RATE); k < out.length; k++) {
+          const t = k / RATE - at;
+          out[k] += level * Math.exp(-t / decay) * (Math.sin(2 * Math.PI * frequency * t) + 0.3 * Math.sin(2 * Math.PI * frequency * 2.76 * t) * Math.exp(-t / (decay * 0.3)));
+        }
+      };
+      const water = samples(3, (out) => {
+        for (let k = 0, low = 0; k < out.length; k++) out[k] = (low = low * 0.96 + (random() - 0.5) * 0.12) + (random() - 0.5) * 0.04;
+        for (let drop = 0; drop < 40; drop++) {
+          const at = random() * 2.9,
+            pitch = 600 + random() * 900;
+          for (let k = 0; k < 0.04 * RATE; k++) out[Math.round(at * RATE) + k] += 0.12 * Math.exp(-k / (0.01 * RATE)) * Math.sin((2 * Math.PI * pitch * (1 + k / RATE * 8) * k) / RATE);
+        }
+      });
+      const music = samples(4, (out) => [523, 659, 784, 1046, 880, 784, 659, 587].forEach((note, k) => pluck(out, k * 0.5, note, 0.45, 0.22)));
+      const buzz = samples(1, (out) => {
+        for (let k = 0; k < out.length; k++)
+          for (let n = 1; n <= 10; n++) out[k] += (0.12 / n) * (Math.sin((2 * Math.PI * 110 * n * k) / RATE) + Math.sin((2 * Math.PI * 117 * n * k) / RATE));
+      });
+      const chimes = samples(3.2, (out) => [0, 0.6, 1.4].forEach((at, k) => pluck(out, at, [784, 988, 659][k], 0.9, 0.25)));
+
+      // A sound is a node: added under a node of the scene, it stands where that node stands and
+      // plays as soon as it is in the world. Its attenuation fades it from its inner shape out over
+      // its falloff distance, and `occlusion` traces the line to the listener.
+      const glow = (colour) => material.meshStandard({ color: '#000000', emissive: colour, emissiveIntensity: 3 });
+      const fountain = object.group();
+      const basin = object.mesh(geometry.cylinder(2.2, 2.4, 0.6, 48), walls),
+        pool = object.mesh(geometry.cylinder(2, 2, 0.05, 48), material.meshStandard({ color: '#3b6f8f', roughness: 0.05, metalness: 0.2 })),
+        column = object.mesh(geometry.cylinder(0.25, 0.35, 1.6, 24), walls);
+      basin.position.y = 0.3;
+      pool.position.y = 0.57;
+      column.position.y = 0.8;
+      fountain.add(basin, pool, column, object.sound(water, { loop: true, volume: 0.8, attenuation: { radius: 2.5, falloffDistance: 22 } }));
+      world.scene.add(fountain);
+
+      // Inside the hall, a music box on a table: heard muffled through the walls, clearly through
+      // the doorway, and from inside with the hall's echo.
+      const table = object.mesh(geometry.box(1, 0.8, 0.7), roof);
+      table.position.set(hx + 2.5, 0.4, hz - 2);
+      const box = object.mesh(geometry.box(0.3, 0.2, 0.22), glow('#ffcf6b'));
+      box.position.y = 0.5;
+      const radio = object.sound(music, { loop: true, attenuation: { radius: 1, falloffDistance: 24, occlusion: true, occlusionLowPass: 900, occlusionVolume: 0.35, occlusionInterpolation: 0.3, reverbSend: true } });
+      box.add(radio);
+      table.add(box);
+      world.scene.add(table);
+
+      // A loudspeaker on a pole, heard in full inside a cone toward the fountain, faintly behind it.
+      const speaker = object.group(),
+        horn = object.mesh(geometry.cylinder(0.45, 0.12, 0.7, 24), material.meshStandard({ color: '#2b2f36', metalness: 0.6, roughness: 0.4 })),
+        pole = object.mesh(geometry.cylinder(0.06, 0.06, 3.2, 12), roof);
+      // The horn's mouth along the group's -z, the way its cone hears; the group turned to the fountain.
+      horn.rotation.x = -Math.PI / 2;
+      pole.position.set(0, -1.6, 0);
+      speaker.add(horn, pole);
+      speaker.position.set(-13, 3.2, 6);
+      speaker.rotation.set(0, Math.atan2(13, -6), 0);
+      speaker.add(object.sound(chimes, { loop: true, volume: 0.9, attenuation: { shape: 'cone', coneAngle: 25, coneFalloffAngle: 35, radius: 1, falloffDistance: 34 } }));
+      world.scene.add(speaker);
+
+      // A drone circling the courtyard at 16 m/s: its pitch rises as it comes and falls as it goes,
+      // the Doppler shift of its speed toward the listener.
+      const drone = object.group(),
+        frame = object.mesh(geometry.box(0.6, 0.12, 0.6), material.meshStandard({ color: '#22262e', metalness: 0.5, roughness: 0.35 }));
+      drone.add(frame);
+      for (const [x, z] of [[-0.35, -0.35], [0.35, -0.35], [-0.35, 0.35], [0.35, 0.35]]) {
+        const rotor = object.mesh(geometry.cylinder(0.2, 0.2, 0.02, 24), glow('#7fe3ff'));
+        rotor.position.set(x, 0.08, z);
+        drone.add(rotor);
+      }
+      const whine = object.sound(buzz, { loop: true, volume: 0.6, doppler: 1, attenuation: { radius: 1, falloffDistance: 45 } });
+      drone.add(whine);
+      world.scene.add(drone);
+
+      // The hall is a room of sound: a box whose reverb the listener hears inside it, faded in and
+      // out, and whose walls lower and darken the sounds crossing them. Its reverb (`SoundReverb`):
+      // early reflections, timed by the engine from the box's own sizes, then the late tail. The panel sets when the first reflection comes (`reflectionsDelay`), when the tail
+      // follows (`lateDelay`), how much of the trebles the reflections keep (`gainHF`) and how smooth
+      // the tail is (`diffusion`) — grainy only while it is also thin (`density`, below 1 here); the
+      // reverb's overall level is `gain`, the air's share of the tail's trebles `airAbsorptionGainHF`.
+      const room = object.audioVolume(
+        { decayTime: 2.4, decayHFRatio: 0.7, reflectionsGain: 0.6, lateGain: 0.8, volume: 0.6, fadeTime: 0.5, density: 0.3, gain: 0.32, airAbsorptionGainHF: 0.994 },
+        { exteriorVolume: 0.5, exteriorLPF: 2500, interiorVolume: 0.5, interiorLPF: 2500 },
+      );
+      room.position.set(hx, height / 2, hz);
+      room.scale.set(width, height, depth);
+      world.scene.add(room);
+
+      // The attenuation shapes, as guides: the fountain's inner sphere and its reach on the ground,
+      // the speaker's cone, the hall's box.
+      const circle = (radius, centre, segments = 64) => {
+        const points = [];
+        for (let k = 0; k < segments; k++)
+          for (const s of [k, k + 1]) points.push(centre[0] + radius * Math.cos((s / segments) * Math.PI * 2), centre[1], centre[2] + radius * Math.sin((s / segments) * Math.PI * 2));
+        return points;
+      };
+      const cone = [];
+      for (let k = 0; k < 16; k++) {
+        const a = (k / 16) * Math.PI * 2,
+          r = Math.tan((25 * Math.PI) / 180) * 12;
+        cone.push(0, 0, 0, r * Math.cos(a), r * Math.sin(a), -12);
+      }
+      const shapes = [
+        world.guides.lines({ positions: [...circle(2.5, [0, 0.05, 0]), ...circle(24.5, [0, 0.05, 0], 128)], color: '#7fe3ff', width: 1.5 }),
+        world.guides.lines({ positions: cone, color: '#ffd166', width: 1.5 }),
+        world.guides.lines({ positions: [...circle(1, [hx + 2.5, 0.9, hz - 2]), ...circle(25, [hx + 2.5, 0.05, hz - 2], 128)], color: '#ff9f6b', width: 1.5 }),
+      ];
+      speaker.updateMatrixWorld();
+      shapes[1].setTransform(speaker.matrixWorld);
+
+      // Where to stand: the courtyard, behind the hall — the music box heard through its wall —,
+      // or inside it, in its echo.
+      const STANDS = {
+        courtyard: { eye: [6, 2.2, 14], at: [2, 1.4, 0] },
+        behindTheHall: { eye: [hx, 1.7, hz - depth / 2 - 6], at: [hx, 1.6, hz] },
+        inTheHall: { eye: [hx - 3, 1.7, hz + 1.5], at: [hx + 2.5, 1, hz - 2] },
+      };
+      const ui = controls(
+        {
+          stand: Object.keys(STANDS),
+          doppler: [0, 2, 1, 0.05],
+          occlusion: true,
+          occlusionCheck: [0, 2, 0.1, 0.05],
+          reverb: true,
+          firstReflection: [0, 0.3, 0.007, 0.001],
+          tailAfter: [0, 0.1, 0.011, 0.001],
+          trebles: [0, 1, 0.89, 0.01],
+          diffusion: [0, 1, 1, 0.05],
+          wallsEase: [0, 5, 0.5, 0.1],
+          shapes: false,
+          volume: [0, 1, 0.8, 0.05],
+        },
+        (values, key) => {
+          whine.doppler = values.doppler;
+          radio.attenuation = { ...radio.attenuation, occlusion: values.occlusion };
+          // Seconds between two looks at what stands between the music box and the listener: long,
+          // its muffling comes or goes that late as you pass the doorway.
+          radio.occlusionInterval = values.occlusionCheck;
+          room.reverb = { ...room.reverb, apply: values.reverb, reflectionsDelay: values.firstReflection, lateDelay: values.tailAfter, gainHF: values.trebles, diffusion: values.diffusion };
+          // The walls' change (`SoundAmbientZone`): as the listener crosses them, the level and the
+          // cutoff of the sounds on the other side ease to theirs over these seconds — of those
+          // outside heard inside (`exterior…Time`), of those inside heard outside (`interior…Time`).
+          const ease = values.wallsEase;
+          room.zone = { ...room.zone, exteriorTime: ease, exteriorLPFTime: ease, interiorTime: ease, interiorLPFTime: ease };
+          for (const shape of shapes) shape.setVisible(values.shapes);
+          world.listener.volume = values.volume;
+          if (!key || key === 'stand') {
+            const { eye, at } = STANDS[values.stand];
+            world.camera.position.set(...eye);
+            world.controls.target.set(...at);
+            world.controls.update();
+          }
+          world.invalidate();
+        },
+      );
+
+      // What the listener hears of it all: whether it stands in the hall, whether a wall stands
+      // between it and the music box (the very query the occlusion asks), and the drone's pitch.
+      const inside = readout('standing'),
+        through = readout('musicBox'),
+        pitch = readout('dronePitch');
+      const ear = math.vector3(),
+        wasDrone = math.vector3(),
+        wasEar = math.vector3(),
+        toEar = math.vector3(),
+        moved = math.vector3();
+      let tracing = 0,
+        laps = 0;
+      world.beforeFrame(({ delta }) => {
+        laps += delta;
+        const angle = laps * (16 / 14);
+        drone.position.set(14 * Math.cos(angle), 3.5 + 0.3 * Math.sin(laps * 2), 14 * Math.sin(angle));
+        drone.rotation.y = -angle;
+        world.invalidate();
+      });
+      world.onFrame(({ delta }) => {
+        ear.copy(world.camera.position);
+        moved.subVectors(ear, room.position);
+        inside(say(Math.abs(moved.x) < width / 2 && Math.abs(moved.y) < height / 2 && Math.abs(moved.z) < depth / 2 ? 'inTheHall' : 'outside'));
+        // A line of sight asked four times a second, its answer a frame or so later.
+        if ((tracing -= delta) <= 0) {
+          tracing = Infinity;
+          world.listener.trace(box.getWorldPosition(math.vector3()), ear.clone()).then((hit) => {
+            through(say(hit ? 'behindAWall' : 'inSight'));
+            tracing = 0.25;
+          });
+        }
+        // The Doppler factor the engine applies: 1 / (1 − v / 330), v the drone's speed toward the
+        // ear less the ear's away, from where both stood a frame before.
+        if (delta > 0) {
+          toEar.subVectors(ear, drone.position).normalize();
+          const towards = (moved.subVectors(drone.position, wasDrone).dot(toEar) - moved.subVectors(ear, wasEar).dot(toEar)) / delta;
+          pitch(`× ${(1 / (1 - (ui.doppler * towards) / 330)).toFixed(3)}`);
+        }
+        wasDrone.copy(drone.position);
+        wasEar.copy(ear);
+      });
+      addEventListener('pagehide', () => world.dispose(), { once: true });
+    </script>
+  </body>
+</html>

@@ -1,0 +1,532 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>A window that lights the room</title>
+    <meta name="thumbnail" content="4" />
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #0d0f14;
+      }
+      canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+      }
+      p {
+        position: absolute;
+        bottom: 0;
+        margin: 0.5rem;
+        color: white;
+        font: 12px system-ui;
+      }
+      a {
+        color: inherit;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+    <p>
+      Hero © Alban Pasquelin —
+      <a href="https://polyformproject.org/licenses/noncommercial/1.0.0/">PolyForm Noncommercial 1.0.0</a>.
+    </p>
+    <script type="module">
+      import { animation, createWorld, geometry, light, material, math, object, texture, wrap } from '../runtime/engine.js';
+      import { controls, readout, seeded, words } from '../runtime/kit.js';
+      const say = words();
+
+      const world = createWorld('view', { controls: 'orbit' });
+      world.exposure = 1;
+      world.scene.background = math.color('#0d0f14');
+      world.scene.sky = { atmosphere: false, sun: false, skyLight: false, clouds: false };
+
+      // THE ROOM: 7 m by 6 m and 3 m high, closed on every side but for a tall window in its back
+      // wall (z = -3), through which it is lit.
+      const W = 7, D = 6, H = 3, T = 0.2;
+      const WIN = { x: -0.5, bottom: 0.45, width: 1.5, height: 2.1 };
+      const BACK = -D / 2;
+      const add = (shape, look, x, y, z, parent = world.scene) => {
+        const mesh = object.mesh(shape, look);
+        mesh.position.set(x, y, z);
+        parent.add(mesh);
+        return mesh;
+      };
+      const box = (w, h, d, look, x, y, z, parent) => add(geometry.box(w, h, d), look, x, y, z, parent);
+
+      // An oak parquet, polished: planks painted on a canvas, two metres of floor in a tile. Its
+      // low roughness mirrors the window, so the window's picture shows in the floor too.
+      const planks = document.createElement('canvas');
+      planks.width = planks.height = 1024;
+      const wood = planks.getContext('2d');
+      const grain = seeded(3);
+      for (let row = 0; row < 16; row++)
+        for (let x = -grain() * 400; x < 1024; ) {
+          const long = 260 + grain() * 380, tone = 0.82 + grain() * 0.3;
+          wood.fillStyle = `rgb(${150 * tone}, ${98 * tone}, ${58 * tone})`;
+          wood.fillRect(x, row * 64, long, 64);
+          wood.strokeStyle = 'rgba(40, 22, 10, 0.18)';
+          for (let line = 0; line < 6; line++) {
+            wood.beginPath();
+            wood.moveTo(x, row * 64 + 6 + grain() * 52);
+            wood.bezierCurveTo(x + long / 3, row * 64 + grain() * 64, x + (2 * long) / 3, row * 64 + grain() * 64, x + long, row * 64 + 6 + grain() * 52);
+            wood.stroke();
+          }
+          wood.fillStyle = 'rgba(25, 14, 6, 0.85)';
+          wood.fillRect(x, row * 64, 2, 64);
+          wood.fillRect(x, row * 64, long, 2);
+          x += long;
+        }
+      const oak = texture.canvas(planks);
+      oak.wrap = wrap.repeat;
+      oak.repeat.set(W / 2, D / 2);
+      const parquet = material.meshStandard({ map: oak, roughness: 0.18 });
+      const plaster = material.meshStandard({ color: '#e4ddd2', roughness: 0.9 });
+      const paint = material.meshStandard({ color: '#f3efe8', roughness: 0.45 });
+      box(W, 0.1, D, parquet, 0, -0.05, 0);
+      box(W, T, D, plaster, 0, H + T / 2, 0);
+      box(T, H, D, plaster, -W / 2 - T / 2, H / 2, 0);
+      box(T, H, D, plaster, W / 2 + T / 2, H / 2, 0);
+      box(W, H, T, plaster, 0, H / 2, D / 2 + T / 2);
+      // The back wall around the opening: either side of it, under its sill and over it.
+      const left = WIN.x - WIN.width / 2 + W / 2, right = W / 2 - WIN.x - WIN.width / 2, over = H - WIN.bottom - WIN.height;
+      box(left, H, T, plaster, -W / 2 + left / 2, H / 2, BACK - T / 2);
+      box(right, H, T, plaster, W / 2 - right / 2, H / 2, BACK - T / 2);
+      box(WIN.width, WIN.bottom, T, plaster, WIN.x, WIN.bottom / 2, BACK - T / 2);
+      box(WIN.width, over, T, plaster, WIN.x, H - over / 2, BACK - T / 2);
+      // Skirting boards along the walls.
+      box(W, 0.1, 0.02, paint, 0, 0.05, BACK + 0.01);
+      box(0.02, 0.1, D, paint, -W / 2 + 0.01, 0.05, 0);
+      box(0.02, 0.1, D, paint, W / 2 - 0.01, 0.05, 0);
+
+      // The window's frame, painted wood: its four sides, a mullion and two transoms — six panes —
+      // and a short sill on the room side.
+      const MID = WIN.bottom + WIN.height / 2, FRAME_Z = BACK - T / 2;
+      const F = 0.07, B = 0.035;
+      box(WIN.width, F, 0.12, paint, WIN.x, WIN.bottom + F / 2, FRAME_Z);
+      box(WIN.width, F, 0.12, paint, WIN.x, WIN.bottom + WIN.height - F / 2, FRAME_Z);
+      box(F, WIN.height, 0.12, paint, WIN.x - WIN.width / 2 + F / 2, MID, FRAME_Z);
+      box(F, WIN.height, 0.12, paint, WIN.x + WIN.width / 2 - F / 2, MID, FRAME_Z);
+      box(B, WIN.height, 0.06, paint, WIN.x, MID, FRAME_Z);
+      for (const k of [1, 2]) box(WIN.width, B, 0.06, paint, WIN.x, WIN.bottom + (WIN.height * k) / 3, FRAME_Z);
+      // The window's light hangs in the room 8 cm before the wall (LIGHT_Z, below): the sill stands
+      // 3.5 cm out of the wall and stops 4.5 cm behind the light's plane, like every surface of the
+      // opening, so that none touches the light's edges.
+      const LIGHT_Z = BACK + 0.08;
+      box(WIN.width + 0.16, 0.04, 0.065, paint, WIN.x, WIN.bottom - 0.02, BACK + 0.0025);
+
+      // THE PICTURES the window shows, painted on one canvas, 512 × 720 texels for the 1.5 × 2.1 m
+      // window: the canvas's top row is the window's top.
+      const PICTURE = document.createElement('canvas');
+      PICTURE.width = 512;
+      PICTURE.height = 720;
+      const g = PICTURE.getContext('2d');
+      const PW = PICTURE.width, PH = PICTURE.height;
+      const fillGradient = (stops, y0, y1) => {
+        const fill = g.createLinearGradient(0, y0, 0, y1);
+        stops.forEach(([at, colour]) => fill.addColorStop(at, colour));
+        g.fillStyle = fill;
+        g.fillRect(0, y0, PW, y1 - y0);
+      };
+      const disc = (x, y, r, colour) => {
+        g.fillStyle = colour;
+        g.beginPath();
+        g.arc(x, y, r, 0, Math.PI * 2);
+        g.fill();
+      };
+      // A soft round glow: a sun's or a lamp's halo in the air.
+      const halo = (x, y, r, colour) => {
+        const fill = g.createRadialGradient(x, y, 0, x, y, r);
+        fill.addColorStop(0, colour);
+        fill.addColorStop(1, 'rgba(0, 0, 0, 0)');
+        g.fillStyle = fill;
+        g.fillRect(x - r, y - r, 2 * r, 2 * r);
+      };
+      // A line of hills or a far wood: a ragged silhouette from `top` down to `bottom`.
+      const ridge = (random, top, rise, bottom, colour) => {
+        g.fillStyle = colour;
+        g.beginPath();
+        g.moveTo(0, bottom);
+        for (let x = 0, y = top; x <= PW + 16; x += 16) {
+          y = Math.min(bottom, Math.max(top - rise, y + (random() - 0.5) * rise * 0.6));
+          g.lineTo(x, y);
+        }
+        g.lineTo(PW, bottom);
+        g.fill();
+      };
+      const crown = (random, x, y, r, colours) => {
+        for (let k = 0; k < 40; k++) disc(x + (random() - 0.5) * r * 1.7, y + (random() - 0.5) * r * 1.1, r * (0.16 + random() * 0.2), colours[k % colours.length]);
+      };
+      const PICTURES = {
+        // A summer garden at noon: a blue sky, far woods in the haze, a hedge, a tree, a sunny lawn.
+        garden() {
+          const random = seeded(7);
+          fillGradient([[0, '#2f6fd0'], [1, '#cfe7f8']], 0, PH * 0.62);
+          for (let k = 0; k < 6; k++) crown(random, 40 + random() * 440, 60 + random() * 160, 50, ['#ffffff', '#eef4fb', '#dfe9f4']);
+          ridge(random, PH * 0.5, 30, PH * 0.6, '#8fb0a8');
+          ridge(random, PH * 0.55, 24, PH * 0.62, '#5f8a5a');
+          g.fillStyle = '#2f5d27';
+          g.fillRect(0, PH * 0.56, PW, PH * 0.08);
+          g.fillStyle = '#5a3a22';
+          g.fillRect(PW * 0.68, PH * 0.38, 18, PH * 0.26);
+          crown(random, PW * 0.7, PH * 0.33, 95, ['#3f7f2e', '#5f9e3a', '#2f6626', '#78b04a']);
+          fillGradient([[0, '#7cc04c'], [1, '#3c7f26']], PH * 0.62, PH);
+          for (let k = 0; k < 90; k++) disc(random() * PW, PH * (0.66 + random() * 0.32), 2 + random() * 3, ['#ffffff', '#ffd23f', '#ff6f8f'][k % 3]);
+        },
+        // An autumn afternoon: a low sun over red and gold woods, the sky turning pink.
+        autumnEvening() {
+          const random = seeded(19);
+          fillGradient([[0, '#3b3f8a'], [0.45, '#d9607a'], [0.85, '#ffb35a'], [1, '#ffd88a']], 0, PH * 0.66);
+          halo(PW * 0.32, PH * 0.3, 150, 'rgba(255, 236, 190, 0.85)');
+          disc(PW * 0.32, PH * 0.3, 34, '#fff6dc');
+          ridge(random, PH * 0.5, 40, PH * 0.66, 'rgba(150, 84, 110, 0.85)');
+          ridge(random, PH * 0.56, 30, PH * 0.66, 'rgba(120, 52, 60, 0.9)');
+          for (let k = 0; k < 8; k++) {
+            const x = (k + 0.3 * random()) * (PW / 7);
+            g.fillStyle = '#3a1e12';
+            g.fillRect(x - 4, PH * 0.6, 8, PH * 0.08);
+            crown(random, x, PH * (0.58 + random() * 0.04), 62, ['#b8361e', '#e07a1f', '#f2b134', '#8a2216']);
+          }
+          fillGradient([[0, '#8a5424'], [1, '#2e1c10']], PH * 0.66, PH);
+          // A path into the field, in the low light.
+          g.fillStyle = 'rgba(255, 210, 140, 0.35)';
+          g.beginPath();
+          g.moveTo(PW * 0.46, PH * 0.66);
+          g.lineTo(PW * 0.52, PH * 0.66);
+          g.lineTo(PW * 0.8, PH);
+          g.lineTo(PW * 0.36, PH);
+          g.fill();
+        },
+        // A city at night: far towers in the haze, near ones of lit windows, a magenta and a cyan
+        // sign, the street below.
+        nightCity(seconds = 0) {
+          const random = seeded(29);
+          fillGradient([[0, '#070a1c'], [1, '#2a2a5a']], 0, PH);
+          halo(PW * 0.82, PH * 0.12, 60, 'rgba(220, 230, 255, 0.5)');
+          disc(PW * 0.82, PH * 0.12, 14, '#eef2ff');
+          for (const [shade, low, high, share] of [['#151a36', 0.05, 0.3, 0.25], ['#0b0d1a', 0.12, 0.4, 0.45]])
+            for (let x = -random() * 40; x < PW; ) {
+              const w = 50 + random() * 70, top = PH * (low + random() * (high - low));
+              g.fillStyle = shade;
+              g.fillRect(x, top, w - 6, PH - top);
+              for (let wy = top + 12; wy < PH * 0.78; wy += 22)
+                for (let wx = x + 8; wx < x + w - 16; wx += 16)
+                  if (random() < share) {
+                    g.fillStyle = random() < 0.7 ? `rgba(255, 211, 122, ${0.45 + 0.55 * random()})` : `rgba(159, 216, 255, ${0.45 + 0.55 * random()})`;
+                    g.fillRect(wx, wy, 8, 11);
+                  }
+              x += w;
+            }
+          // The signs, the brightest of the picture: they colour the room. The magenta one blinks.
+          g.fillStyle = seconds % 2.2 < 1.7 ? '#ff2fb4' : '#2a0d22';
+          g.fillRect(PW * 0.06, PH * 0.46, PW * 0.42, PH * 0.1);
+          g.fillStyle = '#28e6ff';
+          g.fillRect(PW * 0.6, PH * 0.22, PW * 0.14, PH * 0.42);
+          g.fillStyle = '#ff9a2f';
+          g.fillRect(PW * 0.2, PH * 0.66, PW * 0.6, PH * 0.05);
+          fillGradient([[0, '#3a2a55'], [1, '#120c1e']], PH * 0.78, PH);
+        },
+        // A pool in the sun: a blue sky, the sea far off, turquoise water that lights the ceiling.
+        pool() {
+          const random = seeded(41);
+          fillGradient([[0, '#1f63d6'], [1, '#a8d8f6']], 0, PH * 0.36);
+          g.fillStyle = '#2a6fb0';
+          g.fillRect(0, PH * 0.36, PW, PH * 0.04);
+          g.fillStyle = '#efe6d2';
+          g.fillRect(0, PH * 0.4, PW, PH * 0.08);
+          fillGradient([[0, '#3fe0e6'], [1, '#0a9fc0']], PH * 0.48, PH);
+          g.strokeStyle = 'rgba(255, 255, 255, 0.6)';
+          g.lineWidth = 3;
+          for (let k = 0; k < 50; k++) {
+            const x = random() * PW, y = PH * 0.5 + random() * PH * 0.5;
+            g.beginPath();
+            g.moveTo(x, y);
+            g.quadraticCurveTo(x + 20, y - 8, x + 40, y);
+            g.stroke();
+          }
+          // A ladder into the water.
+          g.strokeStyle = '#d8dde2';
+          g.lineWidth = 6;
+          for (const x of [PW * 0.72, PW * 0.8]) {
+            g.beginPath();
+            g.moveTo(x, PH * 0.4);
+            g.lineTo(x, PH * 0.62);
+            g.stroke();
+          }
+        },
+      };
+
+      // The window seen from the room: a pane whose glow is the picture (`emissiveMap`), shown as
+      // one sees a view, its left on the room's left. It is the light's face, not a second light:
+      // it casts no shadow and gives no light to the bounce (`affectIndirectLighting = false`), or
+      // the room would be lit twice by the window, once by the lamp and once by its glow. Its glow
+      // follows the window's slider (`emissiveIntensity`, the slider's nits over 12), so the view
+      // dims with the light it gives.
+      const picture = texture.canvas(PICTURE);
+      const glass = material.meshStandard({ color: '#000000', emissive: '#ffffff', emissiveMap: picture, emissiveIntensity: 1, roughness: 1 });
+      const pane = add(geometry.plane(WIN.width, WIN.height), glass, WIN.x, MID, BACK - T + 0.02);
+      pane.castShadow = false;
+      pane.affectIndirectLighting = false;
+
+      // THE WINDOW'S LIGHT: a rectangle light (`light.rectArea`) the size of the glass, facing the
+      // room, that carries the picture (`sourceTexture`). Its colour is multiplied by the picture where it lights: a surface reads the
+      // picture where its own view of the rectangle meets it, finer near the window and coarser
+      // away from it (the engine keeps every picture in one atlas of mip levels,
+      // `world.rectLightAtlas`). The engine lays the picture on the face left to right along the
+      // light's x, its top edge toward the light's -y (seen from the front, toward
+      // `cross(direction, right)`: `SceneLight.sourceTexture`). Turned to the room with its y up,
+      // the light so holds the view turned half round, sky at the bottom and left on the right,
+      // as an opening throws a view into a dark room (a camera obscura): the floor, which sees
+      // mostly the lower part of the rectangle, takes the sky's colour; the ceiling, which sees
+      // its upper part, the ground's; the right of the room, the left of the view.
+      const lamp = light.rectArea({
+        color: '#ffffff',
+        intensity: 12,
+        intensityUnits: 'nits',
+        width: WIN.width - 2 * F,
+        height: WIN.height - 2 * F,
+        sourceTexture: picture,
+        // It casts (`castShadow`) for its contact shadows alone: a short ray from each pixel
+        // toward the light through the image's depth (`contactShadowLength`, 20 cm here, in metres
+        // with `contactShadowLengthInWorldSpace`), which finds what stands against the surface in
+        // the light's way: Hero's feet and the furniture's are
+        // set on the floor. Its shadow map is left out (`shadowResolutionScale` 0, which takes it
+        // away): a rectangle's map is one cube of depths seen from its middle, softened as by a
+        // disc half its width across, not by the tall shape of a window. The sun casts the long
+        // shadows.
+        castShadow: true,
+        shadowResolutionScale: 0,
+        contactShadowLength: 0.2,
+        contactShadowLengthInWorldSpace: true,
+        contactShadowCastingIntensity: 0.85,
+      });
+      // A rectangle shines along its -z: turned to look into the room, its y up. Its width runs
+      // along its x and its height along its y. It hangs a hand's breadth into the room, clear of
+      // the wall and the frame round the opening.
+      lamp.position.set(WIN.x, MID, LIGHT_Z);
+      lamp.lookAt(WIN.x, MID, 10);
+      world.scene.add(lamp);
+
+      // The sun of the pictures that have one: a directional light from outside, which only the
+      // window lets in, so the frame lays its six panes on the floor. It is not the subject: it
+      // can be switched off to see the window's own light alone.
+      const sun = light.directional({ color: '#fff1d8', intensity: 6, castShadow: true });
+      world.scene.add(sun, sun.target);
+      const SUNS = {
+        garden: { elevation: 52, turn: -24, color: '#fff3dc', intensity: 6 },
+        autumnEvening: { elevation: 34, turn: -12, color: '#ffb067', intensity: 9 },
+        pool: { elevation: 48, turn: 30, color: '#fff6e6', intensity: 6.5 },
+      };
+      // A faint fill from every side, so no corner is pure black. The light the walls and the
+      // floor send back is the engine's own: its indirect light bounces the window's.
+      world.scene.add(light.hemisphere({ color: '#8592a8', groundColor: '#3a2c20', intensity: 0.04 }));
+
+      // CURTAINS either side of the window, linen hung in pleats from a track under the ceiling:
+      // their folds turned toward the glass catch its light and its colours. Each is a flat sheet
+      // of the engine's (`geometry.plane`) whose vertices are moved into the pleats, the normals
+      // then found again (`computeVertexNormals`). They hang 10 cm out from the wall, in front of
+      // the light's plane.
+      const linen = material.meshStandard({ color: '#ddd2bd', roughness: 0.92, side: 'double' });
+      const CURTAIN = { wide: 0.62, high: H - 0.07, z: LIGHT_Z + 0.1 };
+      const pleated = (seed) => {
+        const random = seeded(seed), phase = random() * Math.PI * 2;
+        const shape = geometry.plane(CURTAIN.wide, CURTAIN.high, 60, 30);
+        const position = shape.getAttribute('position'), uv = shape.getAttribute('uv');
+        for (let k = 0; k < position.count; k++) {
+          const u = uv.getX(k), v = uv.getY(k), down = 1 - v;
+          const depth = (0.03 + 0.02 * down) * Math.min(1, u * 12, (1 - u) * 12);
+          const z = depth * Math.sin(u * Math.PI * 2 * 5.5 + phase + down * 0.6 * Math.sin(u * 4 + phase));
+          position.setXYZ(k, (u - 0.5) * CURTAIN.wide, CURTAIN.high * v - CURTAIN.high, z);
+        }
+        position.needsUpdate = true;
+        shape.computeVertexNormals();
+        return shape;
+      };
+      for (const [side, seed] of [[-1, 5], [1, 6]]) {
+        const curtain = add(pleated(seed), linen, WIN.x + side * (WIN.width / 2 + 0.08 + CURTAIN.wide / 2), H - 0.04, CURTAIN.z);
+        curtain.castShadow = true;
+      }
+      box(3.1, 0.03, 0.05, material.meshStandard({ color: '#2b2b2e', metalness: 0.8, roughness: 0.35 }), WIN.x, H - 0.015, CURTAIN.z);
+
+      // FURNITURE for the light to fall on: a rug before the window, an armchair turned to it, a
+      // turned side table and its glazed vase, a snake plant, a painting on the wall.
+      box(2.4, 0.012, 1.6, material.meshStandard({ color: '#7a2533', roughness: 0.95 }), WIN.x + 0.2, 0.006, -1.5);
+      const cloth = material.meshStandard({ color: '#3f6f73', roughness: 0.9 });
+      const walnut = material.meshStandard({ color: '#4a2c1a', roughness: 0.3 });
+      const chair = object.group();
+      box(0.82, 0.22, 0.84, cloth, 0, 0.21, 0, chair);
+      box(0.66, 0.12, 0.68, cloth, 0, 0.38, -0.04, chair);
+      const back = box(0.82, 0.62, 0.16, cloth, 0, 0.64, 0.36, chair);
+      back.rotation.x = 0.12;
+      box(0.6, 0.42, 0.1, cloth, 0, 0.66, 0.24, chair).rotation.x = 0.16;
+      for (const side of [-1, 1]) {
+        const arm = add(geometry.capsule(0.08, 0.7, 6, 16), cloth, side * 0.43, 0.5, 0.02, chair);
+        arm.rotation.x = Math.PI / 2;
+        for (const z of [-0.33, 0.33]) add(geometry.cylinder(0.025, 0.016, 0.1, 12), walnut, side * 0.36, 0.05, z, chair);
+      }
+      chair.position.set(-2.75, 0, -0.5);
+      chair.rotation.y = -Math.PI / 2 - 0.5;
+      world.scene.add(chair);
+      // The side table, a turned pedestal (`geometry.lathe`: a profile turned about the vertical).
+      const TABLE = [-2.95, -1.45];
+      add(geometry.cylinder(0.26, 0.26, 0.03, 48), walnut, TABLE[0], 0.6, TABLE[1]);
+      add(geometry.lathe([[0.001, 0], [0.18, 0], [0.18, 0.02], [0.06, 0.05], [0.035, 0.12], [0.028, 0.45], [0.045, 0.52], [0.03, 0.585], [0.001, 0.585]], 48), walnut, TABLE[0], 0, TABLE[1]);
+      add(geometry.lathe([[0.001, 0], [0.05, 0], [0.07, 0.03], [0.085, 0.1], [0.075, 0.17], [0.045, 0.22], [0.034, 0.25], [0.042, 0.28], [0.036, 0.28]], 48), material.meshStandard({ color: '#2b4f7e', roughness: 0.12 }), TABLE[0], 0.615, TABLE[1]);
+      const twig = material.meshStandard({ color: '#6b5238', roughness: 0.8 });
+      for (const [lean, turn, long] of [[0.25, 0.4, 0.55], [0.18, 2.6, 0.48], [0.32, 4.4, 0.42]]) {
+        const stem = add(geometry.cylinder(0.003, 0.005, long, 6), twig, 0, 0, 0);
+        stem.position.set(TABLE[0] + Math.sin(turn) * Math.sin(lean) * (long / 2), 0.86 + Math.cos(lean) * (long / 2), TABLE[1] + Math.cos(turn) * Math.sin(lean) * (long / 2));
+        stem.rotation.set(Math.cos(turn) * lean, 0, -Math.sin(turn) * lean);
+      }
+      // The snake plant: a terracotta pot and a fan of upright blades, each a cone flattened to a
+      // fifth of its width, leaning out from the soil.
+      const PLANT = [1.5, -2.45];
+      add(geometry.lathe([[0.001, 0], [0.13, 0], [0.145, 0.03], [0.165, 0.33], [0.185, 0.35], [0.185, 0.39], [0.165, 0.39], [0.16, 0.36]], 48), material.meshStandard({ color: '#b5643c', roughness: 0.8 }), PLANT[0], 0, PLANT[1]);
+      add(geometry.cylinder(0.158, 0.158, 0.02, 32), material.meshStandard({ color: '#2a1d14', roughness: 1 }), PLANT[0], 0.35, PLANT[1]);
+      const blades = [material.meshStandard({ color: '#2d5a2b', roughness: 0.45 }), material.meshStandard({ color: '#4a7a35', roughness: 0.45 })];
+      const blade = geometry.cone(0.05, 1, 24, 1);
+      const sprout = seeded(13);
+      for (let k = 0; k < 14; k++) {
+        const turn = (k / 14) * Math.PI * 2 + sprout() * 0.5, from = 0.03 + sprout() * 0.08, tall = 0.5 + sprout() * 0.45;
+        const stem = object.group();
+        stem.position.set(PLANT[0] + Math.sin(turn) * from, 0.35, PLANT[1] + Math.cos(turn) * from);
+        stem.rotation.y = turn + (sprout() - 0.5) * 0.8;
+        const lean = object.group();
+        lean.rotation.x = 0.05 + sprout() * 0.22;
+        stem.add(lean);
+        const leaf = add(blade, blades[k % 2], 0, tall / 2, 0, lean);
+        leaf.scale.set(1, tall, 0.2);
+        world.scene.add(stem);
+      }
+      // A painting on the left wall, over the armchair: a calm sea, painted on a canvas, in a dark
+      // frame. The window's light gives it the colours of the view.
+      const ART = document.createElement('canvas');
+      ART.width = 512;
+      ART.height = 384;
+      const art = ART.getContext('2d');
+      const band = (stops, y0, y1) => {
+        const fill = art.createLinearGradient(0, y0, 0, y1);
+        stops.forEach(([at, colour]) => fill.addColorStop(at, colour));
+        art.fillStyle = fill;
+        art.fillRect(0, y0, 512, y1 - y0);
+      };
+      band([[0, '#c9d6de'], [1, '#f1e2c4']], 0, 230);
+      band([[0, '#6f8fa0'], [1, '#2f4a5a']], 230, 384);
+      art.fillStyle = 'rgba(255, 240, 210, 0.9)';
+      art.beginPath();
+      art.arc(350, 150, 26, 0, Math.PI * 2);
+      art.fill();
+      const brush = seeded(23);
+      for (let k = 0; k < 140; k++) {
+        art.fillStyle = `rgba(${brush() < 0.5 ? '255, 250, 240' : '30, 50, 64'}, ${0.15 + brush() * 0.25})`;
+        art.fillRect(brush() * 512, 236 + brush() * 148, 10 + brush() * 40, 2 + brush() * 3);
+      }
+      const ART_AT = { y: 1.65, z: -0.95 };
+      box(0.04, 0.8, 1.04, walnut, -W / 2 + 0.02, ART_AT.y, ART_AT.z);
+      add(geometry.plane(0.92, 0.69), material.meshStandard({ map: texture.canvas(ART), roughness: 0.7 }), -W / 2 + 0.045, ART_AT.y, ART_AT.z).rotation.y = Math.PI / 2;
+
+      // Hero stands before the window and looks out, lit from the front by the picture.
+      const hero = await world.scene.load('../assets/examples/hero/cache/native/full/manifest.json');
+      const clips = Object.fromEntries(hero.animations.map((clip) => [clip.name, clip]));
+      if (!clips.idle) throw new Error('Hero must keep its idle');
+      animation.createMixer(hero).clipAction(clips.idle).play();
+      const HERO = [-1.55, -2.0];
+      hero.position.set(HERO[0], 0, HERO[1]);
+      // Hero faces its +z: turned toward the middle of the window.
+      hero.rotation.y = Math.atan2(WIN.x - HERO[0], BACK - HERO[1]);
+      world.scene.add(hero);
+
+      // THE PANEL: the next view, the picture on or off the lamp, the window's light, the sun.
+      const NAMES = ['autumnEvening', 'garden', 'pool', 'nightCity'];
+      let shown = 0, carried = true, sunOn = true, clock = 0, lit = true, shownName, shownSize, shownSun;
+      const next = () => {
+        shown = (shown + 1) % NAMES.length;
+        paintPicture(clock);
+        aimSun();
+      };
+      // Without its picture (`sourceTexture = null`) the same rectangle lights the room in its own
+      // white, whatever the window shows: the view's colours leave the walls.
+      const carry = () => {
+        carried = !carried;
+        lamp.sourceTexture = carried ? picture : null;
+        shownSize(carried ? `${PW} × ${PH}` : say('off'));
+        world.invalidate();
+      };
+      controls({
+        next,
+        carry,
+        windowLight: [0, 30, 12, 0.5],
+        sunlight: true,
+      }, (values) => {
+        lamp.intensity = values.windowLight;
+        glass.emissiveIntensity = values.windowLight / 12;
+        sunOn = values.sunlight;
+        if (shownSun) aimSun();
+      });
+      shownName = readout('picture');
+      shownSize = readout('pictureSize');
+      shownSun = readout('sun');
+      shownSize(`${PW} × ${PH}`);
+
+      // A picture painted again is the same texture written in place (`needsUpdate`): the light
+      // hears the write, and the engine copies the picture again into its slot of the atlas —
+      // nothing else is rebuilt. The city's sign blinks that way, and the room blinks with it.
+      function paintPicture(seconds) {
+        const name = NAMES[shown];
+        PICTURES[name](seconds);
+        picture.needsUpdate = true;
+        shownName(say(name));
+        world.invalidate();
+      }
+      // The sun comes from behind the wall, `elevation` degrees up and turned `turn` degrees from
+      // straight on (to the right of the view as one looks out, or to its left below 0: the
+      // autumn sun stands where the picture paints it), aimed through the middle of the window.
+      function aimSun() {
+        const s = SUNS[NAMES[shown]];
+        sun.visible = Boolean(s && sunOn);
+        shownSun(sun.visible ? `${s.elevation}°` : '—');
+        world.invalidate();
+        if (!s) return;
+        const up = math.degToRad(s.elevation), turn = math.degToRad(s.turn);
+        const far = 20;
+        sun.position.set(WIN.x + Math.sin(turn) * Math.cos(up) * far, MID + Math.sin(up) * far, BACK - Math.cos(turn) * Math.cos(up) * far);
+        sun.target.position.set(WIN.x, MID, BACK);
+        sun.color.set(s.color);
+        sun.intensity = s.intensity;
+      }
+      paintPicture(0);
+      aimSun();
+      addEventListener('keydown', (event) => {
+        if (event.repeat) return;
+        if (event.code === 'KeyN') next();
+        if (event.code === 'KeyP') carry();
+      });
+      // The city's magenta sign: lit, then out for a moment, about every two seconds.
+      world.onFrame(({ delta }) => {
+        clock += delta;
+        const on = clock % 2.2 < 1.7;
+        if (on === lit) return;
+        lit = on;
+        if (NAMES[shown] === 'nightCity') paintPicture(clock);
+      });
+
+      // The eye stands toward the room's front corner, 4.3 m from its pivot before the window, and
+      // stays in the room: the orbit is held to a turn of the head (`minAzimuthAngle`, `maxAzimuthAngle`), to
+      // eye heights under the ceiling (`minPolarAngle`, `maxPolarAngle`) and to 4.6 m, and the
+      // pivot does not slide (`enablePan`).
+      world.camera.position.set(2.0, 1.55, 1.3);
+      world.controls.target.set(-0.7, 1.15, -2.0);
+      world.controls.minDistance = 1.2;
+      world.controls.maxDistance = 4.6;
+      world.controls.minPolarAngle = 1.22;
+      world.controls.maxPolarAngle = Math.PI / 2 - 0.03;
+      world.controls.minAzimuthAngle = -0.5;
+      world.controls.maxAzimuthAngle = 1.0;
+      world.controls.enablePan = false;
+      addEventListener('pagehide', () => world.dispose(), { once: true });
+    </script>
+  </body>
+</html>

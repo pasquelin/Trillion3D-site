@@ -1,0 +1,281 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>A curve and its tangents</title>
+    <meta name="thumbnail" content="3.45" />
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #262c3a;
+      }
+      canvas#view {
+        display: block;
+        width: 100%;
+        height: 100%;
+      }
+      canvas#editor {
+        position: absolute;
+        right: 0.75rem;
+        bottom: 0.75rem;
+        width: 380px;
+        max-width: calc(100vw - 1.5rem);
+        height: auto;
+        aspect-ratio: 760 / 420;
+        border-radius: 0.5rem;
+        background: rgb(14 18 28 / 0.78);
+        pointer-events: none;
+      }
+      p {
+        position: absolute;
+        bottom: 0;
+        margin: 0.5rem;
+        color: white;
+        font: 12px system-ui;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+    <canvas id="editor" width="760" height="420" data-example-overlay></canvas>
+    <script type="module">
+      import { animation, buffer, createWorld, geometry, light, material, math, object } from '../runtime/engine.js';
+      import { controls, readout, words } from '../runtime/kit.js';
+      const say = words();
+
+      // A CURVE ON ITS OWN (`animation.curve`): keys of a number and the cubic between them, as a
+      // sequence's number track holds them,
+      // evaluated at any time by the engine and handing back its keys with the tangents it worked
+      // out. Here it is the height of a bouncing ball, the animator's first exercise: at each
+      // contact the tangents are broken (`tangentMode: 'break'`), down steeply and up steeply; at
+      // the top the key is automatic (`'auto'`), the engine flattening it with no overshoot; and
+      // its handles carry weights (`weightMode: 'both'`), the longer the handle the longer the ball
+      // hangs. The editor draws what the curve says: its value, its keys, their handles.
+      const world = createWorld('view', { controls: 'orbit' });
+      world.exposure = 1;
+      world.scene.background = math.color('#262c3a');
+
+      // A photographer's studio: a cyclorama, the floor curving up into the back wall so that no
+      // corner shows behind the ball — a profile swept 14 m across, its quarter turn 1.5 m round
+      // (`geometry.createBuffer`, its normals computed) —; a key light from the left, a pool of
+      // light along the ball's path, a cool rim from behind that edges the clear coat.
+      const profile = [[4, 0], [-1.5, 0]];
+      for (let k = 1; k <= 16; k++) {
+        const a = (k / 16) * (Math.PI / 2);
+        profile.push([-1.5 - 1.5 * Math.sin(a), 1.5 - 1.5 * Math.cos(a)]);
+      }
+      profile.push([-3, 6]);
+      const positions = [], index = [];
+      for (const [z, y] of profile) positions.push(-7, y, z, 7, y, z);
+      // Each band's two triangles turn counter-clockwise seen from the front: the engine's front faces.
+      for (let k = 0; k + 1 < profile.length; k++) index.push(2 * k, 2 * k + 1, 2 * k + 2, 2 * k + 1, 2 * k + 3, 2 * k + 2);
+      const coveShape = geometry.createBuffer({ position: buffer.float32(positions, 3), index: buffer.uint32(index, 1) });
+      coveShape.computeVertexNormals();
+      const cove = object.mesh(coveShape, material.meshStandard({ color: '#5b6272', roughness: 0.9 }));
+      cove.castShadow = false;
+      world.scene.add(cove);
+      // A strip of tape where each bounce lands, to read its spacing against.
+      const tape = material.meshStandard({ color: '#d8dde6', roughness: 0.7 });
+      for (let k = 0; k <= 4; k++) {
+        const mark = object.mesh(geometry.box(0.03, 0.002, 0.5), tape);
+        mark.position.set(-1.6 + 0.8 * k, 0.001, 0);
+        mark.castShadow = false;
+        world.scene.add(mark);
+      }
+      const key = light.directional({ color: '#fff1de', intensity: 3, castShadow: true, position: [-4, 7, 5] });
+      const pool = light.spot({ color: '#ffe6c4', intensity: 120, intensityUnits: 'candelas', distance: 20, outerConeAngle: 0.55, innerConeAngle: 0.25, castShadow: false, position: [0, 6, 2], target: [0, 0, -0.2] });
+      const rim = light.directional({ color: '#bcd2ff', intensity: 2.2, castShadow: false, position: [3, 4, -4] });
+      world.scene.add(key, pool, rim, light.hemisphere({ color: '#c8d4f0', groundColor: '#3a332c', intensity: 0.7 }));
+
+      const RADIUS = 0.2;
+      const ball = object.mesh(geometry.sphere(RADIUS, 48, 32), material.meshPhysical({ color: '#e0412c', roughness: 0.32, clearcoat: 1, clearcoatRoughness: 0.12 }));
+      world.scene.add(ball);
+      // Its spacing: a small bead where the ball's centre stood each twelfth of the bounce under
+      // way — close together where it is slow, far apart where it is quick.
+      const beadMatter = material.meshStandard({ color: '#ffffff', emissive: '#ffd9a0', emissiveIntensity: 0.6, roughness: 0.4, transparent: true, opacity: 0.7 });
+      const beads = Array.from({ length: 13 }, () => {
+        const bead = object.mesh(geometry.sphere(0.03, 16, 10), beadMatter);
+        bead.castShadow = false;
+        world.scene.add(bead);
+        return bead;
+      });
+
+      // The across move is a curve too: two linear keys over four bounces, played back and forth
+      // past its end (`postInfinity: 'oscillate'`).
+      const across = await animation.curve({
+        keys: [
+          { time: 0, value: -1.6, interpolation: 'linear' },
+          { time: 4, value: 1.6, interpolation: 'linear' },
+        ],
+        preInfinity: 'oscillate',
+        postInfinity: 'oscillate',
+      });
+
+      // The height: three keys a second, repeated (`'cycle'`) before and after. `contact` chooses
+      // the tangents at the floor; `kick` is their slope, in metres a second, when they are
+      // broken (automatic ones the engine works out by itself); `weighted` gives the top key's
+      // handles a length of their own, `hang` seconds.
+      const HEIGHT = 1.4;
+      let height = null, builds = 0;
+      const drawn = { curve: [], handles: [], low: 0, high: HEIGHT };
+      async function build({ contact, kick, weighted, hang }) {
+        const floorKey = (time, slope) =>
+          contact === 'broken'
+            ? { time, value: 0, tangentMode: 'break', arriveTangent: -slope, leaveTangent: slope }
+            : { time, value: 0, tangentMode: 'auto' };
+        const top = { time: 0.5, value: HEIGHT, tangentMode: 'auto' };
+        if (weighted) Object.assign(top, { weightMode: 'both', arriveWeight: hang, leaveWeight: hang });
+        const mine = ++builds;
+        const curve = await animation.curve({ keys: [floorKey(0, kick), top, floorKey(1, kick)], preInfinity: 'cycle', postInfinity: 'cycle' });
+        // A slider dragged fast asks several curves: the last asked is kept.
+        if (mine !== builds) return;
+        height = curve;
+        // How long it stays in the top half of its bounce, sampled from the curve.
+        let up = 0;
+        for (let k = 0; k < 1000; k++) if (height.evaluate(k / 1000) > HEIGHT / 2) up++;
+        airtime(`${(up / 10).toFixed(0)} %`);
+        const [first, middle] = height.keys;
+        contactSlope(`${first.leaveTangent.toFixed(2)} m/s`);
+        topSlope(`${middle.arriveTangent.toFixed(2)} · ${middle.leaveTangent.toFixed(2)} m/s`);
+        // What the editor draws, worked out once a curve: two seconds of its values, and each
+        // segment's handles where the engine puts them.
+        drawn.curve = Array.from({ length: 401 }, (_, k) => [(k / 400) * SPAN, height.evaluate((k / 400) * SPAN)]);
+        drawn.handles = [];
+        const keys = height.keys;
+        for (let lap = 0; lap < SPAN; lap++)
+          for (let i = 0; i + 1 < keys.length; i++) {
+            const [leave, arrive] = handlesOf(keys[i], keys[i + 1]);
+            drawn.handles.push([keys[i].time + lap, keys[i].value, leave[0] + lap, leave[1]], [keys[i + 1].time + lap, keys[i + 1].value, arrive[0] + lap, arrive[1]]);
+          }
+        const ys = [...drawn.curve.map(([, y]) => y), ...drawn.handles.map((h) => h[3])];
+        drawn.low = Math.min(0, ...ys);
+        drawn.high = Math.max(HEIGHT, ...ys);
+        bounce = -1;
+        world.invalidate();
+      }
+
+      // The handles of the segment from key `a` to key `b`, as the engine places them
+      // (`weightedCubic.ts`): each at its tangent's slope,
+      // its weight long where its key weighs that side, else a third of its line across the
+      // segment. Two handles that would cross in time are drawn back along their lines in
+      // proportion, so a long hang over a steep kick is shortened
+      // here exactly as the curve shortens it.
+      function handlesOf(a, b) {
+        const span = b.time - a.time, t1 = a.leaveTangent, t2 = b.arriveTangent;
+        const w1 = a.weightMode === 'leave' || a.weightMode === 'both' ? a.leaveWeight : Math.hypot(span, t1 * span) / 3;
+        const w2 = b.weightMode === 'arrive' || b.weightMode === 'both' ? b.arriveWeight : Math.hypot(span, t2 * span) / 3;
+        let x1 = Math.cos(Math.atan(t1)) * w1, y1 = Math.sin(Math.atan(t1)) * w1 + a.value;
+        let x2 = span - Math.cos(Math.atan(t2)) * w2, y2 = -Math.sin(Math.atan(t2)) * w2 + b.value;
+        if (x2 < x1) {
+          const overlap = x1 - x2, first = x1, second = span - x2, total = first + second;
+          x1 -= overlap * (first / total);
+          y1 = x1 * t1 + a.value;
+          x2 += overlap * (second / total);
+          y2 = (span - x2) * -t2 + b.value;
+        }
+        return [[a.time + x1, y1], [a.time + x2, y2]];
+      }
+
+      const SPAN = 2;
+      let clock = 0, bounce = -1;
+      const ui = controls(
+        { contact: ['broken', 'auto'], kick: [2, 12, 7, 0.1], weighted: true, hang: [0.05, 0.45, 0.22, 0.01], slowMotion: [0.1, 1, 1, 0.05], playing: true },
+        (values, changed) => {
+          if (changed !== 'slowMotion' && changed !== 'playing') build(values);
+          world.invalidate();
+        },
+      );
+      const contactSlope = readout('contactSlope'), topSlope = readout('topSlope'), airtime = readout('airtime'), now = readout('now');
+
+      // Each frame the ball stands where the two curves say; its stretch follows how fast its
+      // height changes, read from the curve a little apart. Paused, the world draws no more frames
+      // until something changes: only a playing ball asks the next one.
+      world.beforeFrame(({ delta }) => {
+        if (!height) return;
+        if (ui.playing) clock += delta * ui.slowMotion;
+        const y = height.evaluate(clock), x = across.evaluate(clock);
+        const rate = (height.evaluate(clock + 0.005) - height.evaluate(clock - 0.005)) / 0.01;
+        const stretch = 1 + Math.min(0.22, Math.abs(rate) * 0.025);
+        ball.scale.set(1 / Math.sqrt(stretch), stretch, 1 / Math.sqrt(stretch));
+        ball.position.set(x, RADIUS * stretch + y, 0);
+        now(`${y.toFixed(2)} m`);
+        // A new bounce: its beads laid out along its arc.
+        if (Math.floor(clock) !== bounce) {
+          bounce = Math.floor(clock);
+          beads.forEach((bead, k) => bead.position.set(across.evaluate(bounce + k / 12), RADIUS + height.evaluate(bounce + k / 12), 0));
+        }
+        drawEditor();
+        if (ui.playing) world.invalidate();
+      });
+
+      // THE EDITOR: two seconds of the curve, its keys as diamonds and each key's handles as the
+      // engine places them, the play head on the time now; its height axis reaches as far as the
+      // handles do.
+      const editor = document.getElementById('editor').getContext('2d');
+      function drawEditor() {
+        const { width, height: tall } = editor.canvas, left = 64, bottom = tall - 46;
+        const u = (t) => left + (t / SPAN) * (width - left - 20);
+        const v = (y) => bottom - ((y - drawn.low) / ((drawn.high - drawn.low) * 1.08)) * (bottom - 24);
+        editor.clearRect(0, 0, width, tall);
+        editor.strokeStyle = 'rgb(255 255 255 / 0.12)';
+        editor.lineWidth = 2;
+        editor.beginPath();
+        for (let t = 0; t <= SPAN; t += 0.25) editor.moveTo(u(t), 24), editor.lineTo(u(t), bottom);
+        editor.moveTo(left, v(0)), editor.lineTo(width - 20, v(0));
+        editor.stroke();
+        editor.fillStyle = 'rgb(255 255 255 / 0.6)';
+        editor.font = '22px system-ui';
+        editor.fillText(say('time'), width - 90, tall - 12);
+        editor.save();
+        editor.translate(30, bottom);
+        editor.rotate(-Math.PI / 2);
+        editor.fillText(say('height'), 0, 0);
+        editor.restore();
+        // The curve, as the engine evaluates it.
+        editor.strokeStyle = '#ff7a5c';
+        editor.lineWidth = 4;
+        editor.beginPath();
+        drawn.curve.forEach(([t, y], k) => (k ? editor.lineTo(u(t), v(y)) : editor.moveTo(u(t), v(y))));
+        editor.stroke();
+        // Each segment's two handles, then the keys over them.
+        editor.strokeStyle = editor.fillStyle = '#8fb8ff';
+        editor.lineWidth = 2;
+        for (const [t, y, ht, hy] of drawn.handles) {
+          if (ht > SPAN) continue;
+          editor.beginPath();
+          editor.moveTo(u(t), v(y));
+          editor.lineTo(u(ht), v(hy));
+          editor.stroke();
+          editor.beginPath();
+          editor.arc(u(ht), v(hy), 6, 0, Math.PI * 2);
+          editor.fill();
+        }
+        editor.fillStyle = '#ffffff';
+        for (const [t, y] of drawn.handles) {
+          editor.beginPath();
+          editor.moveTo(u(t), v(y) - 10);
+          editor.lineTo(u(t) + 10, v(y));
+          editor.lineTo(u(t), v(y) + 10);
+          editor.lineTo(u(t) - 10, v(y));
+          editor.fill();
+        }
+        const head = clock % SPAN;
+        editor.strokeStyle = '#ffd166';
+        editor.lineWidth = 2;
+        editor.beginPath();
+        editor.moveTo(u(head), 20);
+        editor.lineTo(u(head), bottom);
+        editor.stroke();
+      }
+
+      // Three metres off, the ball's whole arc across the frame, the cyclorama behind it.
+      world.camera.position.set(0.35, 1.0, 3.2);
+      world.controls.target.set(0, 0.72, 0);
+      world.controls.maxPolarAngle = Math.PI / 2 - 0.05;
+      world.controls.maxDistance = 9;
+      addEventListener('pagehide', () => world.dispose(), { once: true });
+    </script>
+  </body>
+</html>

@@ -47,6 +47,20 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: .engine/packages/asset-compiler-rust
+      # The HLOD scenes' `approximate` and `merge` layers bake their atlases on the GPU through
+      # wgpu's Vulkan backend, and the runner has none: Mesa's lavapipe is a Vulkan device on the
+      # CPU, which runs compute shaders with the storage buffers the bake binds. Listed here, so
+      # that a runner where it does not show fails now and not after the cook's first scenes
+      # (`GPU_UNAVAILABLE`). A baked texel may differ from a hardware GPU's by a unit in a byte;
+      # nothing compares them.
+      - if: steps.plan.outputs.deploy == 'true'
+        name: Install a software Vulkan device
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends mesa-vulkan-drivers vulkan-tools
+          vulkaninfo --summary
+          vulkaninfo --summary | grep -q 'PHYSICAL_DEVICE_TYPE_CPU' ||
+            { echo "::error::no software Vulkan device"; exit 1; }
       # The cook downloads the release's scene sources into `.scenes/` (README, "Quick start");
       # once their caches are written they are only disk the build's copies need.
       - if: steps.plan.outputs.deploy == 'true'
@@ -70,8 +84,9 @@ jobs:
           count=$(find dist/site -type f | wc -l)
           echo "$count files, floor $floor"
           test "$count" -ge "$floor" || { echo "::error::$count files, fewer than $floor"; exit 1; }
-      # The scene caches' objects, geometry pages among them, are the exception to the gzip below:
-      # brotli takes 11 to 24 % off them. Sent beside each original with `Content-Encoding: br` to
+      # The scene caches' objects, geometry pages among them, and the sidecars the engine reads
+      # whole are the exception to the gzip below: brotli takes 11 to 24 % off the objects, three
+      # quarters or more off the sidecars. Sent beside each original with `Content-Encoding: br` to
       # a browser that accepts it; `isCacheObject` picks them, as the docs server does locally, and
       # the engine reads the decoded bytes its fingerprints check.
       - if: steps.plan.outputs.deploy == 'true'

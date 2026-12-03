@@ -1,0 +1,338 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>A slide projector</title>
+    <meta name="thumbnail" content="8" />
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #0c0c0f;
+      }
+      canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+      }
+      p {
+        position: absolute;
+        bottom: 0;
+        margin: 0.5rem;
+        color: #cbd5e1;
+        font: 12px system-ui;
+      }
+      a {
+        color: inherit;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+    <p>
+      Hero © Alban Pasquelin —
+      <a href="https://polyformproject.org/licenses/noncommercial/1.0.0/">PolyForm Noncommercial 1.0.0</a>.
+    </p>
+    <script type="module">
+      import { animation, createWorld, geometry, light, material, math, object, texture } from '../runtime/engine.js';
+      import { controls, flights, readout, seeded, words } from '../runtime/kit.js';
+      const say = words();
+
+      // A light pattern: a material of its own domain (`material.lightPattern`)
+      // that a light's colour is multiplied by, point by point, as the light projects it — here a
+      // spot, through its cone, as the gate and the lens of a slide projector. The material is
+      // drawn once into a slot of the engine's light pattern atlas and read at every point the
+      // light reaches: on the wall, round the corner, on whoever stands in the beam, and in the
+      // haze the beam crosses.
+      const world = createWorld('view', { controls: 'orbit' });
+      world.exposure = 1;
+      world.scene.background = math.color('#0c0c0f');
+      // The atlas keeps colour (by default it keeps a grey, as a gobo's), in slots of 512 texels a
+      // side so a slide stays sharp, four slots.
+      world.lightPattern = { lightPatternFormat: 'colour', lightPatternSlotResolution: 512, lightPatternAtlasSize: 2 };
+      // The haze is drawn at the finest level whatever the preset — cells of 4 pixels, not 8 — and
+      // read through a cubic filter in the plane of the screen: a slide's colours, carried into the
+      // air by the light pattern, then blend softly instead of showing the volume's cells.
+      world.volumetricFog = { volumetricFogQuality: 'ultra', volumetricFogReadFilter: 'bicubic' };
+
+      // A small dark room: a matte white wall to project on, a side wall the beam turns onto, a
+      // floor, and a thin haze in the air that shows the beam (the height fog held as a volume).
+      const add = (shape, matter, x, y, z, to = world.scene) => {
+        const mesh = object.mesh(shape, matter);
+        mesh.position.set(x, y, z);
+        to.add(mesh);
+        return mesh;
+      };
+      const WALL = -3, SIDE_WALL = 3.5;
+      add(geometry.box(9, 0.2, 10), material.meshStandard({ color: '#4a3527', roughness: 0.6 }), 0, -0.1, 1.5);
+      const backWall = add(geometry.box(9, 3.4, 0.2), material.meshStandard({ color: '#e8e6e1', roughness: 0.95 }), 0, 1.7, WALL - 0.1);
+      const sideWall = add(geometry.box(0.2, 3.4, 10), material.meshStandard({ color: '#d2ccc2', roughness: 0.92 }), SIDE_WALL + 0.1, 1.7, 1.5);
+      add(geometry.box(9, 0.2, 10), material.meshStandard({ color: '#2a2724', roughness: 0.9 }), 0, 3.5, 1.5);
+      world.scene.sky = { atmosphere: false, sun: false, skyLight: false, clouds: false, heightFog: { color: [0.5, 0.5, 0.52], baseDensity: 0.045, falloff: 0, volumetric: true } };
+      world.scene.add(light.hemisphere({ color: '#b8c4d8', groundColor: '#3a2e26', intensity: 0.12 }));
+      // A reading lamp in the far corner: a shade on a stem, its bulb a warm point light, a glow
+      // that casts no shadow (Hero's, from so low and near, would cross the room as a stain).
+      const shadeMatter = material.meshStandard({ color: '#e9d2a8', emissive: '#ffcf8a', emissiveIntensity: 0.25, roughness: 0.8 });
+      add(geometry.cylinder(0.012, 0.012, 1.45, 12), material.meshStandard({ color: '#1a1a1a', metalness: 0.6, roughness: 0.4 }), -3.2, 0.72, -2.4);
+      add(geometry.cylinder(0.14, 0.2, 0.26, 32, 1, true), shadeMatter, -3.2, 1.5, -2.4);
+      add(geometry.cylinder(0.16, 0.16, 0.025, 32), material.meshStandard({ color: '#1a1a1a' }), -3.2, 0.0125, -2.4);
+      world.scene.add(light.point({ color: '#ffc77d', intensity: 1.2, intensityUnits: 'candelas', radius: 0.08, castShadow: false, position: [-3.2, 1.48, -2.4] }));
+
+      // THE SLIDES: pictures painted on a canvas — shapes and colours, no words — each inside a
+      // black mask with a 4:3 window, the projector's gate. The window's corners lie inside the
+      // spot's cone, so the cone's round edge never cuts the picture. A spot projects its light
+      // pattern with the picture's first axis along the light's up and its second along its
+      // right: each slide is painted turned to match, so it stands upright on the wall.
+      const SIDE = 512, W = 0.72 * SIDE, H = 0.54 * SIDE;
+      const slideOf = (paint) => {
+        const canvas = new OffscreenCanvas(SIDE, SIDE);
+        const g = canvas.getContext('2d');
+        g.fillStyle = '#000';
+        g.fillRect(0, 0, SIDE, SIDE);
+        g.setTransform(0, -1, -1, 0, (SIDE + H) / 2, (SIDE + W) / 2);
+        g.beginPath();
+        g.rect(0, 0, W, H);
+        g.clip();
+        paint(g);
+        const map = texture.canvas(canvas);
+        map.colorSpace = 'srgb';
+        return map;
+      };
+      const gradient = (g, stops, y0 = 0, y1 = H) => {
+        const fill = g.createLinearGradient(0, y0, 0, y1);
+        stops.forEach(([at, colour]) => fill.addColorStop(at, colour));
+        return fill;
+      };
+      // A ridge of mountains: a seeded walk along the picture, filled down to its foot.
+      const ridge = (g, random, base, rough, colour) => {
+        g.beginPath();
+        g.moveTo(0, H);
+        let y = base;
+        for (let x = 0; x <= W; x += 6) {
+          y += (random() - 0.5) * rough - (y - base) * 0.08;
+          g.lineTo(x, y);
+        }
+        g.lineTo(W, H);
+        g.fillStyle = colour;
+        g.fill();
+      };
+      const dusk = (g) => {
+        const random = seeded(11);
+        g.fillStyle = gradient(g, [[0, '#1c2a6b'], [0.45, '#b4467a'], [0.62, '#ff9a4a'], [0.66, '#ffd27a']], 0, H * 0.66);
+        g.fillRect(0, 0, W, H);
+        g.fillStyle = '#fff1c9';
+        g.beginPath();
+        g.arc(W * 0.62, H * 0.6, H * 0.08, 0, Math.PI * 2);
+        g.fill();
+        ridge(g, random, H * 0.5, 9, '#5b3a6e');
+        ridge(g, random, H * 0.58, 7, '#3c2752');
+        ridge(g, random, H * 0.64, 5, '#24183a');
+        // The lake: the sky again, darker, broken into ripples, the sun's road across it.
+        g.fillStyle = gradient(g, [[0, '#a4547a'], [1, '#141030']], H * 0.68, H);
+        g.fillRect(0, H * 0.68, W, H * 0.32);
+        for (let y = H * 0.69; y < H; y += 3 + (y - H * 0.68) * 0.05) {
+          const spread = 6 + (y - H * 0.68) * 0.5;
+          g.fillStyle = `rgba(255, 214, 140, ${0.7 - (y - H * 0.68) / (H * 0.5)})`;
+          g.fillRect(W * 0.62 - spread * (0.6 + random()), y, spread * 2 * (0.6 + random()), 1.6);
+        }
+      };
+      const roseWindow = (g) => {
+        // A rose window: rings of coloured panes between leads, round a golden heart, in stone.
+        const random = seeded(5);
+        const PANES = ['#c21f2c', '#1d4fbf', '#f0b62a', '#2f9e55', '#7c2fa8', '#e6672a', '#2fb0d6', '#d8344f'];
+        const R = H * 0.47;
+        g.translate(W / 2, H / 2);
+        g.strokeStyle = '#000';
+        g.lineWidth = 3;
+        const ring = (inner, outer, count, turn, pick) => {
+          for (let k = 0; k < count; k++) {
+            const a0 = turn + (k / count) * Math.PI * 2, a1 = turn + ((k + 1) / count) * Math.PI * 2;
+            g.beginPath();
+            g.arc(0, 0, outer, a0, a1);
+            g.arc(0, 0, inner, a1, a0, true);
+            g.closePath();
+            g.fillStyle = pick(k);
+            g.fill();
+            g.stroke();
+          }
+        };
+        ring(R * 0.78, R, 24, 0, () => PANES[Math.floor(random() * PANES.length)]);
+        ring(R * 0.5, R * 0.78, 12, Math.PI / 12, (k) => PANES[k % 2 ? 1 : 0]);
+        ring(R * 0.24, R * 0.5, 6, 0, (k) => PANES[[2, 3, 4, 6, 5, 7][k]]);
+        // Twelve round foils over the second ring, and the golden heart.
+        for (let k = 0; k < 12; k++) {
+          const a = (k / 12) * Math.PI * 2;
+          g.beginPath();
+          g.arc(Math.cos(a) * R * 0.64, Math.sin(a) * R * 0.64, R * 0.085, 0, Math.PI * 2);
+          g.fillStyle = PANES[(k + 2) % PANES.length];
+          g.fill();
+          g.stroke();
+        }
+        g.beginPath();
+        g.arc(0, 0, R * 0.24, 0, Math.PI * 2);
+        g.fillStyle = '#f6c645';
+        g.fill();
+        g.stroke();
+        for (let k = 0; k < 6; k++) {
+          const a = (k / 6) * Math.PI * 2;
+          g.beginPath();
+          g.moveTo(0, 0);
+          g.lineTo(Math.cos(a) * R * 0.24, Math.sin(a) * R * 0.24);
+          g.stroke();
+        }
+      };
+      const testCard = (g) => {
+        const bars = ['#c0c0c0', '#c0c000', '#00c0c0', '#00c000', '#c000c0', '#c00000', '#0000c0'];
+        bars.forEach((colour, k) => {
+          g.fillStyle = colour;
+          g.fillRect((k * W) / 7, 0, W / 7 + 1, H * 0.66);
+        });
+        for (let k = 0; k < 8; k++) {
+          g.fillStyle = `rgb(${k * 36}, ${k * 36}, ${k * 36})`;
+          g.fillRect((k * W) / 8, H * 0.66, W / 8 + 1, H * 0.34);
+        }
+        // A grid and a circle: straight lines and a round on the wall, bent where the room is.
+        g.strokeStyle = '#ffffff';
+        g.lineWidth = 1.5;
+        for (let x = 0; x <= W; x += W / 12) g.strokeRect(x, 0, 0, H);
+        for (let y = 0; y <= H; y += H / 9) g.strokeRect(0, y, W, 0);
+        g.lineWidth = 3;
+        g.beginPath();
+        g.arc(W / 2, H / 2, H * 0.4, 0, Math.PI * 2);
+        g.stroke();
+      };
+      const SLIDES = { dusk: slideOf(dusk), roseWindow: slideOf(roseWindow), testCard: slideOf(testCard) };
+
+      // THE LIGHT PATTERNS. A slide: the colour is the material's emission, `emissive` times
+      // `emissiveIntensity` times `emissiveMap`, read where the light projects the point.
+      const film = material.lightPattern({ emissive: '#ffffff', emissiveIntensity: 1, emissiveMap: SLIDES.roseWindow });
+      // Leaves: a graph wired to the emission, with no picture at all. Two noises of the
+      // projection's coordinate and of the time — broad boughs, then fine leaves — cut at a
+      // threshold leave flecks of sun between dark leaves, which still let a dim green through;
+      // the whole canopy sways on two slow sines. A graph that reads the time is drawn into its
+      // slot again at each image.
+      const g = material.graph('lightPattern');
+      const t = g.time();
+      const sway = g.appendVector(g.multiply(g.sine(t, 6.5), 0.03), g.multiply(g.cosine(t, 9), 0.02));
+      const leafAt = (scale, drift) => g.noise({ position: g.appendVector(g.add(g.multiply(g.texCoord(), scale), sway), g.multiply(t, drift)), turbulence: false, levels: 2, outputMin: 0, outputMax: 1 });
+      const canopy = g.add(g.multiply(leafAt(6, 0.05), 0.62), g.multiply(leafAt(19, 0.1), 0.38));
+      const flecks = g.saturate(g.multiply(g.subtract(canopy, 0.56), 11));
+      g.output('emissive', g.lerp(g.constant(0.004, 0.008, 0.002), g.constant(1, 0.88, 0.66), flecks));
+      const leaves = material.lightPattern({ graph: g });
+
+      // THE PROJECTOR: a body on a table, its lens, and the spot at the lens wearing the light
+      // pattern (`lightPattern`). A spot's light pattern spans its outer cone: the picture's
+      // middle on the cone's axis, its edges where the cone ends — a wider cone, a larger picture.
+      // The projector turns on the table (`projector`) and stands tipped up 6° on its front foot
+      // (`head`), so the picture's middle sits at eye height; the slide stays upright, its axes
+      // taken from the way the spot shines and the scene's up, whatever the node's turn.
+      const rig = object.group();
+      world.scene.add(rig);
+      const metal = material.meshStandard({ color: '#3a3f46', roughness: 0.45, metalness: 0.4 });
+      const black = material.meshStandard({ color: '#121214', roughness: 0.35, metalness: 0.7 });
+      const wood = material.meshStandard({ color: '#6b4b33', roughness: 0.55 });
+      add(geometry.box(0.8, 0.04, 0.6), wood, 0, 0.86, 0, rig);
+      for (const [x, z] of [[-0.35, -0.25], [0.35, -0.25], [-0.35, 0.25], [0.35, 0.25]]) add(geometry.cylinder(0.02, 0.02, 0.84, 12), black, x, 0.42, z, rig);
+      const projector = object.group();
+      projector.position.set(0, 0.95, 0);
+      rig.add(projector);
+      const head = object.group();
+      head.rotation.x = math.degToRad(6);
+      projector.add(head);
+      add(geometry.box(0.3, 0.13, 0.34), metal, 0, 0, 0, head);
+      add(geometry.cylinder(0.11, 0.11, 0.03, 48), black, 0, 0.08, 0.02, head);
+      add(geometry.box(0.2, 0.012, 0.012), metal, 0, 0.1, 0.02, head);
+      const lens = add(geometry.cylinder(0.038, 0.045, 0.13, 32), black, 0.06, 0, -0.23, head);
+      lens.rotation.x = Math.PI / 2;
+      // The lamp house's vents, glowing with the bulb inside, and the front foot it stands on.
+      const glow = material.meshStandard({ color: '#000000', emissive: '#ffb066', emissiveIntensity: 2.5 });
+      for (const side of [-1, 1]) for (let k = 0; k < 5; k++) add(geometry.box(0.006, 0.06, 0.01), glow, side * 0.151, -0.005, -0.08 + k * 0.035, head);
+      add(geometry.cylinder(0.012, 0.012, 0.05, 12), black, 0, -0.08, -0.14, head);
+
+      const beam = light.spot({ color: '#fff4e4', intensity: 260, intensityUnits: 'candelas', radius: 0.02, castShadow: true, lightPattern: film });
+      beam.position.set(0.06, 0, -0.3);
+      head.add(beam, beam.target);
+      beam.target.position.set(0.06, 0, -4);
+
+      // Hero, standing by the wall at the picture's left edge: the beam catches a shoulder, the
+      // slide falls on the robot as on the plaster, and its shadow bites the picture's side.
+      const hero = await world.scene.load('../assets/examples/hero/cache/native/full/manifest.json');
+      const clips = Object.fromEntries(hero.animations.map((clip) => [clip.name, clip]));
+      if (!clips.idle) throw new Error('Hero must keep its idle');
+      hero.position.set(-0.55, 0, -1.75);
+      hero.rotation.y = 0.35;
+      animation.createMixer(hero).play(clips.idle);
+
+      // The carousel: the slides in turn, then the leaves. A slide is a new `emissiveMap` on the
+      // same material; the leaves are another material, which the light wears in its place. Any
+      // write to a light pattern material is a change (its `version`) the atlas draws into the
+      // material's slot again: the carousel writes only as the slide changes, never as a slider
+      // moves, so a slide is drawn once, and the leaves, which read the time, at every image
+      // (`lightPattern/graphSlot.ts`). The engine gives no count of its draws: the readout
+      // "drawn" states that rule for the light pattern worn, it is not read from the atlas.
+      const CAROUSEL = ['roseWindow', 'dusk', 'testCard', 'leaves'];
+      let at = 0, shown;
+
+      // Where the beam's axis meets a wall: a ray from the lens along the spot's aim (`math.ray`),
+      // tried against each wall's box (`ray.intersectBox`, the engine's slab test, on the box
+      // `math.box3().setFromObject` reads of the mesh), the nearest hit kept; none when the
+      // projector is turned past the wall's end. The throw is how far it lies from the lens; the
+      // picture's width there, across the beam, is 72 % of the cone's span (the gate's window),
+      // wider still on a wall the beam meets aslant. The page measures the walls alone: whoever
+      // stands in the beam is not counted.
+      const WALL_BOXES = [backWall, sideWall].map((mesh) => math.box3().setFromObject(mesh));
+      const axis = math.ray(), hitAt = math.vector3();
+      const throwOf = () => {
+        beam.getWorldPosition(axis.origin);
+        beam.target.getWorldPosition(axis.direction);
+        axis.direction.sub(axis.origin).normalize();
+        let nearest = Infinity;
+        for (const box of WALL_BOXES) if (axis.intersectBox(box, hitAt)) nearest = Math.min(nearest, hitAt.distanceTo(axis.origin));
+        return nearest;
+      };
+
+      const apply = (values) => {
+        rig.position.set(0, 0, WALL + values.distance);
+        projector.rotation.y = math.degToRad(-values.turn);
+        beam.outerConeAngle = math.degToRad(values.cone);
+        beam.innerConeAngle = Math.atan(0.92 * Math.tan(beam.outerConeAngle));
+        beam.intensity = values.brightness;
+        shown ??= { slide: readout('slide'), throw: readout('throw'), width: readout('pictureWidth'), drawn: readout('drawn') };
+        shown.slide(say(CAROUSEL[at]));
+        shown.drawn(say(CAROUSEL[at] === 'leaves' ? 'everyImage' : 'once'));
+        const reach = throwOf(), met = Number.isFinite(reach);
+        shown.throw(met ? `${reach.toFixed(2)} m` : '—');
+        shown.width(met && CAROUSEL[at] !== 'leaves' ? `${(2 * 0.72 * reach * Math.tan(beam.outerConeAngle)).toFixed(2)} m` : '—');
+        world.invalidate();
+      };
+      const nextSlide = () => {
+        at = (at + 1) % CAROUSEL.length;
+        const slide = CAROUSEL[at];
+        if (slide !== 'leaves') film.emissiveMap = SLIDES[slide];
+        beam.lightPattern = slide === 'leaves' ? leaves : film;
+        apply(ui);
+      };
+      // The table comes no nearer the wall than 2.2 m: its edge stays clear of Hero.
+      const ui = controls({
+        nextSlide,
+        turn: [-15, 50, 0, 1],
+        distance: [2.2, 5.6, 4.6, 0.05],
+        cone: [5, 24, 19, 0.5],
+        brightness: [40, 1200, 260, 10],
+      }, apply);
+      addEventListener('keydown', (event) => event.code === 'KeyN' && !event.repeat && nextSlide());
+
+      // The opening flies from beside Hero back to the right-front of the room, where the
+      // projector, the beam through the haze and the whole picture are seen together.
+      const TARGET = [-0.3, 1.25, -1.2];
+      world.controls.target.set(...TARGET);
+      world.controls.minDistance = 1.5;
+      world.controls.maxDistance = 9;
+      world.controls.maxPolarAngle = Math.PI / 2 - 0.05;
+      world.camera.position.set(0.9, 1.3, -0.4);
+      flights({ math }, world)({ position: [3.0, 1.8, 4.2], target: TARGET }, 4);
+      addEventListener('pagehide', () => world.dispose(), { once: true });
+    </script>
+  </body>
+</html>

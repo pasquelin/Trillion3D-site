@@ -25,6 +25,7 @@
       import { controls, readout, opening, ease, mix } from '../runtime/kit.js';
 
       const world = createWorld('view', { controls: 'orbit' });
+      world.exposure = 1;
       world.scene.background = math.color('#0d0a12');
 
       // A lava lamp on a side table, in a dark room. The glass is a profile turned on the lathe;
@@ -148,35 +149,29 @@
               if (here !== values[index3(i, j + 1, k)] > 0) square(cell(i - 1, j, k - 1), cell(i, j, k - 1), cell(i, j, k), cell(i - 1, j, k));
               if (here !== values[index3(i, j, k + 1)] > 0) square(cell(i - 1, j - 1, k), cell(i, j - 1, k), cell(i, j, k), cell(i - 1, j, k));
             }
-        return {
-          position: new Float32Array(position),
-          normal: new Float32Array(normal),
-          triangles: new Uint32Array(triangles),
-          pieces: new Set(parent.map((_, n) => root(n))).size,
-        };
+        return { position: new Float32Array(position), normal: new Float32Array(normal),
+          triangles: new Uint32Array(triangles), pieces: new Set(parent.map((_, n) => root(n))).size };
       }
-      const shapeOf = ({ position, normal, triangles }) =>
-        geometry.createBuffer({
-          position: buffer.float32(position, 3),
-          normal: buffer.float32(normal, 3),
-          index: buffer.uint32(triangles),
-        });
+      const shapeOf = ({ position, normal, triangles }) => geometry.createBuffer({ position: buffer.float32(position, 3),
+        normal: buffer.float32(normal, 3), index: buffer.uint32(triangles) });
 
       // The loop is cooked into frames, each its own mesh; playing is showing one and hiding the
       // one before. Stickiness cooks them again.
       const FRAMES = 160, LOOP = 10;
-      const waxMatter = material.meshStandard({ color: '#ff4a1c', emissive: '#ff3a0c', emissiveIntensity: 0.55, roughness: 0.32 });
+      // Wax gives no light of its own: the bulb under it shines through, lighting it on every side. The
+      // thin subsurface model (`'subsurface'`) gives each light to the side it does not reach too, in
+      // the panel's wax colour (`subsurfaceColor`), more evenly the less opaque it is (`subsurfaceOpacity`).
+      const waxMatter = material.meshStandard({ roughness: 0.4, shadingModel: 'subsurface', subsurfaceOpacity: 0.3 });
       // Stickiness is the level the surface is drawn at, with each bump's reach set so that one
       // blob alone keeps its size: at a high level the bumps reach far, and blobs join from afar.
       const reachFor = (stickiness) => {
         const level = 0.05 + stickiness * 0.7;
         return { level, reach2: 1 / (1 - Math.cbrt(level)) };
       };
-      // A whole loop takes a while to cook: it is cooked one frame at a time, a little apart —
-      // a page busy cooking on every picture would hold them all back —, and waits aside until it
-      // is whole, then joins the scene at once. Meanwhile the lamp shows the loop's first frame,
-      // cooked before the first picture. A loop cooked again replaces the old one whole, each
-      // frame giving its former shape back. Answers whether the frames changed.
+      // A whole loop takes a while to cook: it is cooked a frame at a time, a little apart (a page busy
+      // cooking on every picture would hold them back), and waits aside until whole, then joins the scene
+      // at once; meanwhile the lamp shows its first frame, cooked before the first picture. A loop cooked
+      // again replaces the old whole, each frame giving its former shape back. Answers if the frames changed.
       const frames = [], pieceCounts = [];
       let recipe = reachFor(0.55), ready = 0, aside = [];
       const cookOne = () => {
@@ -198,24 +193,26 @@
         aside = [];
         return true;
       };
-      const first = wax(0, recipe.level, recipe.reach2);
-      frames.push(object.mesh(shapeOf(first), waxMatter));
-      pieceCounts.push(first.pieces);
+      cookOne();
+      frames.push(object.mesh(shapeOf(aside[0]), waxMatter));
+      pieceCounts.push(aside[0].pieces);
       world.scene.add(frames[0]);
-      aside.push(first);
-      ready = 1;
 
-      // The lamp around the wax: a steel foot and cap, the glass between them.
-      const steel = material.meshStandard({ color: '#b9bdc6', metalness: 0.75, roughness: 0.28 });
-      const foot = object.mesh(geometry.lathe([[0.001, 0], [1.05, 0], [1.12, 0.1], [0.72, 1.45], [0.98, 1.6], [0.001, 1.6]], 64), steel);
+      // The lamp around the wax: a steel cap, a hollow steel foot open at the top, the glass between.
+      const steel = material.meshStandard({ color: '#b9bdc6', metalness: 0.75, roughness: 0.28, side: 'double' });
+      const foot = object.mesh(geometry.lathe([[0.001, 0], [1.05, 0], [1.12, 0.1], [0.72, 1.45], [0.98, 1.6]], 64), steel);
       const cap = object.mesh(geometry.lathe([[0.001, 5.24], [0.66, 5.24], [0.3, 6.3], [0.001, 6.3]], 64), steel);
-      // Thin glass that lets the wax through, bent a little: the room behind it shifts at its edge.
-      const glass = material.meshPhysical({ color: '#ffe4d8', roughness: 0.04, transmission: 1, ior: 1.45, thickness: 0.08, side: 'double' });
+      // Clear, glossy glass full of a pale yellow liquid, neither shading the moon: what lies behind is
+      // tinted by the liquid and bent at the edge. The bulb's light scatters in the liquid: a faint layer
+      // inside, lit as a medium, a blended surface's default (`litFrom: 'volumetricNonDirectional'`).
+      const LIQUID = '#ffe7a0';
+      const glass = material.meshPhysical({ color: LIQUID, roughness: 0.03, transmission: 1, ior: 1.45, thickness: 0.08, side: 'double' });
       const vessel = object.mesh(geometry.lathe(GLASS, 72), glass);
-      // Clear glass throws no shadow of the moon over the wax and the table.
-      vessel.castShadow = false;
-      world.scene.add(foot, cap, vessel);
-      // A walnut side table on a dark floor, a wall behind to catch the glow.
+      const brim = geometry.lathe([[0.001, 1.61], ...GLASS.map(([r, y]) => [r - 0.03, math.clamp(y, 1.61, 5.22)]), [0.001, 5.22]], 72);
+      const liquid = object.mesh(brim, material.meshStandard({ color: LIQUID, transparent: true, opacity: 0.15, side: 'double' }));
+      vessel.castShadow = liquid.castShadow = false;
+      world.scene.add(foot, cap, vessel, liquid);
+      // A walnut side table on a dark floor, a wall behind to catch the light the lamp throws up.
       const table = object.mesh(geometry.cylinder(2.6, 2.6, 0.16, 72), material.meshStandard({ color: '#4a2c1c', roughness: 0.45 }));
       table.position.y = -0.08;
       const leg = object.mesh(geometry.cylinder(0.22, 0.34, 3, 32), material.meshStandard({ color: '#3a2216', roughness: 0.5 }));
@@ -226,13 +223,14 @@
       wall.position.set(0, 5, -6);
       world.scene.add(table, leg, floor, wall);
 
-      // Light: the lamp's own bulb in its foot and the glow of the wax, warm; a cold moon through
-      // a window casting the long shadows; the night sky's faint fill on everything else.
-      const bulb = light.point({ color: '#ff8a4a', intensity: 0, distance: 14, position: [0, 2.4, 0] });
-      const glow = light.point({ color: '#ff5a2a', intensity: 0, distance: 10, position: [0, 4.2, 0] });
+      // Light: the bulb in the hollow foot, a filament's warm white (`useTemperature`), its light let out
+      // upward through the foot's mouth alone, a spot of the mouth's cone that needs no shadow: onto the wax,
+      // the liquid, the cap and the wall above. A cold moon casts the long shadows; the night sky fills the rest.
+      const bulb = light.spot({ intensity: 0, intensityUnits: 'candelas', useTemperature: true, temperatureKelvin: 2700,
+        distance: 14, position: [0, 1, 0], target: [0, 6, 0], innerConeAngle: 0.8, outerConeAngle: 1, castShadow: false });
       const moon = light.directional({ color: '#9fb6ff', intensity: 1.3, position: [-6, 7, 5], castShadow: true });
-      world.scene.add(bulb, glow, moon, light.hemisphere({ color: '#5a6a9a', groundColor: '#2a1a16', intensity: 0.45 }));
-      // The glowing wax bleeds a soft halo into the dark room.
+      world.scene.add(bulb, moon, light.hemisphere({ color: '#5a6a9a', groundColor: '#2a1a16', intensity: 0.45 }));
+      // The lit lamp bleeds a soft halo into the dark room.
       world.effects.add(effect.bloom({ intensity: 0.08 }));
 
       world.camera.position.set(3.6, 4.6, 6.4);
@@ -242,12 +240,8 @@
       world.controls.maxDistance = 15; // the opening starts 14.9 away: the orbit never clamps it
       world.controls.maxPolarAngle = Math.PI / 2 - 0.05;
 
-      let pieces = null, cooking = null, waiting = 0;
-      const ui = controls({
-        stickiness: [0, 1, 0.55],
-        heat: [0, 3, 1],
-        wax: '#ff4a1c',
-      }, (values, key) => {
+      let waiting = 0;
+      const ui = controls({ stickiness: [0, 1, 0.55], heat: [0, 3, 1], wax: '#ff4a1c' }, (values, key) => {
         if (key === 'stickiness') {
           // Cooking every frame again takes a moment: done once the slider rests.
           clearTimeout(waiting);
@@ -260,13 +254,11 @@
         }
         if (key === undefined || key === 'wax') {
           waxMatter.color.set(values.wax);
-          waxMatter.emissive.set(values.wax);
-          glow.color.set(values.wax);
+          waxMatter.subsurfaceColor.set(values.wax);
         }
         world.invalidate();
-      }, world);
-      pieces = readout('piecesWax');
-      cooking = readout('framesCooked');
+      });
+      const pieces = readout('piecesWax'), cooking = readout('framesCooked');
 
       // The opening: the room is dark, the lamp warms up as the camera comes to it.
       const from = [7.5, 7.5, 12], to = [3.6, 4.6, 6.4];
@@ -290,8 +282,7 @@
         time += step * ui.heat;
         if (warm < 1) {
           warm = Math.min(1, warm + step / 3);
-          bulb.intensity = 26 * warm;
-          glow.intensity = 14 * warm;
+          bulb.intensity = 50 * warm;
         }
         // Until the first loop is cooked, the lamp shows its first frame.
         const frame = Math.min(Math.floor((time / LOOP) * FRAMES) % FRAMES, frames.length - 1);
@@ -301,8 +292,7 @@
           shown = frame;
           pieces(String(pieceCounts[frame]));
         }
-        // With no heat, once warm and cooked, the lamp asks for no new frame; the opening asks
-        // for its own.
+        // With no heat, once warm and cooked, no new frame is asked; the opening asks its own.
         if (ui.heat || warm < 1 || baking) world.invalidate();
       });
     </script>
