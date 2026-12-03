@@ -1,0 +1,370 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Chrome in a room</title>
+    <meta name="thumbnail" content="6" />
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #0c0d11;
+      }
+      canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+    <script type="module">
+      import { createWorld, effect, geometry, light, material, math, object, texture, wrap } from '../runtime/engine.js';
+      import { controls, onClick, pointerOnPlane, readout, seeded, words } from '../runtime/kit.js';
+      const say = words();
+
+      const world = createWorld('view', { controls: 'orbit' });
+      world.exposure = 1.15;
+      world.scene.background = math.color('#0c0d11');
+      world.effects.add(effect.bloom({ intensity: 0.05 }));
+
+      // THE REFLECTIONS COME FROM A CAPTURE. The engine's own mirror reflections are rays: traced
+      // through the image on screen, then through the scene's distance fields. A room built in the
+      // page has no distance field unless the page asks for one (`runtimeMeshFields`), so a
+      // ray that leaves the screen — toward the ceiling, the wall behind the camera — finds nothing,
+      // and a chrome ball would mirror black there. Here no lobe traces a ray
+      // (`reflectionMaxRoughnessToTrace: 0`, the roughness past which the trace hands a lobe to its
+      // rough light): every lobe takes its rough light, the cube captures laid over the sky
+      // light (none shines here: it adds nothing). Where
+      // the bounce's view probes light a pixel (`world.bounce`, on by default), the engine adds
+      // their own rough reflection to it. The cube's side is a run-time setting of the captures
+      // (`world.cubeCapture`), and a new side captures again.
+      world.reflections = { reflectionMaxRoughnessToTrace: 0 };
+      world.cubeCapture = { cubeCaptureResolution: 256 };
+
+      // THE ROOM: 9 m by 7 m, 3.4 m high, a box the camera stands in. Each wall has a face of its
+      // own, so that the ball's mirror tells them apart: a dusk window in a teal wall, three
+      // paintings on terracotta, a shelf of books, a yellow wall with a door and two sconces.
+      const W = 9, D = 7, H = 3.4;
+      const put = (mesh, x, y, z, parent = world.scene) => (mesh.position.set(x, y, z), parent.add(mesh), mesh);
+      const painted = (width, height, draw) => {
+        const canvas = new OffscreenCanvas(width, height);
+        draw(canvas.getContext('2d'), width, height);
+        const picture = texture.canvas(canvas);
+        picture.colorSpace = 'srgb';
+        return picture;
+      };
+      const matte = (color, roughness = 0.9) => material.meshStandard({ color, roughness });
+
+      // A floor of polished stone, cream and charcoal tiles of 60 cm with a thin joint: rough
+      // enough to blur, smooth enough to show the window and the lamps where the capture puts them.
+      const tiles = painted(256, 256, (g, w) => {
+        g.fillStyle = '#8c8578';
+        g.fillRect(0, 0, w, w);
+        const next = seeded(4);
+        for (const [x, y, dark] of [[0, 0, 0], [1, 0, 1], [0, 1, 1], [1, 1, 0]]) {
+          g.fillStyle = dark ? '#2a2a2f' : '#e9e2d3';
+          g.fillRect(x * 128 + 2, y * 128 + 2, 124, 124);
+          // A few soft veins, as in marble.
+          g.strokeStyle = dark ? 'rgba(120,120,130,0.1)' : 'rgba(150,140,120,0.12)';
+          for (let k = 0; k < 3; k++) {
+            g.lineWidth = 0.6 + next();
+            g.beginPath();
+            g.moveTo(x * 128 + next() * 128, y * 128 + 2);
+            g.bezierCurveTo(x * 128 + next() * 128, y * 128 + 40, x * 128 + next() * 128, y * 128 + 90, x * 128 + next() * 128, y * 128 + 126);
+            g.stroke();
+          }
+        }
+      });
+      tiles.wrap = wrap.repeat;
+      tiles.repeat.set(W / 1.2, D / 1.2);
+      const floor = put(object.mesh(geometry.box(W, 0.2, D), material.meshStandard({ map: tiles, roughness: 0.22 })), 0, -0.1, 0);
+      put(object.mesh(geometry.box(W, 0.2, D), matte('#f1eee8')), 0, H + 0.1, 0);
+      const wall = (width, color, x, z, turn) => {
+        const mesh = put(object.mesh(geometry.box(width, H, 0.2), matte(color)), x, H / 2, z);
+        mesh.rotation.y = turn;
+        return mesh;
+      };
+      wall(W, '#1d5a60', 0, -D / 2 - 0.1, 0);
+      wall(W, '#a9492f', 0, D / 2 + 0.1, 0);
+      wall(D, '#e8e2d6', -W / 2 - 0.1, 0, Math.PI / 2);
+      wall(D, '#d6a12c', W / 2 + 0.1, 0, Math.PI / 2);
+      // A skirting board all round, white.
+      const skirting = matte('#f4f1ea', 0.5);
+      for (const [w, x, z, turn] of [[W, 0, -D / 2 + 0.02, 0], [W, 0, D / 2 - 0.02, 0], [D, -W / 2 + 0.02, 0, Math.PI / 2], [D, W / 2 - 0.02, 0, Math.PI / 2]])
+        put(object.mesh(geometry.box(w, 0.12, 0.04), skirting), x, 0.06, z).rotation.y = turn;
+
+      // The window: a dusk sky behind white mullions, drawn in its own light (an emissive picture),
+      // the brightest thing the ball will mirror.
+      const dusk = painted(256, 160, (g, w, h) => {
+        const sky = g.createLinearGradient(0, 0, 0, h);
+        sky.addColorStop(0, '#2b3f7a');
+        sky.addColorStop(0.55, '#e0806a');
+        sky.addColorStop(0.8, '#ffc27a');
+        sky.addColorStop(1, '#ffd9a0');
+        g.fillStyle = sky;
+        g.fillRect(0, 0, w, h);
+        g.fillStyle = '#fff3d6';
+        g.beginPath();
+        g.arc(w * 0.68, h * 0.8, 14, 0, Math.PI * 2);
+        g.fill();
+        // Far hills, dark against the glow.
+        g.fillStyle = '#3a2f45';
+        g.beginPath();
+        g.moveTo(0, h);
+        for (let x = 0; x <= w; x += 8) g.lineTo(x, h - 18 - 10 * Math.sin(x * 0.035) - 6 * Math.sin(x * 0.11));
+        g.lineTo(w, h);
+        g.fill();
+      });
+      put(object.mesh(geometry.plane(3.2, 2), material.meshStandard({ color: '#000000', emissive: '#ffffff', emissiveMap: dusk, emissiveIntensity: 2.2 })), 0.4, 1.75, -D / 2 + 0.005);
+      const frame = matte('#f7f5f0', 0.4);
+      for (const [w, h, x, y] of [[3.4, 0.1, 0.4, 2.8], [3.4, 0.1, 0.4, 0.7], [0.1, 2.2, -1.25, 1.75], [0.1, 2.2, 2.05, 1.75], [0.06, 2, 0.4, 1.75], [3.2, 0.06, 0.4, 1.75]])
+        put(object.mesh(geometry.box(w, h, 0.08), frame), x, y, -D / 2 + 0.03);
+      // Its sill, and the warm light it lets in, a rectangle light facing the room.
+      put(object.mesh(geometry.box(3.6, 0.06, 0.3), frame), 0.4, 0.67, -D / 2 + 0.13);
+      const glow = light.rectArea({ color: '#ffc69a', intensity: 3, intensityUnits: 'nits', width: 3.2, height: 2, position: [0.4, 1.75, -D / 2 + 0.05] });
+      glow.lookAt(0.4, 1.75, 0);
+      world.scene.add(glow);
+
+      // Three paintings on the terracotta wall, facing the window.
+      const canvases = [
+        (g, w, h) => {
+          g.fillStyle = '#f2e6c8';
+          g.fillRect(0, 0, w, h);
+          g.fillStyle = '#c23a2b';
+          g.fillRect(10, 10, w - 20, h * 0.55);
+          g.fillStyle = '#23324f';
+          g.fillRect(10, h * 0.6, w - 20, h * 0.4 - 10);
+        },
+        (g, w, h) => {
+          g.fillStyle = '#111827';
+          g.fillRect(0, 0, w, h);
+          for (const [r, c] of [[56, '#f2c14e'], [42, '#e85d75'], [28, '#4ec5c1'], [14, '#f7f4ea']]) {
+            g.fillStyle = c;
+            g.beginPath();
+            g.arc(w / 2, h / 2, r, 0, Math.PI * 2);
+            g.fill();
+          }
+        },
+        (g, w, h) => {
+          const colours = ['#2e86ab', '#f6c85f', '#ef6f6c', '#6bbf59', '#f2efe6'];
+          for (let k = 0; k < 10; k++) {
+            g.fillStyle = colours[k % colours.length];
+            g.beginPath();
+            g.moveTo(k * 26 - 60, h);
+            g.lineTo(k * 26 - 34, h);
+            g.lineTo(k * 26 + 66, 0);
+            g.lineTo(k * 26 + 40, 0);
+            g.fill();
+          }
+        },
+      ];
+      canvases.forEach((draw, k) => {
+        const art = put(object.mesh(geometry.box(1.3, 1.3, 0.05), material.meshStandard({ map: painted(128, 128, draw), roughness: 0.7 })), (k - 1) * 2.3, 1.75, D / 2 - 0.04);
+        art.rotation.y = Math.PI;
+        put(object.mesh(geometry.box(1.42, 1.42, 0.03), matte('#1b1a18', 0.4)), (k - 1) * 2.3, 1.75, D / 2 - 0.015);
+      });
+
+      // A shelf of books along the pale wall: oak boards, spines of every colour.
+      const oak = matte('#6b4a2f', 0.6), next = seeded(9);
+      const spines = ['#7a1f2b', '#1f4e79', '#2f6b3a', '#c99a2e', '#e6dcc6', '#3b2d4f', '#b8462e', '#11141a', '#4a7f8c'].map((c) => matte(c, 0.7));
+      for (let shelf = 0; shelf < 4; shelf++) {
+        const y = 0.35 + shelf * 0.62;
+        put(object.mesh(geometry.box(0.32, 0.04, 4.2), oak), -W / 2 + 0.16, y, -0.4);
+        for (let z = -2.4; z < 1.6; ) {
+          const thick = 0.04 + next() * 0.05, tall = 0.3 + next() * 0.16;
+          if (next() > 0.12) put(object.mesh(geometry.box(0.24, tall, thick), spines[Math.floor(next() * spines.length)]), -W / 2 + 0.17, y + 0.02 + tall / 2, z + thick / 2);
+          z += thick + 0.004;
+        }
+      }
+      for (const z of [-2.5, 1.7]) put(object.mesh(geometry.box(0.34, 2.5, 0.04), oak), -W / 2 + 0.17, 1.25, z);
+
+      // A door in the yellow wall, and a brass sconce either side of it.
+      put(object.mesh(geometry.box(0.06, 2.2, 1.0), matte('#2c2f36', 0.5)), W / 2 - 0.03, 1.1, 0.9);
+      put(object.mesh(geometry.sphere(0.04, 16, 12), material.meshStandard({ color: '#c9a45b', metalness: 1, roughness: 0.3 })), W / 2 - 0.08, 1.05, 0.55);
+      const sconce = material.meshStandard({ color: '#000000', emissive: '#ffd6a0', emissiveIntensity: 5 });
+      for (const z of [-0.2, 2.0]) {
+        put(object.mesh(geometry.sphere(0.11, 24, 16), sconce), W / 2 - 0.16, 2.05, z);
+        world.scene.add(light.point({ position: [W / 2 - 0.35, 2.05, z], color: '#ffcf96', intensity: 3, intensityUnits: 'candelas', distance: 4, castShadow: false }));
+      }
+      // A plant in the corner by the window.
+      put(object.mesh(geometry.cylinder(0.28, 0.22, 0.55, 32), matte('#e4ddd1', 0.5)), 3.7, 0.275, -2.7);
+      const leaf = matte('#2f6b3a', 0.65);
+      for (let k = 0; k < 9; k++) {
+        const bush = put(object.mesh(geometry.sphere(0.26 + next() * 0.12, 20, 14), leaf), 3.7 + (next() - 0.5) * 0.5, 0.85 + next() * 0.7, -2.7 + (next() - 0.5) * 0.5);
+        bush.scale.set(1, 1.2, 1);
+      }
+
+      // The ceiling's lamps: four round panels in their own light, and two point lights that cast
+      // the shadows, each hung between a pair of panels.
+      const lampFace = material.meshStandard({ color: '#000000', emissive: '#fff1de', emissiveIntensity: 8 });
+      for (const x of [-2.2, 2.2])
+        for (const z of [-1.4, 1.4]) put(object.mesh(geometry.cylinder(0.32, 0.32, 0.04, 40), lampFace), x, H - 0.02, z);
+      for (const x of [-2.2, 2.2])
+        world.scene.add(light.point({ position: [x, H - 0.3, 0], color: '#fff0dc', intensity: 22, intensityUnits: 'candelas', distance: 12, castShadow: true }));
+      world.scene.add(light.hemisphere({ color: '#c9d4ea', groundColor: '#3a3128', intensity: 0.35 }));
+
+      // THE BALL: chrome, a mirror of metal. It is left out of the capture (`visibleInReflections`
+      // false): the cube is made once, from the room's middle, and a ball drawn into it would stay
+      // where it was when it was made — the floor would mirror a ghost.
+      const RADIUS = 0.6;
+      const chrome = material.meshStandard({ color: '#f4f5f7', metalness: 1, roughness: 0.02 });
+      const ball = put(object.mesh(geometry.sphere(RADIUS, 128, 96), chrome), 0.73, RADIUS, -0.2);
+      ball.visibleInReflections = false;
+
+      // THE CAPTURE (`object.cubeCapture`): a node
+      // whose place is where the scene is captured from, into a cube that the surfaces within its
+      // reach read as their distant light.
+      // - A box reaches over its node's scale as half extents, and reads the cube as if the room
+      //   were that box: the reflected ray is cut where it leaves the box, so a wall the ball comes
+      //   near grows in its mirror as it would. A box fades out over `boxTransitionDistance` inside
+      //   its faces — a surface lying on a face would take only a fifth of the cube —, so this one
+      //   reaches 10 cm past the walls, the floor and the ceiling, more than half its transition:
+      //   every surface of the room takes the whole cube, and a ray is cut 10 cm behind the wall it
+      //   meets, which no eye can tell.
+      // - A sphere reaches over `influenceRadius`, reads the cube as if the room were round, and
+      //   fades from 0.6 of its radius to its edge.
+      // The engine draws a capture between two images when it is added, and again only when the
+      // point it is captured from moves, or when a setting that shapes the cube changes (its side,
+      // supersampling, near plane, light patterns, diffuse light). Its shape, its reach, its
+      // transition and its brightness change no pixel of the cube: they are read at the next
+      // image. So the one capture here changes shape at once, and "None" is a reach of 8 cm, the
+      // least a sphere has, in mid-air.
+      const BEYOND = 0.1;
+      const capture = object.cubeCapture({ shape: 'box', boxTransitionDistance: 0.15, influenceRadius: 6 });
+      capture.position.set(0, H / 2, 0);
+      capture.scale.set(W / 2 + BEYOND, H / 2 + BEYOND, D / 2 + BEYOND);
+      const SHAPES = {
+        box: { shape: 'box' },
+        sphere: { shape: 'sphere', influenceRadius: 6 },
+        none: { shape: 'sphere', influenceRadius: 0.08 },
+      };
+
+      // What reaches over the room, drawn as lines when asked, over the whole image
+      // (`foreground`), since the walls stand in front of them: the box's twelve edges, or the
+      // sphere's three great circles.
+      const edges = [];
+      const [hx, hy, hz] = [W / 2 + BEYOND, H / 2 + BEYOND, D / 2 + BEYOND];
+      for (const [a, b] of [[0, 1], [1, 3], [3, 2], [2, 0], [4, 5], [5, 7], [7, 6], [6, 4], [0, 4], [1, 5], [2, 6], [3, 7]])
+        for (const k of [a, b]) edges.push(k & 1 ? hx : -hx, H / 2 + (k & 2 ? hy : -hy), k & 4 ? hz : -hz);
+      const rings = [];
+      for (let axis = 0; axis < 3; axis++)
+        for (let k = 0; k < 96; k++)
+          for (const s of [k, k + 1]) {
+            const t = (s / 96) * Math.PI * 2, c = 6 * Math.cos(t), d = 6 * Math.sin(t);
+            rings.push(...[[c, d, 0], [c, 0, d], [0, c, d]][axis].map((v, i) => v + (i === 1 ? H / 2 : 0)));
+          }
+      const outline = {
+        box: world.guides.lines({ positions: edges, color: '#7ef0d8', width: 2, foreground: true }),
+        sphere: world.guides.lines({ positions: rings, color: '#7ef0d8', width: 2, foreground: true }),
+      };
+
+      // THE CAMERA turns round the ball and follows it with its eyes: the orbit's target eases
+      // toward the ball every image. The page keeps the eye inside the room, 35 cm from every wall.
+      world.camera.position.set(1.6, 1.5, 2.7);
+      world.controls.target.set(ball.position.x, RADIUS, ball.position.z);
+      world.camera.lookAt(world.controls.target);
+      world.controls.minDistance = 1.4;
+      world.controls.maxDistance = 5;
+      world.controls.enablePan = false;
+      world.controls.minPolarAngle = 0.85;
+      world.controls.maxPolarAngle = Math.PI / 2 - 0.05;
+      const EYE = { x: W / 2 - 0.35, low: 0.35, high: H - 0.35, z: D / 2 - 0.35 };
+
+      // THE CONTROLS: the capture's shape (or none: no capture's picture of the room is left on the
+      // ball, only the lights' highlights and what the view probes give it), the cube's side, the
+      // ball's roughness — read from the cube's filtered mips, as a rough surface reads them —, the
+      // capture's brightness, and the lines of its reach. The capture joins the scene once the
+      // world has drawn what it holds (`world.awaitPages`): a capture draws the room aside, and the
+      // room's pages must be there to be drawn.
+      let shape = 'box', wandering = true;
+      world.awaitPages().then(() => (world.scene.add(capture), world.invalidate()));
+      const panel = controls(
+        {
+          shape: ['box', 'sphere', 'none'],
+          cubeSide: ['256', '128', '64'],
+          roughness: [0, 0.6, 0.02, 0.01],
+          brightness: [0, 2, 1, 0.05],
+          showReach: false,
+          wander: () => ((wandering = true), world.invalidate()),
+        },
+        (values, key) => {
+          if (!key || key === 'shape') {
+            shape = values.shape;
+            Object.assign(capture.settings, SHAPES[shape]);
+          }
+          world.cubeCapture = { cubeCaptureResolution: Number(values.cubeSide) };
+          chrome.roughness = values.roughness;
+          capture.settings.brightness = values.brightness;
+          outline.box.setVisible(values.showReach && shape === 'box');
+          outline.sphere.setVisible(values.showReach && shape === 'sphere');
+          world.invalidate();
+        },
+      );
+
+      // Where the ball may go: clear of the bookshelf, the door, the sill and the plant's corner,
+      // and at least 1.3 m from the camera's place on the floor, so that it never rolls into the
+      // lens nor under the camera's feet.
+      const settle = ([x, z]) => {
+        const away = (cx, cz, reach) => {
+          const dx = x - cx, dz = z - cz, d = Math.hypot(dx, dz);
+          if (d >= reach) return;
+          const [ux, uz] = d > 1e-3 ? [dx / d, dz / d] : [-cx / (Math.hypot(cx, cz) || 1), -cz / (Math.hypot(cx, cz) || 1)];
+          x = cx + ux * reach;
+          z = cz + uz * reach;
+        };
+        for (let round = 0; round < 3; round++) {
+          x = math.clamp(x, -3.45, 3.75);
+          z = math.clamp(z, -2.55, 2.75);
+          away(3.7, -2.7, 1.4);
+          away(world.camera.position.x, world.camera.position.z, 1.3);
+        }
+        return [x, z];
+      };
+
+      // A click on the floor rolls the ball there, its point of contact on the tile clicked; the
+      // wander, a slow figure of eight, stops until the panel's button asks it again.
+      let goal = null;
+      onClick(world.canvas, (event) => {
+        const at = pointerOnPlane(world, event, 0);
+        if (!at) return;
+        goal = at;
+        wandering = false;
+        world.invalidate();
+      });
+
+      // What the capture is now, how far the ball stands from the point it was captured from, and
+      // the cube's size.
+      const reachLine = readout('reach'), from = readout('fromCapture'), cube = readout('cube');
+      let time = 0;
+      world.beforeFrame(({ delta }) => {
+        const step = Math.min(delta, 0.05);
+        if (wandering) {
+          time += step;
+          goal = [1.3 * Math.sin(time * 0.31 + 0.6), -0.2 + 0.8 * Math.sin(time * 0.62)];
+        }
+        if (goal) {
+          const [gx, gz] = settle(goal);
+          const dx = gx - ball.position.x, dz = gz - ball.position.z, far = Math.hypot(dx, dz);
+          // Rolling at up to 1.4 m/s, slowing into its stop.
+          const move = Math.min(far, Math.min(1.4, far * 2.2 + 0.05) * step);
+          if (far > 1e-3) {
+            ball.position.x += (dx / far) * move;
+            ball.position.z += (dz / far) * move;
+          } else if (!wandering) goal = null;
+        }
+        // The eye follows the ball, and stays in the room.
+        world.controls.target.lerp({ x: ball.position.x, y: RADIUS, z: ball.position.z }, 1 - Math.exp(-step * 3));
+        const eye = world.camera.position;
+        eye.set(math.clamp(eye.x, -EYE.x, EYE.x), math.clamp(eye.y, EYE.low, EYE.high), math.clamp(eye.z, -EYE.z, EYE.z));
+        if (goal || world.controls.target.distanceTo({ x: ball.position.x, y: RADIUS, z: ball.position.z }) > 1e-3) world.invalidate();
+        reachLine(shape === 'none' ? say('none') : shape === 'box' ? say('box', { w: (W + 2 * BEYOND).toFixed(1), h: (H + 2 * BEYOND).toFixed(1), d: (D + 2 * BEYOND).toFixed(1) }) : say('sphere', { r: 6 }));
+        from(say('metres', { d: Math.hypot(ball.position.x, ball.position.y - H / 2, ball.position.z).toFixed(2) }));
+        cube(say('cube', { side: panel.cubeSide }));
+      });
+      addEventListener('pagehide', () => world.dispose(), { once: true });
+    </script>
+  </body>
+</html>

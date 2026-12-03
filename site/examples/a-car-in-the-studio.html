@@ -1,0 +1,461 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>A car in the studio</title>
+    <meta name="thumbnail" content="4" />
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #0a0b0d;
+      }
+      canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+    <script type="module">
+      import { buffer, createWorld, effect, geometry, light, material, math, object } from '../runtime/engine.js';
+      import { controls, readout, words } from '../runtime/kit.js';
+      const say = words();
+
+      const world = createWorld('view', { controls: 'orbit' });
+      world.exposure = 1.1;
+      world.scene.background = math.color('#0a0b0d');
+      world.effects.add(effect.bloom({ intensity: 0.04 }));
+
+      // What the paint, the glass and the chrome mirror is the studio's cube capture: no lobe
+      // traces a ray (`reflectionMaxRoughnessToTrace: 0`), every lobe takes its rough light, the
+      // captures laid over the sky (where the
+      // bounce's view probes light a pixel, the engine adds their own rough reflection to it).
+      // The cube is 512 texels a side.
+      world.reflections = { reflectionMaxRoughnessToTrace: 0 };
+      world.cubeCapture = { cubeCaptureResolution: 512 };
+
+      const put = (mesh, x, y, z, parent = world.scene) => (mesh.position.set(x, y, z), parent.add(mesh), mesh);
+      const matte = (color, roughness = 0.85) => material.meshStandard({ color, roughness });
+      const smooth = (a, b, x) => {
+        const t = Math.min(1, Math.max(0, (x - a) / (b - a)));
+        return t * t * (3 - 2 * t);
+      };
+      const bell = (d, w) => Math.exp(-((d / w) ** 2));
+
+      // THE STUDIO: a cove of pale grey behind the car, the floor curving up into the back wall so
+      // no corner shows, a dark turntable in the middle, the room beyond black.
+      const cove = [];
+      for (let k = 0; k <= 24; k++) {
+        const a = (k / 24) * (Math.PI / 2);
+        cove.push([9 - 3 + 3 * Math.sin(a), 3 - 3 * Math.cos(a)]);
+      }
+      const coveShape = geometry.createBuffer((() => {
+        // The floor from the front to the cove, the quarter turn, then the wall up to 8 m, swept
+        // across 22 m.
+        const profile = [[-9, 0], ...cove, [9, 8]];
+        const positions = [], index = [];
+        profile.forEach(([d, y]) => positions.push(-d, y, 11, -d, y, -11));
+        for (let k = 0; k + 1 < profile.length; k++) index.push(2 * k, 2 * k + 1, 2 * k + 2, 2 * k + 1, 2 * k + 3, 2 * k + 2);
+        return { position: buffer.float32(positions, 3), index: buffer.uint32(index, 1) };
+      })());
+      coveShape.computeVertexNormals();
+      put(object.mesh(coveShape, matte('#a3a4a8', 0.9)), 0, 0, 0);
+      // The turntable is matte: the overhead softbox would otherwise mirror in it under the car,
+      // which the capture leaves out.
+      const table = put(object.mesh(geometry.cylinder(2.9, 2.9, 0.06, 128), material.meshStandard({ color: '#1b1c20', roughness: 0.75 })), 0, 0.03, 0);
+      table.rotation.y = -0.63;
+      put(object.mesh(geometry.torus(2.9, 0.015, 8, 160), material.meshStandard({ color: '#c8cbd0', metalness: 1, roughness: 0.25 })), 0, 0.06, 0).rotation.x = Math.PI / 2;
+
+      // THE SOFTBOXES: each a white face in its own light, in a black frame, with a rectangle light
+      // (`rectArea`) of its size and colour behind the face. The light's own highlight draws the
+      // box's shape on the paint; the face, captured into the cube, is what the paint mirrors all
+      // round.
+      const face = material.meshStandard({ color: '#000000', emissive: '#fff8ef', emissiveIntensity: 5 });
+      const frame = matte('#111214', 0.6);
+      const softbox = (width, height, at, aim) => {
+        const box = object.group();
+        put(object.mesh(geometry.plane(width, height), face), 0, 0, 0, box);
+        put(object.mesh(geometry.box(width + 0.12, height + 0.12, 0.2), frame), 0, 0, -0.11, box);
+        const lamp = light.rectArea({ color: '#fff8ef', intensity: 7, intensityUnits: 'nits', width, height });
+        // A light looks down its own −z: turned round, it faces the way the box's face does (+z).
+        lamp.position.set(0, 0, 0.02);
+        lamp.rotation.y = Math.PI;
+        box.add(lamp);
+        box.position.set(...at);
+        box.lookAt(...aim);
+        return box;
+      };
+      const SETUPS = {
+        // The classic: a long strip overhead, a wide key high on the camera's side behind it, a
+        // fill low in front on the other side.
+        three: [softbox(5.5, 1.4, [0, 4.3, 0], [0, 0, 0.05]), softbox(2.4, 1.5, [-1.6, 2.2, 4.6], [0, 0.6, 0]), softbox(1.6, 2.4, [2.6, 1.6, -4.4], [0, 0.5, 0])],
+        // One wide scrim overhead, the paint's top lit, its sides falling into the dark.
+        top: [softbox(6.5, 3.2, [0, 4.4, 0], [0, 0, 0.05])],
+        // Two tall strips behind the car either side, and a thin one above: the lines of the body
+        // drawn in light.
+        rim: [softbox(0.8, 3.6, [-4.2, 1.9, 3.2], [0, 0.7, 0]), softbox(0.8, 3.6, [-4.2, 1.9, -3.2], [0, 0.7, 0]), softbox(5, 0.5, [-0.8, 4.4, 0], [0, 0, 0])],
+      };
+
+      // THE CAR, built in the page, nose toward +x, 4.5 m long, 1.27 m high. Its body is lofted
+      // from slices front to back, each a closed section — underbody, sill, flank, shoulder, then the
+      // bonnet's crown blended into the cabin's glass and roof as the roof line rises — cut at its
+      // corners into one smooth curve. Its triangles turn counter-clockwise seen from outside, the
+      // engine's front faces.
+      const LENGTH = 4.5, HALF = LENGTH / 2, WHEELS = [-1.36, 1.38], TYRE = 0.355, ARCH = 0.405, WELL = 0.6, TRACK = 0.82;
+      const NOSE = 0.45, TAIL = 0.36;
+      // The side's lines, along the length: the roof (windscreen, roof, fastback), and per section
+      // the half width with its haunches over the wheels, the underbody, the shoulder (belt) line
+      // falling to the nose, and the fenders' crests over the wheels.
+      const roofAt = (x) => {
+        if (x > 0.85 || x < -1.85) return -Infinity;
+        if (x >= -0.05) return 0.86 + 0.39 * (1 - (1 - (0.85 - x) / 0.9) ** 1.6);
+        if (x >= -0.75) return 1.25 + 0.02 * Math.sin((Math.PI * (-0.05 - x)) / 0.7);
+        return 0.97 + 0.28 * (1 - ((-0.75 - x) / 1.1) ** 1.8);
+      };
+      const sectionAt = (x) => {
+        // Both ends rounded: over the last 45 cm of the nose and 36 cm of the tail the section
+        // narrows as a rounded square in plan and closes as a quarter circle in profile.
+        const into = x > 0 ? Math.max(0, x - (HALF - NOSE)) / NOSE : Math.max(0, -x - (HALF - TAIL)) / TAIL;
+        const plan = Math.max(0.03, Math.cbrt(Math.max(0, 1 - into ** 3)));
+        const rise = Math.sqrt(Math.max(0.0004, 1 - into * into)), mid = x > 0 ? 0.42 : 0.62;
+        const hw = (0.925 - 0.05 * smooth(1.5, 2.25, x) - 0.045 * smooth(-1.6, -2.25, x) + 0.022 * bell(x - 1.38, 0.45) + 0.035 * bell(x + 1.36, 0.5)) * plan;
+        const floor = 0.19 + 0.08 * smooth(1.75, 2.25, x) + 0.13 * smooth(-1.75, -2.25, x);
+        const belt = 0.66 + 0.14 * smooth(2.25, 1.38, x) + 0.06 * smooth(1.38, 0.85, x) + 0.06 * smooth(0.85, -0.6, x) + 0.03 * smooth(-0.6, -1.36, x) + 0.01 * smooth(-1.36, -2.25, x);
+        const fender = 0.035 * bell(x - 1.38, 0.42) + 0.025 * bell(x + 1.36, 0.5);
+        return { hw, floor, belt, fender, h: Math.max(0, roofAt(x) - belt), squeeze: (y) => mid + (y - mid) * rise };
+      };
+      // One side's twelve corners, from the bottom's middle to the top's; the cabin's five (glass
+      // base, side glass, roof rail, roof) take the place of the bonnet's crown as the cabin rises.
+      const corners = ({ hw, floor: fl, belt: bt, fender: f, h, squeeze }) => {
+        const k = smooth(0.03, 0.16, h);
+        const deck = [[hw * 0.8, bt + 0.9 * f + 0.012], [hw * 0.56, bt + 0.03 + 0.2 * f], [hw * 0.33, bt + 0.04], [hw * 0.14, bt + 0.0435], [0, bt + 0.044]];
+        const cabin = [[hw * 0.86, bt + 0.012], [hw * 0.79, bt + 0.5 * h], [hw * 0.69, bt + h - 0.04], [hw * 0.38, bt + h - 0.004], [0, bt + h]];
+        const side = [
+          [0, fl], [hw * 0.8, fl], [hw * 0.955, fl + 0.035], [hw * 0.99, fl + 0.22 * (bt - fl)], [hw, fl + 0.55 * (bt - fl)],
+          [hw * 0.975, bt - 0.035 + f], [hw * 0.925, bt + f],
+          ...deck.map(([z, y], i) => [z + (cabin[i][0] - z) * k, y + (cabin[i][1] - y) * k]),
+        ];
+        return side.map(([z, y]) => [z, squeeze(y)]);
+      };
+      // The closed curve of a section: the side and its mirror, cut three times at every corner
+      // (Chaikin), 176 points; point j lies along edge ⌊j / 8⌋ of the 22 corners, which `edgeOf`
+      // names for one side: 0 the underbody … 10 the middle of the roof.
+      const AROUND = 176;
+      const loop = (side) => {
+        let points = [...side, ...side.slice(1, -1).reverse().map(([z, y]) => [-z, y])];
+        for (let round = 0; round < 3; round++) {
+          const cut = [];
+          points.forEach((a, k) => {
+            const b = points[(k + 1) % points.length];
+            cut.push([0.75 * a[0] + 0.25 * b[0], 0.75 * a[1] + 0.25 * b[1]], [0.25 * a[0] + 0.75 * b[0], 0.25 * a[1] + 0.75 * b[1]]);
+          });
+          points = cut;
+        }
+        return points;
+      };
+      const edgeOf = (j) => (Math.floor(j / 8) <= 10 ? Math.floor(j / 8) : 21 - Math.floor(j / 8));
+      // The wheel arches: on the flanks, past the wells' inner walls, a point under an arch's circle
+      // is lifted onto it, which cuts the arch and roofs the well; the underbody stays low inside.
+      const arched = (x, z, y) => {
+        for (const w of WHEELS)
+          if (Math.abs(x - w) < ARCH && Math.abs(z) > WELL) {
+            const top = TYRE + Math.sqrt(ARCH * ARCH - (x - w) ** 2);
+            if (y < top) return top;
+          }
+        return y;
+      };
+      const ringAt = (x) => loop(corners(sectionAt(x))).map(([z, y]) => [z, arched(x, z, y), arched(x, z, y) !== y]);
+      // The slices: 200 along the length, more where the ends close, and a pair 4 mm apart at each
+      // shut line — the doors' front and back edges down the flanks, the bonnet's and the boot
+      // lid's across the top —, the cells between a pair a dark gap.
+      const SEAMS = [
+        { x: 0.8, edges: [1, 6] },
+        { x: -0.58, edges: [1, 6] },
+        { x: 0.95, edges: [7, 10] },
+        { x: -1.9, edges: [7, 10] },
+      ];
+      const xs = new Set();
+      for (let i = 0; i <= 200; i++) xs.add(+(-HALF + (i / 200) * LENGTH).toFixed(5));
+      for (let i = 1; i < 12; i++) for (const end of [-1, 1]) xs.add(+(end * (HALF - (i / 12) ** 2 * 0.05)).toFixed(5));
+      for (const seam of SEAMS) xs.add(seam.x - 0.002).add(seam.x + 0.002);
+      const slices = [...xs].sort((a, b) => a - b);
+      // Glass: the windscreen, the side windows with a pillar behind the doors, and the rear window
+      // down the fastback; the pillars and the roof stay painted.
+      const isGlass = (x, y, z, { belt, h, hw }) => {
+        if (h < 0.07) return false;
+        const r = (y - belt) / h, across = Math.abs(z) / hw;
+        if (x > -0.03 && x < 0.78 && across < 0.62 && r > 0.12) return true;
+        if (x > -1.42 && x < 0.58 && across > 0.7 && r > 0.1 && r < 0.86 && !(x > -0.66 && x < -0.56)) return true;
+        return x > -1.7 && x < -0.82 && across < 0.46 && r > 0.2;
+      };
+      const positions = [], glassy = [], dark = [];
+      for (const x of slices) {
+        const at = sectionAt(x);
+        for (const [z, y, lifted] of ringAt(x)) {
+          positions.push(x, y, z);
+          glassy.push(isGlass(x, y, z, at));
+          dark.push(lifted || (y < at.floor + 0.02 && Math.abs(z) < at.hw * 0.82));
+        }
+      }
+      // Each cell its material: glass where its four corners are, a black surround where some are,
+      // the gaps of the shut lines, the dark underbody and wheel wells, and the paint.
+      const parts = { paint: [], glass: [], trim: [], gap: [], under: [] };
+      for (let i = 0; i + 1 < slices.length; i++) {
+        const seam = SEAMS.find((s) => Math.abs(slices[i] - s.x + 0.002) < 1e-6 && Math.abs(slices[i + 1] - s.x - 0.002) < 1e-6);
+        for (let k = 0; k < AROUND; k++) {
+          const a = i * AROUND + k, b = a + AROUND, n = i * AROUND + ((k + 1) % AROUND), nb = n + AROUND;
+          const lit = [a, b, n, nb].filter((v) => glassy[v]).length, e = edgeOf(k);
+          const part = lit === 4 ? 'glass' : lit > 0 ? 'trim' : seam && e >= seam.edges[0] && e <= seam.edges[1] ? 'gap' : [a, b, n, nb].some((v) => dark[v]) ? 'under' : 'paint';
+          parts[part].push(a, b, n, b, nb, n);
+        }
+      }
+      // The two ends closed by a fan each, painted.
+      for (const [i, end] of [[0, -1], [slices.length - 1, 1]]) {
+        const centre = positions.length / 3;
+        let y = 0;
+        for (let k = 0; k < AROUND; k++) y += positions[(i * AROUND + k) * 3 + 1];
+        positions.push(slices[i] + end * 0.001, y / AROUND, 0);
+        for (let k = 0; k < AROUND; k++) {
+          const a = i * AROUND + k, n = i * AROUND + ((k + 1) % AROUND);
+          parts.paint.push(...(end < 0 ? [centre, a, n] : [centre, n, a]));
+        }
+      }
+      // The normals of the whole body at once, so that the line between two materials shades as
+      // one surface: each corner the sum of its triangles' normals, weighed by their areas.
+      const normals = new Float32Array(positions.length);
+      for (const list of Object.values(parts))
+        for (let t = 0; t < list.length; t += 3) {
+          const [a, b, c] = [list[t] * 3, list[t + 1] * 3, list[t + 2] * 3];
+          const u = [0, 1, 2].map((q) => positions[b + q] - positions[a + q]), v = [0, 1, 2].map((q) => positions[c + q] - positions[a + q]);
+          const cross = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]];
+          for (const at of [a, b, c]) for (let q = 0; q < 3; q++) normals[at + q] += cross[q];
+        }
+      for (let at = 0; at < normals.length; at += 3) {
+        const l = Math.hypot(normals[at], normals[at + 1], normals[at + 2]) || 1;
+        for (let q = 0; q < 3; q++) normals[at + q] /= l;
+      }
+      // One mesh a material, each holding only the corners its triangles use.
+      const bodyPart = (list) => {
+        const kept = new Map(), position = [], normal = [];
+        const index = list.map((v) => {
+          if (!kept.has(v)) {
+            kept.set(v, kept.size);
+            position.push(positions[3 * v], positions[3 * v + 1], positions[3 * v + 2]);
+            normal.push(normals[3 * v], normals[3 * v + 1], normals[3 * v + 2]);
+          }
+          return kept.get(v);
+        });
+        return geometry.createBuffer({ position: buffer.float32(position, 3), normal: buffer.float32(normal, 3), index: buffer.uint32(index, 1) });
+      };
+
+      // The materials. The paint: a metallic base under a clear coat (`clearcoat`), the coat
+      // smooth enough to hold a sharp picture of every softbox. The glass: a dark dielectric, as
+      // tinted glass over a dark cabin is, mirror-smooth: what it shows is its reflection.
+      const paint = material.meshPhysical({ color: '#8f1020', metalness: 0.55, roughness: 0.32, clearcoat: 1, clearcoatRoughness: 0.03 });
+      const glass = material.meshStandard({ color: '#07090c', metalness: 0, roughness: 0.02 });
+      const trim = material.meshStandard({ color: '#0b0c0e', roughness: 0.35 });
+      const gap = material.meshStandard({ color: '#020202', roughness: 0.9 });
+      const under = material.meshStandard({ color: '#0a0a0b', roughness: 0.85 });
+      const chrome = material.meshStandard({ color: '#f1f2f4', metalness: 1, roughness: 0.04 });
+      const car = object.group();
+      for (const [name, look] of [['paint', paint], ['glass', glass], ['trim', trim], ['gap', gap], ['under', under]]) car.add(object.mesh(bodyPart(parts[name]), look));
+
+      // Where the body's surface stands at height y and lateral z near one end (`end` +1 the nose,
+      // −1 the tail): the outermost x whose section still holds the point, found by halving from
+      // where the end starts to round (past the wheel arches) — for the lamps and the grille to sit
+      // on the rounded ends.
+      const holds = (ring, z, y) => {
+        let inside = false;
+        for (let k = 0, l = ring.length - 1; k < ring.length; l = k++) {
+          const [zk, yk] = ring[k], [zl, yl] = ring[l];
+          if (yk > y !== yl > y && z < ((zl - zk) * (y - yk)) / (yl - yk) + zk) inside = !inside;
+        }
+        return inside;
+      };
+      const surfaceX = (z, y, end) => {
+        let inner = end * (HALF - (end > 0 ? NOSE : TAIL)), outer = end * HALF;
+        if (!holds(ringAt(inner), z, y)) return null;
+        for (let k = 0; k < 20; k++) {
+          const middle = (inner + outer) / 2;
+          if (holds(ringAt(middle), z, y)) inner = middle;
+          else outer = middle;
+        }
+        return inner;
+      };
+      // A strip of short pieces laid on a rounded end at height y, from lateral `from` to `to`,
+      // following its curve in plan and leaning with its slope: the lamps, the grille.
+      const strip = (end, y, from, to, look, height, depth = 0.012) => {
+        const pieces = 16;
+        for (let k = 0; k < pieces; k++) {
+          const z0 = from + ((to - from) * k) / pieces, z1 = from + ((to - from) * (k + 1)) / pieces, zm = (z0 + z1) / 2;
+          const x0 = surfaceX(z0, y, end), x1 = surfaceX(z1, y, end), below = surfaceX(zm, y - 0.02, end), above = surfaceX(zm, y + 0.02, end);
+          if (x0 === null || x1 === null || below === null || above === null) continue;
+          const piece = put(object.mesh(geometry.box(depth, height, Math.hypot(x1 - x0, z1 - z0) + 0.004), look), (x0 + x1) / 2 + end * 0.003, y, zm, car);
+          // Turned along the curve (y), then leaned about its own length (z) as the surface leans.
+          piece.rotation.set(0, Math.atan2(x1 - x0, z1 - z0), Math.atan2(below - above, 0.04));
+        }
+      };
+      // Where the flank stands, lateral, at x and height y: the farthest point of the section near
+      // that height, for the mirrors and the handles.
+      const flankZ = (x, y) => Math.max(...ringAt(x).filter(([z, py]) => z > 0 && Math.abs(py - y) < 0.03).map(([z]) => z));
+
+      // The lamps: slim headlights in a dark glossy housing at the nose's corners, a bar of red
+      // across the tail, each in its own light; under the nose, a wide intake with a chrome lip.
+      const housing = material.meshStandard({ color: '#050608', metalness: 0, roughness: 0.05 });
+      const headlight = material.meshStandard({ color: '#000000', emissive: '#f4f8ff', emissiveIntensity: 6 });
+      const taillight = material.meshStandard({ color: '#000000', emissive: '#ff1a2a', emissiveIntensity: 5 });
+      for (const side of [-1, 1]) {
+        strip(1, 0.535, side * 0.36, side * 0.76, housing, 0.07);
+        strip(1, 0.55, side * 0.4, side * 0.74, headlight, 0.016, 0.018);
+      }
+      strip(-1, 0.8, -0.8, 0.8, taillight, 0.035);
+      strip(1, 0.34, -0.56, 0.56, matte('#0b0b0d', 0.5), 0.13);
+      strip(1, 0.415, -0.58, 0.58, chrome, 0.012, 0.016);
+
+      // The mirrors: a painted shell on a short arm at the front of each door, its glass facing
+      // back; and a flush chrome handle on each door.
+      const mirrorX = 0.6, mirrorY = sectionAt(mirrorX).belt + 0.04, mirrorZ = flankZ(mirrorX, mirrorY);
+      const handleX = -0.32, handleY = sectionAt(handleX).belt - 0.07, handleZ = flankZ(handleX, handleY);
+      for (const side of [-1, 1]) {
+        put(object.mesh(geometry.box(0.06, 0.025, 0.1), paint), mirrorX, mirrorY + 0.01, side * (mirrorZ + 0.04), car);
+        const shell = put(object.mesh(geometry.sphere(1, 32, 20), paint), mirrorX, mirrorY + 0.05, side * (mirrorZ + 0.12), car);
+        shell.scale.set(0.065, 0.052, 0.105);
+        put(object.mesh(geometry.sphere(1, 24, 16), chrome), mirrorX - 0.055, mirrorY + 0.05, side * (mirrorZ + 0.12), car).scale.set(0.012, 0.042, 0.088);
+        put(object.mesh(geometry.box(0.17, 0.018, 0.014), chrome), handleX, handleY, side * (handleZ + 0.002), car);
+      }
+      // Two exhaust tips under the tail, chrome tubes with a dark throat.
+      for (const side of [-1, 1]) {
+        const tip = put(object.mesh(geometry.cylinder(0.045, 0.045, 0.42, 32, 1, true), material.meshStandard({ color: '#e6e8eb', metalness: 1, roughness: 0.12, side: 'double' })), -2.06, 0.3, side * 0.45, car);
+        tip.rotation.z = Math.PI / 2;
+        put(object.mesh(geometry.cylinder(0.04, 0.04, 0.01, 24), under), -2.2, 0.3, side * 0.45, car).rotation.z = Math.PI / 2;
+      }
+
+      // THE WHEELS: a tyre turned on the lathe — a rounded sidewall, its shoulders, a flat tread —;
+      // a rim of ten spokes in five pairs, dished toward the hub, inside a polished lip; a brake
+      // disc and a red caliper behind them. Each wheel's outer face looks away from the car.
+      const rubber = material.meshStandard({ color: '#141518', roughness: 0.78 });
+      const barrel = material.meshStandard({ color: '#3a3d42', metalness: 1, roughness: 0.4, side: 'double' });
+      const disc = material.meshStandard({ color: '#8d9096', metalness: 1, roughness: 0.35 });
+      const caliper = material.meshStandard({ color: '#c1121f', roughness: 0.4 });
+      const tyreShape = geometry.lathe(
+        [[0.243, -0.115], [0.26, -0.128], [0.29, -0.136], [0.32, -0.134], [0.342, -0.125], [0.352, -0.108], [0.355, -0.09], [0.356, 0], [0.355, 0.09], [0.352, 0.108], [0.342, 0.125], [0.32, 0.134], [0.29, 0.136], [0.26, 0.128], [0.243, 0.115], [0.243, -0.115]],
+        72,
+      );
+      const spoke = geometry.box(0.026, 0.19, 0.03), lip = geometry.torus(0.243, 0.011, 10, 72), nut = geometry.cylinder(0.011, 0.011, 0.02, 10);
+      const wheelAt = (x, side) => {
+        const wheel = put(object.group(), x, TYRE, side * TRACK, car);
+        wheel.rotation.y = side > 0 ? 0 : Math.PI;
+        put(object.mesh(tyreShape, rubber), 0, 0, 0, wheel).rotation.x = Math.PI / 2;
+        put(object.mesh(geometry.cylinder(0.238, 0.238, 0.22, 48, 1, true), barrel), 0, 0, 0, wheel).rotation.x = Math.PI / 2;
+        put(object.mesh(lip, chrome), 0, 0, 0.105, wheel);
+        put(object.mesh(geometry.cylinder(0.175, 0.175, 0.026, 48), disc), 0, 0, -0.02, wheel).rotation.x = Math.PI / 2;
+        put(object.mesh(geometry.box(0.075, 0.13, 0.05), caliper), -0.12, 0.1, 0.02, wheel).rotation.z = 0.9;
+        for (let pair = 0; pair < 5; pair++)
+          for (const lean of [-0.11, 0.11]) {
+            const arm = put(object.group(), 0, 0, 0, wheel);
+            arm.rotation.z = (pair / 5) * Math.PI * 2 + lean;
+            // The spoke's outer end stands farther out than its inner end: the rim's dish.
+            put(object.mesh(spoke, chrome), 0, 0.145, 0.08, arm).rotation.x = 0.22;
+          }
+        put(object.mesh(geometry.cylinder(0.068, 0.072, 0.04, 32), chrome), 0, 0, 0.06, wheel).rotation.x = Math.PI / 2;
+        put(object.mesh(geometry.cylinder(0.034, 0.034, 0.012, 24), trim), 0, 0, 0.082, wheel).rotation.x = Math.PI / 2;
+        for (let k = 0; k < 5; k++) {
+          const turn = (k / 5) * Math.PI * 2 + Math.PI / 5;
+          put(object.mesh(nut, chrome), Math.cos(turn) * 0.047, Math.sin(turn) * 0.047, 0.083, wheel).rotation.x = Math.PI / 2;
+        }
+      };
+      for (const x of WHEELS) for (const side of [-1, 1]) wheelAt(x, side);
+
+      // The car is left out of the capture (`visibleInReflections` false): the cube is made once,
+      // and a car that turns would leave its old pose in it. It stands on the turntable's top.
+      car.traverse((node) => (node.visibleInReflections = false));
+      put(car, 0, 0.03, 0, table);
+
+      // THE CAPTURE (`object.cubeCapture`): the studio's box,
+      // fitted to the softboxes so that their reflections slide as they should while the car
+      // turns — from the cove's wall (x −9) to the open front (x 5.5), from 50 cm under the floor
+      // (more than half the transition: the floor takes the whole cube) to the softboxes above
+      // (4.45 m), and out to the side softboxes (z ±5.5). It is captured from where the car stands,
+      // 70 cm up (the node's place plus `captureOffset`). The engine draws a capture when it is
+      // added and again only when the point it is captured from moves: the world has no call to
+      // capture again where it stands, so after a change of softboxes
+      // the page moves that point by a millimetre to have the cube drawn again.
+      const BOX = { from: [-9, -0.5, -5.5], to: [5.5, 4.45, 5.5] }, EYE = [0, 0.7, 0];
+      const middle = [0, 1, 2].map((q) => (BOX.from[q] + BOX.to[q]) / 2), half = [0, 1, 2].map((q) => (BOX.to[q] - BOX.from[q]) / 2);
+      const studio = object.cubeCapture({ shape: 'box', boxTransitionDistance: 0.5 });
+      studio.position.set(...middle);
+      studio.scale.set(...half);
+      let nudged = 0;
+      const aim = () => (studio.settings.captureOffset = [EYE[0] - middle[0], EYE[1] - middle[1] + nudged * 0.001, EYE[2] - middle[2]]);
+      aim();
+
+      // The orbit keeps inside the ring of softboxes, at the car's height or above, never so high
+      // that it rises over the softboxes overhead.
+      world.camera.position.set(3.3, 1.75, 2.9);
+      world.controls.target.set(0, 0.55, 0);
+      world.camera.lookAt(world.controls.target);
+      world.controls.enablePan = false;
+      world.controls.minDistance = 3.4;
+      world.controls.maxDistance = 5;
+      world.controls.minPolarAngle = 0.75;
+      world.controls.maxPolarAngle = Math.PI / 2 - 0.06;
+
+      // The panel: the softboxes, the paint, the coat, the turntable, and the capture itself —
+      // off, the paint keeps only the softboxes' highlights. The capture joins once the world has
+      // drawn what it holds (`world.awaitPages`): it draws the studio aside, which must be there
+      // to be drawn. Taken out and put back, it is a new capture, drawn again.
+      let lit = [], drawn = false, capturing = false;
+      const showCapture = (on) => {
+        if (on === capturing) return;
+        capturing = on;
+        if (on) world.scene.add(studio);
+        else world.scene.remove(studio);
+      };
+      const panel = controls(
+        {
+          softboxes: ['three', 'top', 'rim'],
+          paint: '#8f1020',
+          coatRoughness: [0, 0.4, 0.03, 0.01],
+          capture: true,
+          turn: true,
+        },
+        (values, key) => {
+          if (!key || key === 'softboxes') {
+            for (const box of lit) world.scene.remove(box);
+            lit = SETUPS[values.softboxes];
+            for (const box of lit) world.scene.add(box);
+            if (key) {
+              nudged = 1 - nudged;
+              aim();
+            }
+          }
+          paint.color.set(values.paint);
+          paint.clearcoatRoughness = values.coatRoughness;
+          showCapture(drawn && values.capture);
+          world.invalidate();
+        },
+      );
+      world.awaitPages().then(() => {
+        drawn = true;
+        showCapture(panel.capture);
+        world.invalidate();
+      });
+
+      const boxes = readout('softboxes'), turned = readout('turned'), captured = readout('captureBox');
+      world.beforeFrame(({ delta }) => {
+        if (panel.turn) {
+          table.rotation.y += Math.min(delta, 0.05) * 0.12;
+          world.invalidate();
+        }
+        boxes(String(lit.length));
+        turned(say('degrees', { a: Math.round(((math.radToDeg(table.rotation.y) % 360) + 360) % 360) }));
+        captured(panel.capture ? say('box', { w: +(2 * half[0]).toFixed(2), h: +(2 * half[1]).toFixed(2), d: +(2 * half[2]).toFixed(2) }) : say('off'));
+      });
+      addEventListener('pagehide', () => world.dispose(), { once: true });
+    </script>
+  </body>
+</html>

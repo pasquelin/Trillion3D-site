@@ -1,0 +1,370 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>A curtain in the sun</title>
+    <meta name="thumbnail" content="2" />
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #9fbbd6;
+      }
+      canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+    <script type="module">
+      import { animation, createWorld, effect, geometry, light, material, math, object, texture, wrap } from '../runtime/engine.js';
+      import { controls, ease, readout, seeded, words } from '../runtime/kit.js';
+
+      const say = words();
+      const world = createWorld('view', { controls: 'orbit' });
+      world.exposure = 1.3;
+      // The sky is the engine's own: the air, scattering the light of the page's sun (the
+      // directional light below, the air's first sun), a layer of fair-weather clouds lit by it,
+      // and the sky's light it gives the garden. The clouds cast no shadow here: the sun's cloud
+      // shadow map is a light's own switch (`castCloudShadows`), off by default.
+      world.scene.sky = {
+        atmosphere: true,
+        sun: false,
+        skyLight: true,
+        clouds: { baseAltitudeKm: 2.2, thicknessKm: 3.5, coverageBias: -0.25 },
+        heightFog: { baseDensity: 0.002, falloff: 0.02 },
+      };
+      // THE SHADOWS. The voile casts a shadow as thin as its weave (see the curtains below): a
+      // translucent object shadow, which the engine draws into the classic shadow maps alone —
+      // so the view takes them (`shadowVirtualEnable: false`, the virtual maps off) and switches
+      // those shadows on (`translucentObjectShadows`): they are a feature of the cascaded maps. On the classic maps, a blended surface reads
+      // the sun's shadow as one filtered read of the map, as the opaque ones do
+      // (`shadowTraceWgsl.ts`, `classic`).
+      world.shadows = { shadowVirtualEnable: false, translucentObjectShadows: true };
+
+      // Pictures made here, a byte per channel (`texture.data`): `texel(x, y)` answers the red,
+      // green, blue and alpha of a texel. A colour is read as sRGB, as a painted picture is;
+      // a relief or a mask as linear data.
+      function paint(side, texel, colour = false) {
+        const bytes = new Uint8Array(side * side * 4);
+        for (let y = 0; y < side; y++)
+          for (let x = 0; x < side; x++) {
+            const [r, g, b, a = 255] = texel(x, y);
+            bytes.set([r, g, b, a].map((v) => Math.round(math.clamp(v, 0, 255))), (y * side + x) * 4);
+          }
+        const picture = texture.data(bytes, side, side, 'rgba');
+        if (colour) picture.colorSpace = 'srgb';
+        picture.wrap = wrap.repeat;
+        return picture;
+      }
+      // Value noise on a lattice of `cells` that wraps round a picture of `side` texels, joined
+      // smoothly between its points (the kit's `ease.smooth`, a smoothstep).
+      const modulo = (i, n) => ((i % n) + n) % n;
+      function tiledNoise(side, cells, seed) {
+        const random = seeded(seed), lattice = Float32Array.from({ length: cells * cells }, random);
+        const at = (i, j) => lattice[modulo(j, cells) * cells + modulo(i, cells)];
+        return (x, y) => {
+          const fx = (x / side) * cells, fy = (y / side) * cells, i = Math.floor(fx), j = Math.floor(fy);
+          const su = ease.smooth(fx - i), sv = ease.smooth(fy - j);
+          return math.lerp(math.lerp(at(i, j), at(i + 1, j), su), math.lerp(at(i, j + 1), at(i + 1, j + 1), su), sv);
+        };
+      }
+      // A normal map from a height field of `side` texels: each texel the way the surface leans
+      // there, −1 … 1 stored as the bytes 0 … 255; `steep` scales the slopes.
+      function relief(side, height, steep) {
+        const field = new Float32Array(side * side);
+        for (let at = 0; at < field.length; at++) field[at] = height(at % side, Math.floor(at / side));
+        const read = (x, y) => field[modulo(y, side) * side + modulo(x, side)];
+        const byte = (value) => (0.5 + value / 2) * 255;
+        return paint(side, (x, y) => {
+          const dx = (read(x + 1, y) - read(x - 1, y)) * steep, dy = (read(x, y + 1) - read(x, y - 1)) * steep, length = Math.hypot(dx, dy, 1);
+          return [byte(-dx / length), byte(-dy / length), byte(1 / length)];
+        });
+      }
+
+      // A GARDEN PERGOLA: a stone patio under a frame of white posts and beams, a lawn round it.
+      const white = material.meshStandard({ color: '#eeebe4', roughness: 0.55 });
+      const put = (shape, matter, x, y, z) => {
+        const mesh = object.mesh(shape, matter);
+        mesh.position.set(x, y, z);
+        world.scene.add(mesh);
+        return mesh;
+      };
+      // The lawn: its colour a picture 16 m a side — broad patches of darker and drier grass,
+      // and a speckle of blades —, its relief another 1.5 m a side, the tufts the low sun picks
+      // out. Each picture repeats over the lawn as often as its own size says (`repeat`).
+      const patches = tiledNoise(512, 5, 1), mottle = tiledNoise(512, 23, 2), dryness = tiledNoise(512, 7, 3), speckle = seeded(4);
+      const lawnColour = paint(512, (x, y) => {
+        const shade = 0.45 * patches(x, y) + 0.35 * mottle(x, y) + 0.2 * speckle();
+        const dry = 0.55 * ease.smooth(math.clamp((dryness(x, y) - 0.55) / 0.3, 0, 1));
+        const green = [math.lerp(52, 96, shade), math.lerp(86, 136, shade), math.lerp(34, 56, shade)];
+        return green.map((v, c) => math.lerp(v, [134, 138, 72][c], dry) * (0.9 + 0.2 * speckle()));
+      }, true);
+      const tufts = tiledNoise(256, 96, 5), clumps = tiledNoise(256, 24, 6);
+      const lawnRelief = relief(256, (x, y) => 0.65 * tufts(x, y) + 0.35 * clumps(x, y), 3);
+      const LAWN = 1800;
+      lawnColour.repeat.set(LAWN / 16, LAWN / 16);
+      lawnRelief.repeat.set(LAWN / 1.5, LAWN / 1.5);
+      const lawn = put(geometry.plane(LAWN, LAWN, 48, 48), material.meshStandard({ map: lawnColour, normalMap: lawnRelief, normalScale: 0.7, roughness: 0.95 }), 0, 0, 0);
+      lawn.rotation.x = -Math.PI / 2;
+      // The patio: a slab of stone, its top laid with flags — a picture of the whole 4.4 m
+      // square, rows of random depth cut into flags of random width, each of its own tone, the
+      // joints between them sunk in the relief.
+      const PATIO = 4.4, FLAGS = 512, cut = seeded(7), rows = [];
+      for (let y = 0; y < FLAGS; ) {
+        const deep = Math.min(FLAGS - y, Math.round((0.4 + 0.25 * cut()) * (FLAGS / PATIO)));
+        const edges = [0];
+        for (let x = 0; x < FLAGS; ) edges.push((x = Math.min(FLAGS, x + Math.round((0.4 + 0.45 * cut()) * (FLAGS / PATIO)))));
+        rows.push({ top: y, bottom: (y += deep), edges, tones: edges.map(() => 0.84 + 0.22 * cut()) });
+      }
+      // A texel's flag tone and its distance in texels to the nearest joint.
+      const flagAt = (x, y) => {
+        const row = rows.find((r) => y < r.bottom);
+        let k = 1;
+        while (row.edges[k] <= x) k++;
+        return { tone: row.tones[k], gap: Math.min(x - row.edges[k - 1], row.edges[k] - 1 - x, y - row.top, row.bottom - 1 - y) };
+      };
+      const grit = tiledNoise(FLAGS, 64, 8), grain = seeded(9);
+      const flagColour = paint(FLAGS, (x, y) => {
+        const { tone, gap } = flagAt(x, y);
+        if (gap < 1) return [118, 110, 96];
+        const t = tone * (0.94 + 0.08 * grit(x, y) + 0.04 * grain());
+        return [200 * t, 188 * t, 164 * t];
+      }, true);
+      const flagRelief = relief(FLAGS, (x, y) => ease.smooth(math.clamp(flagAt(x, y).gap / 3, 0, 1)) + 0.04 * grit(x, y), 1.2);
+      put(geometry.box(PATIO, 0.118, PATIO), material.meshStandard({ color: '#c4b9a3', roughness: 0.85 }), 0, 0.059, 0);
+      const flags = put(geometry.plane(PATIO, PATIO), material.meshStandard({ map: flagColour, normalMap: flagRelief, roughness: 0.82 }), 0, 0.12, 0);
+      flags.rotation.x = -Math.PI / 2;
+      const SPAN = 1.6, TOP = 2.72;
+      for (const x of [-SPAN, SPAN]) for (const z of [-SPAN, SPAN]) put(geometry.box(0.14, TOP, 0.14), white, x, TOP / 2, z);
+      for (const z of [-SPAN, SPAN]) put(geometry.box(3.7, 0.2, 0.12), white, 0, TOP + 0.1, z);
+      for (const x of [-SPAN, SPAN]) put(geometry.box(0.12, 0.2, 3.7), white, x, TOP + 0.1, 0);
+      for (let k = -3; k <= 3; k++) put(geometry.box(0.06, 0.12, 3.9), white, k * 0.5, TOP + 0.26, 0);
+      // A round table and its jug, for something to see through the voile.
+      const table = material.meshStandard({ color: '#f4f1ea', roughness: 0.4 });
+      put(geometry.cylinder(0.5, 0.5, 0.04, 64), table, 0.2, 0.86, -0.3);
+      put(geometry.cylinder(0.05, 0.07, 0.72, 24), table, 0.2, 0.48, -0.3);
+      put(geometry.cylinder(0.26, 0.3, 0.04, 48), table, 0.2, 0.14, -0.3);
+      put(geometry.lathe([[0.001, 0], [0.07, 0], [0.09, 0.08], [0.07, 0.2], [0.045, 0.26], [0.055, 0.3]], 48), material.meshStandard({ color: '#2f5f8f', roughness: 0.25 }), 0.35, 0.88, -0.4);
+
+      // Spruces round the garden, on the lawn 34 to 64 m out: one compiled tree drawn at forty
+      // places (`object.instances`), for something to see through the voile. Their shadows, long
+      // in a low sun, would cross the pergola as blots on the curtains: they cast none. The
+      // tree's load starts here; the page builds the rest while it comes, and plants it at the end.
+      const spruceLoad = world.scene.load('../assets/examples/a-forest-of-one-tree/cache/native/full/manifest.json');
+      const grove = seeded(5), TREES = 40, stands = new Float32Array(TREES * 16);
+      for (let k = 0; k < TREES; k++) {
+        const turn = (k / TREES) * Math.PI * 2 + grove() * 0.12, far = 34 + grove() * 30, size = 0.9 + grove() * 0.7;
+        // Each tree turned about its trunk by an angle of its own, scaled, a little taller or shorter.
+        const angle = grove() * Math.PI * 2, c = Math.cos(angle), s = Math.sin(angle);
+        stands.set([c * size, 0, -s * size, 0, 0, size * (0.9 + grove() * 0.3), 0, 0, s * size, 0, c * size, 0, far * Math.sin(turn), 0, -far * Math.cos(turn), 1], k * 16);
+      }
+
+      // THE WEAVE, up close: a picture of an open voile 8 cm a side, tiled — warp and weft
+      // threads 2.5 mm apart, and slubs, weft threads that swell for a stretch as a linen
+      // thread does. Its alpha is the share of each texel the threads cover (alpha is never
+      // read as sRGB, so it stays a plain share); seen from afar, the picture's smaller levels
+      // average it, and the voile is as close as its weave says.
+      const THREADS = 256, PITCH = 8, slub = seeded(11);
+      const slubs = Array.from({ length: THREADS / PITCH }, () => ({ start: slub() * THREADS, length: (0.2 + 0.5 * slub()) * THREADS, swell: slub() < 0.35 ? 0.6 + 0.6 * slub() : 0 }));
+      // A thread of half width `half` texels: covers a texel whose centre lies within it, half
+      // a texel either side of its edge.
+      const thread = (offset, half) => math.clamp(half - Math.abs(offset) + 0.5, 0, 1);
+      let covered = 0;
+      const weavePicture = paint(THREADS, (x, y) => {
+        const row = Math.floor(y / PITCH), s = slubs[row], into = modulo(x - s.start, THREADS) / s.length;
+        const swell = into < 1 ? s.swell * Math.sin(Math.PI * into) : 0;
+        const warp = thread((x % PITCH) + 0.5 - PITCH / 2, 1.2), weft = thread((y % PITCH) + 0.5 - PITCH / 2, 1.2 + swell);
+        const share = 1 - (1 - warp) * (1 - weft);
+        covered += share;
+        return [255, 255, 255, 255 * share];
+      });
+      // The share the threads cover over the whole picture: what the readout reports at a distance.
+      const THREAD_SHARE = covered / (THREADS * THREADS);
+
+      // THE THIN TRANSLUCENT MODEL: a sheet with no
+      // thickness that does two things at once. Its fibres are a lit layer, as any surface is: the
+      // `opacity` output says how much of the sheet they cover, `baseColor` their colour, and the
+      // `subsurfaceColor` output the light they pass from the side the sun is on to the other, so
+      // the voile glows from behind — the engine lays all the fibres' light at their opacity, so
+      // an open weave glows less. Between the fibres, the sheet filters what lies beyond:
+      // `transmittanceColor` is the colour the scene behind is multiplied by, seen square on
+      // (seen slanting, the light crosses more of it, and less gets through), on top of what the
+      // fibres hide, and `surfaceCoverage` how much of the pixel the sheet covers at all — all of
+      // it here. A surface whose graph wires one of the model's two outputs is drawn so, in the
+      // transparent pass, multiplying and adding to the image in one blend; the material names
+      // the model too (`shadingModel`), though it is the outputs that make it thin translucent.
+      const voile = material.graph('surface');
+      const tint = voile.channel(voile.vectorParameter('tint', [1, 1, 1, 1]), 'rgb');
+      // The curtains' texture coordinates are in metres: across the panel, and up from the hem.
+      const at = voile.texCoord(0);
+      const across = voile.componentMask(at, 'r'), up = voile.componentMask(at, 'g');
+      // The fibres: the threads' picture, spread round the weave the reader sets — the gaps
+      // between the threads at 0.4 of it, the threads at 1.6, the voile as a whole at the weave.
+      const threads = voile.channel(voile.textureSample(weavePicture, { uv: voile.multiply(at, 1 / 0.08) }), 'a');
+      const open = voile.multiply(voile.scalarParameter('weave', 0.4), voile.add(0.4, voile.multiply(threads, 1.2 * (0.5 / THREAD_SHARE))));
+      // A stripe woven twice as close, a centimetre wide every 6 cm across.
+      const stripe = voile.power(voile.add(0.5, voile.multiply(0.5, voile.sine(voile.divide(across, 0.06), 1))), 12);
+      // The hem, the cloth turned twice over its last 6 cm, and the heading tape under the rod,
+      // 7 cm: woven nearly solid.
+      const HIGH = 2.43;
+      const hem = voile.saturate(voile.multiply(voile.subtract(0.065, up), 200));
+      const heading = voile.saturate(voile.multiply(voile.subtract(up, HIGH - 0.075), 200));
+      const fibres = voile.saturate(voile.lerp(voile.multiply(open, voile.add(1, stripe)), 0.92, voile.max(hem, heading)));
+      voile.output('baseColor', tint);
+      voile.output('roughness', voile.constant(0.9));
+      voile.output('specular', voile.constant(0.3));
+      voile.output('opacity', fibres);
+      voile.output('subsurfaceColor', voile.multiply(tint, voile.scalarParameter('glow', 0.85)));
+      // The light between the threads passes white; through them, tinted: the filter turns from
+      // white to the voile's colour as the fibres close.
+      voile.output('transmittanceColor', voile.lerp(voile.constant(1, 1, 1), tint, voile.saturate(voile.multiply(fibres, 1.2))));
+      voile.output('surfaceCoverage', voile.constant(1));
+      // The material's own roughness factor is left below 0.3 on purpose (the graph's 0.9 shades
+      // the voile): a transmissive surface at least that rough is taken for frosted glass
+      // (`castsFrosted`, `transparentShadow.ts`, which reads the factor, 1 by default) and cast
+      // into the shadow maps whole, as an opaque sheet. Below it, the voile casts into them
+      // nothing, and its shadow is the translucent one: the opacity of its fibres, at full
+      // strength (`translucentShadowDensityScale` 1, 0.5 by default), starting 2 cm past the
+      // cloth along the light (`translucentShadowStartOffset`, 100 cm by default, which would
+      // leave the patio unshadowed for a metre behind the hems).
+      const sheer = material.meshStandard({ graph: voile, shadingModel: 'thinTranslucent', side: 'double', roughness: 0.2, translucentShadowDensityScale: 1, translucentShadowStartOffset: 2 });
+
+      // THE CURTAINS: one panel on each of three sides, hung from a rod under the beam, gathered
+      // into pleats that loosen toward the hem. Each carries a second shape, a morph target, in
+      // which the breeze has pushed its lower half in and to the side: the breeze below plays it.
+      // A panel is 2.9 m wide, so that the back one and a side one leave a gap in the corner,
+      // and its hem hangs a centimetre above the flags.
+      const WIDE = 2.9, COLUMNS = 160, ROWS = 64;
+      function curtainShape(seed, billow) {
+        const random = seeded(seed), phase = random() * Math.PI * 2, drift = random() * Math.PI * 2;
+        // A flat sheet of the engine's (`geometry.plane`), COLUMNS by ROWS cells, every vertex then
+        // moved into the folds; its texture point says where the vertex stands, `u` across and
+        // `v` up. The rest and the blown shape are built alike, vertex for vertex, as a morph
+        // target must be.
+        const shape = geometry.plane(WIDE, HIGH, COLUMNS, ROWS);
+        const position = shape.getAttribute('position'), uv = shape.getAttribute('uv');
+        for (let k = 0; k < position.count; k++) {
+          const u = uv.getX(k), v = uv.getY(k), down = 1 - v;
+          // Pleats: a fold every 30 cm or so, gathered tight at the rod, rounder and wider
+          // below, never quite even, and flat at the panel's two edges.
+          const folds = 10 + 0.5 * Math.sin(u * 7 + phase);
+          const depth = (0.03 + 0.05 * down ** 0.7) * Math.min(1, u * 14, (1 - u) * 14);
+          let z = depth * Math.sin(u * Math.PI * 2 * folds + down * 0.9 * Math.sin(u * 5 + drift)) + 0.02 * down * Math.sin(u * 13 + drift) * Math.min(1, u * 14, (1 - u) * 14);
+          let x = (u - 0.5) * WIDE;
+          if (billow) {
+            const lift = down ** 1.6 * Math.sin(Math.PI * u) ** 0.8;
+            z += 0.5 * lift;
+            x += 0.18 * lift * Math.sin(u * 3 + drift);
+          }
+          // Hung from its top edge, the hem HIGH below; its texture point in metres, across the
+          // panel and up from the hem.
+          position.setXYZ(k, x, HIGH * v - HIGH, z);
+          uv.setXY(k, u * WIDE, v * HIGH);
+        }
+        position.needsUpdate = uv.needsUpdate = true;
+        shape.computeVertexNormals();
+        return shape;
+      }
+      const SIDES = [
+        { x: 0, z: -SPAN + 0.1, turn: 0 },
+        { x: -SPAN + 0.1, z: 0, turn: Math.PI / 2 },
+        { x: SPAN - 0.1, z: 0, turn: -Math.PI / 2 },
+      ];
+      const rod = geometry.cylinder(0.018, 0.018, 3.3, 16);
+      const curtains = SIDES.map(({ x, z, turn }, n) => {
+        const rest = curtainShape(n + 3, false), blown = curtainShape(n + 3, true);
+        const shift = blown.getAttribute('position');
+        shift.name = 'breeze';
+        rest.morphAttributes.position = [shift];
+        rest.morphAttributes.normal = [blown.getAttribute('normal')];
+        // The voile's shadow: a volumetric translucent shadow (`castVolumetricTranslucentShadow`,
+        // with `castShadow`, on by default), the opacity of its fibres drawn from the sun into a
+        // shadow of its own, read where the sun's shadow falls: the patio behind a curtain gets
+        // the sun the fibres let through. It is grey, not tinted: the shadow holds how much
+        // light is stopped, not its colour. A caster also enters the scene of the distance
+        // fields, which the view probes and the far shadows march as solid: the voile stays out
+        // of it (`affectDistanceFieldLighting`), so that it is never taken for a wall.
+        const curtain = object.mesh(rest, sheer);
+        curtain.castVolumetricTranslucentShadow = true;
+        curtain.affectDistanceFieldLighting = false;
+        curtain.position.set(x, TOP - 0.16, z);
+        curtain.rotation.y = turn;
+        const bar = object.mesh(rod, white);
+        bar.position.set(x, TOP - 0.13, z);
+        bar.rotation.set(0, turn, Math.PI / 2);
+        world.scene.add(curtain, bar);
+        return curtain;
+      });
+
+      // THE BREEZE: one clip a curtain, its morph weight rising and falling, each curtain at its
+      // own time.
+      const BREATH = 5.5, STEPS = 33;
+      const times = Array.from({ length: STEPS }, (_, k) => (k / (STEPS - 1)) * BREATH);
+      const gust = animation.clip('breeze', BREATH, [
+        animation.weightsTrack('.morphTargetInfluences', times, times.map((t) => 0.5 - 0.5 * Math.cos((t / BREATH) * Math.PI * 2) * (0.8 + 0.2 * Math.sin((t / BREATH) * Math.PI * 6)))),
+      ]);
+      const breezes = curtains.map((curtain, n) => animation.createMixer(curtain).clipAction(gust).play().seek(n * 1.7 + 1));
+
+      // THE SUN: the air's first sun, low in the sky behind the back curtain at first.
+      const sun = light.directional({ color: '#fff1de', intensity: 6, castShadow: true, atmosphereSunIndex: 0 });
+      world.scene.add(sun);
+      world.effects.add(effect.bloom({ intensity: 0.06 }));
+
+      // The camera low before the pergola, a little to the right, so that the back curtain is
+      // seen whole between the front posts; turned round a point left of the pergola, so that
+      // at the first view it stands right of the stats panel and under the banner.
+      world.camera.position.set(0.7, 1.7, 7.4);
+      world.controls.target.set(-0.7, 1.38, -0.4);
+      world.controls.minDistance = 1.5;
+      world.controls.maxDistance = 14;
+      world.controls.maxPolarAngle = Math.PI / 2 - 0.03;
+
+      // What the graph gives now: how much of the voile its fibres cover on average, between the
+      // stripes and in them; and which face of the back curtain the sun is on. Both follow the panel.
+      let fibresCover = null, backCurtain = null;
+      const tell = (weave) => {
+        fibresCover?.(`${Math.round(100 * Math.min(1, weave))}–${Math.round(100 * Math.min(1, 2 * weave))} %`);
+        backCurtain?.(say(sun.position.z < 0 ? 'through' : 'face'));
+      };
+      const VOILES = { apricot: '#f6c896', linen: '#f3eee2', rose: '#f3bcc3', sea: '#b4dedd' };
+      const ui = controls(
+        {
+          voile: Object.keys(VOILES),
+          sunHeight: [4, 70, 12, 1],
+          sunTurn: [-180, 180, 24, 1],
+          weave: [0.05, 0.8, 0.4, 0.01],
+          breeze: true,
+        },
+        (values) => {
+          const colour = math.color(VOILES[values.voile]);
+          voile.set('tint', [colour.r, colour.g, colour.b, 1]);
+          voile.set('weave', values.weave);
+          // The sun's turn is counted from straight behind the back curtain, as the camera first
+          // stands: 0° behind it, 180° behind the camera.
+          const up = math.degToRad(values.sunHeight), round = math.degToRad(values.sunTurn);
+          sun.position.set(40 * Math.cos(up) * Math.sin(round), 40 * Math.sin(up), -40 * Math.cos(up) * Math.cos(round));
+          for (const breeze of breezes) breeze.timeScale = values.breeze ? 1 : 0;
+          tell(values.weave);
+          world.invalidate();
+        },
+      );
+      fibresCover = readout('fibres');
+      backCurtain = readout('backCurtain');
+      tell(ui.weave);
+      addEventListener('pagehide', () => world.dispose(), { once: true });
+
+      // The spruces, once their tree has come: the loaded model hidden, its forty copies drawn.
+      const spruce = await spruceLoad;
+      spruce.visible = false;
+      const trees = object.instances(spruce, { capacity: TREES });
+      trees.setMatrices(stands);
+      trees.castShadow = false;
+      world.scene.add(trees);
+    </script>
+  </body>
+</html>

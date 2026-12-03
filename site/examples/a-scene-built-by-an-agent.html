@@ -1,0 +1,667 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>A scene built by an agent</title>
+    <meta name="thumbnail" content="5" />
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #2a2d33;
+      }
+      canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+      }
+      p.credit {
+        position: absolute;
+        bottom: 0;
+        margin: 0.5rem;
+        color: white;
+        font: 12px system-ui;
+      }
+      p.credit a {
+        color: inherit;
+      }
+      #agent {
+        position: absolute;
+        top: 0.75rem;
+        right: 0.75rem;
+        box-sizing: border-box;
+        width: 24rem;
+        max-width: calc(100vw - 1.5rem);
+        height: calc(100% - 1.5rem);
+        border: 1px solid rgb(255 255 255 / 0.1);
+        border-radius: 0.6rem;
+        background: rgb(14 17 24 / 0.86);
+        backdrop-filter: blur(10px);
+        color: #e5e7eb;
+        font: 12px/1.4 system-ui, sans-serif;
+      }
+      /* The panel's layout is its frame's: the panel itself keeps the display a capture of the
+         view sets to none (\`[data-example-overlay]\`). */
+      #agent .frame {
+        display: flex;
+        flex-direction: column;
+        height: 100%;
+      }
+      #agent .bar {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 0.35rem;
+        align-items: center;
+        padding: 0.5rem 0.7rem;
+        border-bottom: 1px solid rgb(255 255 255 / 0.1);
+      }
+      #agent .bar .tabs {
+        display: flex;
+        flex: 1;
+        gap: 0.2rem;
+      }
+      #agent button,
+      #agent select,
+      #agent input,
+      #agent textarea {
+        box-sizing: border-box;
+        border: 1px solid rgb(255 255 255 / 0.18);
+        border-radius: 0.35rem;
+        background: rgb(0 0 0 / 0.3);
+        color: inherit;
+        font: inherit;
+        padding: 0.15rem 0.45rem;
+      }
+      #agent button {
+        cursor: pointer;
+      }
+      #agent button[aria-pressed='true'] {
+        border-color: #3b82f6;
+        background: #3b82f6;
+        color: #fff;
+      }
+      #agent button.go {
+        border-color: #22c55e;
+        background: rgb(34 197 94 / 0.2);
+      }
+      #agent .page {
+        display: none;
+        flex: 1;
+        flex-direction: column;
+        gap: 0.4rem;
+        min-height: 0;
+        padding: 0.5rem 0.7rem;
+      }
+      #agent .page.shown {
+        display: flex;
+      }
+      #agent .line {
+        display: flex;
+        gap: 0.35rem;
+        align-items: center;
+      }
+      #agent .line > select,
+      #agent .line > input {
+        flex: 1;
+        min-width: 0;
+      }
+      #agent textarea {
+        height: 11rem;
+        resize: vertical;
+        font: 11px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace;
+        white-space: pre;
+      }
+      #agent .note {
+        margin: 0;
+        opacity: 0.7;
+      }
+      #agent .log,
+      #agent pre {
+        flex: 1;
+        min-height: 0;
+        margin: 0;
+        overflow: auto;
+        padding: 0.35rem 0.45rem;
+        border-radius: 0.35rem;
+        background: rgb(0 0 0 / 0.32);
+        font: 11px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace;
+        white-space: pre-wrap;
+        word-break: break-word;
+      }
+      #agent .log .turn {
+        margin: 0 0 0.45rem;
+        padding-left: 0.45rem;
+        border-left: 2px solid #60a5fa;
+      }
+      #agent .log .turn.result {
+        border-left-color: #34d399;
+      }
+      #agent .log .turn.refused {
+        border-left-color: #f87171;
+      }
+      #agent .log .who {
+        display: block;
+        opacity: 0.6;
+        font-family: system-ui, sans-serif;
+      }
+      #agent ul {
+        flex: 0 0 auto;
+        max-height: 40%;
+        margin: 0;
+        overflow: auto;
+        padding: 0;
+        list-style: none;
+      }
+      #agent li {
+        padding: 0.1rem 0.35rem;
+        border-radius: 0.25rem;
+        font: 11px ui-monospace, SFMono-Regular, Menlo, monospace;
+        cursor: pointer;
+      }
+      #agent li:hover,
+      #agent li[aria-selected='true'] {
+        background: rgb(59 130 246 / 0.3);
+      }
+      #agent li.idle {
+        opacity: 0.5;
+      }
+      #agent footer {
+        padding: 0.4rem 0.7rem;
+        border-top: 1px solid rgb(255 255 255 / 0.1);
+        opacity: 0.8;
+      }
+      html[data-panels='hidden'] #agent {
+        display: none;
+      }
+      @media (max-width: 640px) {
+        #agent {
+          top: auto;
+          bottom: 0.75rem;
+          height: 50%;
+        }
+        #agent textarea {
+          height: 6rem;
+        }
+      }
+    </style>
+    <script>
+      // The page hosting the example may hide its panels; it says so as the frame loads, before the
+      // module below has run, so the choice is heard here and kept on the document.
+      addEventListener('message', (event) => {
+        if (event.source !== parent || event.data?.type !== 'trillion3d:controls') return;
+        document.documentElement.dataset.panels = event.data.visible ? 'shown' : 'hidden';
+      });
+    </script>
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+    <aside id="agent" data-example-overlay></aside>
+    <p class="credit">
+      Hero © Alban Pasquelin —
+      <a href="https://polyformproject.org/licenses/noncommercial/1.0.0/">PolyForm Noncommercial 1.0.0</a>.
+    </p>
+    <script type="module">
+      import { animation, createWorld, fields, geometry, light, material, metric, object, terrain } from '../runtime/engine.js';
+      import { getTrillion3dLlmPrompt, getTrillion3dTools, toAnthropicTool, toGeminiTool, toMcpTool, toOpenAiTool, WORLD_OPTION_PLACES } from '../runtime/tools.js';
+      import { words } from '../runtime/kit.js';
+      const say = words();
+
+      // THE ENGINE'S AGENT TOOLS (`trillion3d/llm`), as an agent loop uses them: tool definitions to
+      // hand a model, a system prompt to prime it, and the calls it answers with, which the host
+      // executes and answers in turn — Claude's tool use, OpenAI's function calling, Gemini's
+      // function declarations, the Model Context Protocol's `tools/call`.
+      // - `getTrillion3dTools(format)`: the engine's 70 tools (`trillion3d_*`), each a name, a
+      //   description and a JSON Schema of its arguments, written in the shape the provider reads
+      //   ('anthropic', 'openai', 'gemini', 'mcp', or the plain 'json-schema');
+      // - `toAnthropicTool`, `toOpenAiTool`, `toGeminiTool`, `toMcpTool`: one plain tool written
+      //   in that shape, as `getTrillion3dTools` writes each — the Tools tab prints the one picked;
+      // - `getTrillion3dLlmPrompt()`: the system prompt, the engine's principles and budgets;
+      // - the execution is the host's: here, this page.
+      // NO MODEL RUNS IN THIS PAGE, and none is asked: it holds no key and calls no service. The
+      // calls below are examples written for it, or the reader's own; the page runs them as a host
+      // runs a model's, writes each turn as that provider writes it, and answers with what the
+      // engine did or the engine's refusal.
+      const world = createWorld('view', { controls: 'orbit' });
+      world.exposure = 'auto';
+
+      // THE SET, before any call: Hero on a round stone dais under the engine's sky
+      // (`world.scene.sky`: the atmosphere, the sky light it lights, a thin height fog), lit by a
+      // high sun, a flat meadow running to the horizon. The land the calls build stands on it.
+      const MEADOW = [0.05, 0.085, 0.025];
+      world.scene.sky = { atmosphere: { groundAlbedo: MEADOW }, sun: false, skyLight: true, clouds: false, heightFog: { baseDensity: 0.012, falloff: 0.12 } };
+      // The sun the page starts with, a directional light the atmosphere takes as its own (its disc,
+      // the sky's colour): listed among the lights by its id, 'sun', so a call may take it away.
+      const sun = light.directional({ color: '#fff4e2', intensity: 10, castShadow: true, position: [-40, 62, 34] });
+      world.scene.add(sun);
+      // The meadow round any terrain: a field 4 km wide, its top 0.4 m under the terrain's flat
+      // ground, of the grass the terrain's own first layer is drawn with.
+      const grassOf = (g) => g.lerp(g.constant(0.035, 0.07, 0.02), g.constant(0.085, 0.14, 0.035), g.noise({ scale: 0.12, levels: 3, outputMin: 0, outputMax: 1, turbulence: false }));
+      const fieldLook = material.graph('surface');
+      fieldLook.output('baseColor', grassOf(fieldLook));
+      fieldLook.output('roughness', fieldLook.constant(0.95));
+      const field = object.mesh(geometry.box(4000, 0.2, 4000), material.meshStandard({ graph: fieldLook }));
+      field.position.y = -0.5;
+      field.castShadow = false;
+      const dais = object.mesh(geometry.cylinder(1.6, 1.75, 0.7, 64), material.meshStandard({ color: '#a59d90', roughness: 0.7 }));
+      dais.position.y = -0.11;
+      world.scene.add(field, dais);
+      const hero = await world.scene.load('../assets/examples/hero/cache/native/full/manifest.json', { position: [0, 0.24, 0] });
+      hero.rotation.y = 0.35;
+      const idle = hero.animations.find((clip) => clip.name === 'idle');
+      if (!idle) throw new Error('Hero must keep its idle');
+      animation.createMixer(hero).clipAction(idle).play();
+      world.camera.position.set(3.4, 2.3, 7.6);
+      world.controls.target.set(-0.3, 1.4, -1.5);
+      world.controls.minDistance = 2.5;
+      world.controls.maxDistance = 60;
+      world.controls.maxPolarAngle = Math.PI / 2 - 0.05;
+
+      // THE HOST: what this page does with each call, and what it answers — a value a model reads
+      // (JSON), never a sentence. Most tools write settings of the world, each argument a world
+      // option whose place the engine publishes (`WORLD_OPTION_PLACES`): a family of the settings by
+      // name (`fields()`: `byName.settings.set(world, family, field, value)`), a member of the world
+      // (`budget.geometryPool`), or `readOnce`, `createWorld`'s alone. So fifty of them run through
+      // one path, no line of it naming a setting. What the host itself refuses (an id it does not
+      // hold) is said in the page's words; what the engine refuses, in the engine's.
+      const byName = await fields();
+      const written = [];
+      // A member's value before the calls first wrote it, to give it back: a member takes no `null`.
+      const before = new Map();
+      const refuse = (key, values) => {
+        throw new TypeError(say(key, values));
+      };
+      function writeOption(field, value) {
+        const place = WORLD_OPTION_PLACES[field];
+        if (!place) refuse('noOption', { field });
+        if (place.readOnce) refuse('readOnce', { field });
+        if (place.member) {
+          const path = place.member.split('.'), last = path.pop(), owner = path.reduce((at, key) => at[key], world);
+          if (!before.has(field)) before.set(field, owner[last]);
+          owner[last] = value;
+        } else byName.settings.set(world, place.family, field, value);
+        written.push(field);
+      }
+
+      // The lights, by id: the page's sun, and those the calls add. A light's arguments are the
+      // engine's scene light (`SceneLight`), some of whose names differ from the page's lights, as
+      // the engine's own record of a light pairs them (`lightRecord.ts`): its maker by `kind`,
+      // `direction` the way from its position to its `target`, `range` its `distance`, `castsShadow`
+      // its `castShadow`, and the emitter's `emitterRadius`, `emitterSoftRadius` and `emitterLength`
+      // its `radius`, `softRadius` and `tubeLength`. Every other one is written on the light by its
+      // name (`byName.set(lamp, name, value)`), refused by the engine where the light has none.
+      const OWN = new Map([['sun', sun]]);
+      const lights = new Map(OWN);
+      const MADE = new Set(['id', 'kind', 'color', 'intensity', 'position', 'direction', 'range', 'castsShadow', 'intensityUnits', 'innerConeAngle', 'outerConeAngle']);
+      const RENAMED = { emitterRadius: 'radius', emitterSoftRadius: 'softRadius', emitterLength: 'tubeLength' };
+
+      // The terrains, by id (`terrain.create`): the create tool names
+      // every field of `TerrainOptions` but its material, an object of the page. The host dresses
+      // it: each layer by its name from a palette of grounds (an unknown name grey), mixed by the
+      // weights the calls paint (`land.blendLayers`), the first
+      // layer showing where nothing is painted. And it places it: centred under the dais, which
+      // its answer says. The other terrain tools dispatch as the engine's own schema test does.
+      const terrains = new Map();
+      const GROUNDS = {
+        grass: grassOf,
+        rock: (g) => g.multiply(g.constant(0.25, 0.235, 0.22), g.noise({ scale: 0.5, levels: 3, outputMin: 0.65, outputMax: 1.25, turbulence: false })),
+        sand: (g) => g.lerp(g.constant(0.38, 0.31, 0.2), g.constant(0.52, 0.44, 0.3), g.noise({ scale: 0.8, levels: 3, outputMin: 0, outputMax: 1, turbulence: false })),
+        dirt: (g) => g.lerp(g.constant(0.09, 0.06, 0.035), g.constant(0.16, 0.11, 0.065), g.noise({ scale: 0.4, levels: 3, outputMin: 0, outputMax: 1, turbulence: false })),
+        snow: (g) => g.constant(0.82, 0.84, 0.88),
+      };
+      const ROUGH = { grass: 0.95, rock: 0.75, sand: 1, dirt: 0.9, snow: 0.6 };
+      function dress(land) {
+        const g = material.graph('surface');
+        const colours = land.layers.map(({ name }) => (GROUNDS[name] ?? ((g) => g.constant(0.2, 0.2, 0.2)))(g));
+        const cover = g.clamp(land.blendLayers(g, land.layers.map(() => g.constant(1))), 0, 1);
+        g.output('baseColor', g.add(g.multiply(colours[0], g.oneMinus(cover)), land.blendLayers(g, colours)));
+        const rough = land.layers.map(({ name }) => g.constant(ROUGH[name] ?? 0.9));
+        g.output('roughness', g.add(g.multiply(rough[0], g.oneMinus(cover)), land.blendLayers(g, rough)));
+        land.material = material.meshStandard({ graph: g });
+      }
+      const landOf = (id) => terrains.get(id) ?? refuse('noTerrain', { id });
+      const region = ({ x, z, width, depth }) => ({ x, z, width, depth });
+
+      // Each tool the page runs beside the setting tools, and its answer.
+      const HOST = {
+        trillion3d_set_temporal_antialiasing: ({ enabled }) => {
+          world.temporalAntialiasing = enabled;
+          written.push('temporalAntialiasing');
+          return { temporalAntialiasing: world.temporalAntialiasing };
+        },
+        trillion3d_add_light: (input) => {
+          const { id, kind, color, intensity, position, direction, range, castsShadow, intensityUnits, innerConeAngle, outerConeAngle } = input;
+          if (lights.has(id)) refuse('lightTaken', { id });
+          const at = position ?? (direction ? direction.map((d) => -d * 60) : [0, 10, 0]);
+          const target = direction ? at.map((p, k) => p + direction[k]) : undefined;
+          // The tool's colour is linear, 0 to 1 a channel: as the engine's colour takes a list of three.
+          const common = { color, intensity, position: at, castShadow: castsShadow ?? false };
+          const lamp =
+            kind === 'directional'
+              ? light.directional({ ...common, target })
+              : kind === 'spot'
+                ? light.spot({ ...common, target, distance: range, intensityUnits, innerConeAngle, outerConeAngle })
+                : light.point({ ...common, distance: range, intensityUnits });
+          for (const [name, value] of Object.entries(input)) if (!MADE.has(name)) byName.set(lamp, RENAMED[name] ?? name, value);
+          world.scene.add(lamp);
+          lights.set(id, lamp);
+          return { added: id, kind };
+        },
+        trillion3d_remove_light: ({ id }) => {
+          const lamp = lights.get(id) ?? refuse('noLight', { id });
+          world.scene.remove(lamp);
+          lights.delete(id);
+          return { removed: id };
+        },
+        trillion3d_create_terrain: async ({ id, ...options }) => {
+          if (terrains.has(id)) refuse('terrainTaken', { id });
+          const land = await terrain.create(world, options);
+          const { componentsX, componentsZ, grain, quad, samplesX, samplesZ } = land.grid;
+          const size = [componentsX * grain * quad, componentsZ * grain * quad];
+          land.position.set(-size[0] / 2, 0, -size[1] / 2);
+          dress(land);
+          terrains.set(id, land);
+          return { created: id, samples: [samplesX, samplesZ], metres: size, corner: [land.position.x, 0, land.position.z], layers: land.layers.map(({ name }) => name) };
+        },
+        trillion3d_dispose_terrain: ({ id }) => {
+          landOf(id).dispose();
+          terrains.delete(id);
+          return { disposed: id };
+        },
+        trillion3d_write_terrain_heights: (a) => (landOf(a.id).writeHeights(a, a.heights), { written: a.id, heights: region(a) }),
+        trillion3d_write_terrain_offsets: (a) => (landOf(a.id).writeOffsets(a, a.offsets), { written: a.id, offsets: region(a) }),
+        trillion3d_write_terrain_weights: (a) => (landOf(a.id).writeWeights(a.layer, a, a.weights), { written: a.id, layer: landOf(a.id).layers[a.layer]?.name ?? a.layer, weights: region(a) }),
+        trillion3d_write_terrain_holes: (a) => (landOf(a.id).writeHoles(a, a.holes), { written: a.id, holes: region(a) }),
+        trillion3d_set_terrain_component: (a) => (landOf(a.id).setComponent(a.x, a.z, a.present), { id: a.id, component: [a.x, a.z], present: a.present }),
+        trillion3d_set_terrain_loading_range: (a) => ((landOf(a.id).loadingRange = a.loadingRange), { id: a.id, loadingRange: a.loadingRange }),
+        trillion3d_set_terrain_physical_material: (a) => ((landOf(a.id).physicalMaterial = a.physicalMaterial), { id: a.id, physicalMaterial: a.physicalMaterial ?? null }),
+        trillion3d_set_terrain_component_physical_material: (a) => (landOf(a.id).setComponentPhysicalMaterial(a.x, a.z, a.physicalMaterial), { id: a.id, component: [a.x, a.z], physicalMaterial: a.physicalMaterial ?? null }),
+        trillion3d_get_terrain_surface: (a) => ({ surface: landOf(a.id).surfaceAt(a.x, a.z) }),
+        trillion3d_set_diagnostic: ({ mode }) => {
+          world.diagnostic.mode = mode;
+          return { mode: world.diagnostic.mode };
+        },
+        // The metrics: the last frame's, as the engine measured them (`metric.frame(world)`).
+        trillion3d_get_metrics: () => {
+          const frame = metric.frame(world);
+          const fps = frame.rafIntervalMs ? Math.round(1000 / frame.rafIntervalMs) : null;
+          return { fps, cpuFrameMs: frame.cpuFrameMs, gpuFrameMs: frame.gpuFrameMs ?? null, drawCalls: frame.drawCalls, clusters: frame.clusters, drawnTriangles: frame.drawnTriangles ?? null, residentPages: frame.residentPages, renderSize: [frame.renderWidth, frame.renderHeight] };
+        },
+      };
+      // The two tools this page leaves out: the world is made already, and the compiler runs in
+      // Node (`trillion3d-compile`).
+      const tools = getTrillion3dTools('json-schema');
+      const LEFT_OUT = new Set(['trillion3d_create_explorer', 'trillion3d_compile_asset']);
+      const runs = (name) => !LEFT_OUT.has(name);
+      async function execute({ name, input = {} }) {
+        if (!tools.some((tool) => tool.name === name)) refuse('noTool', { name });
+        if (!runs(name)) refuse('notRun', { name });
+        if (HOST[name]) return await HOST[name](input);
+        // A setting tool: every argument a world option, written in turn; the first refused stops it.
+        for (const [field, value] of Object.entries(input)) writeOption(field, value);
+        return { written: input };
+      }
+      // Start again: every setting written given back to the quality preset (`null`), every light
+      // the calls added removed and the sun back, every terrain let go, the view back to the image.
+      function startAgain() {
+        for (const field of new Set(written)) {
+          try {
+            if (field === 'temporalAntialiasing') world.temporalAntialiasing = null;
+            else writeOption(field, before.has(field) ? before.get(field) : null);
+          } catch {}
+        }
+        written.length = 0;
+        before.clear();
+        for (const [id, lamp] of lights) if (OWN.get(id) !== lamp) world.scene.remove(lamp);
+        lights.clear();
+        for (const [id, lamp] of OWN) {
+          if (!lamp.parent) world.scene.add(lamp);
+          lights.set(id, lamp);
+        }
+        for (const land of terrains.values()) land.dispose();
+        terrains.clear();
+        world.diagnostic.mode = 'beauty';
+        world.invalidate();
+      }
+
+      // THE TURNS AS EACH PROVIDER WRITES THEM: the call, then the host's answer — Anthropic's
+      // `tool_use` and `tool_result` blocks, OpenAI's `tool_calls` and `tool` message, Gemini's
+      // `functionCall` and `functionResponse` parts, MCP's JSON-RPC `tools/call` request and its
+      // result. A refusal is marked as each marks an error.
+      const text = (answer) => (typeof answer === 'string' ? answer : JSON.stringify(answer));
+      const TURNS = {
+        anthropic: (call, id, answer, refused) => [
+          { role: 'assistant', content: [{ type: 'tool_use', id: `toolu_${id}`, name: call.name, input: call.input ?? {} }] },
+          { role: 'user', content: [{ type: 'tool_result', tool_use_id: `toolu_${id}`, content: text(answer), ...(refused ? { is_error: true } : {}) }] },
+        ],
+        openai: (call, id, answer) => [
+          { role: 'assistant', tool_calls: [{ id: `call_${id}`, type: 'function', function: { name: call.name, arguments: JSON.stringify(call.input ?? {}) } }] },
+          { role: 'tool', tool_call_id: `call_${id}`, content: text(answer) },
+        ],
+        gemini: (call, id, answer, refused) => [
+          { role: 'model', parts: [{ functionCall: { name: call.name, args: call.input ?? {} } }] },
+          { role: 'user', parts: [{ functionResponse: { name: call.name, response: refused ? { error: answer } : answer } }] },
+        ],
+        mcp: (call, id, answer, refused) => [
+          { jsonrpc: '2.0', id: Number(id), method: 'tools/call', params: { name: call.name, arguments: call.input ?? {} } },
+          { jsonrpc: '2.0', id: Number(id), result: { content: [{ type: 'text', text: text(answer) }], isError: refused } },
+        ],
+      };
+
+      // JSON as the panel writes it: one space a level, a list of numbers or names on one line,
+      // and the samples of a terrain region one row of the region a line — a height map read as one.
+      const GRIDS = new Set(['heights', 'offsets', 'weights', 'holes']);
+      function json(value, indent = '') {
+        const inner = `${indent} `;
+        if (Array.isArray(value)) {
+          if (value.every((item) => item === null || typeof item !== 'object')) return `[${value.map((item) => JSON.stringify(item)).join(', ')}]`;
+          return `[\n${value.map((item) => inner + json(item, inner)).join(',\n')}\n${indent}]`;
+        }
+        if (value && typeof value === 'object') {
+          const entries = Object.entries(value).filter(([, item]) => item !== undefined);
+          if (!entries.length) return '{}';
+          const row = (key, list) => (GRIDS.has(key) && Array.isArray(list) && value.width > 0 ? value.width * (key === 'offsets' ? 2 : 1) : 0);
+          const field = ([key, item]) => {
+            const across = row(key, item);
+            if (!across || item.length <= across) return `${inner}${JSON.stringify(key)}: ${json(item, inner)}`;
+            const lines = [];
+            for (let k = 0; k < item.length; k += across) lines.push(`${inner} ${item.slice(k, k + across).join(', ')}`);
+            return `${inner}${JSON.stringify(key)}: [\n${lines.join(',\n')}\n${inner}]`;
+          };
+          return `{\n${entries.map(field).join(',\n')}\n${indent}}`;
+        }
+        return JSON.stringify(value ?? null);
+      }
+
+      // THE EXAMPLES, written for this page — no model wrote them. Each is a list of calls, the
+      // name and the arguments a model would send. The meadow's numbers (its hills' heights, the
+      // rock and the path painted) are written out here by the page, as a model writes them out.
+      const round = (value) => Math.round(value * 100) / 100;
+      const grid = (width, depth, at) => Array.from({ length: width * depth }, (_, k) => round(at((k % width) / (width - 1), Math.floor(k / width) / (depth - 1))));
+      const bump = (u, v) => (Math.sin(Math.PI * u) * Math.sin(Math.PI * v)) ** 1.6;
+      // The meadow: 8 × 8 components of 16 quads of 4 m, 512 m a side, 129 samples along each; the
+      // host centres it, so sample (64, 64) stands under the dais, and sample i stands 4 (i − 64) m
+      // from it. A hill of 16 m behind Hero on the left, 60 m off, a lower one on the right, each
+      // region apart (a second write over the first's samples would replace them), rock on the
+      // first's top, a path of sand from the dais toward them.
+      const HILL = { x: 48, z: 45, width: 13, depth: 11 }, KNOLL = { x: 62, z: 44, width: 11, depth: 9 };
+      const EXAMPLES = {
+        build: [
+          { name: 'trillion3d_create_terrain', input: { id: 'meadow', components: [8, 8], grain: 16, quad: 4, layers: [{ name: 'grass', physicalMaterial: { name: 'grass', friction: 0.8 } }, { name: 'rock', physicalMaterial: { name: 'rock', friction: 0.6, restitution: 0.3 } }, { name: 'sand', physicalMaterial: { name: 'sand', friction: 1 } }], physicalMaterial: { name: 'earth' } } },
+          { name: 'trillion3d_write_terrain_heights', input: { id: 'meadow', ...HILL, heights: grid(HILL.width, HILL.depth, (u, v) => 16 * bump(u, v)) } },
+          { name: 'trillion3d_write_terrain_heights', input: { id: 'meadow', ...KNOLL, heights: grid(KNOLL.width, KNOLL.depth, (u, v) => 9 * bump(u, v)) } },
+          { name: 'trillion3d_write_terrain_weights', input: { id: 'meadow', layer: 1, ...HILL, weights: grid(HILL.width, HILL.depth, (u, v) => Math.min(1, Math.max(0, (bump(u, v) - 0.4) * 2.5))) } },
+          { name: 'trillion3d_write_terrain_weights', input: { id: 'meadow', layer: 2, x: 63, z: 52, width: 3, depth: 12, weights: grid(3, 12, (u) => (u === 0.5 ? 1 : 0.45)) } },
+          { name: 'trillion3d_get_terrain_surface', input: { id: 'meadow', x: 256, z: 230 } },
+        ],
+        evening: [
+          { name: 'trillion3d_remove_light', input: { id: 'sun' } },
+          { name: 'trillion3d_add_light', input: { id: 'sunset', kind: 'directional', color: [1, 0.62, 0.36], intensity: 6, direction: [0.82, -0.12, 0.56], castsShadow: true } },
+          { name: 'trillion3d_add_light', input: { id: 'lantern', kind: 'point', color: [1, 0.68, 0.38], intensity: 60, intensityUnits: 'candelas', position: [-1.5, 1.6, 1.1], range: 8, castsShadow: true } },
+          { name: 'trillion3d_set_color_grading', input: { whiteTemperature: 6900, colorSaturationMaster: 1.05, colorContrastMaster: 1.06 } },
+          { name: 'trillion3d_set_bloom', input: { bloomCross: 0.35 } },
+          { name: 'trillion3d_set_film', input: { vignetteType: 'oval', vignetteSizeX: 0.9, vignetteSizeY: 0.9 } },
+        ],
+        noir: [
+          { name: 'trillion3d_remove_light', input: { id: 'sun' } },
+          { name: 'trillion3d_add_light', input: { id: 'key', kind: 'spot', color: [1, 1, 1], intensity: 900, intensityUnits: 'candelas', position: [2.6, 3.6, 2.4], direction: [-0.55, -0.7, -0.45], outerConeAngle: 0.42, innerConeAngle: 0.3, range: 14, castsShadow: true } },
+          { name: 'trillion3d_set_color_grading', input: { colorSaturationMaster: 0, colorContrastMaster: 1.4 } },
+          { name: 'trillion3d_set_film', input: { filmGrainIntensity: 0.45, vignetteType: 'oval', vignetteSizeX: 0.75, vignetteSizeY: 0.75 } },
+          { name: 'trillion3d_set_exposure', input: { exposureBias: -0.5 } },
+        ],
+        clusters: [{ name: 'trillion3d_set_diagnostic', input: { mode: 'clusters' } }],
+        image: [{ name: 'trillion3d_set_diagnostic', input: { mode: 'beauty' } }],
+        metrics: [{ name: 'trillion3d_get_metrics', input: {} }],
+        refused: [
+          { name: 'trillion3d_set_film', input: { chromaticAberrationStartOffset: 2 } },
+          { name: 'trillion3d_set_film', input: { chromaticAberration: 2, chromaticAberrationStartOffset: 0.4 } },
+        ],
+      };
+
+      // THE PANEL: three pages — the calls and their turns, the tools in the chosen format, the
+      // system prompt —, and the format every page writes in.
+      const panel = document.getElementById('agent').appendChild(document.createElement('div'));
+      panel.className = 'frame';
+      const make = (tag, props = {}, ...children) => {
+        const node = Object.assign(document.createElement(tag), props);
+        node.append(...children);
+        return node;
+      };
+      const bar = make('div', { className: 'bar' });
+      const tabs = make('div', { className: 'tabs' });
+      const pages = {};
+      const PAGES = ['calls', 'tools', 'prompt'];
+      const tabButtons = PAGES.map((key) => {
+        const button = make('button', { textContent: say(`tab_${key}`) });
+        button.onclick = () => show(key);
+        return button;
+      });
+      tabs.append(...tabButtons);
+      const format = make('select', {}, ...['anthropic', 'openai', 'gemini', 'mcp'].map((key) => new Option(say(`format_${key}`), key)));
+      bar.append(tabs, format);
+      panel.append(bar);
+      function show(key) {
+        PAGES.forEach((name, k) => {
+          pages[name].classList.toggle('shown', name === key);
+          tabButtons[k].setAttribute('aria-pressed', String(name === key));
+        });
+      }
+
+      // The calls.
+      pages.calls = make('div', { className: 'page' });
+      const examples = make('select', {}, ...Object.keys(EXAMPLES).map((key) => new Option(say(`example_${key}`), key)));
+      const editor = make('textarea', { spellcheck: false });
+      const run = make('button', { className: 'go', textContent: say('run') });
+      const again = make('button', { textContent: say('again') });
+      const log = make('div', { className: 'log' });
+      pages.calls.append(make('div', { className: 'line' }, examples), make('p', { className: 'note', textContent: say('noModel') }), editor, make('div', { className: 'line' }, run, again), log);
+      examples.onchange = () => (editor.value = json(EXAMPLES[examples.value]));
+
+      // The tools.
+      pages.tools = make('div', { className: 'page' });
+      const filter = make('input', { type: 'search', placeholder: say('filter') });
+      const list = make('ul');
+      const definition = make('pre');
+      const made = make('p', { className: 'note' });
+      pages.tools.append(make('div', { className: 'line' }, filter), list, made, definition);
+      let picked = 'trillion3d_create_terrain';
+      // Each provider's converter, by the format chosen, and its name as the note prints it.
+      const CONVERTERS = { anthropic: ['toAnthropicTool', toAnthropicTool], openai: ['toOpenAiTool', toOpenAiTool], gemini: ['toGeminiTool', toGeminiTool], mcp: ['toMcpTool', toMcpTool] };
+      function listTools() {
+        const looked = filter.value.trim().toLowerCase();
+        list.replaceChildren(
+          ...tools
+            .filter((tool) => tool.name.includes(looked))
+            .map((tool) => {
+              const item = make('li', { textContent: `${runs(tool.name) ? '●' : '○'} ${tool.name}`, className: runs(tool.name) ? '' : 'idle' });
+              item.setAttribute('aria-selected', String(tool.name === picked));
+              item.onclick = () => ((picked = tool.name), listTools());
+              return item;
+            }),
+        );
+        // The definition the provider is handed: the picked tool, plain (`json-schema`: a name, a
+        // description, `parameters`), written in the chosen provider's shape by its converter —
+        // Anthropic's `input_schema`, OpenAI's `function` wrapper, Gemini's function declaration,
+        // MCP's `inputSchema`.
+        const [call, convert] = CONVERTERS[format.value];
+        made.textContent = say('toolNote', { call });
+        definition.textContent = json(convert(tools.find((tool) => tool.name === picked)));
+      }
+      filter.oninput = listTools;
+
+      // The system prompt.
+      pages.prompt = make('div', { className: 'page' });
+      const prompt = getTrillion3dLlmPrompt();
+      pages.prompt.append(make('p', { className: 'note', textContent: say('promptNote', { characters: prompt.length }) }), make('pre', { textContent: prompt }));
+      panel.append(pages.calls, pages.tools, pages.prompt);
+      const footer = make('footer');
+      panel.append(footer);
+
+      // What has run, kept: each call, its number and the host's answer, so the log is written again
+      // in another format when the reader picks one.
+      const history = [];
+      let next = 1;
+      const counted = tools.filter((tool) => runs(tool.name)).length;
+      const showCount = () => (footer.textContent = say('count', { tools: tools.length, run: counted, ran: history.length, refused: history.filter((one) => one.refused).length }));
+      showCount();
+      function writeTurns({ call, id, answer, refused }) {
+        const [asked, answered] = TURNS[format.value](call, id, answer, refused);
+        const turn = (value, kind, who) => make('div', { className: `turn ${kind}` }, make('span', { className: 'who', textContent: say(`${who}_${format.value}`) }), json(value));
+        log.append(turn(asked, 'call', 'asks'), turn(answered, refused ? 'refused' : 'result', 'answers'));
+      }
+
+      // Running the calls: each executed in turn — awaited, as a terrain is made once its code has
+      // arrived —, its two turns written in the chosen format, a refusal answered as the provider
+      // marks an error, and the next call run all the same: a model would read the refusal and
+      // send another.
+      async function runCalls() {
+        let calls;
+        try {
+          calls = JSON.parse(editor.value);
+          if (!Array.isArray(calls)) calls = [calls];
+        } catch (error) {
+          log.append(make('div', { className: 'turn refused', textContent: say('notJson', { message: error.message }) }));
+          return;
+        }
+        run.disabled = true;
+        for (const call of calls) {
+          const one = { call, id: String(next++).padStart(2, '0'), answer: null, refused: false };
+          try {
+            one.answer = await execute(call);
+          } catch (error) {
+            one.answer = error.message;
+            one.refused = true;
+          }
+          history.push(one);
+          writeTurns(one);
+          log.scrollTop = log.scrollHeight;
+          showCount();
+          world.invalidate();
+        }
+        run.disabled = false;
+      }
+      run.onclick = runCalls;
+      again.onclick = () => {
+        startAgain();
+        history.length = 0;
+        log.replaceChildren();
+        showCount();
+      };
+      format.onchange = () => {
+        listTools();
+        log.replaceChildren();
+        history.forEach(writeTurns);
+        log.scrollTop = log.scrollHeight;
+      };
+
+      // The page opens on the first example, run once: the meadow built round the dais.
+      examples.value = 'build';
+      examples.onchange();
+      listTools();
+      show('calls');
+      runCalls();
+
+      addEventListener('pagehide', () => world.dispose(), { once: true });
+    </script>
+  </body>
+</html>

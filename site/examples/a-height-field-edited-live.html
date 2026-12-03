@@ -1,0 +1,269 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>A height field edited live</title>
+    <meta name="thumbnail" content="4" />
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #b7cde0;
+      }
+      canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+    <script type="module">
+      import { buffer, createWorld, filter, geometry, light, material, math, object, texture } from '../runtime/engine.js';
+      import { controls, onClick, readout, seeded, words } from '../runtime/kit.js';
+      const say = words();
+
+      // One idea: a static ground the physics holds as a height field (`PhysicsHeightField`, Jolt's
+      // HeightFieldShape): a grid of heights and, for each quad between them, the rank of what it is
+      // made of (`quadMaterials`, into `materials`). The page rewrites its arrays while bodies rest
+      // and roll on it, then names the region it wrote (`obj.physics.writeHeightField`): that region
+      // alone is sent, and the bodies over it are woken, or lifted where raised ground would bury them.
+      const COUNT = 33,
+        QUAD = 0.5,
+        QUADS = COUNT - 1,
+        SIDE = QUADS * QUAD,
+        GRASS = 0,
+        ICE = 1;
+
+      const world = createWorld('view', { controls: 'orbit', physics: true });
+      world.exposure = 1;
+      world.scene.background = math.color('#b7cde0');
+      world.scene.sky = { atmosphere: false, sun: false, skyLight: false, clouds: false };
+      world.scene.add(
+        light.directional({ color: '#fff1dc', intensity: 3, castShadow: true, position: [-6, 12, 8] }),
+        light.hemisphere({ color: '#dfe9ff', groundColor: '#5d5a4e', intensity: 1.1 }),
+      );
+
+      // At rest: a bowl 16 m across, flat at its foot, 1.8 m up at its rim, its sides up to 22°; a
+      // patch of ice on its right side, grass everywhere else.
+      const smooth = (t) => (t <= 0 ? 0 : t >= 1 ? 1 : t * t * (3 - 2 * t));
+      const restHeight = (i, j) => 1.8 * smooth((Math.hypot(i * QUAD - SIDE / 2, j * QUAD - SIDE / 2) - 1.5) / 6.5);
+      const restRank = (i, j) => (Math.hypot((i + 0.5) * QUAD - SIDE / 2 - 4, (j + 0.5) * QUAD - SIDE / 2) < 2.2 ? ICE : GRASS);
+      const heights = new Float32Array(COUNT * COUNT),
+        ranks = new Uint8Array(QUADS * QUADS);
+
+      // What is drawn: a grid of the same samples, split along the same diagonal as Jolt splits a
+      // quad, its heights rewritten in place (`usage = 'dynamic'`; the world averages its normals at
+      // each rewrite); and a picture of one texel per quad, grass or ice, read nearest.
+      const positions = new Float32Array(COUNT * COUNT * 3),
+        uvs = new Float32Array(COUNT * COUNT * 2),
+        index = [];
+      for (let j = 0; j < COUNT; j++)
+        for (let i = 0; i < COUNT; i++) {
+          const k = j * COUNT + i;
+          positions.set([i * QUAD, 0, j * QUAD], k * 3);
+          uvs.set([i / QUADS, j / QUADS], k * 2);
+          if (i < QUADS && j < QUADS) index.push(k, k + COUNT, k + COUNT + 1, k, k + COUNT + 1, k + 1);
+        }
+      const position = buffer.float32(positions, 3);
+      const grid = geometry.createBuffer({ position, uv: buffer.float32(uvs, 2), index: buffer.uint32(index, 1) });
+      grid.usage = 'dynamic';
+      const texels = new Uint8Array(QUADS * QUADS * 4),
+        tint = seeded(7),
+        shade = Array.from({ length: QUADS * QUADS }, () => tint());
+      const paint = (q) => texels.set(ranks[q] === ICE ? [205 + 25 * shade[q], 232, 245, 255] : [62 + 28 * shade[q], 112 + 34 * shade[q], 46, 255], q * 4);
+      const look = texture.data(texels, QUADS, QUADS, 'rgba');
+      look.magFilter = look.minFilter = filter.nearest;
+      const surface = object.mesh(grid, material.meshStandard({ map: look, roughness: 0.8 }));
+      surface.position.set(-SIDE / 2, 0, -SIDE / 2);
+
+      // The heights and ranks at rest, into the arrays the body and the drawn grid read.
+      function restore() {
+        for (let j = 0; j < COUNT; j++)
+          for (let i = 0; i < COUNT; i++) positions[(j * COUNT + i) * 3 + 1] = heights[j * COUNT + i] = restHeight(i, j);
+        for (let q = 0; q < ranks.length; q++) {
+          ranks[q] = restRank(q % QUADS, Math.floor(q / QUADS));
+          paint(q);
+        }
+        position.needsUpdate = look.needsUpdate = true;
+      }
+      restore();
+
+      // The ground's body: a static height field on a mesh drawn by nothing, at the same corner,
+      // its shape the field's and not its geometry's; kept apart from the drawn grid, whose every
+      // rewrite would make a body on it again. Rank 0 is grass, rank 1 ice, each its friction and
+      // bounce: two bodies grip at the mean of their frictions. The ice's friction is the panel's:
+      // a new list of materials makes the body again, its arrays kept.
+      const field = object.mesh(geometry.box(SIDE, 0.1, SIDE), material.meshStandard());
+      field.visible = false;
+      field.position.copy(surface.position);
+      const make = (iceFriction) => {
+        const materials = [{ friction: 0.9, restitution: 0.1 }, { friction: iceFriction, restitution: 0.05 }];
+        field.physics = { type: 'static', shape: { type: 'heightField', sampleCount: COUNT, quad: QUAD, heights, materials, quadMaterials: ranks } };
+      };
+
+      // A bank of earth round the field and the meadow it stands in, drawn and solid.
+      const earth = material.meshStandard({ color: '#6f5a44', roughness: 0.95, physics: 'stone' });
+      for (const [w, d, x, z] of [[SIDE + 0.4, 0.2, 0, SIDE / 2 + 0.1], [SIDE + 0.4, 0.2, 0, -SIDE / 2 - 0.1], [0.2, SIDE, SIDE / 2 + 0.1, 0], [0.2, SIDE, -SIDE / 2 - 0.1, 0]]) {
+        const bank = object.mesh(geometry.box(w, 2.2, d), earth);
+        bank.position.set(x, 0.7, z);
+        bank.physics = 'static';
+        world.scene.add(bank);
+      }
+      const meadow = object.mesh(geometry.box(80, 0.2, 80), material.meshStandard({ color: '#8c9a78', roughness: 0.95, physics: 'stone' }));
+      meadow.position.y = -0.5;
+      meadow.physics = 'static';
+      world.scene.add(surface, field, meadow);
+
+      // The ground under (x, z), from the four samples about it: its height and which way it faces.
+      function groundAt(x, z) {
+        const u = Math.min(QUADS - 1e-3, Math.max(0, (x + SIDE / 2) / QUAD)),
+          v = Math.min(QUADS - 1e-3, Math.max(0, (z + SIDE / 2) / QUAD));
+        const i = Math.floor(u), j = Math.floor(v), s = u - i, t = v - j, h = (a, b) => heights[(j + b) * COUNT + i + a];
+        const height = (h(0, 0) * (1 - s) + h(1, 0) * s) * (1 - t) + (h(0, 1) * (1 - s) + h(1, 1) * s) * t;
+        const dx = ((h(1, 0) - h(0, 0)) * (1 - t) + (h(1, 1) - h(0, 1)) * t) / QUAD,
+          dz = ((h(0, 1) - h(0, 0)) * (1 - s) + (h(1, 1) - h(1, 0)) * s) / QUAD;
+        return { height, normal: math.vector3(-dx, 1, -dz).normalize() };
+      }
+
+      // What falls on it: rubber balls anywhere over the bowl, and wooden blocks set on its sides,
+      // three on the ice and four on grass, at the same height: those on grass hold, those on ice
+      // slide down. A block grips at 0.3, so 0.6 on grass and 0.16 on the ice (the mean).
+      const ball = geometry.sphere(0.32, 24, 16),
+        block = geometry.box(0.6, 0.4, 0.6),
+        rubber = material.meshStandard({ color: '#d0453f', roughness: 0.5, physics: 'rubber' }),
+        wood = material.meshStandard({ color: '#c9975b', roughness: 0.7, physics: 'wood' });
+      const bodies = [], MOST = 60, UP = math.vector3(0, 1, 0), random = seeded(3);
+      function place(skin, shape, x, z, above, physics) {
+        if (bodies.length >= MOST) world.scene.remove(bodies.shift());
+        const body = object.mesh(shape, skin), { height, normal } = groundAt(x, z);
+        body.position.set(x + normal.x * above, height + normal.y * above, z + normal.z * above);
+        body.quaternion.setFromUnitVectors(UP, normal);
+        body.physics = physics;
+        world.scene.add(body);
+        bodies.push(body);
+      }
+      function drop() {
+        for (let n = 0; n < 10; n++) place(rubber, ball, (random() - 0.5) * 11, (random() - 0.5) * 11, 2 + random() * 2, 'dynamic');
+        for (const degrees of [-25, 0, 25, 90, 150, 210, 270]) {
+          const a = (degrees * Math.PI) / 180;
+          place(wood, block, 4.3 * Math.cos(a), 4.3 * Math.sin(a), 0.23, { friction: 0.3 });
+        }
+      }
+
+      // The samples (or the quads, by their centres) within `radius` of (x, z): a region of whole
+      // numbers inside the field, as `writeHeightField` takes it.
+      function regionAround(x, z, radius, quads) {
+        const shift = SIDE / 2 - (quads ? QUAD / 2 : 0), last = quads ? QUADS - 1 : COUNT - 1;
+        const from = (c) => Math.max(0, Math.ceil((c + shift - radius) / QUAD)),
+          to = (c) => Math.min(last, Math.floor((c + shift + radius) / QUAD));
+        return { x: from(x), z: from(z), width: to(x) - from(x) + 1, depth: to(z) - from(z) + 1 };
+      }
+
+      // Raising or lowering is a stroke of 0.4 s: each frame the samples under the brush move a
+      // little, the most at its middle; the array written, then its region named, the grid with it.
+      const STROKE = 0.4;
+      let stroke = null;
+      world.beforeFrame(({ delta }) => {
+        if (!stroke) return;
+        const { at, radius, amount, region } = stroke, share = Math.min(delta, stroke.left) / STROKE;
+        for (let j = region.z; j < region.z + region.depth; j++)
+          for (let i = region.x; i < region.x + region.width; i++) {
+            const k = j * COUNT + i, d2 = ((i * QUAD - SIDE / 2 - at.x) ** 2 + (j * QUAD - SIDE / 2 - at.z) ** 2) / radius ** 2;
+            if (d2 < 1) positions[k * 3 + 1] = heights[k] = Math.min(5, Math.max(-0.3, heights[k] + amount * share * (1 - d2) ** 2));
+          }
+        field.physics.writeHeightField('heights', region);
+        position.needsUpdate = true;
+        tell('heights', region);
+        if ((stroke.left -= delta) <= 0) stroke = null;
+        world.invalidate();
+      });
+      // Laying ice or grass is at once: the ranks under the brush written, their region named, and
+      // the picture's rows that hold them sent again (`texture.writeRows`).
+      function lay(at, radius, rank) {
+        const region = regionAround(at.x, at.z, radius, true);
+        for (let j = region.z; j < region.z + region.depth; j++)
+          for (let i = region.x; i < region.x + region.width; i++)
+            if (Math.hypot((i + 0.5) * QUAD - SIDE / 2 - at.x, (j + 0.5) * QUAD - SIDE / 2 - at.z) < radius) {
+              ranks[j * QUADS + i] = rank;
+              paint(j * QUADS + i);
+            }
+        field.physics.writeHeightField('materials', region);
+        look.writeRows(region.z, region.z + region.depth - 1);
+        tell('materials', region);
+      }
+      function brush(at, tool, radius = ui.brush, amount = 0.6) {
+        if (tool === 'ice' || tool === 'grass') return lay(at, radius, tool === 'ice' ? ICE : GRASS);
+        stroke = { at: { x: at.x, z: at.z }, radius, amount: tool === 'lower' ? -amount : amount, left: STROKE, region: regionAround(at.x, at.z, radius, false) };
+      }
+
+      // Back as it was: the whole field written again, every body taken away and new ones dropped.
+      function reset() {
+        touched = true;
+        stroke = null;
+        restore();
+        field.physics.writeHeightField('heights', { x: 0, z: 0, width: COUNT, depth: COUNT });
+        field.physics.writeHeightField('materials', { x: 0, z: 0, width: QUADS, depth: QUADS });
+        while (bodies.length) world.scene.remove(bodies.pop());
+        drop();
+        tell('ready');
+      }
+
+      // The panel: what a click does, the brush's radius in metres, the ice's friction, and more to drop.
+      let touched = false;
+      const ui = controls(
+        {
+          tool: ['raise', 'lower', 'ice', 'grass'],
+          brush: [0.5, 3, 1.5, 0.1],
+          iceFriction: [0, 0.9, 0.02, 0.01],
+          drop: () => drop(),
+          reset: () => reset(),
+        },
+        (values, key) => {
+          if (key !== undefined && key !== 'iceFriction') return;
+          make(values.iceFriction);
+          if (key) tell('remade');
+        },
+      );
+      // The last edit, a line at the foot of the panel: declared after it, whose rows it joins.
+      const line = readout('sent');
+      const tell = (key, region) => line(say(key, region));
+
+      // A click on the ground does what the panel says, where the ray meets the drawn grid.
+      onClick(world.canvas, async (event) => {
+        touched = true;
+        const hit = await world.raycast({ x: event.offsetX, y: event.offsetY }, { objects: [surface] });
+        if (hit) brush(hit.point, ui.tool);
+      });
+      // The keys the banner names: Space drops more, R resets.
+      addEventListener('keydown', (event) => {
+        if (event.repeat) return;
+        if (event.code === 'Space') {
+          event.preventDefault();
+          drop();
+        } else if (event.code === 'KeyR') reset();
+      });
+
+      world.camera.position.set(6, 9.5, 13);
+      world.controls.target.set(0.5, 0.4, 0);
+      world.controls.minDistance = 5;
+      world.controls.maxDistance = 40;
+      world.controls.maxPolarAngle = Math.PI / 2 - 0.05;
+      addEventListener('pagehide', () => world.dispose(), { once: true });
+
+      // Once by itself, while the first drop rolls down: a mound raised at the foot of the bowl.
+      tell('ready');
+      drop();
+      let end;
+      const stop = world.onFrame(({ time }) => {
+        end ??= time + 1.5;
+        world.invalidate();
+        if (time < end) return;
+        stop();
+        if (!touched) brush({ x: 0, z: 0 }, 'raise', 2.4, 1.5);
+      });
+    </script>
+  </body>
+</html>

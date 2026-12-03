@@ -1,0 +1,262 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Slow motion and pause</title>
+    <meta name="thumbnail" content="5.5" />
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #cfd6de;
+      }
+      canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+      }
+      p {
+        position: absolute;
+        bottom: 0;
+        margin: 0.5rem;
+        color: white;
+        font: 12px system-ui;
+      }
+      a {
+        color: inherit;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+    <p>
+      Hero © Alban Pasquelin —
+      <a href="https://polyformproject.org/licenses/noncommercial/1.0.0/">PolyForm Noncommercial 1.0.0</a>.
+    </p>
+    <script type="module">
+      import { animation, createWorld, geometry, light, material, math, object, texture, wrap } from '../runtime/engine.js';
+      import { controls, language, readout, stage, words } from '../runtime/kit.js';
+      const say = words();
+
+      // One idea: the world's clock (`world.clock`), which every clocked part of the world steps by —
+      // the clips, the physics, the ragdoll's muscles, the frame hooks' `delta` and `time`. Its
+      // dilation (`timeDilation`) counts each real second that many times: 0.25 is a slow motion, 2
+      // twice as fast. Paused (`paused`), the world's time stands and everything in it with it; the
+      // world is still drawn, and its camera still turns. Its time (`time`) is read, never set.
+      const world = createWorld('view', { controls: 'orbit', physics: true });
+      world.exposure = 1;
+      // A room deeper than the stage's own, so the camera circling Hero never meets its back wall.
+      stage(world, { geometry, light, material, math, object, texture, wrap }, { depth: 14 });
+
+      // A clock above Hero, a turn every 12 s, turned toward the camera at each frame: its orange
+      // hand turns with the world's time, its blue one with the real time. Drawn only: nothing
+      // strikes it.
+      const DIAL = 0.5,
+        TURN = 12;
+      const dial = object.group();
+      dial.position.set(0, 2.7, 0);
+      const drawn = (shape, color, x, y, z, parent = dial) => {
+        const mesh = object.mesh(shape, material.meshStandard({ color, roughness: 0.6 }));
+        mesh.position.set(x, y, z);
+        mesh.castShadow = false;
+        parent.add(mesh);
+        return mesh;
+      };
+      drawn(geometry.cylinder(DIAL + 0.03, DIAL + 0.03, 0.02, 64).rotateX(Math.PI / 2), '#33383f', 0, 0, 0);
+      drawn(geometry.cylinder(DIAL, DIAL, 0.02, 64).rotateX(Math.PI / 2), '#f4f1ea', 0, 0, 0.005);
+      for (let second = 0; second < TURN; second++) {
+        const angle = (second / TURN) * Math.PI * 2,
+          r = DIAL - 0.06;
+        drawn(geometry.box(0.025, second % 3 ? 0.05 : 0.1, 0.006), '#33383f', Math.sin(angle) * r, Math.cos(angle) * r, 0.018).rotation.z = -angle;
+      }
+      // Each hand on a pivot at the dial's middle, its shape set off along its length.
+      const hand = (length, width, color, z) => {
+        const pivot = object.group();
+        pivot.position.z = z;
+        dial.add(pivot);
+        drawn(geometry.box(width, length, 0.006).translate(0, length / 2 - 0.04, 0), color, 0, 0, 0, pivot);
+        return pivot;
+      };
+      const realHand = hand(DIAL - 0.05, 0.03, '#2f6fd0', 0.024);
+      const worldHand = hand(DIAL - 0.15, 0.05, '#e8862a', 0.031);
+      drawn(geometry.cylinder(0.035, 0.035, 0.02, 24).rotateX(Math.PI / 2), '#33383f', 0, 0, 0.035);
+      world.scene.add(dial);
+
+      // Hero in the middle, an active ragdoll: its idle breath a clip its muscles drive its parts
+      // toward, its get-up clips by the side it lies on — all of it on the world's time.
+      const model = await world.scene.load('../assets/examples/hero/cache/native/full/manifest.json');
+      const clip = (name) => model.animations.find((each) => each.name === name);
+      animation.createMixer(model).clipAction(clip('idle')).play();
+      const ragdoll = await model.ragdoll();
+      ragdoll.mode = 'active';
+      ragdoll.getUpClips = { faceUp: clip('getUpFaceUp'), faceDown: clip('getUpFaceDown') };
+
+      // A throw: a heavy ball at Hero's chest from 5 m on the eye's right, aimed to arrive in
+      // `FLIGHT` of the world's seconds under the engine's gravity — whatever the dilation, the
+      // physics lives the same flight —, and three crates dropped around Hero, spinning, each at
+      // [metres to the eye's right, metres beyond Hero, height]. The last eight bodies kept.
+      const FLIGHT = 0.45,
+        GRAVITY = 9.8;
+      const BALL = { shape: geometry.sphere(0.2, 32, 16), look: material.meshStandard({ color: '#c0392b', roughness: 0.5, metalness: 0.3, physics: 'metal' }) };
+      const CRATE = { shape: geometry.box(0.42, 0.42, 0.42), look: material.meshStandard({ color: '#9a6b3f', roughness: 0.8, physics: 'wood' }) };
+      const DROPS = [
+        [1.4, 0.3, 2.6],
+        [-1.1, 1.2, 3],
+        [-1.5, -0.5, 2.4],
+      ];
+      const thrown = [];
+      function launch({ shape, look }, physics, at, velocity, spin) {
+        const body = object.mesh(shape, look);
+        body.position.copy(at);
+        body.castShadow = true;
+        body.physics = { type: 'dynamic', ...physics };
+        world.scene.add(body);
+        body.physics.velocity.copy(velocity);
+        if (spin) body.physics.angularVelocity.copy(spin);
+        thrown.push(body);
+        while (thrown.length > 8) world.scene.remove(thrown.shift());
+        return body;
+      }
+      function toss() {
+        const chest = ragdoll.part('chest').position,
+          eye = world.camera.position;
+        const ahead = math.vector3(chest.x - eye.x, 0, chest.z - eye.z).normalize(),
+          right = math.vector3(-ahead.z, 0, ahead.x);
+        const from = chest.clone().addScaledVector(right, 5);
+        from.y += 0.2;
+        const velocity = chest.clone().sub(from).divideScalar(FLIGHT);
+        velocity.y += (GRAVITY * FLIGHT) / 2;
+        const ball = launch(BALL, { mass: 45, ccd: true }, from, velocity);
+        for (const [side, beyond, height] of DROPS) {
+          const at = chest.clone().addScaledVector(right, side).addScaledVector(ahead, beyond);
+          at.y = height;
+          launch(CRATE, { mass: 12 }, at, math.vector3(0, 0, 0), math.vector3(side, 1.5, beyond));
+        }
+        return ball;
+      }
+
+      // `turn` counts what you do: the page's own play gives way to it. `flying` is its own throw.
+      let turn = 0,
+        flying = null,
+        recovering = 0;
+      const RECOVER = 0.5;
+
+      // Back as it was: the floor cleared, Hero eased from where it lies onto its clip's pose
+      // (`recover`, `'animated'`), active again `RECOVER` of the world's seconds later; the world
+      // running again, at the panel's pace.
+      function reset() {
+        turn++;
+        flying = null;
+        for (const body of thrown.splice(0)) world.scene.remove(body);
+        model.position.set(0, 0, 0);
+        model.rotation.set(0, 0, 0);
+        ragdoll.recover(RECOVER);
+        recovering = RECOVER;
+        world.clock.paused = false;
+      }
+      // The world's time stopped or let go (`world.clock.paused`).
+      const pause = () => {
+        turn++;
+        world.clock.paused = !world.clock.paused;
+      };
+      const throwNow = () => {
+        turn++;
+        toss();
+      };
+
+      // The panel: the world's pace, each real second counted that many times
+      // (`world.clock.timeDilation`, which the engine takes from 0.0001 to 20); and whether the
+      // camera's controller steps on the real seconds (`world.controls.realTime`) — turning on while
+      // the world stands, as an orbit's does by default — or on the world's, slowing and stopping
+      // with it.
+      controls({ dilation: [0.05, 3, 0.25, 0.05], pause, toss: throwNow, cameraRealTime: true, reset }, (values) => {
+        world.clock.timeDilation = values.dilation;
+        world.controls.realTime = values.cameraRealTime;
+      });
+
+      // What the clock is doing, told at each of its changes (`world.clock.onChange`): a pause, a
+      // resume, a new dilation.
+      const number = (value, fewest, most = fewest) => value.toLocaleString(language(), { minimumFractionDigits: fewest, maximumFractionDigits: most });
+      const pace = readout('pace');
+      const showPace = ({ paused, timeDilation }) =>
+        pace(paused ? say('paused') : Math.abs(timeDilation - 1) < 1e-6 ? say('realPace') : say(timeDilation < 1 ? 'slow' : 'fast', { x: number(timeDilation, 0, 2) }));
+      world.clock.onChange(showPace);
+      showPace(world.clock);
+
+      // Waits `seconds` of real time: the frames' `realDelta` (`onFrame`), which runs on while the
+      // world stands or crawls.
+      const realSeconds = (seconds) =>
+        new Promise((done) => {
+          const stop = world.onFrame(({ realDelta }) => {
+            if ((seconds -= realDelta) <= 0) {
+              stop();
+              done();
+            }
+          });
+        });
+
+      // The first throw held half a metre before it strikes, for a few real seconds: the world
+      // paused, the camera still turning about it on the real time, then let go — unless you took
+      // the clock meanwhile.
+      async function freeze() {
+        flying = null;
+        const mine = turn;
+        world.clock.paused = true;
+        await realSeconds(3.5);
+        if (mine === turn) world.clock.paused = false;
+      }
+
+      // Ahead of each frame: the world's seconds (`time`, the clock's) and the real ones, summed
+      // from each step's `realDelta` — the real seconds whatever the clock does, what a page's own
+      // interface steps by while the world is paused or slowed —, both counted from here so they
+      // start together; the clock's hands set from them, its face turned to the eye. A paused
+      // world asks for no frame of its own: the hook asks for the next (`invalidate`), so the blue
+      // hand turns on.
+      const times = readout('times');
+      let start = null,
+        real = 0;
+      world.beforeFrame(({ delta, realDelta, time }) => {
+        if (start === null) start = time;
+        else real += realDelta;
+        const lived = time - start,
+          eye = world.camera.position;
+        dial.rotation.y = Math.atan2(eye.x - dial.position.x, eye.z - dial.position.z);
+        worldHand.rotation.z = (-lived / TURN) * Math.PI * 2;
+        realHand.rotation.z = (-real / TURN) * Math.PI * 2;
+        times(say('times', { world: number(lived, 1), real: number(real, 1) }));
+        if (recovering > 0 && (recovering -= delta) <= 0 && ragdoll.mode === 'animated') ragdoll.mode = 'active';
+        if (flying && time > flying.until) flying = null;
+        else if (flying && flying.ball.position.distanceTo(ragdoll.part('chest').position) < 0.5) freeze();
+        world.invalidate();
+      });
+
+      // The keys the banner names: Space pauses or resumes, T throws, R resets. Space leaves the
+      // panel's focused button first, which would take it too.
+      addEventListener('keydown', (event) => {
+        if (event.repeat) return;
+        if (event.code === 'Space') {
+          event.preventDefault();
+          document.activeElement?.blur?.();
+          pause();
+        } else if (event.code === 'KeyT') throwNow();
+        else if (event.code === 'KeyR') reset();
+      });
+
+      // Hero framed whole under the clock; the camera circles on its own (`autoRotate`, rad/s)
+      // until you take it.
+      world.camera.position.set(0.9, 2, 5.6);
+      world.controls.target.set(0, 1.5, 0);
+      world.controls.minDistance = 2;
+      world.controls.maxDistance = 6.5;
+      world.controls.maxPolarAngle = Math.PI / 2 - 0.05;
+      world.controls.autoRotate = 0.12;
+      addEventListener('pagehide', () => world.dispose(), { once: true });
+
+      // Once by itself, a moment after Hero stands: thrown in slow motion, held before it strikes
+      // (watched until a little after its flight, should Hero have moved).
+      await realSeconds(1.5);
+      if (turn === 0) flying = { ball: toss(), until: world.clock.time + FLIGHT + 0.2 };
+    </script>
+  </body>
+</html>

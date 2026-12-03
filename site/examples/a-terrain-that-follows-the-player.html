@@ -1,0 +1,652 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>A terrain that follows the player</title>
+    <meta name="thumbnail" content="8" />
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #8fb3d9;
+      }
+      canvas#view {
+        display: block;
+        width: 100%;
+        height: 100%;
+        touch-action: none;
+      }
+      canvas#map {
+        position: absolute;
+        right: 0.75rem;
+        bottom: 0.75rem;
+        width: 208px;
+        height: 228px;
+        border-radius: 0.5rem;
+        background: rgb(15 20 30 / 0.6);
+        pointer-events: none;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+    <canvas id="map" width="416" height="456" data-example-overlay></canvas>
+    <script type="module">
+      import { createWorld, geometry, light, material, math, object, terrain, texture } from '../runtime/engine.js';
+      import { controls, language, physicsReadouts, readout, seeded, words } from '../runtime/kit.js';
+      const say = words();
+
+      // A LAND TOO LARGE TO HOLD AT ONCE, AND A BALL THAT CARRIES ITS GROUND WITH IT. The engine's
+      // terrain (`terrain.create`) loads a component only within `loadingRange`
+      // of a streaming source and lets it go past it, as the engine's world grid streams a
+      // landscape round its streaming sources. Every view's eye is a source, always; the page adds
+      // its own sources to the world (`world.partition().addSource`) — here the player, a ball rolled with the keys,
+      // so the ground under it stays loaded and solid wherever the camera looks from.
+      const world = createWorld('view', { controls: 'none', physics: true });
+      world.exposure = 1.2;
+      world.camera.far = 12000;
+      // The engine's sky: the air scattering the sun below (its first sun), over a ground the grey of
+      // the land's footprint, and the light of that sky, given more weight so the shaded side of a
+      // hill keeps its colour; a thin haze to begin with (the camera's own, below, follows it).
+      const AIR = { atmosphere: { groundAlbedo: [0.11, 0.12, 0.145] }, sun: false, skyLight: { intensity: 1.5 }, clouds: false };
+      world.scene.sky = { ...AIR, heightFog: { baseDensity: 0.0012, falloff: 0.006 } };
+      // The sun, high enough over the rough land that the hills' shadows read as shade on their
+      // slopes.
+      const sun = light.directional({ color: '#ffe3bf', intensity: 6, castShadow: true, atmosphereSunIndex: 0 });
+      sun.position.set(-500, 400, 160);
+      world.scene.add(sun);
+
+      // ── THE LAND: 16 × 16 components of 64 quads two metres apart, two kilometres a side and a
+      // million samples, written as a formula: meadows and round hills in the middle, a ring of
+      // mountains round them, each relief damped where the slopes below it already climb (Quilez's
+      // eroded noise), so the hills run in valleys and ridges rather than bumps.
+      const COMPONENTS = 16,
+        GRAIN = 64,
+        QUAD = 2,
+        SAMPLES = COMPONENTS * GRAIN + 1,
+        SIDE = (SAMPLES - 1) * QUAD,
+        HALF = SIDE / 2,
+        CELL = GRAIN * QUAD;
+      const next = seeded(11),
+        lattice = Float32Array.from({ length: 256 * 256 }, () => next() * 2 - 1),
+        n = new Float64Array(3);
+      // Value noise and its slope at (x, z), into `n`.
+      const noised = (x, z) => {
+        const i = Math.floor(x),
+          j = Math.floor(z),
+          fx = x - i,
+          fz = z - j;
+        const u = fx * fx * fx * (fx * (fx * 6 - 15) + 10),
+          v = fz * fz * fz * (fz * (fz * 6 - 15) + 10);
+        const du = 30 * fx * fx * (fx * (fx - 2) + 1),
+          dv = 30 * fz * fz * (fz * (fz - 2) + 1);
+        const row = (j & 255) << 8,
+          up = ((j + 1) & 255) << 8;
+        const a = lattice[row | (i & 255)],
+          b = lattice[row | ((i + 1) & 255)],
+          c = lattice[up | (i & 255)],
+          d = lattice[up | ((i + 1) & 255)];
+        const k1 = b - a,
+          k2 = c - a,
+          k4 = a - b - c + d;
+        n[0] = a + k1 * u + k2 * v + k4 * u * v;
+        n[1] = du * (k1 + k4 * v);
+        n[2] = dv * (k2 + k4 * u);
+      };
+      const eroded = (x, z, octaves) => {
+        let sum = 0,
+          amplitude = 1,
+          dx = 0,
+          dz = 0;
+        for (let o = 0; o < octaves; o++) {
+          noised(x, z);
+          dx += n[1];
+          dz += n[2];
+          sum += (amplitude * n[0]) / (1 + dx * dx + dz * dz);
+          amplitude *= 0.5;
+          [x, z] = [1.6 * x - 1.2 * z + 17.1, 1.2 * x + 1.6 * z + 3.7];
+        }
+        return sum;
+      };
+      const smooth = (a, b, t) => {
+        const k = Math.min(1, Math.max(0, (t - a) / (b - a)));
+        return k * k * (3 - 2 * k);
+      };
+      const relief = (x, z) => {
+        const r = Math.hypot(x - HALF, z - HALF) / HALF + 0.22 * eroded(x / 640 + 40, z / 640 + 9, 3);
+        const rim = smooth(0.55, 1.05, r);
+        const hills = 88 * eroded(x / 560, z / 560, 7) + 12 * eroded(x / 150 + 7, z / 150 + 2, 4);
+        const mountains = rim > 0 ? rim * (120 + 210 * eroded(x / 330 + 3, z / 330 + 11, 8)) * (0.5 + 0.5 * rim) : 0;
+        return hills + mountains;
+      };
+      // Its corner stands at the world's origin and its lowest valley a few metres above it.
+      const heights = new Float32Array(SAMPLES * SAMPLES);
+      for (let j = 0; j < SAMPLES; j++) for (let i = 0; i < SAMPLES; i++) heights[j * SAMPLES + i] = relief(i * QUAD, j * QUAD);
+      const lowest = heights.reduce((low, h) => Math.min(low, h), Infinity);
+      for (let k = 0; k < heights.length; k++) heights[k] += 4 - lowest;
+
+      // Its collision, on by default (`collision: true`), is a height field collision: each
+      // component it holds is a static height field body of its 65 × 65 samples (`PhysicsHeightField`,
+      // Jolt's HeightFieldShape), made with it and taken away with it. Four painted layers, each name what their quads are made of where they dominate
+      // (`physicalMaterial`): the height field reads it quad by quad, so the ball grips the grass,
+      // bounces off the rock and slides on the snow. The snow takes a quad only where it weighs
+      // 70 % of it or more (`minimumWeight`): a
+      // dusting rolls as the layer under it.
+      const layers = [
+        { name: 'grass', physicalMaterial: { name: 'grass', friction: 0.9, restitution: 0.1 } },
+        { name: 'rock', blend: 'height', physicalMaterial: { name: 'rock', friction: 0.6, restitution: 0.45 } },
+        { name: 'earth', physicalMaterial: { name: 'earth', friction: 1.1, restitution: 0.02 } },
+        { name: 'snow', minimumWeight: 0.7, physicalMaterial: { name: 'snow', friction: 0.08, restitution: 0.02 } },
+      ];
+      const land = await terrain.create(world, {
+        components: [COMPONENTS, COMPONENTS],
+        grain: GRAIN,
+        quad: QUAD,
+        heights,
+        layers,
+        loadingRange: 384,
+      });
+
+      // One material for every component, its layers mixed by the weights painted in each: grass
+      // that drifts from green to straw over hundreds of metres, rock that shows through its cracks
+      // first (blended by its height, one pin read by the colour and the roughness alike, so the
+      // rock is rough where it shows), bare earth, and snow on the peaks.
+      const g = material.graph('surface');
+      const speckle = (scale, low, high, levels = 3) => g.noise({ scale, levels, outputMin: low, outputMax: high, turbulence: false });
+      const grass = g.lerp(
+        g.multiply(g.lerp(g.constant(0.024, 0.066, 0.017), g.constant(0.058, 0.125, 0.028), speckle(0.15, 0, 1)), speckle(1.6, 0.75, 1.15, 2)),
+        g.constant(0.13, 0.13, 0.045),
+        g.saturate(speckle(0.0035, -0.9, 0.75, 2)),
+      );
+      const rock = g.multiply(g.constant(0.21, 0.19, 0.17), speckle(0.4, 0.6, 1.3));
+      const earth = g.lerp(g.constant(0.1, 0.075, 0.05), g.constant(0.17, 0.13, 0.085), speckle(0.6, 0, 1));
+      const snow = g.multiply(g.constant(0.78, 0.81, 0.86), speckle(0.2, 0.9, 1.05));
+      const blendHeights = [undefined, speckle(0.3, -0.4, 0.6), undefined, undefined];
+      g.output('baseColor', land.blendLayers(g, [grass, rock, earth, snow], blendHeights));
+      g.output('roughness', land.blendLayers(g, [g.constant(0.95), g.constant(0.8), g.constant(1), g.constant(0.6)], blendHeights));
+      land.material = material.meshStandard({ graph: g });
+
+      // The paint: rock where the ground is steep, snow high up, bare earth down the gullies — where
+      // the ground lies lower than the land round it, read from a table of sums —, grass elsewhere:
+      // weights summing to one at every sample.
+      const sampleAt = (i, j) => heights[Math.min(SAMPLES - 1, Math.max(0, j)) * SAMPLES + Math.min(SAMPLES - 1, Math.max(0, i))];
+      const sums = new Float64Array((SAMPLES + 1) * (SAMPLES + 1));
+      for (let j = 0; j < SAMPLES; j++)
+        for (let i = 0; i < SAMPLES; i++)
+          sums[(j + 1) * (SAMPLES + 1) + i + 1] = heights[j * SAMPLES + i] + sums[j * (SAMPLES + 1) + i + 1] + sums[(j + 1) * (SAMPLES + 1) + i] - sums[j * (SAMPLES + 1) + i];
+      const around = (i, j, r) => {
+        const i0 = Math.max(0, i - r),
+          j0 = Math.max(0, j - r),
+          i1 = Math.min(SAMPLES, i + r + 1),
+          j1 = Math.min(SAMPLES, j + r + 1),
+          row = SAMPLES + 1;
+        return (sums[j1 * row + i1] - sums[j0 * row + i1] - sums[j1 * row + i0] + sums[j0 * row + i0]) / ((i1 - i0) * (j1 - j0));
+      };
+      const painted = layers.map(() => new Float32Array(SAMPLES * SAMPLES));
+      for (let j = 0; j < SAMPLES; j++)
+        for (let i = 0; i < SAMPLES; i++) {
+          const k = j * SAMPLES + i,
+            h = heights[k];
+          const slope = Math.hypot(sampleAt(i + 1, j) - sampleAt(i - 1, j), sampleAt(i, j + 1) - sampleAt(i, j - 1)) / (4 * QUAD);
+          noised(i / 37, j / 37);
+          const rocky = smooth(0.42, 0.72, slope + 0.15 * n[0]);
+          const snowy = (1 - rocky) * smooth(165, 200, h + lowest - 4 + 18 * n[0]);
+          const bare = (1 - rocky - snowy) * smooth(2.5, 7, around(i, j, 18) - h + 2 * n[0]);
+          painted[0][k] = 1 - rocky - snowy - bare;
+          painted[1][k] = rocky;
+          painted[2][k] = bare;
+          painted[3][k] = snowy;
+        }
+      const whole = { x: 0, z: 0, width: SAMPLES, depth: SAMPLES };
+      painted.forEach((weights, layer) => land.writeWeights(layer, whole, weights));
+
+      // A patch of snow round a point, painted over a region (`TerrainRegion`: its first sample
+      // along x and z, its width and depth in samples), read and written back
+      // (`land.readWeights`, `land.writeWeights`): a dusting, snow at 60 %, round a core of deep
+      // snow, the other layers lowered as much, so each sample still sums to one. The height field
+      // takes the paint at once: the ball slides on the core and grips on the dusting, under the
+      // snow's least weight. One lies on the autopilot's first leg; N lays one under the ball.
+      const PATCH = 8;
+      const paintSnow = (px, pz) => {
+        const ci = Math.round(px / QUAD),
+          cj = Math.round(pz / QUAD);
+        const x = Math.max(0, ci - PATCH),
+          z = Math.max(0, cj - PATCH);
+        const region = { x, z, width: Math.min(SAMPLES, ci + PATCH + 1) - x, depth: Math.min(SAMPLES, cj + PATCH + 1) - z };
+        const weights = layers.map((_, layer) => land.readWeights(layer, region));
+        for (let k = 0; k < region.width * region.depth; k++) {
+          const d = Math.hypot(x + (k % region.width) - ci, z + Math.floor(k / region.width) - cj),
+            s = 0.6 * smooth(PATCH, 0.7 * PATCH, d) + 0.4 * smooth(0.45 * PATCH, 0.3 * PATCH, d);
+          weights.forEach((w, layer) => (w[k] = layer === 3 ? w[k] + s * (1 - w[k]) : w[k] * (1 - s)));
+        }
+        weights.forEach((w, layer) => land.writeWeights(layer, region, w));
+      };
+      paintSnow(1100, 595);
+
+      // Each component the streaming loads or lets go, heard as it happens (`land.onStreaming`, a
+      // `TerrainStreamingEvent`: its place on the grid, and whether it is now loaded — drawn and
+      // solid — or let go): counted, and flashed on the map, green as it comes, red as it goes.
+      const streamed = { loaded: 0, letGo: 0 },
+        flashedAt = new Float64Array(COMPONENTS * COMPONENTS).fill(-Infinity),
+        flashedIn = new Uint8Array(COMPONENTS * COMPONENTS);
+      land.onStreaming(({ x, z, loaded }) => {
+        streamed[loaded ? 'loaded' : 'letGo']++;
+        flashedAt[z * COMPONENTS + x] = performance.now();
+        flashedIn[z * COMPONENTS + x] = loaded ? 1 : 0;
+      });
+
+      // The height of the land under a point, between its four samples.
+      const groundAt = (x, z) => {
+        const u = Math.min(SAMPLES - 1.001, Math.max(0, x / QUAD)),
+          v = Math.min(SAMPLES - 1.001, Math.max(0, z / QUAD));
+        const i = Math.floor(u),
+          j = Math.floor(v),
+          fu = u - i,
+          fv = v - j;
+        return (sampleAt(i, j) * (1 - fu) + sampleAt(i + 1, j) * fu) * (1 - fv) + (sampleAt(i, j + 1) * (1 - fu) + sampleAt(i + 1, j + 1) * fu) * fv;
+      };
+      // The component under a point, or `null` off the land.
+      const componentAt = (x, z) => {
+        const cx = Math.floor(x / CELL),
+          cz = Math.floor(z / CELL);
+        return cx >= 0 && cz >= 0 && cx < COMPONENTS && cz < COMPONENTS ? [cx, cz] : null;
+      };
+
+      // ── WHAT LIES UNDER THE LAND: its footprint, a plane of the page's own at the height of its
+      // base, its 256 cells drawn — the engine draws nothing of a component it does not hold, so
+      // from the sky the island it holds stands over the empty cells of the rest. One picture spans
+      // the land (`repeat`, `offset`); past it, its edge texels stretch out to the horizon (`clamp`).
+      const FOOT = 1024,
+        footPixels = new Uint8Array(FOOT * FOOT * 4);
+      const PLAIN = [92, 98, 106, 255],
+        SEAM = [146, 154, 164, 255],
+        BORDER = [184, 192, 202, 255];
+      const seam = (t) => t > 0 && t < FOOT - 1 && (t % 64 === 0 || t % 64 === 63),
+        border = (t) => (t >= 1 && t <= 3) || (t >= FOOT - 4 && t <= FOOT - 2);
+      for (let y = 0; y < FOOT; y++)
+        for (let x = 0; x < FOOT; x++) {
+          const inside = x > 0 && y > 0 && x < FOOT - 1 && y < FOOT - 1;
+          footPixels.set(inside && (border(x) || border(y)) ? BORDER : seam(x) || seam(y) ? SEAM : PLAIN, (y * FOOT + x) * 4);
+        }
+      const footMap = texture.data(footPixels, FOOT, FOOT, 'rgba');
+      footMap.colorSpace = 'srgb';
+      footMap.wrapS = footMap.wrapT = 'clamp';
+      const REACH = 12;
+      footMap.repeat.set(REACH, REACH);
+      footMap.offset.set(-(REACH - 1) / 2, -(REACH - 1) / 2);
+      const footprint = object.mesh(geometry.plane(SIDE * REACH, SIDE * REACH), material.meshStandard({ map: footMap, roughness: 0.95 }));
+      footprint.rotation.x = -Math.PI / 2;
+      footprint.position.set(HALF, 0, HALF);
+      world.scene.add(footprint);
+
+      // ── THE PLAYER: a ball a metre round, painted in gores so its roll shows. Its body waits,
+      // kinematic, until the component under it is loaded — the collision of a component is built
+      // first, before it is drawn — then rolls, a dynamic body on the land's height fields.
+      const GORES = 256;
+      const texels = new Uint8Array(GORES * (GORES / 2) * 4);
+      for (let y = 0; y < GORES / 2; y++)
+        for (let x = 0; x < GORES; x++) {
+          const cap = y < 10 || y >= GORES / 2 - 10,
+            gore = Math.floor((x / GORES) * 8) % 2;
+          texels.set(cap ? [236, 228, 210, 255] : gore ? [222, 78, 40, 255] : [240, 232, 214, 255], (y * GORES + x) * 4);
+        }
+      const gores = texture.data(texels, GORES, GORES / 2, 'rgba');
+      gores.colorSpace = 'srgb';
+      const RADIUS = 1,
+        MASS = 60;
+      const ball = object.mesh(geometry.sphere(RADIUS, 48, 32), material.meshStandard({ map: gores, roughness: 0.35 }));
+      ball.castShadow = true;
+      // It starts on the north of the meadows, the mountains ahead of it.
+      const START = [HALF, HALF - 470];
+      ball.position.set(START[0], groundAt(...START) + RADIUS + 0.5, START[1]);
+      ball.physics = 'kinematic';
+      world.scene.add(ball);
+      const BODY = { type: 'dynamic', mass: MASS, ccd: true, damping: { linear: 0.05, angular: 0.35 }, maxAngularVelocity: 26 };
+
+      // What the sky shows of the player, laid on the ground by the engine as a deferred decal
+      // (`material.deferredDecal`): a box following the ball, projected down onto
+      // whatever is opaque inside it, which lays a ring of light at the loading range — why exactly
+      // those components are held — and a mark round the ball, a few pixels from a kilometre and
+      // more. Its texture coordinates run across the box, from which the graph measures metres from
+      // the ball; two parameters, written in place with no compile, give the range and how much of
+      // it shows as the camera comes down (none behind the ball).
+      const BOX = 2 * 800 + 80;
+      const reachGraph = material.graph('deferredDecal');
+      {
+        const d = reachGraph,
+          metres = d.multiply(d.length(d.subtract(d.texCoord(0), d.constant(0.5, 0.5))), BOX);
+        const band = (radius, halfWidth) => d.saturate(d.subtract(1, d.divide(d.abs(d.subtract(metres, radius)), halfWidth)));
+        const ring = band(d.scalarParameter('reach', 384), 4);
+        const mark = band(15, 7);
+        const shown = d.scalarParameter('shown', 1);
+        d.output('baseColor', d.constant(1, 0.62, 0.3));
+        d.output('roughness', d.constant(0.6));
+        d.output('emissive', d.add(d.multiply(ring, d.constant(1.6, 0.75, 0.25)), d.multiply(mark, d.constant(2.2, 2, 1.6))));
+        d.output('opacity', d.multiply(d.max(ring, mark), shown));
+      }
+      const reach = object.mesh(geometry.box(BOX, BOX, 640), material.deferredDecal({ graph: reachGraph }));
+      reach.rotation.x = -Math.PI / 2;
+      world.scene.add(reach);
+
+      // The ball holds its ground: it is a streaming source of the world (`world.partition()`,
+      // `addSource({ object })`, the engine's world grid streaming source), which a terrain
+      // streams by as its partitioned models do, read at each frame — the components whose box lies
+      // within the loading range of it, seen from above, are loaded, their collision first, and let
+      // go once it has gone a tenth of the range further.
+      const partition = await world.partition();
+      let groundSource = null;
+      const holdGround = (on) => {
+        if (groundSource) partition.removeSource(groundSource);
+        groundSource = on ? partition.addSource({ object: ball }) : null;
+      };
+
+      // ── THE CAMERA ON AN ARM CAMERA, the ball an avatar of the page's (`world.controls.possess`):
+      // the arm turns as the look the pointer drags (`armFollowsLook`),
+      // never as the spinning ball, and the keys reach the avatar's `drive`, which turns them into a
+      // torque about the ground — W pushes away from the camera, A and D across, Space jumps.
+      const TORQUE = 520,
+        JUMP = 7;
+      const look = math.vector3(),
+        push = math.vector3();
+      let piloting = true,
+        jumpReady = 0,
+        grounded = false;
+      // The autopilot's tour: a loop round the meadows that drops, near the west, down a rocky wall
+      // into a hollow of bare earth and climbs out by its gentlest side — the snowfields lie on the
+      // mountains, higher than a ball pushed by its spin can climb.
+      const tour = [
+        [1024, 554], [1330, 718], [1544, 1024], [1336, 1336], [1040, 1440],
+        [650, 1490], [680, 1400], [688, 1310], [601, 1024], [678, 678],
+      ];
+      let leg = 1;
+      const avatar = {
+        body: ball,
+        arm: { armLength: 11, armPitch: -0.3, armFollowsLook: true, armTargetOffset: [0, 1.2, 0], armLag: true, armLagSpeed: 7, armCollision: false },
+        drive(input, delta) {
+          if (ball.physics.type !== 'dynamic') return;
+          // Ahead is the camera's heading on the ground; the move is the keys in that frame.
+          look.set(ball.position.x - world.camera.position.x, 0, ball.position.z - world.camera.position.z).normalize();
+          if (input.forward || input.right) piloting = false;
+          if (piloting) {
+            // Toward the next point of the tour, correcting the velocity it already has.
+            const [x, z] = tour[leg];
+            if (Math.hypot(x - ball.position.x, z - ball.position.z) < 25) leg = (leg + 1) % tour.length;
+            const v = ball.physics.velocity;
+            push.set(x - ball.position.x, 0, z - ball.position.z).normalize().multiplyScalar(14);
+            push.x -= v.x;
+            push.z -= v.z;
+            const size = push.length();
+            if (size > 1e-3) push.multiplyScalar(Math.min(1, size / 4) / size);
+          } else push.set(look.x * input.forward - look.z * input.right, 0, look.z * input.forward + look.x * input.right);
+          // A torque about the axis lying across the move rolls the ball along it.
+          ball.physics.applyTorque({ x: push.z * TORQUE, y: 0, z: -push.x * TORQUE });
+          jumpReady = Math.max(0, jumpReady - delta);
+          if (input.jump && grounded && jumpReady === 0) {
+            ball.physics.applyImpulse(0, MASS * JUMP, 0);
+            jumpReady = 0.6;
+          }
+        },
+      };
+      world.controls.possess(avatar);
+
+      // Two places for the camera, the same arm: behind the ball, or high in the sky far behind it,
+      // its arm 2.9 km long whatever the range, so that a longer range grows the island against
+      // the land's footprint. The eye is always a streaming source (the engine has no switch for
+      // it): from up there it stands some 2.4 km from the ball,
+      // off the land or at its edge, and whatever it holds there lies below the picture (the dashed
+      // ring on the map) — what is drawn is the ground the ball alone holds. The arm swings between
+      // the two in a second and a half.
+      const NEAR = { length: 11, pitch: -0.3, fov: 55 },
+        SKY = { length: 2900, pitch: -0.62, fov: 32 };
+      let view = 'drone',
+        flight = 1;
+
+      // The haze: thin over the whole land from the sky; behind the ball, an exponential height fog
+      // (`heightFog`) clear for the first 45 % of the loading range
+      // and thick by the range itself, so the land fades out before its edge, the fog's floor at
+      // the ball's height. It is written again only when it changes by a step: a sixteenth of the
+      // flight, a new range, ten metres up or down.
+      let hazeKey = '';
+      const haze = (t) => {
+        const range = land.loadingRange,
+          floor = t < 1 ? Math.round(ball.position.y / 10) * 10 : 0;
+        const key = `${Math.round(t * 16)} ${range} ${floor}`;
+        if (key === hazeKey) return;
+        hazeKey = key;
+        const s = Math.round(t * 16) / 16,
+          mix = (a, b) => a + (b - a) * s;
+        const fog = {
+          baseDensity: Math.exp(mix(Math.log(14 / range), Math.log(0.0012))),
+          falloff: mix(0.004, 0.006),
+          baseHeight: mix(floor, 0),
+          startDistance: mix(0.45 * range, 0),
+        };
+        world.scene.sky = { ...AIR, heightFog: fog };
+      };
+      const frame = () => {
+        const t = flight * flight * (3 - 2 * flight);
+        world.controls.armLength = NEAR.length * (SKY.length / NEAR.length) ** t;
+        world.controls.armPitch = NEAR.pitch + (SKY.pitch - NEAR.pitch) * t;
+        world.controls.armCollision = flight < 0.05;
+        world.camera.fov = NEAR.fov + (SKY.fov - NEAR.fov) * t;
+        reachGraph.set('shown', t);
+        haze(t);
+      };
+
+      // The panel, and its keys: V flies the camera between the ball and the sky, P hands the ball to
+      // the autopilot or back to the keys (a key of the move takes it back too), H leaves out the
+      // component under the ball (`land.setComponent`) and puts
+      // it back: neither drawn nor solid, it costs nothing until it is present again; N lays a patch
+      // of snow round the ball (`paintSnow`).
+      const fly = () => (view = view === 'ball' ? 'drone' : 'ball');
+      const autopilot = () => (piloting = !piloting);
+      let leftOut = null;
+      const leaveOut = () => {
+        if (leftOut) {
+          land.setComponent(leftOut[0], leftOut[1], true);
+          leftOut = null;
+        } else {
+          leftOut = componentAt(ball.position.x, ball.position.z);
+          if (leftOut) land.setComponent(leftOut[0], leftOut[1], false);
+        }
+        world.invalidate();
+      };
+      const laySnow = () => {
+        if (componentAt(ball.position.x, ball.position.z)) paintSnow(ball.position.x, ball.position.z);
+        world.invalidate();
+      };
+      const ui = controls(
+        {
+          fly,
+          autopilot,
+          leaveOut,
+          laySnow,
+          ballIsSource: true,
+          loadingRange: [128, 768, 384, 16],
+          pixelError: [0.5, 12, 2, 0.5],
+          edges: false,
+        },
+        (values) => {
+          holdGround(values.ballIsSource);
+          land.loadingRange = values.loadingRange;
+          reachGraph.set('reach', values.loadingRange);
+          haze(flight * flight * (3 - 2 * flight));
+          world.pixelError = values.pixelError;
+          world.diagnostic.meshEdges = values.edges && { color: '#ffe08a', opacity: 0.6 };
+          world.invalidate();
+        },
+      );
+      addEventListener('keydown', (event) => {
+        if (event.repeat || event.metaKey || event.ctrlKey) return;
+        if (event.code === 'KeyV') fly();
+        else if (event.code === 'KeyP') autopilot();
+        else if (event.code === 'KeyH') leaveOut();
+        else if (event.code === 'KeyN') laySnow();
+      });
+
+      // ── EACH FRAME: the camera's flight, the ball's state — waiting for its ground, rolling, or
+      // fallen through a land let go under it, put back where it last stood to wait there until a
+      // source holds that ground again.
+      const lastGround = math.vector3(START[0], groundAt(...START) + RADIUS + 0.5, START[1]);
+      let waiting = true;
+      world.beforeFrame(({ delta }) => {
+        const target = view === 'drone' ? 1 : 0;
+        if (flight !== target) {
+          flight = target > flight ? Math.min(1, flight + delta / 1.5) : Math.max(0, flight - delta / 1.5);
+          frame();
+        } else if (flight < 1) haze(0);
+        const { x, y, z } = ball.position,
+          under = componentAt(x, z),
+          ground = groundAt(x, z),
+          loaded = under && land.levelOf(under[0], under[1]) >= 0;
+        grounded = y - ground < RADIUS + 0.4;
+        reach.position.set(x, 300, z);
+        if (waiting) {
+          if (loaded) {
+            ball.physics = BODY;
+            waiting = false;
+          }
+          return;
+        }
+        if (loaded && grounded) lastGround.set(x, ground + RADIUS + 0.5, z);
+        if (y < ground - 40 || y < -400) {
+          ball.physics = 'kinematic';
+          ball.position.copy(lastGround);
+          ball.rotation.set(0, 0, 0);
+          waiting = true;
+        }
+      });
+
+      // ── WHAT THE PAGE SHOWS OF IT: the components loaded out of 256, how many stand at each level
+      // of detail (`land.levelOf`, 0 the finest), the physics' bodies — a height field a component
+      // loaded, and the ball —, what the ball rolls on (`land.surfaceAt`, the layer dominating the
+      // quad under it, its friction and bounce) and its speed; and the map, each component coloured
+      // by its level, one left out hatched (`land.hasComponent`), the reach of the ball and of the
+      // eye (dashed).
+      const camera = readout('camera'),
+        rolledBy = readout('rolledBy'),
+        loadedOut = readout('loaded'),
+        byLevel = readout('levels'),
+        streamedOut = readout('streamed'),
+        rollingOn = readout('rollingOn'),
+        grip = readout('grip'),
+        paint = readout('paint'),
+        speed = readout('speed');
+      physicsReadouts(world, ['bodies']);
+      const map = document.getElementById('map').getContext('2d');
+      const LEVEL_COLOURS = ['#fde68a', '#fbbf24', '#f97316', '#e11d48', '#a21caf', '#4f46e5', '#1e3a8a'];
+      const drawMap = () => {
+        const { width } = map.canvas,
+          pad = 16,
+          cell = (width - 2 * pad) / COMPONENTS,
+          scale = cell / CELL,
+          toMap = (x, z) => [pad + x * scale, pad + z * scale];
+        map.clearRect(0, 0, width, map.canvas.height);
+        const now = performance.now();
+        // The legend: a chip a level, the finest first.
+        const chip = (width - 2 * pad) / LEVEL_COLOURS.length;
+        map.font = '600 20px system-ui';
+        map.textAlign = 'center';
+        map.textBaseline = 'middle';
+        LEVEL_COLOURS.forEach((colour, level) => {
+          map.fillStyle = colour;
+          map.fillRect(pad + level * chip + 2, width + 2, chip - 4, 24);
+          map.fillStyle = level < 3 ? '#1f2937' : '#f8fafc';
+          map.fillText(String(level), pad + (level + 0.5) * chip, width + 15);
+        });
+        const counts = [];
+        let held = 0;
+        for (let cz = 0; cz < COMPONENTS; cz++)
+          for (let cx = 0; cx < COMPONENTS; cx++) {
+            const level = land.levelOf(cx, cz),
+              [x0, y0] = [pad + cx * cell + 1, pad + cz * cell + 1];
+            map.fillStyle = level >= 0 ? LEVEL_COLOURS[level] : 'rgb(255 255 255 / 0.06)';
+            map.fillRect(x0, y0, cell - 2, cell - 2);
+            // Streamed in the last second and a half: its edge flashed, fading.
+            const since = (now - flashedAt[cz * COMPONENTS + cx]) / 1500;
+            if (since < 1) {
+              map.strokeStyle = flashedIn[cz * COMPONENTS + cx] ? `rgb(74 222 128 / ${1 - since})` : `rgb(248 113 113 / ${1 - since})`;
+              map.lineWidth = 3;
+              map.strokeRect(x0 + 1.5, y0 + 1.5, cell - 5, cell - 5);
+            }
+            if (!land.hasComponent(cx, cz)) {
+              map.strokeStyle = 'rgb(255 255 255 / 0.7)';
+              map.lineWidth = 2;
+              map.beginPath();
+              for (let s = 0; s <= 2; s++) {
+                map.moveTo(x0 + (s * (cell - 2)) / 2, y0);
+                map.lineTo(x0, y0 + (s * (cell - 2)) / 2);
+                map.moveTo(x0 + cell - 2, y0 + (s * (cell - 2)) / 2);
+                map.lineTo(x0 + (s * (cell - 2)) / 2, y0 + cell - 2);
+              }
+              map.stroke();
+            }
+            if (level >= 0) {
+              held++;
+              counts[level] = (counts[level] ?? 0) + 1;
+            }
+          }
+        // The reach of each source: the ball's, and the eye's, dashed.
+        const reach = land.loadingRange * scale;
+        const ring = (x, z, colour, dashed) => {
+          const [mx, mz] = toMap(x, z);
+          map.setLineDash(dashed ? [8, 6] : []);
+          map.strokeStyle = colour;
+          map.lineWidth = 3;
+          map.beginPath();
+          map.arc(mx, mz, reach, 0, Math.PI * 2);
+          map.stroke();
+          map.setLineDash([]);
+          map.fillStyle = colour;
+          map.beginPath();
+          map.arc(mx, mz, 7, 0, Math.PI * 2);
+          map.fill();
+        };
+        ring(world.camera.position.x, world.camera.position.z, '#7dd3fc', true);
+        if (ui.ballIsSource) ring(ball.position.x, ball.position.z, '#ffffff', false);
+        else {
+          const [mx, mz] = toMap(ball.position.x, ball.position.z);
+          map.fillStyle = '#ffffff';
+          map.beginPath();
+          map.arc(mx, mz, 7, 0, Math.PI * 2);
+          map.fill();
+        }
+        const locale = language();
+        loadedOut(`${held.toLocaleString(locale)} / ${(COMPONENTS * COMPONENTS).toLocaleString(locale)}`);
+        const levels = [];
+        counts.forEach((count, level) => count && levels.push(`${level}: ${count.toLocaleString(locale)}`));
+        byLevel(levels.join(' · ') || '—');
+        streamedOut(say('streamed', { loaded: streamed.loaded.toLocaleString(locale), letGo: streamed.letGo.toLocaleString(locale) }));
+      };
+      world.onFrame(() => {
+        drawMap();
+        camera(say(view));
+        rolledBy(say(piloting ? 'autopilot' : 'keys'));
+        const surface = land.surfaceAt(ball.position.x, ball.position.z);
+        const under = componentAt(ball.position.x, ball.position.z);
+        const held = under && land.levelOf(under[0], under[1]) >= 0,
+          on = !waiting && surface && held && grounded;
+        // The paint of that quad, read over its four samples (a region of 2 × 2) as the physics
+        // weighs it: each layer's mean weight, the heaviest named when under its `minimumWeight`.
+        const region = surface && { x: surface.quad[0], z: surface.quad[1], width: 2, depth: 2 };
+        const means = region ? land.layers.map((_, l) => land.readWeights(l, region).reduce((sum, w) => sum + w, 0) / 4) : [];
+        const heaviest = means.indexOf(Math.max(...means)),
+          least = land.layers[heaviest]?.minimumWeight ?? 0;
+        const name = surface && say(surface.name ?? 'grass');
+        rollingOn(waiting ? '—' : !on ? say('air') : means[heaviest] < least - 1e-4 ? say('underLeast', { name, layer: say(land.layers[heaviest].name), least: Math.round(least * 100) }) : name);
+        // What the quad is made of (`physicalMaterial`), the world's 0.7 and 0 where it names none.
+        const matter = surface?.physicalMaterial;
+        grip(on ? `${(matter?.friction ?? 0.7).toFixed(2)} · ${(matter?.restitution ?? 0).toFixed(2)}` : '—');
+        const shares = means.map((mean, l) => [mean, l]).filter(([mean]) => mean >= 0.01);
+        shares.sort((a, b) => b[0] - a[0]);
+        paint(shares.map(([mean, l]) => say('weight', { layer: say(land.layers[l].name), percent: Math.round(mean * 100) })).join(' · ') || '—');
+        const v = ball.physics.type === 'dynamic' ? ball.physics.velocity : null;
+        speed(v ? `${Math.hypot(v.x, v.z).toFixed(1)} m/s` : '—');
+      });
+
+      frame();
+      addEventListener('pagehide', () => world.dispose(), { once: true });
+    </script>
+  </body>
+</html>

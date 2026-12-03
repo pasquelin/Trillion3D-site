@@ -1,0 +1,192 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>A blast</title>
+    <meta name="thumbnail" content="2" />
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #cfd6de;
+      }
+      canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+      }
+      p {
+        position: absolute;
+        bottom: 0;
+        margin: 0.5rem;
+        color: white;
+        font: 12px system-ui;
+      }
+      a {
+        color: inherit;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+    <p>
+      Hero © Alban Pasquelin —
+      <a href="https://polyformproject.org/licenses/noncommercial/1.0.0/">PolyForm Noncommercial 1.0.0</a>.
+    </p>
+    <script type="module">
+      import { animation, createWorld, geometry, light, material, math, object, ragdollBehaviour, texture, wrap } from '../runtime/engine.js';
+      import { controls, language, onClick, readout, stage, words } from '../runtime/kit.js';
+      const say = words();
+      const metres = (value) => value.toLocaleString(language(), { maximumFractionDigits: 1 });
+
+      // One feature: a blast. The engine's behaviour 'blast' throws every part of the ragdoll away
+      // from a point — upward too, weaker the farther —, its muscles go slack for a moment and it
+      // guards its head. Its row of the catalogue (`RAGDOLL_BEHAVIOURS`, read by `ragdollBehaviour`)
+      // holds its defaults.
+      const BLAST = ragdollBehaviour('blast');
+
+      const world = createWorld('view', { controls: 'orbit', physics: true });
+      world.exposure = 1;
+      stage(world, { geometry, light, material, math, object, texture, wrap }, { width: 16, depth: 14 });
+      // A demolition range: concrete blocks about the pad, solid to a body thrown at them.
+      const concrete = material.meshStandard({ color: '#9b978d', roughness: 0.92, physics: 'stone' });
+      for (const [x, z, turn] of [[-4.5, -1.5, 0.3], [-4.2, 1.5, -0.2], [4.4, -2, -0.25], [4.6, 1.2, 0.15], [-1.8, -5.6, 0.1], [1.6, -5.4, -0.1]]) {
+        const block = object.mesh(geometry.box(1.6, 0.8, 0.6), concrete);
+        block.position.set(x, 0.4, z);
+        block.rotation.y = turn;
+        block.physics = 'static';
+        world.scene.add(block);
+      }
+
+      // Hero on the pad, facing the eye's side (+z), standing on its idle clip.
+      const model = await world.scene.load('../assets/examples/hero/cache/native/full/manifest.json');
+      const clip = (name) => model.animations.find((each) => each.name === name);
+      animation.createMixer(model).clipAction(clip('idle')).play();
+      const ragdoll = await model.ragdoll();
+      ragdoll.mode = 'active';
+      ragdoll.getUpClips = { faceUp: clip('getUpFaceUp'), faceDown: clip('getUpFaceDown') };
+      // Every length and speed of the catalogue is in the body's own measures: a point in its
+      // heights, a speed in its legs a second. Hero's, in metres.
+      const { height, leg } = ragdoll.measures;
+
+      // The charge Space sets off: a red canister on a crate, at the row's own point — `right`,
+      // `up` and `front` of Hero's soles under its pelvis, in its heights (Hero faces +z, its right
+      // toward −x).
+      const { right, up, front } = BLAST.params.at.default;
+      const CHARGE = math.vector3(-right * height, up * height, front * height);
+      const crate = object.mesh(geometry.box(0.3, CHARGE.y - 0.1, 0.3), material.meshStandard({ color: '#8a6440', roughness: 0.85 }));
+      crate.position.set(CHARGE.x, (CHARGE.y - 0.1) / 2, CHARGE.z);
+      const canister = object.mesh(geometry.cylinder(0.07, 0.07, 0.2, 20), material.meshStandard({ color: '#b3261e', roughness: 0.45 }));
+      canister.position.copy(CHARGE);
+      world.scene.add(crate, canister);
+
+      // What the eye sees of a blast, drawn only: a flash that swells and fades, its light, a ring
+      // running out along the floor, a scorch left behind. The act alone moves the body.
+      const glow = (color, strength, opacity) => material.meshStandard({ color: '#000000', emissive: color, emissiveIntensity: strength, transparent: true, opacity, depthWrite: false, side: 'double' });
+      const flashLook = glow('#ffc078', 14, 0.85),
+        ringLook = glow('#ffd9a8', 6, 0.7);
+      const flash = object.mesh(geometry.sphere(1, 28, 18), flashLook);
+      const ring = object.mesh(geometry.ring(0.86, 1, 48), ringLook);
+      const scorch = object.mesh(geometry.circle(0.7, 32), material.meshStandard({ color: '#121110', roughness: 0.95, transparent: true, opacity: 0.6, depthWrite: false }));
+      ring.rotation.x = scorch.rotation.x = -Math.PI / 2;
+      for (const mesh of [flash, ring, scorch]) {
+        mesh.castShadow = false;
+        mesh.visible = false;
+      }
+      const bang = light.point({ color: '#ffb066', intensity: 0, intensityUnits: 'candelas', distance: 14, castShadow: false, position: [0, 1, 0] });
+      world.scene.add(flash, ring, scorch, bang);
+      let since = Infinity;
+
+      // How far it was thrown: its hips' path from where they stood as the charge went off.
+      const from = math.vector3();
+      let thrown = false,
+        far = 0,
+        high = 0;
+
+      // THE BLAST, played whole from the catalogue (`ragdoll.show`): the reflexes its row sets
+      // first — it stays down where it lands (`getUp: 0`) —, then its act, a blast from `point`
+      // at the panel's speed, given in Hero's legs a second as the catalogue counts it.
+      const blast = (point) => {
+        ragdoll.show(BLAST.id, { at: point, speed: ui.power / leg });
+        since = 0;
+        flash.position.copy(point);
+        bang.position.copy(point);
+        ring.position.set(point.x, 0.01, point.z);
+        scorch.position.set(point.x, 0.004, point.z);
+        scorch.visible = true;
+        if (point.distanceTo(CHARGE) < 0.3) canister.visible = false;
+        from.copy(ragdoll.parts[0].position);
+        thrown = true;
+        far = high = 0;
+      };
+
+      // Hero back on its feet on its spot, eased onto its clip over `RECOVER` seconds
+      // (`'animated'`), active again after; the charge on its crate again.
+      const RECOVER = 0.5;
+      let recovering = 0;
+      const reset = () => {
+        model.position.set(0, 0, 0);
+        ragdoll.recover(RECOVER);
+        recovering = RECOVER;
+        canister.visible = true;
+        scorch.visible = thrown = false;
+      };
+
+      // The panel: the blast's speed at its point in m/s — the row's default, from legs a second
+      // to metres —, the charge, and Reset.
+      const ui = controls({
+        fire: () => blast(CHARGE),
+        power: [1, 20, Math.round(BLAST.params.speed.default * leg * 2) / 2, 0.5],
+        reset: () => reset(),
+      });
+      // The keys the banner names: Space sets the charge off, R resets.
+      addEventListener('keydown', (event) => {
+        if (event.repeat) return;
+        if (event.code === 'Space') {
+          event.preventDefault();
+          blast(CHARGE);
+        } else if (event.code === 'KeyR') reset();
+      });
+      // A click: a blast where the ray from the eye first meets the scene — the floor, a block,
+      // Hero itself —, as the physics answers it (`world.raycast(…, { exact: true })`).
+      onClick(document.getElementById('view'), async (event) => {
+        const hit = await world.raycast({ x: event.offsetX, y: event.offsetY }, { exact: true });
+        if (hit) blast(math.vector3().copy(hit.point));
+      });
+
+      // One line: how far and how high the blast threw it, and whether it has come to rest.
+      const state = readout('state');
+      let played = false;
+      world.onFrame(({ delta, time }) => {
+        // On load, the charge goes off once by itself.
+        if (!played && time > 1.5) {
+          played = true;
+          blast(CHARGE);
+        }
+        if (recovering > 0 && (recovering -= delta) <= 0 && ragdoll.mode === 'animated') ragdoll.mode = 'active';
+        since += delta;
+        flash.visible = since < 0.45;
+        flash.scale.setScalar(0.15 + 2.2 * Math.min(1, since / 0.3));
+        flashLook.opacity = Math.max(0, 0.85 * (1 - since / 0.45));
+        ring.visible = since < 0.7;
+        ring.scale.setScalar(0.2 + 5 * since);
+        ringLook.opacity = Math.max(0, 0.7 * (1 - since / 0.7));
+        bang.intensity = 2600 * Math.exp(-9 * since);
+        if (!thrown) return state(say('ready'));
+        const hips = ragdoll.parts[0].position;
+        far = Math.max(far, Math.hypot(hips.x - from.x, hips.z - from.z));
+        high = Math.max(high, hips.y - from.y);
+        state(say(ragdoll.settled ? 'landed' : 'flying', { far: metres(far), high: metres(high) }));
+      });
+
+      // From the front and aside: the charge before Hero, the range behind it.
+      world.camera.position.set(4.8, 2.3, 6.4);
+      world.controls.target.set(0, 0.8, -0.8);
+      world.controls.minDistance = 2;
+      world.controls.maxDistance = 25;
+      world.controls.maxPolarAngle = Math.PI / 2 - 0.05;
+      addEventListener('pagehide', () => world.dispose(), { once: true });
+    </script>
+  </body>
+</html>

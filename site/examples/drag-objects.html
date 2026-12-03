@@ -1,0 +1,387 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Drag objects</title>
+    <meta name="thumbnail" content="1.8" />
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #1a1e27;
+      }
+      canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+        touch-action: none;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+    <script type="module">
+      import { buffer, createWorld, effect, geometry, joint, light, material, math, object, texture, wrap } from '../runtime/engine.js';
+      import { controls, hover, language, onPress, pointerRay, readout, words } from '../runtime/kit.js';
+
+      // CARRYING BODIES WITH THE PHYSICS:
+      // the pointer moves an invisible hand, and a joint with a spring hangs the piece from it by
+      // the point that was grabbed. The simulation does the rest — the piece swings as it is
+      // carried, knocks the others over, stacks on them, and flies on when let go.
+      const say = words();
+      const world = createWorld('view', { controls: 'orbit', physics: true });
+      world.exposure = 1;
+      const sky = math.color('#1a1e27');
+      world.scene.background = sky;
+      world.scene.sky = { atmosphere: false, sun: false, skyLight: false, clouds: false, heightFog: { color: sky.toArray(), near: 16, far: 34 } };
+      world.camera.position.set(0.8, 5.2, 7.6);
+      world.camera.lookAt(0, 0.4, 0);
+      world.controls.target.set(0, 0.4, 0);
+      world.controls.maxPolarAngle = 1.45;
+      world.controls.minDistance = 5;
+      world.controls.maxDistance = 20;
+
+      // The stage: a round plinth of pale stone tiles, each a little different, over a dark floor
+      // that catches whatever is thrown off it.
+      const sheet = document.createElement('canvas');
+      sheet.width = sheet.height = 512;
+      const pen = sheet.getContext('2d');
+      pen.fillStyle = '#8c8478';
+      pen.fillRect(0, 0, 512, 512);
+      for (let x = 0; x < 8; x++)
+        for (let y = 0; y < 8; y++) {
+          const shade = 188 + ((x * 37 + y * 61) % 23) - ((x + y) % 2) * 10;
+          pen.fillStyle = `rgb(${shade}, ${shade - 6}, ${shade - 16})`;
+          pen.fillRect(x * 64 + 2, y * 64 + 2, 60, 60);
+        }
+      const tiles = texture.canvas(sheet);
+      tiles.repeat.set(2, 2);
+      tiles.wrap = wrap.repeat;
+      const STAGE = 4.4;
+      const plinth = object.mesh(geometry.cylinder(STAGE, STAGE + 0.15, 0.3, 128), material.meshStandard({ map: tiles, roughness: 0.42, physics: 'stone' }));
+      plinth.position.y = -0.15;
+      plinth.physics = 'static';
+      const ground = object.mesh(geometry.box(40, 0.2, 40), material.meshStandard({ color: '#20242c', roughness: 0.8, physics: 'stone' }));
+      ground.position.y = -0.4;
+      ground.physics = 'static';
+      ground.castShadow = false;
+      world.scene.add(plinth, ground);
+
+      // The pieces, each with its own look, matter and collision shape: the exact primitives where
+      // one fits, a convex hull round the others.
+      const planks = (() => {
+        const wood = document.createElement('canvas');
+        wood.width = wood.height = 128;
+        const p = wood.getContext('2d');
+        for (let k = 0; k < 4; k++) {
+          p.fillStyle = k % 2 ? '#c8955c' : '#b98549';
+          p.fillRect(0, k * 32, 128, 32);
+        }
+        p.strokeStyle = '#7a4f28';
+        p.lineWidth = 14;
+        p.strokeRect(7, 7, 114, 114);
+        return texture.canvas(wood);
+      })();
+      const T = (1 + Math.sqrt(5)) / 2;
+      // prettier-ignore
+      const icosahedron = geometry.polyhedron(
+        [-1, T, 0, 1, T, 0, -1, -T, 0, 1, -T, 0, 0, -1, T, 0, 1, T, 0, -1, -T, 0, 1, -T, T, 0, -1, T, 0, 1, -T, 0, -1, -T, 0, 1],
+        [0, 11, 5, 0, 5, 1, 0, 1, 7, 0, 7, 10, 0, 10, 11, 1, 5, 9, 5, 11, 4, 11, 10, 2, 10, 7, 6, 7, 1, 8, 3, 9, 4, 3, 4, 2, 3, 2, 6, 3, 6, 8, 3, 8, 9, 4, 9, 5, 2, 4, 11, 6, 2, 10, 8, 6, 7, 9, 8, 1],
+        0.62,
+      );
+      const hull = { type: 'hull' };
+      const PIECES = [
+        { name: 'ball', shape: geometry.sphere(0.6, 64, 32), look: material.meshPhysical({ color: '#2448c8', roughness: 0.25, clearcoat: 1, clearcoatRoughness: 0.04, physics: 'rubber' }), body: { type: 'sphere', radius: 0.6 }, h: 0.6, at: [-1.6, 1.4] },
+        { name: 'knot', shape: geometry.torusKnot(0.42, 0.15, 240, 32), look: material.meshStandard({ color: '#2fb3a4', roughness: 0.25, physics: 'glass' }), body: hull, h: 0.36, at: [0.4, 1.9], turn: Math.PI / 2 },
+        { name: 'crate', shape: geometry.box(1.1, 1.1, 1.1), look: material.meshStandard({ map: planks, roughness: 0.8, physics: 'wood' }), body: { type: 'box', halfExtents: [0.55, 0.55, 0.55] }, h: 0.55, at: [1.9, 0.2] },
+        { name: 'glass', shape: geometry.cylinder(0.45, 0.45, 1.4, 64), look: material.meshPhysical({ color: '#dff4ff', roughness: 0.03, transmission: 1, ior: 1.5, thickness: 0.9, physics: 'glass' }), body: { type: 'cylinder', halfHeight: 0.7, radius: 0.45 }, h: 0.7, at: [-0.3, -0.4] },
+        { name: 'cone', shape: geometry.cone(0.55, 1.3, 64), look: material.meshPhysical({ color: '#d2302a', roughness: 0.35, clearcoat: 1, clearcoatRoughness: 0.05, physics: 'wood' }), body: hull, h: 0.65, at: [-2.4, -0.9] },
+        { name: 'gem', shape: icosahedron, look: material.meshStandard({ color: '#e8b04a', metalness: 0.85, roughness: 0.32, flatShading: true, physics: 'metal' }), body: hull, h: 0.56, at: [2.2, -1.9] },
+        { name: 'pill', shape: geometry.capsule(0.36, 0.7, 12, 32), look: material.meshStandard({ color: '#f07ab4', roughness: 0.4, physics: 'wood' }), body: { type: 'capsule', halfHeight: 0.35, radius: 0.36 }, h: 0.36, at: [0.2, -2.4], turn: Math.PI / 2 },
+      ];
+      // Each piece has the mass of a prop of its size (`mass`, kilograms): the masses decide what
+      // the pieces do to each other — the 30 kg gem shrugs off the 6 kg ball, the 25 kg crate is
+      // hard to topple. Whether the hand lifts one is the spring's: a spring given by its frequency
+      // pulls a light piece and a heavy one as quickly, Jolt scaling its stiffness by the mass it
+      // holds. A little air drag (`damping`) lets a piece swung hard come to rest.
+      const MASS = { ball: 6, knot: 15, crate: 25, glass: 20, cone: 8, gem: 30, pill: 10 };
+      const place = (piece) => {
+        piece.mesh.position.set(piece.at[0], piece.h + 0.02, piece.at[1]);
+        piece.mesh.rotation.set(piece.turn ?? 0, 0, 0);
+        piece.mesh.physics = { type: 'dynamic', shape: piece.body, mass: MASS[piece.name], damping: { linear: 0.2, angular: 0.3 } };
+      };
+      const pieces = PIECES.map((piece) => {
+        const mesh = object.mesh(piece.shape, piece.look);
+        // Out of the cube capture below: the pieces move, and a capture is drawn once.
+        mesh.visibleInReflections = false;
+        // The stencil value its outline is drawn by, when it asks for one.
+        mesh.markedDepthStencilValue = 1;
+        const made = { ...piece, mesh };
+        place(made);
+        world.scene.add(mesh);
+        return made;
+      });
+
+      // While a piece is held: a ring on what lies under it, and a thin upright line from the ring
+      // to the piece. A line's positions are cut once into what it draws; this one stays the unit
+      // line from 0 to 1, and its height is its scale.
+      const marker = object.mesh(geometry.ring(0.86, 1, 64).rotateX(-Math.PI / 2), material.meshBasic({ color: '#ffe6a8' }));
+      marker.castShadow = false;
+      const plumb = object.line(geometry.createBuffer({ position: buffer.float32(new Float32Array([0, 0, 0, 0, 1, 0]), 3) }), material.line({ color: '#ffe6a8', linewidth: 2 }));
+      marker.visible = plumb.visible = false;
+      world.scene.add(marker, plumb);
+
+      world.scene.add(
+        light.directional({ intensity: 2.3, color: '#fff1dc', position: [4, 9, 5], castShadow: true }),
+        light.hemisphere({ intensity: 0.6, color: '#c8d8ff', groundColor: '#3a2c20' }),
+        light.point({ intensity: 30, intensityUnits: 'candelas', color: '#6fa4ff', position: [-5, 3, -3], distance: 14, castShadow: false }),
+        light.point({ intensity: 24, intensityUnits: 'candelas', color: '#ff9a5a', position: [5, 2.5, -4], distance: 14, castShadow: false }),
+      );
+      world.effects.add(effect.bloom({ intensity: 0.05 }));
+      // What the steel, the clear coats and the glass mirror: three softboxes round the stage, and
+      // a cube capture over it (`object.cubeCapture`), added once the world has drawn the stage (`world.awaitPages`), which it captures.
+      const face = material.meshStandard({ color: '#000000', emissive: '#fff4e6', emissiveIntensity: 5 });
+      for (const [w, h, at] of [[5, 2.2, [0, 7.4, -3.5]], [2.2, 3.2, [-7.5, 3.4, -2.5]], [2.2, 3.2, [7.5, 3, 2]]]) {
+        const box = object.mesh(geometry.plane(w, h), face);
+        box.position.set(...at);
+        box.lookAt(0, 0.8, 0);
+        box.castShadow = false;
+        world.scene.add(box);
+      }
+      const capture = object.cubeCapture({ shape: 'sphere', influenceRadius: 14 });
+      capture.position.set(0, 1.2, 0);
+      world.awaitPages().then(() => world.scene.add(capture));
+
+      // The piece under the pointer, and the one held, are outlined as an editor outlines
+      // what it would pick: the piece asks to be drawn into the marked depth and its stencil
+      // (`renderMarkedDepth`, its value 1), and a post-process material draws a line where the
+      // stencil ends (`material.graph('postProcess')`, its custom stencil read at four
+      // neighbours). Nothing of the piece's own material is written: a material written makes its
+      // body again.
+      world.markedDepth = { markedDepth: 3 };
+      const edge = material.graph('postProcess');
+      const seen = edge.channel(edge.sceneTexture('postProcessInput0'), 'rgb');
+      const texel = edge.multiply(edge.sceneTextureSize('customStencil', true), 2);
+      const stencilAt = (dx, dy) => edge.channel(edge.sceneTexture('customStencil', edge.add(edge.texCoord(0), edge.multiply(texel, edge.constant(dx, dy)))), 'r');
+      const around = edge.max(edge.max(stencilAt(1, 0), stencilAt(-1, 0)), edge.max(stencilAt(0, 1), stencilAt(0, -1)));
+      edge.output('emissive', edge.lerp(seen, edge.constant(1, 0.86, 0.5), edge.saturate(edge.subtract(around, stencilAt(0, 0)))));
+      world.effects.blendables.add(material.postProcess({ graph: edge }));
+      const outline = (chosen) => {
+        for (const piece of pieces) if (piece.mesh.renderMarkedDepth !== (piece === chosen)) piece.mesh.renderMarkedDepth = piece === chosen;
+      };
+
+      // ---- The hand: a small kinematic body that collides with nothing, put where the pointer
+      // says; the page moves it, the simulation reads its speed from its moves. Drawn as a bead of
+      // light at the grip.
+      const hand = object.mesh(geometry.sphere(0.06, 16, 8), material.meshBasic({ color: '#ffe6a8' }));
+      hand.castShadow = false;
+
+      // ---- Holding a piece. An exact ray of the physics finds the piece under the pointer and
+      // the point where it touched it; the hand is put there and joined to that point of the piece
+      // by a six-DOF joint (`joint.sixDof`) whose three turns are free — the piece swings and spins
+      // about the point held, as on a ball joint — and whose three slides are open 2 cm, a spring
+      // of `stiffness` hertz past them (`spring`: Jolt's soft limits): the piece hangs from the hand
+      // as from a stiff spring. The hand then follows the pointer on a plane through the grip —
+      // level (the floor's) or upright and facing the camera (a wall's) — where the camera's ray
+      // meets it (`Ray.distanceToPlane`).
+      const meshes = pieces.map((piece) => piece.mesh);
+      const plane = math.plane();
+      const up = math.vector3(0, 1, 0), facing = math.vector3(), meet = math.vector3();
+      let held = null, hovered = null, shift = false;
+      const wall = () => (ui.plane === 'wall') !== shift;
+      function planeThrough(point) {
+        if (wall()) {
+          facing.copy(world.camera.position).sub(point);
+          facing.y = 0;
+          facing.normalize();
+          plane.setFromNormalAndCoplanarPoint(facing, point);
+        } else plane.setFromNormalAndCoplanarPoint(up, point);
+      }
+      const cast = (at) => world.raycast(at, { exact: true });
+      const pieceOf = (hit) => pieces.find((p) => p.mesh === hit?.object) ?? null;
+      const SLACK = { min: -0.02, max: 0.02 };
+      const tetherAt = (piece, grip) =>
+        joint.sixDof(piece.mesh, hand, {
+          anchor: grip,
+          axes: { x: SLACK, y: SLACK, z: SLACK, turnX: 'free', turnY: 'free', turnZ: 'free' },
+          spring: { frequency: ui.stiffness, damping: 0.8 },
+        });
+      const back = math.quaternion();
+      function hold(piece, grip, pointerId) {
+        hand.position.copy(grip);
+        hand.physics = { type: 'kinematic', collision: { enabled: 'off' } };
+        world.scene.add(hand);
+        const tether = tetherAt(piece, grip);
+        world.physics.add(tether);
+        // The grip in the piece's own frame, to tie it again where it is now.
+        const local = grip.clone().sub(piece.mesh.position).applyQuaternion(back.copy(piece.mesh.quaternion).invert());
+        held = { piece, pointerId, tether, local, target: grip.clone() };
+        planeThrough(grip);
+        if (pointerId !== 'demo') outline(piece);
+      }
+      // A joint's spring is set when it is made: a new stiffness ties a new tether, the hand put
+      // back on the grip first, so that the spring starts unstretched.
+      function retie() {
+        if (!held) return;
+        world.physics.remove(held.tether);
+        const { mesh } = held.piece;
+        const grip = held.local.clone().applyQuaternion(mesh.quaternion).add(mesh.position);
+        hand.position.copy(grip);
+        held.tether = tetherAt(held.piece, grip);
+        world.physics.add(held.tether);
+      }
+      function letGo() {
+        if (!held) return;
+        world.physics.remove(held.tether);
+        world.scene.remove(hand);
+        held = null;
+        outline(hovered);
+      }
+      // Where the hand goes for the pointer of `event`: on the plane, never under the plinth.
+      function follow(event) {
+        const ray = pointerRay(world, event), reach = ray?.distanceToPlane(plane) ?? null;
+        if (reach === null || reach < 0 || reach > 60) return;
+        ray.at(reach, meet);
+        held.target.copy(meet);
+        held.target.y = Math.max(held.target.y, 0.1);
+      }
+
+      // The piece under the pointer is outlined, and the cursor offers to grab it.
+      const glow = (piece) => {
+        if (piece === hovered) return;
+        hovered = piece;
+        outline(piece);
+        world.canvas.style.cursor = piece ? 'grab' : '';
+      };
+      // One hover ray in flight; an answer that lands once the pointer left or a piece was held
+      // changes nothing.
+      hover(world.canvas, cast, (hit) => !held && glow(pieceOf(hit)));
+      onPress(world.canvas, async (event, stillDown) => {
+        if (demo) endDemo();
+        if (event.button !== 0 || held) return;
+        const hit = await cast({ x: event.offsetX, y: event.offsetY }), piece = pieceOf(hit);
+        // The ray lands a frame later: a press released meanwhile, or a hold begun, grabs nothing.
+        if (!piece || held || !stillDown()) return;
+        hold(piece, hit.point, event.pointerId);
+        world.canvas.style.cursor = 'grabbing';
+        world.controls.enabled = false;
+        world.canvas.setPointerCapture(event.pointerId);
+      });
+      world.canvas.addEventListener('pointermove', (event) => {
+        if (!held || event.pointerId !== held.pointerId) return;
+        held.event = event;
+        follow(event);
+      });
+      const release = (event) => {
+        if (!held || event.pointerId !== held.pointerId) return;
+        const { pointerId } = held;
+        letGo();
+        world.controls.enabled = true;
+        world.canvas.style.cursor = hovered ? 'grab' : '';
+        if (world.canvas.hasPointerCapture(pointerId)) world.canvas.releasePointerCapture(pointerId);
+      };
+      world.canvas.addEventListener('pointerup', release);
+      world.canvas.addEventListener('pointercancel', release);
+      world.canvas.addEventListener('lostpointercapture', release);
+      // Shift swaps the plane while held: the grip stays, the plane turns about it.
+      const swap = (event) => {
+        if (event.key !== 'Shift' || shift === (event.type === 'keydown')) return;
+        shift = event.type === 'keydown';
+        if (held?.event) {
+          planeThrough(held.target);
+          follow(held.event);
+        }
+      };
+      addEventListener('keydown', swap);
+      addEventListener('keyup', swap);
+
+      const ui = controls(
+        {
+          plane: ['floor', 'wall'],
+          stiffness: [1, 12, 5, 0.5],
+          home: () => {
+            letGo();
+            for (const piece of pieces) place(piece);
+          },
+        },
+        (values, key) => key === 'stiffness' && retie(),
+      );
+      const shownHeld = readout('held'), shownPlane = readout('surface'), shownHeight = readout('height'), shownSpeed = readout('speed');
+
+      // ---- What lies under the held piece: an exact ray of the physics straight down, passing
+      // through the piece itself (`ignore`), one in flight at a time.
+      const down = math.ray(math.vector3(), math.vector3(0, -1, 0));
+      let floorUnder = 0, looking = false;
+      const lookDown = async () => {
+        if (!held || looking) return;
+        looking = true;
+        try {
+          down.origin.copy(held.piece.mesh.position);
+          const hit = await world.raycast(down, { exact: true, ignore: held?.piece.mesh });
+          if (hit) floorUnder = hit.point.y;
+        } finally {
+          looking = false;
+        }
+      };
+
+      // ---- Until the viewer's first press, the page holds a piece of its own: it lifts the pill
+      // by its top and swings it through the glass column, which the simulation knocks over.
+      const pill = pieces.find((piece) => piece.name === 'pill');
+      let demo = { time: 0 }, started = false, reaching = false;
+      const endDemo = () => {
+        if (demo && held?.pointerId === 'demo') letGo();
+        demo = null;
+      };
+      // It takes the pill where a ray straight down from above meets it: by the top of its round.
+      const above = math.ray(math.vector3(), math.vector3(0, -1, 0));
+      async function takePill() {
+        reaching = true;
+        above.origin.copy(pill.mesh.position).add(up).add(up);
+        const hit = await world.raycast(above, { exact: true });
+        if (demo && !held && hit?.object === pill.mesh) hold(pill, hit.point, 'demo');
+      }
+      function demoStep(dt) {
+        demo.time += dt;
+        const t = demo.time;
+        if (t > 0.6 && !reaching) takePill();
+        if (held?.pointerId !== 'demo') return;
+        const lift = Math.min(1, Math.max(0, (t - 0.6) / 0.8)), e = Math.min(1, Math.max(0, (t - 1.4) / 1.8));
+        const s = e * e * (3 - 2 * e);
+        const [x0, z0] = pill.at, [x1, z1] = [-0.9, 1.2];
+        held.target.set(x0 + (x1 - x0) * s, 0.72 + 1.0 * Math.sin((lift * Math.PI) / 2), z0 + (z1 - z0) * s);
+        if (t > 4) endDemo();
+      }
+
+      // Each frame: the hand toward its target, the marks and the readouts. The hand moves at most
+      // 30 cm a frame: a kinematic body moved by the page takes the speed of its move, and a long
+      // frame's jump would fling the piece on its spring.
+      const reach = math.vector3(), STRIDE = 0.3;
+      world.onFrame(({ delta, metrics }) => {
+        started ||= metrics.frameVerdict === 'drawn';
+        if (demo && started) demoStep(Math.min(delta, 1 / 30));
+        marker.visible = plumb.visible = Boolean(held);
+        if (held) {
+          reach.copy(held.target).sub(hand.position);
+          if (reach.length() > STRIDE) reach.setLength(STRIDE);
+          hand.position.add(reach);
+          lookDown();
+          const p = held.piece.mesh.position;
+          marker.position.set(p.x, floorUnder + 0.01, p.z);
+          marker.scale.setScalar(0.6);
+          plumb.position.set(p.x, floorUnder, p.z);
+          plumb.scale.set(1, Math.max(0.001, p.y - floorUnder), 1);
+          shownHeld(say(held.piece.name));
+          shownHeight(say('metres', { m: Math.max(0, p.y - floorUnder).toLocaleString(language(), { minimumFractionDigits: 2, maximumFractionDigits: 2 }) }));
+          shownSpeed(say('speed', { v: held.piece.mesh.physics.velocity.length().toFixed(1) }));
+        } else {
+          shownHeld(say('nothing'));
+          shownHeight('—');
+          shownSpeed('—');
+        }
+        shownPlane(say(wall() ? 'wall' : 'floor'));
+      });
+      addEventListener('pagehide', () => world.dispose(), { once: true });
+    </script>
+  </body>
+</html>

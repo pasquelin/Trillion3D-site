@@ -4,6 +4,23 @@ import type { ReactNode } from 'react'
 import type { Locale } from '../../content/locale.ts'
 import { Button } from './Button.tsx'
 
+/** Copies `text` to the clipboard. A page without the clipboard API (one served over plain HTTP)
+ *  rejects like a refused copy, instead of throwing in the click. */
+export const writeClipboard = async (text: string) => navigator.clipboard.writeText(text)
+
+/** Copying to the clipboard, and its outcome for a status line: `copied` once the text is copied,
+ *  or the failure. */
+export function useCopy(locale: Locale) {
+  const [status, setStatus] = useState('')
+  const t = useWords(locale)
+  const copy = (text: string, copied: string) =>
+    writeClipboard(text).then(
+      () => setStatus(copied),
+      () => setStatus(t('code.copyFailed')),
+    )
+  return [status, copy] as const
+}
+
 /** Shared code chrome for both read-only snippets and the editable code primitive. */
 interface CodeSurfaceProps {
   code: string
@@ -13,28 +30,33 @@ interface CodeSurfaceProps {
   children: ReactNode
   /** Take the height of the parent and give the code what the header leaves. */
   fill?: boolean
+  /** Offer to copy the code; off where the code runs only where it stands. */
+  copyable?: boolean
 }
 
-export function CodeSurface({ code, locale, title, actions, children, fill }: CodeSurfaceProps) {
-  const [status, setStatus] = useState('')
+export function CodeSurface({
+  code,
+  locale,
+  title,
+  actions,
+  children,
+  fill,
+  copyable = true,
+}: CodeSurfaceProps) {
   const t = useWords(locale)
-  async function copy() {
-    try {
-      await navigator.clipboard.writeText(String(code))
-      setStatus(t('code.copied'))
-    } catch {
-      setStatus(t('code.copyFailed'))
-    }
-  }
+  const [status, copyText] = useCopy(locale)
+  const copy = () => copyText(String(code), t('code.copied'))
   return (
     <section data-code-block className={fill ? 'flex h-full min-h-0 flex-col' : undefined}>
       <div className="flex flex-wrap items-center justify-between gap-3 mb-2">
         <span className="text-sm font-semibold">{title}</span>
         <div className="flex flex-wrap gap-2">
           {actions}
-          <Button size="sm" onClick={copy}>
-            {t('code.copy')}
-          </Button>
+          {copyable && (
+            <Button size="sm" onClick={copy}>
+              {t('code.copy')}
+            </Button>
+          )}
         </div>
       </div>
       <div

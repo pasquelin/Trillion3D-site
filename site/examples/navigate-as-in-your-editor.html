@@ -1,0 +1,304 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Navigate as in your editor</title>
+    <meta name="thumbnail" content="5" />
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        overflow: hidden;
+        background: #9cb7d6;
+      }
+      canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+        touch-action: none;
+      }
+      p {
+        position: absolute;
+        bottom: 0;
+        margin: 0.5rem;
+        color: white;
+        font: 12px system-ui;
+        text-shadow: 0 1px 2px #0008;
+      }
+      a {
+        color: inherit;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+    <p>
+      Hero © Alban Pasquelin —
+      <a href="https://polyformproject.org/licenses/noncommercial/1.0.0/">PolyForm Noncommercial 1.0.0</a>.
+    </p>
+    <script type="module">
+      import { animation, createWorld, geometry, light, material, math, object, texture, wrap } from '../runtime/engine.js';
+      import { announce, controls, ease, mix, opening, readout, seeded, words } from '../runtime/kit.js';
+      const say = words();
+
+      // The orbit's mouse, as each 3D tool has it. `world.controls.gestures` is a table: for each
+      // gesture — `rotate` about the pivot, `pan` across the view, `dolly` toward the target by
+      // dragging, `fly` while the button is held — the chords that start it, a pointer button
+      // (`PointerEvent.button`: 0 left, 1 middle, 2 right) and the modifiers held or not
+      // (`alt`, `shift`, `ctrl`, `meta`). A press takes the gesture of the most precise chord it
+      // matches. And `world.controls.pivotAtPointer` turns the orbit
+      // about the point under the pointer at the press — the engine asks what lies under it while
+      // the pointer hovers (`world.raycast`), so the answer is ready when the button goes down.
+      const world = createWorld('view', { controls: 'orbit' });
+      world.exposure = 1;
+
+      // A chess garden in the afternoon, under the engine's own sky: a board of 1.2 m squares on a
+      // lawn, the pieces of a game in its middle, Hero beside the board. Every piece is a point to
+      // turn about.
+      world.scene.sky = { atmosphere: true, sun: false, skyLight: true, clouds: false, heightFog: { baseDensity: 0.004, falloff: 0.05 } };
+      const sun = light.directional({ intensity: 8, color: '#ffffff', castShadow: true });
+      sun.position.set(-38, 26, 20);
+      world.scene.add(sun);
+      const paint = (color, roughness = 0.8, metalness = 0) => material.meshStandard({ color, roughness, metalness });
+      const add = (shape, look, [x, y, z], parent = world.scene) => {
+        const mesh = object.mesh(shape, look);
+        mesh.position.set(x, y, z);
+        parent.add(mesh);
+        return mesh;
+      };
+      // Grass painted on canvases (`texture.canvas`) and repeated over the ground (`wrap.repeat`,
+      // `repeat`): the meadow's broad blotches of darker and drier green, every 16 m; inside the
+      // hedge, the garden's lawn mown in stripes 1.5 m wide, the mower's passes one way and back,
+      // over a finer mottle.
+      const grass = (metres, stripes, seed) => {
+        const card = document.createElement('canvas'), random = seeded(seed);
+        [card.width, card.height] = [256, 256];
+        const brush = card.getContext('2d');
+        for (let k = 0; k < Math.max(stripes, 1); k++) {
+          brush.fillStyle = stripes && k % 2 ? '#5f8a3c' : '#6e9a46';
+          brush.fillRect((k * 256) / Math.max(stripes, 1), 0, 256 / Math.max(stripes, 1), 256);
+        }
+        for (let k = 0; k < 2400; k++) {
+          const [x, y, r] = [random() * 256, random() * 256, 0.6 + random() * (stripes ? 2.5 : 9)];
+          brush.fillStyle = random() < 0.5 ? `rgba(48, 74, 30, ${0.08 + random() * 0.14})` : `rgba(150, 160, 80, ${0.05 + random() * 0.12})`;
+          brush.beginPath();
+          brush.arc(x, y, r, 0, Math.PI * 2);
+          brush.fill();
+        }
+        const picture = texture.canvas(card);
+        picture.wrap = wrap.repeat;
+        return (width, depth) => {
+          const laid = picture.clone();
+          laid.repeat.set(width / metres, depth / metres);
+          return material.meshStandard({ map: laid, roughness: 0.95 });
+        };
+      };
+      const meadow = grass(16, 0, 3), lawn = grass(12, 8, 4);
+      add(geometry.box(1600, 0.2, 1600), meadow(1600, 1600), [0, -0.1, 0]);
+      add(geometry.box(22, 0.02, 21), lawn(22, 21), [0, 0.01, 0]);
+      add(geometry.box(15, 0.04, 15), paint('#cbbf9f', 0.95), [0, 0.02, 0]);
+      // The board: sixty-four squares painted on one canvas, laid on a stone plinth.
+      const SQUARE = 1.2, card = document.createElement('canvas');
+      [card.width, card.height] = [512, 512];
+      const brush = card.getContext('2d');
+      for (let row = 0; row < 8; row++)
+        for (let column = 0; column < 8; column++) {
+          brush.fillStyle = (row + column) % 2 ? '#3d4a3f' : '#e8e0cc';
+          brush.fillRect(column * 64, row * 64, 64, 64);
+        }
+      add(geometry.box(SQUARE * 8 + 1.2, 0.3, SQUARE * 8 + 1.2), paint('#b9ad97', 0.85), [0, 0.15, 0]);
+      add(geometry.box(SQUARE * 8, 0.04, SQUARE * 8), material.meshStandard({ map: texture.canvas(card), roughness: 0.35 }), [0, 0.32, 0]);
+      const TOP = 0.34;
+
+      // The pieces, each turned on a lathe from its profile (radius, height), in ivory and ebony.
+      const turned = (profile, segments = 40) => geometry.lathe(profile, segments);
+      const base = [[0.42, 0], [0.42, 0.07], [0.36, 0.11], [0.36, 0.15], [0.28, 0.2]];
+      // The knight's head, which no lathe can turn: its side view drawn as a flat outline
+      // (`math.shape`, with lines and curves, forward to +x and up to +y) — the mane down the
+      // back of the neck, an ear, the forehead, the muzzle, the jaw and the chest —, pushed into a
+      // solid 16 cm thick with rounded rims (`geometry.extrude`, as a piece is cut from a plank and
+      // its edges softened), then turned so it looks along +z, as the other pieces face.
+      const horse = math.shape();
+      horse.moveTo(-0.17, 0.25);
+      horse.bezierCurveTo(-0.26, 0.55, -0.2, 0.8, -0.06, 0.98);
+      horse.lineTo(-0.02, 1.1);
+      horse.lineTo(0.06, 0.99);
+      horse.quadraticCurveTo(0.14, 0.95, 0.24, 0.8);
+      horse.quadraticCurveTo(0.32, 0.71, 0.33, 0.64);
+      horse.quadraticCurveTo(0.3, 0.58, 0.22, 0.6);
+      horse.quadraticCurveTo(0.14, 0.6, 0.1, 0.54);
+      horse.bezierCurveTo(0.06, 0.48, 0.14, 0.38, 0.17, 0.25);
+      horse.lineTo(-0.17, 0.25);
+      const head = geometry.extrude(horse, { depth: 0.16, bevelEnabled: true, bevelThickness: 0.03, bevelSize: 0.03, bevelSegments: 3, curveSegments: 16 }).translate(0, 0, -0.08).rotateY(-Math.PI / 2);
+      const SHAPES = {
+        pawn: [turned([...base, [0.17, 0.42], [0.25, 0.47], [0.25, 0.5], [0.12, 0.54], [0, 0.54]]), [geometry.sphere(0.17, 24, 16), 0.68]],
+        rook: [turned([...base, [0.24, 0.62], [0.33, 0.66], [0.33, 0.92], [0.24, 0.92], [0.24, 0.84], [0, 0.84]])],
+        bishop: [turned([...base, [0.15, 0.68], [0.26, 0.74], [0.26, 0.78], [0.12, 0.82], [0, 0.82]]), [geometry.sphere(0.18, 24, 18).scale(1, 1.5, 1), 1.05], [geometry.sphere(0.06, 12, 8), 1.36]],
+        queen: [turned([...base, [0.17, 0.85], [0.3, 0.92], [0.3, 0.97], [0.2, 1.02], [0.28, 1.28], [0.12, 1.3], [0, 1.3]]), [geometry.sphere(0.09, 16, 12), 1.38]],
+        king: [turned([...base, [0.18, 0.95], [0.32, 1.02], [0.32, 1.07], [0.21, 1.12], [0.27, 1.4], [0.1, 1.44], [0, 1.44]]), [geometry.box(0.08, 0.36, 0.08), 1.62], [geometry.box(0.26, 0.08, 0.08), 1.66]],
+        knight: [turned([...base, [0.2, 0.32], [0, 0.32]]), [head, 0]],
+      };
+      const ivory = paint('#efe6d2', 0.35), ebony = paint('#25211f', 0.3, 0.1);
+      const piece = (kind, colour, file, rank) => {
+        const group = object.group(), look = colour === 'white' ? ivory : ebony;
+        group.position.set((file - 3.5) * SQUARE, TOP, (3.5 - rank) * SQUARE);
+        // The black pieces face the white side: a knight's head looks across the board.
+        group.rotation.y = colour === 'white' ? Math.PI : 0;
+        const [body, ...parts] = SHAPES[kind];
+        add(body, look, [0, 0, 0], group);
+        for (const [shape, y] of parts) add(shape, look, [0, y, 0], group);
+        world.scene.add(group);
+      };
+      // A game in its middle: both kings castled, the queens out, a knight each in the fight.
+      const GAME = {
+        white: { king: [[6, 0]], queen: [[3, 1]], rook: [[5, 0], [0, 0]], bishop: [[2, 3]], knight: [[5, 2]], pawn: [[0, 1], [1, 1], [2, 2], [3, 3], [4, 3], [5, 1], [6, 1], [7, 2]] },
+        black: { king: [[6, 7]], queen: [[4, 6]], rook: [[5, 7], [0, 7]], bishop: [[1, 6]], knight: [[2, 5]], pawn: [[0, 6], [1, 5], [2, 6], [3, 5], [4, 4], [5, 6], [6, 5], [7, 6]] },
+      };
+      for (const [colour, kinds] of Object.entries(GAME))
+        for (const [kind, squares] of Object.entries(kinds)) for (const [file, rank] of squares) piece(kind, colour, file, rank);
+      // A clipped hedge round the garden, its sides and its flat top in leaves painted on a canvas,
+      // the top a darker, denser clipping than the sides; trees beyond it, each crown three clumps
+      // of the same leaves.
+      const leaves = (ground, pale, deep, metres, seed) => {
+        const card = document.createElement('canvas'), random = seeded(seed);
+        [card.width, card.height] = [128, 128];
+        const brush = card.getContext('2d');
+        brush.fillStyle = ground;
+        brush.fillRect(0, 0, 128, 128);
+        for (let k = 0; k < 900; k++) {
+          brush.fillStyle = random() < 0.55 ? deep : pale;
+          brush.beginPath();
+          brush.ellipse(random() * 128, random() * 128, 1 + random() * 2.5, 0.8 + random() * 1.5, random() * Math.PI, 0, Math.PI * 2);
+          brush.fill();
+        }
+        const picture = texture.canvas(card);
+        picture.wrap = wrap.repeat;
+        return (along, up) => {
+          const laid = picture.clone();
+          laid.repeat.set(along / metres, up / metres);
+          return material.meshStandard({ map: laid, roughness: 0.95 });
+        };
+      };
+      const hedgeSide = leaves('#355a26', '#4b7533', '#24401a', 1, 5), hedgeTop = leaves('#2a4a1f', '#3a5f2a', '#1b3313', 1, 6);
+      for (const [x, z, w, d] of [[0, -11, 24, 1], [0, 11, 24, 1], [-11.5, 0, 1, 21], [11.5, 0, 1, 21]]) {
+        // A box's long sides take the picture along their length and up their height, its top
+        // along x and z: each is given the repeat its own size asks.
+        add(geometry.box(w, 0.92, d), hedgeSide(Math.max(w, d), 0.92), [x, 0.46, z]);
+        add(geometry.box(w + 0.04, 0.1, d + 0.04), hedgeTop(w + 0.04, d + 0.04), [x, 0.97, z]);
+      }
+      const clump = geometry.sphere(1.6, 18, 12), trunk = geometry.cylinder(0.25, 0.35, 3.4, 8), bark = paint('#5b4331'), crown = leaves('#456f2d', '#5e8a3b', '#2f5220', 2, 7)(4, 4);
+      for (const [x, z] of [[-16, -15], [-4, -17], [9, -16], [17, -6], [16, 9], [-17, 6], [-15, 16], [5, 17]]) {
+        add(trunk, bark, [x, 1.7, z]);
+        for (const [dx, dy, dz, size] of [[0, 4.9, 0, 1.15], [-1.1, 4.1, 0.6, 0.85], [1, 4.2, -0.5, 0.9]]) add(clump, crown, [x + dx, dy, z + dz]).scale.setScalar(size);
+      }
+
+      // Hero stands by the board, as tall as a king, and idles.
+      const hero = await world.scene.load('../assets/examples/hero/cache/native/full/manifest.json');
+      const clips = Object.fromEntries(hero.animations.map((clip) => [clip.name, clip]));
+      if (!clips.idle) throw new Error('Hero must keep its idle');
+      hero.position.set(-6.3, 0.04, 2.6);
+      hero.rotation.y = Math.PI / 2 - 0.45;
+      animation.createMixer(hero).clipAction(clips.idle).play();
+
+      // What the view turns about, while it turns: a gold ring, a cross and a dot drawn as guides
+      // in the foreground (`world.guides`), placed at
+      // the pivot and sized by the eye's distance so they keep their size on the screen.
+      const mark = [];
+      for (let k = 0; k < 48; k++)
+        for (const a of [k, k + 1]) mark.push(Math.cos((a / 48) * Math.PI * 2), 0, Math.sin((a / 48) * Math.PI * 2));
+      mark.push(-1.6, 0, 0, 1.6, 0, 0, 0, -1.6, 0, 0, 1.6, 0, 0, 0, -1.6, 0, 0, 1.6);
+      const ring = world.guides.lines({ positions: mark, color: '#ffc94d', width: 2, foreground: true }).setVisible(false);
+      const dot = world.guides.points({ positions: [0, 0, 0], color: '#ffffff', size: 7, foreground: true }).setVisible(false);
+      const placed = new Float64Array(16);
+
+      // The schemes: each a table of gestures, `null` the orbit's own. Unreal's viewport flies
+      // while the right button is held and orbits with Alt; Blender and Maya keep everything on a
+      // button and a modifier; a laptop's trackpad has one button and the modifiers.
+      const SCHEMES = {
+        trillion3d: null,
+        unreal: { rotate: [{ button: 0, alt: true }], pan: [{ button: 1 }], dolly: [{ button: 2, alt: true }], fly: [{ button: 2, alt: false }] },
+        blender: { rotate: [{ button: 1, shift: false, ctrl: false }], pan: [{ button: 1, shift: true }], dolly: [{ button: 1, ctrl: true }] },
+        maya: { rotate: [{ button: 0, alt: true }], pan: [{ button: 1, alt: true }], dolly: [{ button: 2, alt: true }] },
+        trackpad: { rotate: [{ button: 0, alt: false, shift: false, meta: false }], pan: [{ button: 0, shift: true }], dolly: [{ button: 0, alt: true }, { button: 0, meta: true }] },
+      };
+      const target = [0, 0.6, 0], start = [14, 15, 26], landed = [6.6, 6.2, 11.2];
+      const home = () => {
+        world.camera.position.set(...landed);
+        world.controls.target.set(...target);
+        world.controls.pivot = null;
+        world.controls.update();
+      };
+      controls({
+        scheme: ['trillion3d', 'unreal', 'blender', 'maya', 'trackpad'],
+        pivotAtPointer: true,
+        flySpeed: [1, 12, 5, 0.5],
+        resetView: home,
+      }, (values, key) => {
+        world.controls.gestures = SCHEMES[values.scheme];
+        world.controls.pivotAtPointer = values.pivotAtPointer;
+        if (!values.pivotAtPointer) world.controls.pivot = null;
+        // The held flight's speed, metres a second: W, S, A, D, E and Q while flying — Unreal's
+        // table alone has a flight.
+        world.controls.movementSpeed = values.flySpeed;
+        // The scheme's chords, said in the banner when the reader picks one.
+        if (key === 'scheme') announce(say(values.scheme), say(`${values.scheme}How`));
+      });
+      const turnsAbout = readout('turnsAbout'), reach = readout('fromPivot');
+
+      world.camera.position.set(...start);
+      world.controls.target.set(...target);
+      world.controls.minDistance = 1.2;
+      world.controls.maxDistance = 60;
+      world.controls.maxPolarAngle = Math.PI / 2 - 0.03;
+      opening(world, (time) => {
+        world.camera.position.set(...mix({ math }, start, landed, ease.inOut(time / 4)));
+        world.camera.lookAt(...target);
+        return time < 4;
+      });
+
+      // The mark shows what the view turns about, from the press that turns it to the release.
+      // Which gesture a press started is the orbit's own, so the page reads it from the camera:
+      // ahead of each frame, once the orbit has moved it (`world.beforeFrame`), the view has turned
+      // about the pivot when its orientation changed and the eye moved with it, rigidly, as a point
+      // fixed to the view turning about the pivot moves. A slide or a dolly keeps the orientation;
+      // a flight turns the view about the eye, which stays in place or walks off on its own. Seen
+      // once in a press, the mark stays until the button is let go.
+      let pressed = false, turning = false;
+      const lastEye = math.vector3(), lastLook = math.quaternion(), undo = math.quaternion(), guess = math.vector3();
+      world.canvas.addEventListener('pointerdown', () => {
+        pressed = true;
+        turning = false;
+      });
+      addEventListener('pointerup', () => (pressed = false));
+      world.beforeFrame(() => {
+        const { position: eye, quaternion: look } = world.camera, about = world.controls.pivot ?? world.controls.target;
+        const distance = eye.distanceTo(about);
+        if (pressed && !turning && look.angleTo(lastLook) > 2e-3) {
+          // Where the eye stands if the whole view turned about the pivot: its last offset from
+          // the pivot, read in the last orientation's frame and laid in the new one's.
+          guess.subVectors(lastEye, about).applyQuaternion(undo.copy(lastLook).invert()).applyQuaternion(look).add(about);
+          turning = guess.distanceTo(eye) < 1e-3 * distance;
+        }
+        lastEye.copy(eye);
+        lastLook.copy(look);
+        const show = pressed && turning;
+        if (ring.visible !== show) [ring, dot].forEach((guide) => guide.setVisible(show));
+        if (show) {
+          const size = distance * 0.03;
+          placed.set([size, 0, 0, 0, 0, size, 0, 0, 0, 0, size, 0, about.x, about.y, about.z, 1]);
+          ring.setTransform(placed);
+          dot.setTransform(placed);
+        }
+      });
+      // After each frame, the readouts: what the next turn turns about, and how far the eye
+      // stands from it.
+      world.onFrame(() => {
+        const pivot = world.controls.pivot;
+        turnsAbout(say(pivot ? 'pointPicked' : 'theTarget'));
+        reach(`${world.camera.position.distanceTo(pivot ?? world.controls.target).toFixed(1)} m`);
+      });
+      addEventListener('pagehide', () => world.dispose(), { once: true });
+    </script>
+  </body>
+</html>

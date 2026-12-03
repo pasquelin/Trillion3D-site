@@ -1,0 +1,298 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Compile a model in the page</title>
+    <meta name="thumbnail" content="10" />
+    <style>
+      html, body { margin: 0; height: 100%; background: #cfd6de; }
+      canvas { display: block; width: 100%; height: 100%; }
+      p { position: absolute; bottom: 0; margin: 0.5rem; color: white; font: 12px system-ui; }
+      a { color: inherit; }
+      aside { position: absolute; left: 0.5rem; bottom: 2rem; max-width: 40%; max-height: 50%; overflow: auto; padding: 0.5rem 0.75rem; border-radius: 0.5rem; background: #ffffffd9; color: #1d2430; font: 12px system-ui; }
+      aside ol { list-style: none; margin: 0.25rem 0 0; padding: 0; }
+      aside li { cursor: pointer; white-space: nowrap; }
+      aside li::before { content: '· '; opacity: 0.5; }
+      aside li.mesh::before { content: '◆ '; color: #2f6f8f; opacity: 1; }
+      aside li.off { opacity: 0.4; text-decoration: line-through; }
+    </style>
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+    <aside hidden><strong></strong><ol></ol></aside>
+    <p hidden>
+      Hero © Alban Pasquelin —
+      <a href="https://polyformproject.org/licenses/noncommercial/1.0.0/">PolyForm Noncommercial 1.0.0</a>.
+    </p>
+    <script type="module">
+      import { animation, createWorld, framingFromBounds, geometry, light, listNodesInBrowser, material, math, object, prepareInBrowser, texture, wrap } from '../runtime/engine.js';
+      import { announce, controls, language, readout, stage, words } from '../runtime/kit.js';
+      const say = words();
+
+      // One idea: the model compiler run inside the page. `listNodesInBrowser` lists a glTF's nodes
+      // as its compile will publish them, compiling nothing; `prepareInBrowser` compiles it — the
+      // native compiler built for WebAssembly, its threads as workers — and hands back the compiled
+      // folder, file by file, which the page then draws with `world.scene.load`. Both fetch the
+      // compiler's module (`trillion3d-compiler.wasm`, beside the engine's file) on their first call.
+
+      const world = createWorld('view', { controls: 'orbit' });
+      world.exposure = 1;
+      stage(world, { geometry, light, material, math, object, texture, wrap }, { width: 16, depth: 14 });
+
+      // The sources offered: the glTF documents this site's other examples are compiled from.
+      const SOURCES = {
+        stillLife: 'two-materials-one-mesh/source/vase.gltf',
+        chalet: 'chalet/source/chalet.gltf',
+        hero: 'hero/source/hero.gltf',
+      };
+
+      // `world.scene.load` reads a compiled model by its address, and this folder lives in the page's
+      // memory: the page answers every read under an address of its own from those files — the whole
+      // file even for a byte range, which the engine reads as a server that serves no ranges — and
+      // lets every other read through.
+      const SERVED = new Map();
+      const TYPES = { json: 'application/json', png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', webp: 'image/webp' };
+      const passOn = globalThis.fetch.bind(globalThis);
+      globalThis.fetch = async (input, init) => {
+        const url = new URL(input instanceof Request ? input.url : String(input), location.href).href;
+        const base = [...SERVED.keys()].find((each) => url.startsWith(each));
+        if (!base) return passOn(input, init);
+        const path = decodeURIComponent(url.slice(base.length).split(/[?#]/)[0]),
+          bytes = SERVED.get(base).get(path);
+        const type = TYPES[path.split('.').pop().toLowerCase()] ?? 'application/octet-stream';
+        return bytes ? new Response(bytes, { headers: { 'content-type': type, 'content-length': String(bytes.length) } }) : new Response(null, { status: 404 });
+      };
+      let served = 0;
+      const serve = (files) => {
+        const base = new URL(`compiled/${++served}/`, location.href).href;
+        SERVED.set(base, files);
+        return base;
+      };
+
+      // A glTF of the site, its files by their path from its folder (`BrowserSource`): the document,
+      // then every buffer and picture it names by a relative address. Its folder's address is where
+      // the compiled model's pictures load from (`resourceBaseUrl`).
+      async function siteSource(path) {
+        const folder = new URL(`../assets/examples/${path.slice(0, path.lastIndexOf('/') + 1)}`, location.href);
+        const main = path.slice(path.lastIndexOf('/') + 1);
+        const read = async (name) => {
+          const answer = await fetch(new URL(name, folder));
+          if (!answer.ok) throw Object.assign(new Error(name), { code: `HTTP ${answer.status}` });
+          return new Uint8Array(await answer.arrayBuffer());
+        };
+        const files = new Map([[main, await read(main)]]);
+        const gltf = JSON.parse(new TextDecoder().decode(files.get(main)));
+        const named = [...(gltf.buffers ?? []), ...(gltf.images ?? [])].map(({ uri }) => uri).filter((uri) => uri && !uri.startsWith('data:'));
+        await Promise.all(named.map(async (uri) => files.set(decodeURIComponent(uri), await read(uri))));
+        return { source: { files, main }, base: folder.href };
+      }
+
+      // Files the reader drops or opens: every one by its name, the first glTF, GLB or OBJ among them
+      // the one compiled. They are served from the page too, under the address handed as
+      // `resourceBaseUrl`, so a picture they name loads.
+      async function readerSource(picked, main) {
+        const files = new Map(await Promise.all(picked.map(async (file) => [file.name, new Uint8Array(await file.arrayBuffer())])));
+        return { source: { files, main: main.name }, base: serve(files) };
+      }
+
+      const aside = document.querySelector('aside'),
+        heading = aside.querySelector('strong'),
+        rows = aside.querySelector('ol'),
+        credit = document.querySelector('p');
+      // The source and the address its pictures load from, the last folder, the drawn model and its
+      // address, the stop of the run going, and that run's number (an older one's answer is dropped).
+      let [source, base, cache, model, modelBase, stopper, turn] = [null, null, null, null, null, null, 0];
+
+      // A new source: its files read, then listed and compiled from nothing.
+      async function begin(read, name) {
+        stopper?.abort();
+        const mine = ++turn;
+        tell('reading');
+        try {
+          ({ source, base } = await read());
+        } catch (error) {
+          if (mine === turn) failed(error);
+          return;
+        }
+        if (mine !== turn) return;
+        credit.hidden = name !== 'hero';
+        cache = null;
+        compile(false);
+      }
+
+      // The run. First, unless it compiles again, the nodes as the compile will publish them
+      // (`listNodesInBrowser`): its conversion lies in the folder it hands back, which the compile
+      // takes as its `cache` and converts no more. Then the compile (`prepareInBrowser`): the options
+      // of `prepare` — the triangles a `'slice'` keeps (`triangleBudget`), where the pictures load
+      // from — and the page's own: the last folder (`cache`, what did not change is kept), the stop
+      // (`signal`), and the compiler's events (`onProgress`, `ratio` from 0 to 1). `threads` left
+      // out: one worker for each of the page's cores.
+      async function compile(again) {
+        if (!source) return;
+        stopper?.abort();
+        const mine = ++turn,
+          stop = (stopper = new AbortController());
+        const how = { triangleBudget: ui.triangles * 1000, signal: stop.signal };
+        try {
+          if (!again || !cache) {
+            tell('listing');
+            const listed = await listNodesInBrowser(source, how);
+            if (mine !== turn) return;
+            list(listed);
+            cache = listed.files;
+          }
+          tell('compiling', { percent: 0 });
+          const compiled = await prepareInBrowser(source, {
+            ...how,
+            resourceBaseUrl: base,
+            cache,
+            onProgress: ({ ratio }) => mine === turn && ratio !== undefined && tell('compiling', { percent: Math.round(ratio * 100) }),
+          });
+          if (mine !== turn) return;
+          cache = compiled.files;
+          tell('drawing');
+          await draw(compiled, mine);
+          // What the run measured of itself (`metrics`), and what it kept: the whole last folder
+          // (`reused`), or the pages it found built (`reusedPages`).
+          const seconds = (compiled.metrics.wallMs / 1000).toFixed(1),
+            pages = compiled.reusedPages ?? 0;
+          if (compiled.reused) tell('keptWhole', { seconds });
+          else if (pages) tell('keptPages', { seconds, pages: count(pages) });
+          else tell('compiled', { seconds, threads: compiled.metrics.threads });
+          showTriangles(say('triangles', { kept: count(compiled.selectedTriangles), total: count(compiled.sourceTriangles ?? compiled.selectedTriangles) }));
+        } catch (error) {
+          if (mine === turn) failed(error);
+        }
+      }
+
+      // The compiled folder served, and loaded as any compiled model is: its entry point is
+      // `native/<scope>/` and the result's `url`. It takes the place of the one drawn before, plays
+      // its first clip (Hero's breath) and is framed whole (`framingFromBounds`).
+      async function draw(compiled, mine) {
+        const at = serve(compiled.files);
+        const next = await world.scene.load(`${at}native/${compiled.scope}/${compiled.url}`);
+        if (mine !== turn) {
+          next.destroy();
+          SERVED.delete(at);
+          return;
+        }
+        forget();
+        [model, modelBase] = [next, at];
+        for (const row of rows.children) row.classList.remove('off');
+        const clip = model.animations.find((each) => each.name === 'idle') ?? model.animations[0];
+        if (clip) animation.createMixer(model).clipAction(clip).play();
+        const centre = model.bounds.getCenter(),
+          radius = model.bounds.getSize().length() / 2;
+        if (!(radius > 0)) return;
+        const { offset } = framingFromBounds(radius, Math.max(world.canvas.clientWidth, 1) / Math.max(world.canvas.clientHeight, 1), world.camera.fov);
+        world.controls.target.set(centre.x, centre.y, centre.z);
+        world.camera.position.set(centre.x + offset[0], centre.y + offset[1], centre.z + offset[2]);
+      }
+      const forget = () => {
+        model?.destroy();
+        SERVED.delete(modelBase);
+        model = modelBase = null;
+      };
+
+      // The node list (`CompiledNodeList`): each node under its parent from the scene's `roots`, a
+      // mesh's marked, its materials' names on hover. A click on a name hides or shows that node in
+      // the drawn model (`model.getObjectByName`).
+      function list({ nodes, roots }) {
+        const byRank = new Map(nodes.map((node) => [node.index, node])),
+          below = new Map();
+        for (const node of nodes) if (node.parent !== null) below.set(node.parent, [...(below.get(node.parent) ?? []), node]);
+        rows.replaceChildren();
+        const add = (node, depth) => {
+          const row = document.createElement('li');
+          row.textContent = node.name ?? say('unnamed');
+          row.className = node.mesh ? 'mesh' : '';
+          row.style.paddingInlineStart = `${depth}em`;
+          row.title = node.materials.filter(Boolean).join(', ');
+          row.onclick = () => {
+            const drawn = node.name && model?.getObjectByName(node.name);
+            if (!drawn) return;
+            drawn.visible = !drawn.visible;
+            row.classList.toggle('off', !drawn.visible);
+          };
+          rows.append(row);
+          for (const child of below.get(node.index) ?? []) add(child, depth + 1);
+        };
+        for (const root of roots) if (byRank.has(root)) add(byRank.get(root), 0);
+        heading.textContent = say('nodesOf', { file: source.main });
+        aside.hidden = false;
+        showNodes(say('counted', { nodes: count(nodes.length), meshes: count(nodes.filter((node) => node.mesh).length) }));
+      }
+
+      // What stopped it, in the reader's words: the compiler's module not fetched — this site does
+      // not serve it yet —, a page whose workers cannot share memory, a stop, or the compiler's code.
+      function failed(error) {
+        const code = error?.code ?? String(error);
+        const missing = ['COMPILER_EXECUTABLE_MISSING', 'COMPILER_EXECUTABLE_NOT_EXECUTABLE'].includes(code) || (code === 'RESOURCE_HTTP_ERROR' && /\.wasm$/.test(error.details?.url ?? ''));
+        tell(missing ? 'noCompiler' : code === 'COMPILER_PLATFORM_UNSUPPORTED' ? 'unsupported' : code === 'CANCELLED' ? 'stopped' : 'refused', { code });
+        if (missing) announce(say('noCompilerTitle'), say('noCompilerLine'));
+      }
+
+      // Back to nothing: the drawn model and the kept folder let go, the source listed and compiled
+      // again from scratch.
+      function reset() {
+        forget();
+        cache = null;
+        showTriangles('');
+        compile(false);
+      }
+
+      // The panel: the source, the triangles a slice keeps, the reader's own file, the stop, reset.
+      const picker = Object.assign(document.createElement('input'), { type: 'file', multiple: true });
+      const ui = controls(
+        {
+          model: Object.keys(SOURCES),
+          triangles: [5, 200, 150, 5],
+          open: () => picker.click(),
+          stop: () => stopper?.abort(),
+          reset: () => reset(),
+        },
+        (values, key) => {
+          if (key === 'model') begin(() => siteSource(SOURCES[values.model]), values.model);
+          else if (key === 'triangles') compile(true);
+        },
+      );
+      const now = readout('now'),
+        showNodes = readout('nodes'),
+        showTriangles = readout('triangles');
+      const tell = (key, values) => now(say(key, values));
+      const count = (n) => n.toLocaleString(language());
+
+      // A model dropped on the page, or opened from the panel.
+      function take(list) {
+        const picked = [...list],
+          main = picked.find((file) => /\.(gltf|glb|obj)$/i.test(file.name));
+        if (main) begin(() => readerSource(picked, main), '');
+        else tell('noModel');
+      }
+      picker.onchange = () => take(picker.files);
+      addEventListener('dragover', (event) => event.preventDefault());
+      addEventListener('drop', (event) => {
+        event.preventDefault();
+        take(event.dataTransfer.files);
+      });
+      // The keys the banner names: Space compiles again from the kept folder, Esc stops, R starts over.
+      addEventListener('keydown', (event) => {
+        if (event.repeat) return;
+        if (event.code === 'Space') {
+          event.preventDefault();
+          compile(true);
+        } else if (event.code === 'Escape') stopper?.abort();
+        else if (event.code === 'KeyR') reset();
+      });
+
+      world.camera.position.set(2.4, 1.8, 4);
+      world.controls.target.set(0, 0.6, 0);
+      world.controls.maxPolarAngle = Math.PI / 2 - 0.05;
+      addEventListener('pagehide', () => world.dispose(), { once: true });
+
+      // Once by itself, a moment after the page opens: the first source read, listed, compiled, drawn.
+      tell('reading');
+      setTimeout(() => turn || begin(() => siteSource(SOURCES[ui.model]), ui.model), 1000);
+    </script>
+  </body>
+</html>

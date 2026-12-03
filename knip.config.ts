@@ -1,17 +1,23 @@
 import type { KnipConfig } from 'knip'
 
-// The site's entries: the portal and the examples' kit (bundled by `scripts/docs/build-portal.ts`
-// and `build-runtime.ts`), the tests, and the scripts `package.json` and the workflows run, which
+// The site's entries: the portal, the examples' engine, tools, kit and chase (bundled by
+// `scripts/docs/build-portal.ts` and `build-runtime.ts`), the tests, and the scripts `package.json` and the workflows run, which
 // knip finds itself. The engine under `.engine/` is read, never checked here.
 const config: KnipConfig = {
   entry: [
     'site/app/main.tsx',
+    'site/examples/engine.ts',
+    'site/examples/tools.ts',
     'site/examples/kit/index.ts',
+    'site/examples/chase/index.ts',
     '**/*.test.ts',
     // Run by hand: the example scenes' sources and thumbnails (`docs/LEARNING_PORTAL.md`), the
-    // first-load measurement of the site and the Install page walkthrough, a Chrome proof.
+    // coastal city's key art, the IES files of a lamp, the first-load measurement of the site and
+    // the Install page walkthrough, a Chrome proof.
     'scripts/docs/examples-assets.ts',
+    'scripts/docs/examples/ies-profiles.ts',
     'scripts/docs/examples-thumbnails.ts',
+    'scripts/docs/coastal-city-key-art.ts',
     'scripts/site-first-load.ts',
     'scripts/prove-install-page.ts',
   ],

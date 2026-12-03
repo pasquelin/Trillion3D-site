@@ -1,13 +1,19 @@
+import type { LoadingWords } from '#engine/packages/sdk-browser/src/index.ts'
+import type { StatsWords } from '#engine/packages/sdk-core/src/modules/stats/words.ts'
+
 /**
  * The examples' words, in the reader's language. One dictionary a language,
- * `examples/i18n/<code>.json` beside the example pages, English the reference: a `kit` part for
+ * `examples/i18n/<code>.json` beside the example pages, English the source: a `kit` part for
  * the kit's own words (menus, panel, counters) and one part an example, named by its file
  * (`a-field-of-pebbles.html` → `a-field-of-pebbles`), holding `controls`, `choices`, `readouts`,
  * `game` and free `words`. The language is `?lang=<code>` on the example's address (a portal
- * frame sets it; a sandbox sets it on its `<base>`), else the browser's, else English. A word
- * the dictionary lacks falls back on what the code gives: a humanised key, an identifier.
+ * frame sets it; a sandbox sets it on its `<base>`), else the browser's, else English. Pages of
+ * one kind share a part the words of each fall back on, named in their head by
+ * `<meta name="words" content="<part>">`: the charts section's, `charts` (its controls, its
+ * banner's line). A word the dictionary lacks falls back on what the code gives: a humanised
+ * key, an identifier.
  */
-interface WordTree {
+export interface WordTree {
   [key: string]: string | WordTree
 }
 
@@ -16,6 +22,8 @@ const RIGHT_TO_LEFT = new Set(['ar', 'fa', 'he', 'ur'])
 
 let tree: WordTree = {}
 let code = 'en'
+/** The part the page shares with pages of its kind, when its head names one. */
+let shared: string | undefined
 
 /** The language the words are in, a two-letter code such as `fr`. */
 export const language = () => code
@@ -34,10 +42,16 @@ function requestedLanguage(url: URL, preferred: readonly string[]): string {
   return asked.toLowerCase().split('-')[0] || 'en'
 }
 
+/** What `node` holds at `path`: a word, a part of the dictionary, or nothing. */
+export const wordNode = (node: WordTree | string | undefined, path: readonly string[]) =>
+  path.reduce<WordTree | string | undefined>(
+    (at, part) => (typeof at === 'object' ? at[part] : undefined),
+    node,
+  )
+
 /** The word at `path`, or `undefined` when the dictionary has none there. */
 function lookup(path: readonly string[]): string | undefined {
-  let node: string | WordTree | undefined = tree
-  for (const part of path) node = typeof node === 'object' ? node[part] : undefined
+  const node = wordNode(tree, path)
   return typeof node === 'string' ? node : undefined
 }
 
@@ -57,9 +71,42 @@ export function labelOf(key: string): string {
 export const kitWord = (group: string, key: string, fallback = labelOf(key)) =>
   lookup(['kit', group, key]) ?? fallback
 
+/** The kit's whole section `kit.<group>` as the dictionary has it, empty when it has none. */
+const kitSection = (group: string): WordTree => {
+  const node = wordNode(tree, ['kit', group])
+  return typeof node === 'object' ? node : {}
+}
+
+/** The kit's `statsPanel` section as the engine's stats words: its `{ label, hint }` by key (the
+ *  dictionary is the one place that vouches for the shape); and each view mode the kit names
+ *  (`kit.views.<mode>`, what it shows `kit.viewHints.<mode>`) as the panel's `view.<mode>`. */
+export function statsWords(): StatsWords {
+  const words = { ...(kitSection('statsPanel') as StatsWords) }
+  const hints = kitSection('viewHints')
+  for (const [mode, label] of Object.entries(kitSection('views'))) {
+    const hint = hints[mode]
+    if (typeof label === 'string')
+      words[`view.${mode}`] = { label, hint: typeof hint === 'string' ? hint : undefined }
+  }
+  return words
+}
+
+/** The kit's `loadingIndicator` section as the words of the engine's loading indicator
+ *  (`setLoadingWords`): by step id and `fault`, each a word; a key the section lacks stays the
+ *  engine's English. Its own group, not `kit.loading`: those are a game's loading screen's steps
+ *  (`loadingCover.ts`), and both name a `pages` step that says something else. */
+export const loadingWords = (): LoadingWords =>
+  Object.fromEntries(
+    Object.entries(kitSection('loadingIndicator')).filter(([, word]) => typeof word === 'string'),
+  )
+
+/** The word at `path` in the part `id`, else in the part the page shares. */
+const partWord = (id: string, path: readonly string[]) =>
+  lookup([id, ...path]) ?? (shared === undefined ? undefined : lookup([shared, ...path]))
+
 /** The example's word at `<id>.<group>.<key>…`, else `fallback`: a label, a choice, a readout. */
 export const exampleWord = (fallback: string, ...path: string[]) =>
-  lookup([exampleId(), ...path]) ?? fallback
+  partWord(exampleId(), path) ?? fallback
 
 /**
  * The free words of the example `id` (this page's by default): `say('score', { n: 3 })` reads
@@ -67,7 +114,7 @@ export const exampleWord = (fallback: string, ...path: string[]) =>
  */
 export function words(id = exampleId()) {
   return (key: string, values?: Record<string, string | number>) =>
-    fill(lookup([id, 'words', key]) ?? key, values)
+    fill(partWord(id, ['words', key]) ?? key, values)
 }
 
 /** Uses `dictionary` in the language `language`: what `loadWords` does once fetched. */
@@ -77,8 +124,9 @@ function useWords(dictionary: WordTree, language: string) {
 }
 
 /** Reads the dictionary of the asked language, or English's when it has none. A dictionary that
- * cannot be read leaves every word on its fallback. */
-async function fetchWords(asked: string): Promise<void> {
+ * cannot be read leaves every word on its fallback. A page outside the examples (the scene
+ * editor) reads the kit's words through it, without `loadWords`'s writes to its document. */
+export async function fetchWords(asked: string): Promise<void> {
   for (const candidate of asked === 'en' ? ['en'] : [asked, 'en']) {
     const url = new URL(`../examples/i18n/${candidate}.json`, import.meta.url)
     const answer = await fetch(url).catch(() => null)
@@ -87,11 +135,13 @@ async function fetchWords(asked: string): Promise<void> {
 }
 
 /**
- * Loads the page's words, then writes them: every element marked `data-words="<key>"` takes the
- * example's word of that key, and the document takes the language and its direction.
+ * Loads the page's words, and the part its head says it shares, then writes them: every element
+ * marked `data-words="<key>"` takes the example's word of that key, and the document takes the
+ * language and its direction.
  */
 export async function loadWords(doc: Document) {
   await fetchWords(requestedLanguage(address(), navigator.languages ?? [navigator.language]))
+  shared = doc.querySelector<HTMLMetaElement>('meta[name="words"]')?.content || undefined
   const say = words()
   for (const element of doc.querySelectorAll<HTMLElement>('[data-words]'))
     element.textContent = say(element.dataset.words ?? '')

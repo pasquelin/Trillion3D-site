@@ -1,0 +1,336 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Rays instead of maps</title>
+    <meta name="thumbnail" content="10" />
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #9db8d6;
+      }
+      canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+    <script type="module">
+      import { createWorld, geometry, light, material, math, object, texture, wrap } from '../runtime/engine.js';
+      import { controls, ease, opening, readout, seeded, srgbByte, valueNoise, words } from '../runtime/kit.js';
+      const say = words();
+
+      // A walled garden in the afternoon, in metres, north −z and east +x, its shadows found two
+      // ways.
+      // - SHADOW MAPS, the engine's default: the sun's paged shadow maps, pages of depth drawn from the sun
+      //   and read back at each pixel (`shadowVirtualEnable`, on by default).
+      // - RAYS: with `rayTracedShadows` in the view's shadow settings,
+      //   every light that follows the view (`castRayTracedShadow: 'useProjectSetting'`, a light's
+      //   default; `'enabled'` and `'disabled'` decide for the light alone) casts rays from each
+      //   pixel toward points of its disc, through the scene's triangles — a tree the engine builds
+      //   for every mesh that does not deform —, and the share that gets through is the light the
+      //   pixel receives. A wide sun gives a penumbra that widens with the distance to what casts
+      //   it; the rays are few (the light's `rayTracedShadowSamplesPerPixel`), so a denoiser rebuilds the
+      //   penumbra from the distance each ray travelled and accumulates it over the frames
+      //   (`rayTracedShadowsDenoiser`).
+      // The engine still draws a traced light's shadow maps and keeps, at each pixel, the darker of
+      // the two shadows (`pagedShadow/frame/pagedShadowProject.ts`, `denoise/shadowDenoiseSpatialWgsl.ts`; reported
+      // to the engine team): with the virtual maps on, rays could only add to their shadow. So while the sun casts by rays the
+      // page turns the virtual maps off (`shadowVirtualEnable: false`) and gives the classic maps
+      // that replace them half a metre (`shadowDistance`), with no distance-field cascade after
+      // them (`fieldShadowCascade: false`): every shadow you then see is the rays'.
+      // The sky's light can be cast by rays too (`rayTracedSkyLight`): rays toward the sky from each
+      // pixel, so a roof darkens what stands under it, where the sky light otherwise reads its
+      // capture of the sky unshadowed. Not while the bounce is on (`world.bounce`, on by default):
+      // its probes carry the sky's light and its shadows then. So the page turns the bounce off for the sky's rays and for the bare
+      // capture, on for the probes.
+      // Both kinds of rays go through the scene's trace, which the engine makes in the surface
+      // atlas's lighting, and only on an image that asks for that cache: the bounce's probes do,
+      // and the reflections that march the distance field. Neither kind of ray asks for it itself
+      // (reported to the engine team): the page keeps the reflections on for it, and where nothing
+      // is traced the readouts below say "not traced".
+      const world = createWorld('view', { controls: 'orbit' });
+      world.camera.near = 0.05;
+      world.camera.far = 12000;
+      // The sky module: the air, its sun and a sky light that captures the sky as it is drawn.
+      world.scene.sky = { atmosphere: true, sun: false, skyLight: { realTimeCapture: true }, clouds: false, heightFog: false };
+      // The reflections at the 'high' level whatever the quality preset (`world.reflections`): the
+      // bronze and the iron reflect the garden, and their rays, marched through the distance field,
+      // ask for the surface atlas at every image, the bounce on or off.
+      world.reflections = { reflectionQuality: 'high' };
+
+      const paint = (color, roughness = 0.8, metalness = 0) => material.meshStandard({ color, roughness, metalness });
+      const put = (shape, matter, x, y, z, parent = world.scene) => {
+        const mesh = object.mesh(shape, matter);
+        mesh.position.set(x, y, z);
+        parent.add(mesh);
+        return mesh;
+      };
+      // The paving: square flags 1.2 m a side, each its own shade of limestone, the joints darker;
+      // painted once in the page (`texture.data`), four by four, and repeated over the yard.
+      const TEXELS = 512, FLAGS = 4, noise = valueNoise({ math }), shade = seeded(3), shades = Array.from({ length: FLAGS * FLAGS }, () => 0.86 + 0.14 * shade());
+      const texels = new Uint8Array(TEXELS * TEXELS * 4);
+      for (let y = 0; y < TEXELS; y++)
+        for (let x = 0; x < TEXELS; x++) {
+          const size = TEXELS / FLAGS, joint = x % size < 3 || y % size < 3;
+          const grain = 0.94 + 0.06 * noise(x / 9, y / 9, 0, 4), tone = joint ? 0.55 : shades[Math.floor(y / size) * FLAGS + Math.floor(x / size)] * grain;
+          const at = (y * TEXELS + x) * 4;
+          texels.set([srgbByte(0.7 * tone), srgbByte(0.63 * tone), srgbByte(0.5 * tone), 255], at);
+        }
+      const flags = texture.data(texels, TEXELS, TEXELS, 'rgba');
+      flags.colorSpace = 'srgb';
+      flags.wrap = wrap.repeat;
+      flags.repeat.set(26 / (1.2 * FLAGS), 26 / (1.2 * FLAGS));
+      const paving = material.meshStandard({ map: flags, roughness: 0.85 }), plaster = paint('#e8dcc6', 0.9), stone = paint('#cfc3ad', 0.8), oak = paint('#8a5a34', 0.7), iron = paint('#2b2b2e', 0.45, 0.8), bronze = paint('#a87a3e', 0.4, 0.9), granite = paint('#55524e', 0.95), leaf = paint('#4e6b33', 0.85), clay = paint('#a0583a', 0.8);
+
+      // The yard, 26 m square, and beyond the walls a meadow to the horizon.
+      put(geometry.box(26, 0.2, 26), paving, 0, -0.1, 0);
+      put(geometry.cylinder(5000, 5000, 0.1, 96), paint('#6f7f45', 0.95), 0, -0.25, 0);
+      // FOUR WALLS 3.6 m high, a coping on each, and a gate in the south wall between two piers.
+      // The afternoon sun, from the south-west, lights the inner faces of the north and east walls.
+      const wall = (width, depth, x, z) => {
+        put(geometry.box(width, 3.6, depth), plaster, x, 1.8, z);
+        put(geometry.box(width + 0.2, 0.12, depth + 0.2), stone, x, 3.66, z);
+      };
+      wall(26.8, 0.4, 0, -13.2);
+      wall(0.4, 26.8, 13.2, 0);
+      wall(0.4, 26.8, -13.2, 0);
+      for (const side of [-1, 1]) {
+        wall(12, 0.4, side * 7.4, 13.2);
+        put(geometry.box(0.7, 4, 0.7), stone, side * 1.6, 2, 13.2);
+      }
+
+      // THE LOGGIA: a roof 4.4 m deep along the west half of the north wall, on four columns. Under
+      // it the sky light is the subject: cast by rays, the back wall, the bench and the ceiling
+      // darken; read from the capture, they take the open sky's light as if no roof were there.
+      put(geometry.box(13.8, 0.3, 4.4), stone, -6.1, 3.45, -10.8);
+      put(geometry.box(13.8, 0.15, 4.4), stone, -6.1, 0.075, -10.8);
+      for (const x of [0.4, -3.1, -6.6, -10.1]) {
+        put(geometry.box(0.5, 0.15, 0.5), stone, x, 0.225, -9);
+        put(geometry.cylinder(0.16, 0.18, 2.85, 24), stone, x, 1.725, -9);
+        put(geometry.box(0.5, 0.15, 0.5), stone, x, 3.225, -9);
+      }
+      put(geometry.box(9, 0.45, 0.45), stone, -6.5, 0.375, -12.6);
+
+      // THE PERGOLA by the north wall's east half: posts, two beams and slats 6 cm wide, 3 m over
+      // the paving. With the sun in the south-west, its stripes lie on the paving and climb the
+      // north and east walls: sharp near the posts' feet, softer where the slats stand far above
+      // what they shade.
+      const pergola = object.group();
+      pergola.position.set(7, 0, -8.4);
+      for (const [x, z] of [[-2.2, -2.4], [2.2, -2.4], [-2.2, 2.4], [2.2, 2.4]]) put(geometry.box(0.16, 2.8, 0.16), oak, x, 1.4, z, pergola);
+      for (const z of [-2.4, 2.4]) put(geometry.box(5, 0.2, 0.12), oak, 0, 2.9, z, pergola);
+      for (let k = 0; k < 19; k++) put(geometry.box(0.06, 0.12, 5.4), oak, -2.25 + k * 0.25, 3.06, 0, pergola);
+      world.scene.add(pergola);
+
+      // THE ARMILLARY SPHERE on a stone plinth: three bronze rings 3 cm thick, 1.8 m across — the
+      // meridian, upright north to south; the horizon; the equator, square to the polar axis —, and
+      // the polar rod through the meridian's poles, raised 51.5° to the north, a London sundial.
+      // A bronze stem holds the meridian ring on the plinth. Their shadow is a sharp line or a soft
+      // blur by the sun's size and their height over the paving.
+      const SPHERE = [-3.5, 2.17, 6], LATITUDE = math.degToRad(51.5);
+      put(geometry.cylinder(0.3, 0.4, 1, 32), stone, SPHERE[0], 0.5, SPHERE[2]);
+      const sphere = object.group();
+      sphere.position.set(...SPHERE);
+      const ring = geometry.torus(0.9, 0.015, 12, 128);
+      put(ring, bronze, 0, 0, 0, sphere).rotation.set(0, Math.PI / 2, 0);
+      put(ring, bronze, 0, 0, 0, sphere).rotation.set(Math.PI / 2, 0, 0);
+      put(ring, bronze, 0, 0, 0, sphere).rotation.set(Math.PI + LATITUDE, 0, 0);
+      put(geometry.cylinder(0.012, 0.012, 1.84, 8), bronze, 0, 0, 0, sphere).rotation.set(LATITUDE - Math.PI / 2, 0, 0);
+      put(geometry.sphere(0.06, 16, 12), bronze, 0, 0, 0, sphere);
+      put(geometry.cylinder(0.03, 0.045, 0.3, 16), bronze, 0, 1.12 - SPHERE[1], 0, sphere);
+      put(geometry.sphere(0.045, 16, 12), bronze, 0, -0.9, 0, sphere);
+      world.scene.add(sphere);
+
+      // THE BENCH in the open, facing south: iron legs, an oak seat and a back of iron rods 2.4 cm
+      // thick, 15 cm apart, leaning back, crossed by three rails — the finest lattice in the
+      // garden, and its shadow on the paving behind it.
+      const bench = object.group();
+      bench.position.set(2.5, 0, -1.5);
+      const rod = geometry.cylinder(0.012, 0.012, 1, 8);
+      const bar = (x, y, z, length, rx = 0, rz = 0) => {
+        const mesh = put(rod, iron, x, y, z, bench);
+        mesh.scale.set(1, length, 1);
+        mesh.rotation.set(rx, 0, rz);
+      };
+      const LEAN = 0.15;
+      for (const x of [-0.9, 0.9]) for (const z of [-0.25, 0.25]) bar(x, 0.23, z, 0.46);
+      for (let k = 0; k < 7; k++) put(geometry.box(1.9, 0.03, 0.07), oak, 0, 0.47, -0.24 + k * 0.08, bench);
+      for (let k = 0; k <= 12; k++) bar(-0.9 + k * 0.15, 0.75, -0.3, 0.56, -LEAN);
+      // Each rail stands where the leaning rods are at its height.
+      for (const y of [0.55, 0.75, 0.95]) bar(0, y, -0.3 - (y - 0.75) * Math.tan(LEAN), 1.85, 0, Math.PI / 2);
+      world.scene.add(bench);
+
+      // A granite obelisk 5.6 m tall in the open, whose shadow runs long across the paving: its
+      // tip's blur is the sun's size times the obelisk's height. And three clipped box trees in pots.
+      put(geometry.box(1, 0.3, 1), granite, -8, 0.15, 2);
+      put(geometry.cylinder(0.14, 0.34, 5, 4), granite, -8, 2.8, 2).rotation.set(0, Math.PI / 4, 0);
+      put(geometry.cylinder(0, 0.14, 0.3, 4), granite, -8, 5.45, 2).rotation.set(0, Math.PI / 4, 0);
+      for (const [x, z] of [[-10, 10], [6, 10.5], [10.5, 4]]) {
+        put(geometry.cylinder(0.32, 0.26, 0.6, 24), clay, x, 0.3, z);
+        put(geometry.sphere(0.55, 24, 16), leaf, x, 1.15, z);
+      }
+
+      // THE SUN: the air's first light, its disc as wide as the panel says (`angularRadius`, in
+      // radians: the size of every soft shadow, mapped or traced). No distance-field cascade: the
+      // classic maps it would follow stand in for the virtual ones only while the rays shadow.
+      const sun = light.directional({ intensity: 10, castShadow: true, atmosphereSunIndex: 0, fieldShadowCascade: false });
+      world.scene.add(sun);
+      // `height` above the horizon, `bearing` from north toward east, in degrees.
+      const placeSun = (height, bearing) => {
+        const h = math.degToRad(height), b = math.degToRad(bearing);
+        sun.position.set(Math.sin(b) * Math.cos(h) * 100, Math.sin(h) * 100, -Math.cos(b) * Math.cos(h) * 100);
+      };
+
+      // THE VIEWS: the whole garden, and three close looks where the two methods may part: the
+      // bench's lattice, the rings' shadow, and the loggia, where the sky light's rays show.
+      const VIEWS = {
+        garden: [[11.5, 6.5, 12], [-1.5, 1, -3.5]],
+        lattice: [[6.2, 1.4, -0.6], [3.6, 0.15, -3]],
+        rings: [[2.4, 2.4, 6], [-1, 0.3, 3.4]],
+        loggia: [[2.6, 1.7, -7.4], [-7, 1.5, -11.6]],
+      };
+      const look = (view) => {
+        const [[px, py, pz], [tx, ty, tz]] = VIEWS[view];
+        world.camera.position.set(px, py, pz);
+        world.controls.target.set(tx, ty, tz);
+        world.controls.update();
+      };
+
+      // Held, M shows the other method for the sun's shadow: an A/B of the same view.
+      let flipped = false;
+      const apply = (values) => {
+        // The view's switch (`rayTracedShadows`) casts by rays the lights that follow it. The sun's
+        // own choice (`castRayTracedShadow`, a light's) follows it ('useProjectSetting'), or casts
+        // by rays ('enabled') or by its maps ('disabled') whatever the view says. Held, M forces
+        // the other method on the sun alone.
+        const view = values.sunShadow === 'rays';
+        const rays = (values.sunCasts === 'useProjectSetting' ? view : values.sunCasts === 'enabled') !== flipped;
+        sun.castRayTracedShadow = flipped ? (rays ? 'enabled' : 'disabled') : values.sunCasts;
+        // The rays a pixel to the sun are its own (`rayTracedShadowSamplesPerPixel`, 1 by default).
+        sun.rayTracedShadowSamplesPerPixel = values.sunRays;
+        // The view's shadow settings, written as one family (`world.shadows`): read the next
+        // frame. The view's count of rays is -1, which leaves each light its own; from 0 it would
+        // replace every light's (`rayTracedShadowsSamplesPerPixel`). The sky's rays are the sky
+        // light's own, four a pixel. The one switch of the denoisers drives both.
+        world.shadows = {
+          shadowVirtualEnable: !rays,
+          rayTracedShadows: view,
+          rayTracedShadowsSamplesPerPixel: -1,
+          rayTracedShadowsDenoiser: values.denoiser,
+          rayTracedSkyLight: values.skyLight === 'rays',
+          rayTracedSkyLightDenoiser: values.denoiser,
+        };
+        // A write of the light's shadow distance makes its shadows again: only when it changes.
+        const reach = rays ? 0.5 : 400;
+        if (sun.shadowDistance !== reach) sun.shadowDistance = reach;
+        // The bounce's probes, on for the sky light they carry, off for the capture or the rays.
+        const bounce = values.skyLight === 'probes';
+        if (world.bounce !== bounce) world.bounce = bounce;
+        sun.angularRadius = math.degToRad(values.sunSize) / 2;
+        placeSun(values.sunHeight, values.sunBearing);
+        world.invalidate();
+      };
+      let intro = null;
+      const ui = controls(
+        {
+          sunShadow: ['rays', 'maps'],
+          sunCasts: ['useProjectSetting', 'enabled', 'disabled'],
+          skyLight: ['probes', 'rays', 'capture'],
+          view: ['garden', 'lattice', 'rings', 'loggia'],
+          sunRays: [1, 8, 1, 1],
+          denoiser: true,
+          sunSize: [0, 6, 2, 0.1],
+          sunHeight: [8, 70, 28, 1],
+          sunBearing: [180, 300, 225, 1],
+        },
+        (values, key) => {
+          if (key === 'view') {
+            intro?.stop();
+            look(values.view);
+          }
+          apply(values);
+        },
+      );
+      addEventListener('keydown', (event) => {
+        if (event.code !== 'KeyM' || event.repeat) return;
+        flipped = true;
+        apply(ui);
+      });
+      const release = () => {
+        if (!flipped) return;
+        flipped = false;
+        apply(ui);
+      };
+      addEventListener('keyup', (event) => event.code === 'KeyM' && release());
+      addEventListener('blur', release);
+
+      // What each method costs, measured. Opening a reader of the frame's time
+      // (`world.diagnostic.time.open`, one image in four) asks the device to time its passes; each
+      // sampled image's passes then come with the frame's metrics (`gpuPassMs`, a few images
+      // late), by label, each with its own share (`ownMs`). The sun's rays are one kernel,
+      // `pagedShadow.rayTracedShadow`; the shadow maps every other pass of the shadows (`pagedShadow.…`: the
+      // pages, their drawing, the projection that reads them for every pixel — which runs for the
+      // rays too, as they are laid into its mask); the sky's rays their directions, their trace and
+      // their composite (`Trillion3D sky light …`); the denoisers of both their passes, which
+      // share their labels. A family that did not run says so: "not traced", "none".
+      const sunRaysTime = readout('sunRaysTime'),
+        mapsTime = readout('mapsTime'),
+        skyRaysTime = readout('skyRaysTime'),
+        denoiseTime = readout('denoiseTime'),
+        imageTime = readout('imageTime');
+      const SKY_PASSES = ['Trillion3D sky light directions', 'Trillion3D sky light trace', 'Trillion3D sky light composite'];
+      const families = {
+        sunRays: (name) => name.startsWith('pagedShadow.rayTracedShadow'),
+        maps: (name) => name.startsWith('pagedShadow.') && !name.startsWith('pagedShadow.rayTracedShadow'),
+        skyRays: (name) => SKY_PASSES.includes(name),
+        denoise: (name) => name.startsWith('Trillion3D shadow denoise') || name.startsWith('Trillion3D diffuse denoise'),
+      };
+      const printed = (ms) => (ms < 0.9995 ? `${(ms * 1000).toPrecision(3)} µs` : `${ms.toPrecision(3)} ms`);
+      const timeOf = (passes, absent) => {
+        if (!passes.length) return say(absent);
+        if (passes.some((pass) => pass.gpuMs == null)) return say('notMeasured');
+        return printed(passes.reduce((sum, pass) => sum + (pass.ownMs ?? pass.gpuMs), 0));
+      };
+      for (const shown of [sunRaysTime, mapsTime, skyRaysTime, denoiseTime, imageTime]) shown(say('notMeasured'));
+      world.onFrame(({ metrics }) => {
+        if (!metrics.gpuPassMs) return;
+        const of = (family) => metrics.gpuPassMs.passes.filter((pass) => families[family](pass.name));
+        sunRaysTime(timeOf(of('sunRays'), 'notTraced'));
+        mapsTime(timeOf(of('maps'), 'none'));
+        skyRaysTime(timeOf(of('skyRays'), 'notTraced'));
+        denoiseTime(timeOf(of('denoise'), 'none'));
+        imageTime(metrics.gpuFrameMs == null ? say('notMeasured') : printed(metrics.gpuFrameMs));
+      });
+
+      // The opening: down from over the south-east corner to the whole garden. The orbit stays
+      // above the paving.
+      world.controls.minDistance = 1;
+      world.controls.maxDistance = 45;
+      world.controls.maxPolarAngle = Math.PI / 2 - 0.04;
+      const [[gx, gy, gz], [tx, ty, tz]] = VIEWS.garden;
+      world.controls.target.set(tx, ty, tz);
+      intro = opening(world, (time) => {
+        const t = ease.out(time / 5);
+        world.camera.position.set(gx + 9 * (1 - t), gy + 11 * (1 - t), gz + 9 * (1 - t));
+        return t < 1;
+      });
+      let timer = null;
+      addEventListener(
+        'pagehide',
+        () => {
+          timer?.close();
+          world.dispose();
+        },
+        { once: true },
+      );
+      // The reader arrives with the engine's diagnostics code, loaded on demand.
+      timer = await world.diagnostic.time.open({ every: 4 });
+    </script>
+  </body>
+</html>

@@ -39,8 +39,7 @@ multiplyMatrix4(out, projection, view); // out may alias projection or view`,
   {
     id: 'normalMatrix3',
     replaces: 'Matrix3.getNormalMatrix',
-    proof:
-      'the same rule as the WGSL kernel in packages/sdk-browser/src/gpu/shader/inverseTransposeWgsl.ts',
+    proof: 'the same rule as the WGSL kernel in packages/math/src/wgsl/inverseTranspose.ts',
   },
   {
     id: 'linearPartScale',

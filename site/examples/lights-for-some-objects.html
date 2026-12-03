@@ -1,0 +1,182 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Lights for some objects</title>
+    <meta name="thumbnail" content="7" />
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #0e1012;
+      }
+      canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+    <script type="module">
+      import { createWorld, geometry, light, material, math, object } from '../runtime/engine.js';
+      import { controls, flights, readout, words } from '../runtime/kit.js';
+      const say = words();
+
+      // Light groups: an object and a light each sit in some of three channels
+      // (`lightGroups`, `{ channel0, channel1, channel2 }`), and a light lights an object —
+      // and holds it in its shadow — only where the two share one. Everything starts in channel 0
+      // alone, so by default every light lights everything. Two statues, two identical lamps: the
+      // left lamp is in channel 0 like any lamp, and floods its statue, the pedestal, the floor and
+      // the wall, where the statue's shadow falls; the right lamp is in channel 1, where only its
+      // statue is: the same light on the bronze, and none on the wall, the floor or the pedestal.
+      // Channels act on the direct light and the shadows; the light that bounces, the fog and the
+      // translucent light volume do not read them — which the haze shows: both beams cross the air alike.
+      const world = createWorld('view', { controls: 'orbit' });
+      world.scene.background = math.color('#0e1012');
+      // The camera exposes for some 10 lux, a gallery after hours, as a photographer would: an
+      // exposure value of log2(10 × 100 / 250), the image scaled by 1 / (1.2 × 2^EV).
+      const ev = Math.log2((10 * 100) / 250);
+      world.exposure = 1 / (1.2 * 2 ** ev);
+
+      // A corner of a gallery: an oak floor, a sage wall, two honed stone pedestals 2.8 m apart.
+      const add = (shape, matter, x, y, z) => {
+        const mesh = object.mesh(shape, matter);
+        mesh.position.set(x, y, z);
+        world.scene.add(mesh);
+        return mesh;
+      };
+      const wallMatter = material.meshStandard({ color: '#4d6b65', roughness: 0.9 });
+      const room = [
+        add(geometry.box(10, 0.2, 8), material.meshStandard({ color: '#8c6d50', roughness: 0.55 }), 0, -0.1, 1.5),
+        add(geometry.box(10, 4, 0.2), wallMatter, 0, 2, -1.3),
+        add(geometry.box(10, 0.14, 0.04), material.meshStandard({ color: '#d8d2c4', roughness: 0.6 }), 0, 0.07, -1.19),
+      ];
+      const SX = 1.4;
+      const stone = material.meshStandard({ color: '#5e5b57', roughness: 0.5 });
+      for (const x of [-SX, SX])
+        for (const [w, h, y] of [[0.62, 0.08, 0.04], [0.46, 1.0, 0.58], [0.6, 0.06, 1.11]]) room.push(add(geometry.box(w, h, w), stone, x, y, 0));
+
+      // The statue, twice: a bronze spindle on a marble drum, turned on the lathe, pressed a
+      // little flat and leaning as if about to rise. Each is a group of the page's meshes.
+      const bronze = material.meshStandard({ color: '#c49a5c', metalness: 1, roughness: 0.24 });
+      const marble = material.meshStandard({ color: '#cdc6ba', roughness: 0.4 });
+      const spindleShape = geometry.lathe([[0, 0], [0.045, 0], [0.042, 0.02], [0.02, 0.09], [0.022, 0.15], [0.036, 0.27], [0.056, 0.44], [0.07, 0.61], [0.073, 0.73], [0.066, 0.87], [0.048, 1.01], [0.026, 1.13], [0.008, 1.21], [0, 1.22]], 96);
+      const statueAt = (x) => {
+        const spindle = object.mesh(spindleShape, bronze);
+        spindle.position.y = 0.27;
+        spindle.scale.set(1.15, 1, 0.72);
+        spindle.rotation.set(0, 0.5, -0.07);
+        const drum = object.mesh(geometry.cylinder(0.15, 0.16, 0.18, 64), marble);
+        drum.position.y = 0.09;
+        const collar = object.mesh(geometry.cylinder(0.075, 0.09, 0.09, 64), marble);
+        collar.position.y = 0.225;
+        const statue = object.group();
+        statue.add(drum, collar, spindle);
+        statue.position.set(x, 1.14, 0);
+        world.scene.add(statue);
+        return statue;
+      };
+      const left = statueAt(-SX), right = statueAt(SX);
+
+      // The lamps: a dim warm wash for the room, a fill that casts no shadow, and over each statue
+      // the same white spot, its can drawn where it hangs 1.5 m in front, aimed down at 45° at the
+      // foot of the bronze. Its cone (30°, whole to 20°) takes in the whole statue and, past it, the
+      // pedestal, the floor round it and the wall: whatever shares the lamp's channel.
+      const roomLamp = light.spot({ color: '#ffd2a0', intensity: 60, intensityUnits: 'candelas', position: [0, 3.8, 2.6], target: [0, 0, -0.6], outerConeAngle: math.degToRad(55), innerConeAngle: math.degToRad(20), radius: 0.1, castShadow: false });
+      const can = geometry.cylinder(0.07, 0.09, 0.2, 32);
+      const trim = material.meshStandard({ color: '#18191c', metalness: 0.7, roughness: 0.4 });
+      const lampOver = (statue) => {
+        const lamp = light.spot({ color: '#fff3e6', intensity: 160, intensityUnits: 'candelas', target: [statue.position.x, 1.5, 0], outerConeAngle: math.degToRad(30), innerConeAngle: math.degToRad(20), radius: 0.04 });
+        const housing = object.mesh(can, trim);
+        world.scene.add(lamp, housing);
+        return { lamp, housing, statue };
+      };
+      const lamps = [lampOver(left), lampOver(right)];
+      world.scene.add(roomLamp, light.hemisphere({ color: '#c8d4e0', groundColor: '#30261e', intensity: 0.3 }));
+
+      // A thin haze, the height fog held as a volume (`heightFog: { volumetric: true }`), at the
+      // quality the page asks whatever the preset. The fog reads no channel: both spots scatter in
+      // it alike (`fogScattering`, raised so their beams show; the room's wash scatters none), and
+      // the right beam is seen reaching the floor it does not light.
+      world.volumetricFog = { volumetricFogQuality: 'high' };
+      for (const { lamp } of lamps) lamp.fogScattering = 3;
+      roomLamp.fogScattering = 0;
+      const haze = (on) => (world.scene.sky = on ? { atmosphere: false, sun: false, skyLight: false, clouds: false, heightFog: { color: [0.5, 0.5, 0.52], baseDensity: 0.05, falloff: 0, volumetric: true } } : false);
+
+      // A set of channels, written whole: an object's or a light's `lightGroups` is read
+      // frozen, and a write of a new set reaches the world at once. A group's channels are not its
+      // children's: each mesh of a statue is set. Each choice is named by the channels it holds.
+      const CHOICES = ['0', '1', '2', '0 1', '0 2', '1 2', '0 1 2', 'none'];
+      const channels = (name) => ({ channel0: name.includes('0'), channel1: name.includes('1'), channel2: name.includes('2') });
+      const putIn = (meshes, name) => {
+        for (const mesh of meshes) mesh.lightGroups = channels(name);
+      };
+
+      // What a lamp lights, for the readouts: the things that share one of its channels. The page
+      // applies the engine's rule itself, to the sets the engine holds (`lightGroups`).
+      const shares = (a, b) => (a.channel0 && b.channel0) || (a.channel1 && b.channel1) || (a.channel2 && b.channel2);
+      const THINGS = [['leftStatue', left.children[0]], ['rightStatue', right.children[0]], ['room', room[0]]];
+      const lit = (lamp) => THINGS.filter(([, mesh]) => shares(lamp.lightGroups, mesh.lightGroups)).map(([name]) => say(name)).join(' · ') || say('nothing');
+
+      let shown;
+      const apply = (values, key) => {
+        if (key === undefined || key === 'haze') haze(values.haze);
+        lamps[0].lamp.lightGroups = channels(values.leftLamp);
+        lamps[1].lamp.lightGroups = channels(values.rightLamp);
+        putIn(left.children, values.leftStatue);
+        putIn(right.children, values.rightStatue);
+        putIn(room, values.room);
+        shown ??= { left: readout('leftLamp'), right: readout('rightLamp'), room: readout('roomLamp') };
+        shown.left(lit(lamps[0].lamp));
+        shown.right(lit(lamps[1].lamp));
+        shown.room(lit(roomLamp));
+        world.invalidate();
+      };
+      const order = (first) => [first, ...CHOICES.filter((name) => name !== first)];
+      const ui = controls({
+        leftLamp: order('0'),
+        leftStatue: order('0'),
+        rightLamp: order('1'),
+        rightStatue: order('0 1'),
+        room: order('0'),
+        swing: true,
+        haze: true,
+      }, apply);
+
+      // The two lamps swing together, slowly, in front of their statues: the light slides on the
+      // bronze, and on the left the pool and the statue's shadow sweep the pedestal, the floor and
+      // the wall.
+      let turn = 0;
+      const placeLamps = () => {
+        const angle = 0.45 * Math.sin(turn);
+        for (const { lamp, housing, statue } of lamps) {
+          const x = statue.position.x + Math.sin(angle) * 1.5, y = 3.05, z = Math.cos(angle) * 1.5;
+          lamp.position.set(x, y, z);
+          housing.position.set(x, y + 0.08, z);
+          housing.lookAt(lamp.target.position);
+          housing.rotateX(Math.PI / 2);
+        }
+      };
+      placeLamps();
+      world.onFrame(({ delta }) => {
+        if (!ui.swing) return;
+        turn += Math.min(delta, 0.05) * 0.45;
+        placeLamps();
+        world.invalidate();
+      });
+
+      // The final view takes in both cans, both statues on their pedestals and the floor before them.
+      const TARGET = [0, 1.6, 0];
+      world.controls.target.set(...TARGET);
+      world.controls.minDistance = 1.5;
+      world.controls.maxDistance = 8;
+      world.controls.maxPolarAngle = Math.PI / 2 - 0.05;
+      world.camera.position.set(-1.6, 2.7, 6.2);
+      flights({ math }, world)({ position: [0, 2.1, 5.6], target: TARGET }, 4);
+      addEventListener('pagehide', () => world.dispose(), { once: true });
+    </script>
+  </body>
+</html>

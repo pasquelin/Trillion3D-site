@@ -1,0 +1,127 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Forces, torques and spin</title>
+    <meta name="thumbnail" content="4" />
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #1d2430;
+      }
+      canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+    <script type="module">
+      import { createWorld, geometry, light, material, math, object, texture, wrap } from '../runtime/engine.js';
+      import { controls, language, readout, stage } from '../runtime/kit.js';
+
+      // Five bodies, each moved by what the physics gives a body beside an impulse: a force
+      // held each frame (`applyForce`), the same force off its centre, a torque (`applyTorque`), a
+      // spin written whole (`angularVelocity`), and the settings a body is made with:
+      // the fastest it may spin, and a centre of mass moved off its middle.
+      const world = createWorld('view', { controls: 'orbit', physics: true });
+      world.exposure = 1;
+      stage(world, { geometry, light, material, math, object, texture, wrap }, { width: 20, depth: 10 });
+
+      const paint = (color, physics) => material.meshStandard({ color, roughness: 0.6, physics });
+      const body = (name, shape, look, [x, y, z], physics) => {
+        const mesh = object.mesh(shape, look);
+        mesh.name = name;
+        mesh.position.set(x, y, z);
+        mesh.physics = { type: 'dynamic', ...physics };
+        world.scene.add(mesh);
+        return mesh;
+      };
+
+      // A crate of 20 kg lifted by a thrust of its weight times the panel's share: under 1 it
+      // stays down, at 1 it floats, past it climbs.
+      const CRATE = 20;
+      const crate = body('crate', geometry.box(0.6, 0.6, 0.6), paint('#b8823f', 'wood'), [-6, 0.3, 0], { mass: CRATE });
+      // A disc of 30 kg lying flat, turned by a torque about the vertical: its friction on the floor
+      // holds it until the torque passes about 86 N·m, then it may spin one turn a second at most
+      // (`maxAngularVelocity`), however hard it is turned.
+      const disc = body('disc', geometry.cylinder(0.8, 0.8, 0.12, 48), paint('#a9d8f0', 'ice'), [-3, 0.06, 0], { mass: 30, maxAngularVelocity: 2 * Math.PI });
+      // A rubber ball set spinning: its spin, against the floor, rolls it away.
+      const ball = body('ball', geometry.sphere(0.35, 32, 16), paint('#d0453f', 'rubber'), [0, 0.35, 0], { mass: 4 });
+      // A weeble: its centre of mass low in its base (`centerOfMassOffset`), it rights itself.
+      const weeble = body('weeble', geometry.capsule(0.3, 0.5, 8, 16), paint('#e0b23a', 'wood'), [3, 0.55, 0], { mass: 6, centerOfMassOffset: [0, -0.4, 0] });
+      // A plank on the floor pushed at one end: a force off its centre turns it as it slides.
+      const plank = body('plank', geometry.box(2.4, 0.1, 0.4), paint('#8a6a4a', 'wood'), [6.5, 0.05, 0], { mass: 12 });
+
+      const ui = controls(
+        {
+          thrust: [0, 2, 0, 0.05],
+          torque: [0, 200, 0, 1],
+          spin: () => ball.physics.angularVelocity.set(0, 0, -25),
+          knock: () => weeble.physics.angularVelocity.set(0, 0, -5),
+          pushEnd: false,
+        },
+        () => world.invalidate(),
+      );
+      // The keys the banner names: Space spins the ball, K knocks the weeble, E held pushes the
+      // plank's end.
+      let pushing = false;
+      addEventListener('keydown', (event) => {
+        if (event.code === 'KeyE') pushing = true;
+        if (event.repeat) return;
+        if (event.code === 'Space') {
+          event.preventDefault();
+          ball.physics.angularVelocity.set(0, 0, -25);
+        } else if (event.code === 'KeyK') weeble.physics.angularVelocity.set(0, 0, -5);
+      });
+      addEventListener('keyup', (event) => {
+        if (event.code === 'KeyE') pushing = false;
+      });
+
+      // Each frame, the forces held: the engine spreads them over the frame's steps, the same push
+      // at any frame rate.
+      const GRAVITY = 9.81;
+      const end = math.vector3();
+      world.beforeFrame(() => {
+        if (ui.thrust > 0) crate.physics.applyForce({ x: 0, y: ui.thrust * CRATE * GRAVITY, z: 0 });
+        if (ui.torque > 0) disc.physics.applyTorque({ x: 0, y: ui.torque, z: 0 });
+        if (ui.pushEnd || pushing) {
+          // The plank's far end, where it lies now; pushed away from the eye.
+          end.set(1.2, 0, 0).applyQuaternion(plank.quaternion).add(plank.position);
+          plank.physics.applyForce({ x: 0, y: 0, z: -120 }, end);
+        }
+      });
+
+      // What each does, read from where the physics leaves it.
+      const height = readout('height'),
+        turns = readout('turns'),
+        speed = readout('speed'),
+        tilt = readout('tilt'),
+        turned = readout('turned');
+      const number = (value, digits) => value.toLocaleString(language(), { minimumFractionDigits: digits, maximumFractionDigits: digits });
+      const degrees = (radians) => `${number((radians * 180) / Math.PI, 0)}°`;
+      world.onFrame(() => {
+        height(`${number(crate.position.y - 0.3, 2)} m`);
+        turns(`${number(disc.physics.angularVelocity.y / (2 * Math.PI), 2)} /s`);
+        speed(`${number(ball.physics.velocity.length(), 2)} m/s`);
+        const w = weeble.quaternion;
+        tilt(degrees(Math.acos(Math.min(1, Math.max(-1, 1 - 2 * (w.x * w.x + w.z * w.z))))));
+        const p = plank.quaternion;
+        turned(degrees(Math.abs(Math.atan2(-2 * (p.x * p.z - p.w * p.y), 1 - 2 * (p.y * p.y + p.z * p.z)))));
+      });
+
+
+      // The five in a row before the wall, framed whole.
+      world.camera.position.set(0, 4.5, 11);
+      world.controls.target.set(0, 0.6, 0);
+      world.controls.minDistance = 3;
+      world.controls.maxDistance = 30;
+      world.controls.maxPolarAngle = Math.PI / 2 - 0.05;
+      addEventListener('pagehide', () => world.dispose(), { once: true });
+    </script>
+  </body>
+</html>

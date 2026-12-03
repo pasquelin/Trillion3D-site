@@ -2,7 +2,7 @@
 
 # Trillion3D Site
 
-### The website of Trillion3D: the learning portal, the API reference, the measurement reports and the examples, built against the pinned engine.
+### The website of Trillion3D: the learning portal, the API reference and the examples, built against the pinned engine.
 
 [![TypeScript strict](https://img.shields.io/badge/TypeScript-strict-2b2d30?logo=typescript&logoColor=3178c6)](tsconfig.site.json)
 [![WebGPU](https://img.shields.io/badge/WebGPU-Trillion3D%20engine-2b2d30?logo=webgpu&logoColor=6fa8dc)](https://github.com/pasquelin/Trillion3D)
@@ -19,9 +19,8 @@
 ## What it is
 
 https://www.trillion3d.com: a React portal with hash routes (`#/<locale>/...`) that teaches the
-engine, documents its whole public API (generated from the engine's declarations), shows the
-measurement campaigns, and frames one standalone page per example, each drawn live by the engine in
-the browser. Every word is translated; the examples' scenes are compiled into Trillion3D caches by
+engine, documents its whole public API (generated from the engine's declarations) and frames one
+standalone page per example, each drawn live by the engine in the browser. Every word is translated; the examples' scenes are compiled into Trillion3D caches by
 the engine's native compiler.
 
 It lives apart from Trillion3D so that the engine's checks never build a website, and the site moves
@@ -44,19 +43,26 @@ pnpm run build:native      # the pinned engine's native compiler, built with Car
 pnpm run compile:caches    # every scene cache of site/assets/
 ```
 
+Two scenes are too heavy for git: NVIDIA's ORCA Emerald Square and Bistro exterior, glTF files of
+0.8 and 1.1 GB, assets of the release
+[`scenes-orca-1`](https://github.com/pasquelin/Trillion3D-site/releases/tag/scenes-orca-1).
+`compile:caches` downloads each into `.scenes/` (git-ignored, never served), refuses it unless its
+sha256 is the one `scripts/site-caches.ts` declares, and cooks it in 8 GB on 4 threads: about four
+and eight minutes. Only their caches, 2.6 and 2.9 GB, are published.
+
 ## Commands
 
 | Command                       | What it does                                                                   |
 | ----------------------------- | ------------------------------------------------------------------------------ |
 | `pnpm run engine`             | Checks out the pinned Trillion3D commit under `.engine/` (what the site reads) |
 | `pnpm run build:native`       | The same, then builds the engine's native compiler                             |
-| `pnpm run compile:caches`     | Compiles the scene caches of the examples and the gallery                      |
+| `pnpm run compile:caches`     | Compiles the scene caches of the examples and the gallery (downloads first)    |
 | `pnpm run generate:api`       | Writes the API reference and inventory from the engine's declarations          |
 | `pnpm run build:docs`         | Builds the whole site into `dist/site/`                                        |
 | `pnpm run docs:serve`         | Builds, then serves `dist/site/` cross-origin isolated (`PORT` overrides)      |
 | `pnpm run docs:dev`           | The same, rebuilding and reloading on each change of `site/` or the engine     |
 | `pnpm run docs:gallery`       | Regenerates the gallery's observatory and compiles its cache                   |
-| `pnpm run test:docs`          | Every unit test (`node --test`)                                                |
+| `pnpm run test:docs`          | Every unit test (`node --test`), the caches its page tests load compiled first |
 | `pnpm run validate`           | Every gate the CI runs, in its order                                           |
 | `pnpm run check:site-types`   | Type-checks `site/` against the engine                                         |
 | `pnpm run check:tools-types`  | Type-checks the scripts and tests                                              |
@@ -64,17 +70,18 @@ pnpm run compile:caches    # every scene cache of site/assets/
 | `pnpm run check:i18n`         | Every language gives English's keys                                            |
 | `pnpm run check:translations` | Every translation follows its English (`--write`, `--accept <entry>`)          |
 | `pnpm run check:english`      | A ratchet on French words left in the code                                     |
+| `pnpm run check:names`        | No text names another engine, editor or library outside its allowed places     |
 | `pnpm run check:thumbnails`   | Lists the examples whose thumbnail is still to capture (a report)              |
 | `pnpm run check:docs-bundles` | Refuses a built file tracked by git                                            |
 
 ## Structure
 
 ```text
-site/app/        the portal (React): primitives ui/, layouts layout/, pages, editor, reports
+site/app/        the portal (React): primitives ui/, layouts layout/, pages
 site/content/    entries, API reference translations, examples list; site/demos/ per-entry demos
 site/i18n/       the portal's words, one file a language; site/examples/i18n/ the examples' words
 site/examples/   one standalone page per example, and their kit (kit/)
-site/assets/     the examples' and the gallery's scene sources, thumbnails; site/data/, site/reports/
+site/assets/     the examples' and the gallery's scene sources, thumbnails; site/data/
 scripts/docs/    the build, the servers, the example scene generators, the tests
 scripts/         the engine checkout, the API generator, the caches, the checks
 tests/           the portal's integration test
@@ -87,7 +94,7 @@ The site reads Trillion3D at the commit `package.json` pins:
 ```json
 "trillion3d": {
   "repository": "https://github.com/pasquelin/Trillion3D.git",
-  "commit": "2be916b85d502e0346dae018284dd578e89f317d"
+  "commit": "dc83dcbb6cd6f5909ea59c63c4c8d3d615b813c7"
 }
 ```
 
@@ -95,7 +102,7 @@ The site reads Trillion3D at the commit `package.json` pins:
 `.engine/`, ignored by git: a shallow, sparse, detached checkout of only what the site reads —
 `packages/` (the browser SDK and its workers and WebAssembly, the maths, the public facade the API
 reference reads, the native compiler's crate and its Jolt submodule), `.cargo/` (the compiler's
-build flags), `bench/kit/` (the measurement contract of the reports) and
+build flags), `bench/kit/` (the measurement contract of the examples' kit) and
 `scripts/installed-package/` (the package fixture of the Install page proof). The sources import
 the engine as `#engine/<path>` (the `imports` field of `package.json`, which Node, TypeScript and
 esbuild all read); the scripts reach it as `ENGINE`. Nothing of the engine is copied here.

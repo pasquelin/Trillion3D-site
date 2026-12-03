@@ -3,9 +3,20 @@ import { DEFAULT_LANGUAGE, isLanguage } from '../../content/i18n/dictionary.ts'
 import type { Locale } from '../../content/locale.ts'
 import type { PortalEntry } from '../../content/model.ts'
 
-/** The areas of the header, in navigation order; the sandbox and the editor take the whole width. */
-const AREAS = ['learn', 'sandbox', 'examples', 'editor', 'api', 'reports'] as const
+/** The portal's areas, each the first part of a route. */
+const AREAS = ['learn', 'sandbox', 'examples', 'api'] as const
 type NavArea = (typeof AREAS)[number]
+
+/** The scene editor, a web application published apart from the site. */
+export const EDITOR_URL = 'https://editor.trillion3d.com'
+
+/** The header's entries, in navigation order: the portal's areas and the editor, which leaves the
+ *  site. */
+const NAV = ['learn', 'sandbox', 'examples', 'editor', 'api'] as const
+
+/** A former area, its address kept: the scene editor left the site, and its old route opens the
+ *  home, which points to the editor. */
+const RETIRED_AREA = 'editor'
 
 export interface PortalRoute {
   locale: Locale
@@ -15,14 +26,12 @@ export interface PortalRoute {
 
 /** What a route resolves to, once the entries and examples are known. */
 export type ResolvedPage =
-  | { kind: 'report' }
   | { kind: 'home' }
   | { kind: 'entry'; entry: PortalEntry }
   | { kind: 'examples' }
   | { kind: 'example'; id: string }
   /** The sandbox, started from the example `id`, or from the default one when `id` is empty. */
   | { kind: 'sandbox'; id: string }
-  | { kind: 'editor' }
   | { kind: 'api-index' }
   | { kind: 'not-found' }
 
@@ -33,31 +42,32 @@ const isArea = (value: string | undefined): value is NavArea =>
 /** The entry sections read in Learn, as guides; the others are the API reference. */
 export const LEARN_SECTIONS = ['course', 'guides', 'internals']
 
-/** The header's links for `route`: each area's first page, the route's own area current. */
+/** The header's links for `route`, each named by its entry: an area's first page, the route's own
+ *  area current, or the editor's own address. */
 export const navLinks = (route: PortalRoute) =>
-  AREAS.map((area) => ({
-    area,
-    href: routeHref({ locale: route.locale, area, id: area === 'learn' ? 'home' : '' }),
-    current: route.area === area,
-  }))
+  NAV.map((name) =>
+    isArea(name)
+      ? {
+          name,
+          href: routeHref({ locale: route.locale, area: name, id: name === 'learn' ? 'home' : '' }),
+          current: route.area === name,
+        }
+      : { name, href: EDITOR_URL, current: false },
+  )
 
-/** Whether the area has a sidebar on wide screens: the sandbox and the editor take the width. */
-export const hasSidebar = (route: PortalRoute) =>
-  route.area !== 'sandbox' && route.area !== 'editor'
-
-/** Whether the page meets the header and the window's edges, its own bars glued under the
- *  header: the editor, a tool rather than a page to read. */
-export const isEdgeToEdge = (route: PortalRoute) => route.area === 'editor'
+/** Whether the area has a sidebar on wide screens: the sandbox takes the width. */
+export const hasSidebar = (route: PortalRoute) => route.area !== 'sandbox'
 
 /**
  * Reads `#/<locale>/<area>/<id>`. A hash without a locale opens the home page in
- * `fallbackLocale`; an unknown area keeps its whole path as the id, which then resolves to no page.
+ * `fallbackLocale`, and so does a retired area in its locale; an unknown area keeps its whole path
+ * as the id, which then resolves to no page.
  */
 export function parseRoute(hash: string, fallbackLocale: Locale = DEFAULT_LANGUAGE): PortalRoute {
   const parts = String(hash).replace(/^#\/?/, '').split('/').filter(Boolean)
   if (!isLanguage(parts[0])) return { locale: fallbackLocale, area: 'learn', id: 'home' }
   const [locale, area] = parts
-  if (!area) return { locale, area: 'learn', id: 'home' }
+  if (!area || area === RETIRED_AREA) return { locale, area: 'learn', id: 'home' }
   if (!isArea(area)) return { locale, area: 'learn', id: decodeId(parts.slice(1).join('/')) }
   const id = decodeId(parts.slice(2).join('/'))
   return { locale, area, id: id || (area === 'learn' ? 'home' : '') }
@@ -79,7 +89,6 @@ export function resolvePage(
   exampleIds: string[] = [],
 ): ResolvedPage {
   const { area, id } = route
-  if (area === 'reports') return { kind: 'report' }
   const entry = entries.find((candidate) => candidate.id === id)
   const learnEntry = entry && LEARN_SECTIONS.includes(entry.section)
   if (area === 'learn' && id === 'home') return { kind: 'home' }
@@ -87,7 +96,6 @@ export function resolvePage(
   if (area === 'examples' && !id) return { kind: 'examples' }
   if (area === 'examples' && exampleIds.includes(id)) return { kind: 'example', id }
   if (area === 'sandbox' && (!id || exampleIds.includes(id))) return { kind: 'sandbox', id }
-  if (area === 'editor' && !id) return { kind: 'editor' }
   if (area === 'api' && !id) return { kind: 'api-index' }
   if (area === 'api' && entry && !learnEntry) return { kind: 'entry', entry }
   return { kind: 'not-found' }
