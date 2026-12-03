@@ -3,8 +3,10 @@
  * assets of a prerelease of this repository named by their key (README, "Deploy"): the deploy's
  * runner has no GPU, and baking the HLOD atlases on its CPU outlasted the job.
  *
- * `pnpm run publish:caches` cooks every stale cache (`compileSiteCaches`), packs the cache folders
- * the build reads (`cacheFolders`) into one zstd tar cut in parts under GitHub's 2 GiB an asset,
+ * `pnpm run publish:caches` cooks every stale cache (`compileSiteCaches`), writes the brotli copy
+ * of each cache object the deploy serves (`compressCacheFolder`), which the runner took longer than
+ * its job to write, packs the cache folders the build reads (`cacheFolders`), copies included,
+ * into one zstd tar cut in parts under GitHub's 2 GiB an asset,
  * uploads them to the release `site-caches-<key>`, and deletes every other one but the release
  * `origin/main` deploys.
  * `--key` prints the key, `--tag` the name of its release: what the deploy downloads.
@@ -24,6 +26,7 @@ import { resolve } from 'node:path'
 import { runChecked } from '#engine/scripts/check/run.ts'
 import { git } from '#engine/scripts/git/git-paths.ts'
 import { heavyStep } from '#engine/scripts/native/heavy-lock.ts'
+import { COMPRESSION, compressCacheFolder, uncompressed } from './compress-cache-objects.ts'
 import { ENGINE, ROOT } from './engine.ts'
 import {
   cacheFolders,
@@ -50,19 +53,21 @@ interface Manifest {
 const manifestOf = (root: string) =>
   JSON.parse(readFileSync(resolve(root, 'package.json'), 'utf8')) as Manifest
 
-/** The key of the caches of `scenes`: the sha256 of the engine pin (`trillion3d.commit`) and of
- *  what each cache is compiled from (`sourcePrint`). It changes when either does, and on no other
- *  machine than the cook's: the deploy computes it again to find their release. */
+/** The key of the caches of `scenes`: the sha256 of the engine pin (`trillion3d.commit`), of
+ *  what each cache is compiled from (`sourcePrint`) and of how its objects' brotli copies are
+ *  written (`COMPRESSION`). It changes when one does, and on no other machine than the cook's: the
+ *  deploy computes it again to find their release. */
 export function cachesKey(
   scenes: Record<string, CookedScene> = COOKED_SCENES,
   root = ROOT,
+  compression: object = COMPRESSION,
 ): string {
   const prints = Object.keys(scenes)
     .sort()
     .map((name) => [name, sourcePrint(scenes[name], root)])
   const engine = manifestOf(root).trillion3d.commit
   return createHash('sha256')
-    .update(JSON.stringify({ engine, scenes: prints }))
+    .update(JSON.stringify({ engine, scenes: prints, compression }))
     .digest('hex')
 }
 
@@ -110,10 +115,11 @@ function releaseState(tag: string, repo: readonly string[]): 'missing' | 'draft'
 const deleteRelease = (tag: string, draft: boolean, repo: readonly string[]) =>
   run('gh', ['release', 'delete', tag, '--yes', ...(draft ? [] : ['--cleanup-tag']), ...repo])
 
-/** Cooks the stale caches, then publishes them all under their key and deletes the other
- *  releases but `origin/main`'s (`cleanUp`); a failed cook throws before anything is sent. A key
- *  already published is left as it is: its release holds the same caches. */
-function publish(): void {
+/** Cooks the stale caches and writes their objects' brotli copies, then publishes them all under
+ *  their key and deletes the other releases but `origin/main`'s (`cleanUp`); a failed cook or an
+ *  object without its copy throws before anything is sent. A key already published is left as it
+ *  is: its release holds the same caches. */
+async function publish(): Promise<void> {
   for (const tool of ['gh', 'zstd', 'bsdtar'])
     if (spawnSync(tool, ['--version'], { stdio: 'ignore' }).status !== 0)
       throw new Error(`${tool} is required to publish the scene caches.`)
@@ -151,13 +157,23 @@ function publish(): void {
   rmSync(out, { recursive: true, force: true })
   mkdirSync(out, { recursive: true })
   try {
-    // The cook and the pack are heavy; the upload, network only, leaves the lock to others.
-    const parts = heavyStep('publish:caches', () => {
+    // The cook, the compression and the pack are heavy; the upload, network only, leaves the lock
+    // to others.
+    const parts = await heavyStep('publish:caches', async () => {
       compileSiteCaches(true)
       const stale = scenes.filter((scene) => isStale(scene))
       if (stale.length)
         throw new Error(`Caches still stale after the cook: ${cacheFolders(stale).join(', ')}.`)
-      return pack(cacheFolders(scenes), out)
+      const folders = cacheFolders(scenes)
+      for (const folder of folders) {
+        const { written, kept } = await compressCacheFolder(resolve(ROOT, folder))
+        console.log(`${folder}: ${written} cache objects compressed, ${kept} already were.`)
+      }
+      // The deploy serves each object's copy and writes none of them (`site.yml`).
+      const missing = (await Promise.all(folders.map((f) => uncompressed(resolve(ROOT, f))))).flat()
+      if (missing.length)
+        throw new Error(`Cache objects without their brotli copy: ${missing.join(', ')}.`)
+      return pack(folders, out)
     })
     // The part of them an interrupted upload left is sent again from nothing.
     if (state === 'draft') deleteRelease(tag, true, repo)
@@ -266,6 +282,6 @@ if (import.meta.filename === process.argv[1]) {
   const [flag] = process.argv.slice(2)
   if (flag === '--key') console.log(cachesKey())
   else if (flag === '--tag') console.log(releaseTag(cachesKey()))
-  else if (flag === undefined) publish()
+  else if (flag === undefined) await publish()
   else throw new Error(`Unknown option ${flag}: --key, --tag or none.`)
 }
