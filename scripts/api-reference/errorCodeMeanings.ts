@@ -59,6 +59,7 @@ export const ENGINE_ERROR_CODES: readonly (readonly string[])[] = [
   ['VERTICES_NOT_LOADED'],
   ['WEBGPU_LOST'],
   ['HEADLESS_WORLD'],
+  ['WORLD_DISPOSED'],
   ['SESSION_OPEN_FAILED'],
   ['FAMILY_LOAD_FAILED'],
   ['MEMORY_REFUSED'],
@@ -173,6 +174,8 @@ export const ENGINE_ERROR_MEANINGS: Readonly<Record<string, string>> = {
     'WebGPU lost its device, or an error on it left a state nothing can draw from: thrown by `render`, `flush` and the reads that need the device, named by the `gpu-device-lost` diagnostic, and on `world.diagnostic.error` when a session could not open for it.',
   HEADLESS_WORLD:
     'A world made by `headless()` holds no device and draws nothing, so a read of its session or physics, such as a query or an exact raycast, is refused.',
+  WORLD_DISPOSED:
+    "The world was disposed before a read that holds its session ended — a capture (`capture.buffer`, `capture.surface`, `capture.model`) or `diagnostic.presentationColor`: nothing was read. A session the world replaces meanwhile (a lost device, a page hidden long) is read again from the next one, never refused; a camera path (`pose.runPath`) ends with `outcome` `'world-disposed'` instead.",
   SESSION_OPEN_FAILED:
     "The world's session could not open, for a reason with no code of its own (`world.diagnostic.error`): the error thrown is in `details.cause`.",
   FAMILY_LOAD_FAILED:
