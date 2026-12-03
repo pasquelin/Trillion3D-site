@@ -61,8 +61,13 @@ async function copyTree(
   const entry = await stat(source)
   if (entry.isDirectory()) {
     await mkdir(target, { recursive: true })
+    // The scene caches' brotli copies (`compress-cache-objects.ts`) only for the published tree:
+    // the local servers compress on the fly and would read none of their gigabytes.
     const names = (await readdir(source)).filter(
-      (name) => name !== PLACED_LIST && !skipped.has(resolve(source, name)),
+      (name) =>
+        name !== PLACED_LIST &&
+        !skipped.has(resolve(source, name)) &&
+        (published || !name.endsWith('.br')),
     )
     for (const name of names)
       await copyTree(resolve(source, name), resolve(target, name), published, skipped, written)
