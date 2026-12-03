@@ -122,8 +122,8 @@ ships the built SDK and neither the sources the site bundles nor the compiler's 
 
 `.github/workflows/site.yml` builds the site on every pull request and push to `develop` and `main`. On a push to
 `main`, or a manual run asked to deploy (`gh workflow run site.yml -f deploy=true --ref main`), it
-also downloads the scene caches, builds the published tree (with the audience measurement), brotli-compresses the caches' objects, checks the file-count floor,
-gzips the text files and transfers `dist/site/` with rsync to the web root, leaving `openworld/`
+also downloads the scene caches, builds the published tree (with the audience measurement),
+brotli-compresses the caches' objects, checks the file-count floor, gzips the text files and transfers `dist/site/` with rsync to the web root, leaving `openworld/`
 (pasquelin/Trillion3D-openworld's) and `.well-known/` alone. It then checks that the canonical
 address the page declares, https://www.trillion3d.com/, answers cross-origin isolated
 (`Cross-Origin-Opener-Policy: same-origin`, `Cross-Origin-Embedder-Policy: credentialless`): without
