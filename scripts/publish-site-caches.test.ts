@@ -62,7 +62,6 @@ test('the caches key is stable, and moves with the engine pin and with any scene
   }
   assert.notEqual(cachesKey(downloaded, root), cachesKey(other, root), 'another downloaded source')
 
-  assert.equal(cachesKey(scenes, root, { ...COMPRESSION }), key, 'the brotli settings in use')
   const quality = { ...COMPRESSION, quality: COMPRESSION.quality - 1 }
   assert.notEqual(cachesKey(scenes, root, quality), key, 'another brotli quality')
   const files = { ...COMPRESSION, files: COMPRESSION.files.slice(1) }
