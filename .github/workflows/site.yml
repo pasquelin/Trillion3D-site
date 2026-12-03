@@ -23,8 +23,9 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-24.04
-    # A deploying run cooks the two ORCA scenes too, minutes each in 8 GB of the runner's 16.
-    timeout-minutes: 90
+    # The scene caches are downloaded, never cooked here. A deploying run builds the site and
+    # brotli-compresses every cache object, gigabytes of them; no run has timed that yet.
+    timeout-minutes: 60
     outputs:
       deploy: ${{ steps.plan.outputs.deploy }}
     steps:
@@ -39,32 +40,43 @@ jobs:
             ${{ github.ref == 'refs/heads/main' && (github.event_name == 'push' ||
             (github.event_name == 'workflow_dispatch' && inputs.deploy)) }}
         run: echo "deploy=$DEPLOY" >> "$GITHUB_OUTPUT"
-      # A deploying run cooks the scene caches with the native compiler of the pinned engine, which
-      # links the engine's pinned Jolt.
+      # The scene caches are never cooked here: the HLOD scenes bake their atlases on a GPU, which
+      # the runner lacks, and on its CPU one scene took 42 minutes. They are cooked on the
+      # maintainer's Mac and published as the assets of the prerelease their key names, the hash
+      # of the engine pin and of every scene's sources and options (`pnpm run publish:caches`,
+      # README "Deploy"). Streamed into place, no archive kept on the runner's disk; `-m` dates the
+      # caches after the checkout, so the build finds them fresh. zstd checks each frame's checksum.
       - if: steps.plan.outputs.deploy == 'true'
-        uses: dtolnay/rust-toolchain@stable
-      - if: steps.plan.outputs.deploy == 'true'
-        uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: .engine/packages/asset-compiler-rust
-      # The HLOD scenes' `approximate` and `merge` layers bake their atlases on the GPU through
-      # wgpu's Vulkan backend, and the runner has none: Mesa's lavapipe is a Vulkan device on the
-      # CPU, which runs compute shaders with the storage buffers the bake binds. Listed here, so
-      # that a runner where it does not show fails now and not after the cook's first scenes
-      # (`GPU_UNAVAILABLE`). A baked texel may differ from a hardware GPU's by a unit in a byte;
-      # nothing compares them.
-      - if: steps.plan.outputs.deploy == 'true'
-        name: Install a software Vulkan device
+        name: Download the scene caches
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
         run: |
-          sudo apt-get update -q
-          sudo apt-get install -y -q --no-install-recommends mesa-vulkan-drivers vulkan-tools
-          vulkaninfo --summary
-          vulkaninfo --summary | grep -q 'PHYSICAL_DEVICE_TYPE_CPU' ||
-            { echo "::error::no software Vulkan device"; exit 1; }
-      # The cook downloads the release's scene sources into `.scenes/` (README, "Quick start");
-      # once their caches are written they are only disk the build's copies need.
-      - if: steps.plan.outputs.deploy == 'true'
-        run: pnpm run build:native && pnpm run compile:caches && rm -rf .scenes
+          set -o pipefail
+          tag=$(node scripts/publish-site-caches.ts --tag)
+          # The archive's parts, `site-caches.tar.zst.aaa`, `.aab`…, in their order. Only a missing
+          # release asks for the cook; another failure of GitHub is shown as it is.
+          if ! listing=$(gh release view "$tag" --json assets \
+            --jq '.assets[].name | select(startswith("site-caches.tar.zst."))' 2>"$RUNNER_TEMP/view.err"); then
+            if grep -qi 'release not found' "$RUNNER_TEMP/view.err"; then
+              echo "::error::The scene caches for this engine pin and these scenes are not published (release $tag is missing). On a Mac with a GPU, run 'pnpm run publish:caches' on this commit, then run the deploy again."
+            else
+              cat "$RUNNER_TEMP/view.err"
+              echo "::error::Release $tag could not be read; run the deploy again."
+            fi
+            exit 1
+          fi
+          parts=$(sort <<< "$listing")
+          if [ -z "$parts" ]; then
+            echo "::error::Release $tag holds no part of the archive."
+            exit 1
+          fi
+          echo "Release $tag:" $parts
+          # A part that fails to download stops the stream, rather than leaving a hole zstd might
+          # only find at the end.
+          for part in $parts; do
+            gh release download "$tag" --pattern "$part" --output - || exit 1
+          done | zstd -dc | tar -xmf -
       # Styles, demo maths, browser engine, workers, portal, API files, scene caches and statics;
       # `--published` adds the audience measurement, which no pull request or local build carries.
       - if: steps.plan.outputs.deploy == 'true'

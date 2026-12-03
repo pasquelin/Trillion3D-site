@@ -31,7 +31,9 @@ a map: each rule lives in the header of the file named, which is the contract.
 `.github/workflows/site.yml` builds the site on every pull request and push, and publishes it on a
 push to `main`; its comments state each step. A manual run publishes only from `main`:
 `gh workflow run site.yml -f deploy=true --ref main`. The secrets it needs are in the
-[README](../README.md#deploy).
+[README](../README.md#deploy). It never cooks the scene caches: it downloads those
+`pnpm run publish:caches` published from the Mac, which a change of the pin, a scene or its options
+asks for before the push to `main` (README, "Deploy").
 
 ## Add an example
 
