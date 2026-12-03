@@ -12,7 +12,7 @@ import {
 } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { brotliDecompressSync } from 'node:zlib'
-import { compressCacheFolder, uncompressed } from './compress-cache-objects.ts'
+import { compressCacheFolders, uncompressed } from './compress-cache-objects.ts'
 
 const LOGS = resolve(import.meta.dirname, '../.worktrees/logs')
 
@@ -32,7 +32,7 @@ test('a cache folder is compressed in place once: its objects only, and again on
   write(ranged, 'field '.repeat(1000))
   const copy = (file: string) => join(cache, `${file}.br`)
 
-  assert.deepEqual(await compressCacheFolder(cache), { written: 2, kept: 0 })
+  assert.deepEqual(await compressCacheFolders([cache]), { written: 2, kept: 0 })
   for (const file of [object, sidecar])
     assert.deepEqual(
       brotliDecompressSync(readFileSync(copy(file))),
@@ -42,19 +42,19 @@ test('a cache folder is compressed in place once: its objects only, and again on
   assert.deepEqual(await uncompressed(cache), [])
 
   const written = statSync(copy(object)).mtimeMs
-  assert.deepEqual(await compressCacheFolder(cache), { written: 0, kept: 2 }, 'nothing again')
+  assert.deepEqual(await compressCacheFolders([cache]), { written: 0, kept: 2 }, 'nothing again')
   assert.equal(statSync(copy(object)).mtimeMs, written, 'the copy is left as it was')
 
   // An object newer than its copy, and a copy cut short by an interrupted run.
   const later = new Date(Date.now() + 60_000)
   utimesSync(join(cache, object), later, later)
   write(`${sidecar}.br.partial`, 'cut')
-  assert.deepEqual(await compressCacheFolder(cache), { written: 1, kept: 1 })
+  assert.deepEqual(await compressCacheFolders([cache]), { written: 1, kept: 1 })
   assert.equal(existsSync(join(cache, `${sidecar}.br.partial`)), false)
 
   // Copies written with other settings than the stamp's all go again.
   write('compressed-with.json', '{"quality":5}')
-  assert.deepEqual(await compressCacheFolder(cache), { written: 2, kept: 0 })
+  assert.deepEqual(await compressCacheFolders([cache]), { written: 2, kept: 0 })
   rmSync(copy(sidecar))
   assert.deepEqual(await uncompressed(cache), [join(cache, sidecar)])
 })
