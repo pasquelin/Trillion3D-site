@@ -144,8 +144,9 @@ pnpm run publish:caches   # cook, compress, pack, upload under the new key; keep
 
 A heavy job: one at a time, under the engine's heavy-step lock. It refuses uncommitted scene
 sources, an `.engine/` other than the pin and a missing native compiler, uploads nothing if a cook
-fails, and does nothing when the key is published already. It compresses only what has no copy
-yet, a long step after the cook of a large scene. `node scripts/publish-site-caches.ts --key` (or
+fails, and does nothing when the key is published already. It compresses only what has no current
+copy (none, one older than its object, or one written with other settings), a long step after the
+cook of a large scene. `node scripts/publish-site-caches.ts --key` (or
 `--tag`) prints the key (or its release) and cooks nothing. The deploy computes the same key; when
 its release is missing it fails at once with the command to run.
 
