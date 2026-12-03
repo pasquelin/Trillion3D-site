@@ -3,7 +3,7 @@
   <head>
     <meta charset="utf-8" />
     <title>Doors that open as you approach</title>
-    <meta name="thumbnail" content="3" />
+    <meta name="thumbnail" content="3.2" />
     <style>
       html,
       body {
@@ -21,108 +21,285 @@
   <body>
     <canvas id="view"></canvas>
     <script type="module">
-      import { createWorld, animation } from '../runtime/engine.js';
-      import { geometry, light, material, math, object } from '../runtime/engine.js';
-      import { controls } from '../runtime/kit.js';
+      import { animation, createWorld, geometry, light, material, math, object, texture, wrap } from '../runtime/engine.js';
+      import { controls, readout, words } from '../runtime/kit.js';
+      const say = words();
 
-      const world = createWorld('view', { controls: 'orbit' });
-      world.scene.background = math.color('#17202b');
-      const paint = (color, roughness = 0.75, metalness = 0) =>
-        material.meshStandard({ color, roughness, metalness });
-      const brick = paint('#9b684d', 0.9),
-        stone = paint('#d2c4a7', 0.95);
-      const wood = paint('#714226', 0.7),
-        iron = paint('#282b30', 0.35, 0.8);
-      const put = (shape, matter, position) => {
+      // A DOOR THAT AN ANIMATION CLIP SWINGS, AND THE PHYSICS FEELS. Each leaf is a kinematic body
+      // (`physics: 'kinematic'`) hung from a hinge node the clip
+      // turns: wherever the clip poses the node, the simulation moves the body there, as a solid
+      // thing — shut, the leaves stop the visitor; swinging, they shove the crate behind them, which
+      // cannot push back. The page plays the clip by its time: each frame it moves the time toward
+      // open (1 s) or shut (0) at the pace the panel sets, and poses the doors there
+      // (`action.seek`). What says which way is a trigger: a sensor
+      // across the doorway that hears the visitor — the engine's character (`controls:
+      // 'character'`), a body of the `avatar` channel the camera looks through — enter and leave.
+      const world = createWorld('view', { controls: 'character', physics: true });
+      world.exposure = 1;
+      const night = math.color('#17202b');
+      world.scene.background = night;
+      world.scene.sky = { atmosphere: false, sun: false, skyLight: false, clouds: false, heightFog: { color: night.toArray(), near: 16, far: 38 } };
+      const paint = (color, roughness = 0.75, metalness = 0, physics = 'stone') => material.meshStandard({ color, roughness, metalness, physics });
+      // Bricks and paving stones painted on canvases, a metre of each repeated.
+      const painted = (draw, repeat) => {
+        const sheet = document.createElement('canvas');
+        sheet.width = sheet.height = 256;
+        draw(sheet.getContext('2d'));
+        const map = texture.canvas(sheet);
+        map.wrap = wrap.repeat;
+        map.repeat.set(...repeat);
+        return map;
+      };
+      const bricks = painted((pen) => {
+        pen.fillStyle = '#d8cbb5';
+        pen.fillRect(0, 0, 256, 256);
+        for (let row = 0; row < 8; row++)
+          for (let k = -1; k < 4; k++) {
+            const shade = 140 + ((row * 7 + k * 13) % 5) * 9;
+            pen.fillStyle = `rgb(${shade}, ${shade * 0.62}, ${shade * 0.46})`;
+            pen.fillRect(k * 64 + (row % 2) * 32 + 2, row * 32 + 2, 60, 28);
+          }
+      }, [1, 1]);
+      const slabs = painted((pen) => {
+        pen.fillStyle = '#6e675d';
+        pen.fillRect(0, 0, 256, 256);
+        for (let y = 0; y < 2; y++)
+          for (let x = 0; x < 2; x++) {
+            const shade = 150 + ((x * 3 + y * 5) % 4) * 8;
+            pen.fillStyle = `rgb(${shade}, ${shade - 8}, ${shade - 20})`;
+            pen.fillRect(x * 128 + 3, y * 128 + 3, 122, 122);
+          }
+      }, [8, 6.5]);
+      // A brick wall's map repeated by its size: a metre of bricks across, 60 cm up.
+      const brickWall = (width, height) => {
+        const map = bricks.clone();
+        map.repeat.set(width, height / 0.6);
+        return material.meshStandard({ map, roughness: 0.9, physics: 'stone' });
+      };
+      const stone = paint('#d2c4a7', 0.95), paving = material.meshStandard({ map: slabs, roughness: 0.85, physics: 'stone' });
+      // The hall's own: terracotta tiles, stone drums for the columns, oak planks overhead, a rug.
+      const terracotta = painted((pen) => {
+        pen.fillStyle = '#5e3a26';
+        pen.fillRect(0, 0, 256, 256);
+        for (let y = 0; y < 4; y++)
+          for (let x = 0; x < 4; x++) {
+            const s = ((x * 5 + y * 3 + x * y) % 5) * 7;
+            pen.fillStyle = (x + y) % 2 ? `rgb(${176 + s}, ${104 + s / 2}, ${70 + s / 3})` : `rgb(${214 + s / 2}, ${190 + s / 2}, ${150 + s / 2})`;
+            pen.fillRect(x * 64 + 2, y * 64 + 2, 60, 60);
+          }
+      }, [9 / 2, 9 / 2]);
+      const drums = painted((pen) => {
+        pen.fillStyle = '#9c917c';
+        pen.fillRect(0, 0, 256, 256);
+        for (let k = 0; k < 4; k++) {
+          const s = (k * 7) % 12;
+          pen.fillStyle = `rgb(${212 + s}, ${200 + s}, ${176 + s})`;
+          pen.fillRect(0, k * 64 + 2, 256, 61);
+        }
+      }, [2, 4.4 / 2]);
+      const planks = painted((pen) => {
+        for (let k = 0; k < 8; k++) (pen.fillStyle = k % 2 ? '#6b4128' : '#5c3722'), pen.fillRect(0, k * 32, 256, 32);
+        pen.fillStyle = 'rgba(30, 16, 8, 0.6)';
+        for (let k = 0; k < 8; k++) pen.fillRect(0, k * 32, 256, 2);
+      }, [3, 3]);
+      const rugMap = painted((pen) => {
+        pen.fillStyle = '#7a1f22';
+        pen.fillRect(0, 0, 256, 256);
+        pen.strokeStyle = '#d7a64b';
+        pen.lineWidth = 10;
+        pen.strokeRect(14, 14, 228, 228);
+        pen.lineWidth = 4;
+        pen.strokeRect(34, 34, 188, 188);
+        pen.fillStyle = '#1f3a5a';
+        pen.beginPath();
+        pen.moveTo(128, 60), pen.lineTo(196, 128), pen.lineTo(128, 196), pen.lineTo(60, 128), pen.closePath();
+        pen.fill();
+      }, [1, 3]);
+      const crateFace = painted((pen) => {
+        for (let k = 0; k < 4; k++) (pen.fillStyle = k % 2 ? '#c8955c' : '#b98549'), pen.fillRect(0, k * 64, 256, 64);
+        pen.strokeStyle = '#7a4f28';
+        pen.lineWidth = 26;
+        pen.strokeRect(13, 13, 230, 230);
+      }, [1, 1]);
+      const wood = paint('#714226', 0.7, 0, 'wood'), iron = paint('#282b30', 0.35, 0.8, 'metal');
+      const put = (shape, matter, position, physics = 'static') => {
         const mesh = object.mesh(shape, matter);
         mesh.position.set(...position);
+        if (physics) mesh.physics = physics;
         world.scene.add(mesh);
         return mesh;
       };
 
-      // The light faces the wall: its shadow and the platform's fall where nothing shows them.
-      put(geometry.box(10, 5.5, 0.7), brick, [0, 2.75, -0.5]).castShadow = false;
-      put(geometry.box(3.5, 4.1, 0.9), stone, [0, 2.05, -0.25]);
-      put(geometry.box(3, 3.6, 1), iron, [0, 1.8, -0.15]);
-      const leafShape = geometry.box(1.42, 3.4, 0.16);
-      const braceShape = geometry.box(1.05, 0.12, 0.08);
+      // ---- The court in front, the wall with its doorway, and the hall behind it.
+      // The court meets the hall's floor under the doors, each ending where the other starts.
+      put(geometry.box(16, 0.2, 13), paving, [0, -0.1, 6]).castShadow = false;
+      put(geometry.box(9, 0.2, 9), material.meshStandard({ map: terracotta, roughness: 0.6, physics: 'stone' }), [0, -0.1, -5]).castShadow = false;
+      const OPEN = { half: 1.4, height: 3.4 };
+      const side = brickWall(8 - OPEN.half, 5.5);
+      put(geometry.box(8 - OPEN.half, 5.5, 0.7), side, [-(8 + OPEN.half) / 2, 2.75, -0.5]);
+      put(geometry.box(8 - OPEN.half, 5.5, 0.7), side, [(8 + OPEN.half) / 2, 2.75, -0.5]);
+      put(geometry.box(2 * OPEN.half, 5.5 - OPEN.height, 0.7), brickWall(2 * OPEN.half, 5.5 - OPEN.height), [0, (5.5 + OPEN.height) / 2, -0.5]);
+      // The stone frame round the doorway.
+      for (const side of [-1, 1]) put(geometry.box(0.4, OPEN.height + 0.4, 0.9), stone, [side * (OPEN.half + 0.2), (OPEN.height + 0.4) / 2, -0.4]);
+      put(geometry.box(2 * OPEN.half + 1.2, 0.5, 0.95), stone, [0, OPEN.height + 0.25, -0.4]);
+      // The hall: brick walls, four columns of stone drums, an oak ceiling that keeps the moonlight
+      // out (it casts its shadow), a rug down the middle, a bench at the back, and a lamp hung low
+      // over the rug.
+      for (const side of [-1, 1]) put(geometry.box(0.4, 4.5, 8.5), brickWall(8.5, 4.5), [side * 4.3, 2.25, -5]);
+      put(geometry.box(9, 4.5, 0.4), brickWall(9, 4.5), [0, 2.25, -9.3]);
+      put(geometry.box(9, 0.3, 9), material.meshStandard({ map: planks, roughness: 0.7, physics: 'wood' }), [0, 4.6, -5]);
+      const drum = material.meshStandard({ map: drums, roughness: 0.85, physics: 'stone' });
+      for (const x of [-2.3, 2.3]) for (const z of [-3.2, -6.6]) put(geometry.cylinder(0.28, 0.32, 4.4, 32), drum, [x, 2.2, z]);
+      put(geometry.box(1.6, 0.012, 5.6), material.meshStandard({ map: rugMap, roughness: 0.95 }), [0, 0.006, -5.2], null).castShadow = false;
+      put(geometry.box(2.6, 0.08, 0.5), wood, [0, 0.46, -8.75]);
+      for (const x of [-1.1, 1.1]) put(geometry.box(0.1, 0.42, 0.42), iron, [x, 0.21, -8.75]);
+      put(geometry.cylinder(0.012, 0.012, 1.25, 8), iron, [0, 3.83, -5.2], null);
+      put(geometry.cylinder(0.12, 0.34, 0.3, 32, 1, true), material.meshStandard({ color: '#282b30', roughness: 0.35, metalness: 0.8, side: 'double' }), [0, 3.1, -5.2], null).castShadow = false;
+      put(geometry.sphere(0.08, 16, 8), material.meshBasic({ color: '#ffe1b0' }), [0, 3.0, -5.2], null).castShadow = false;
+      world.scene.add(light.point({ intensity: 35, intensityUnits: 'candelas', color: '#ffbf73', position: [0, 2.95, -5.2], distance: 12, castShadow: false }));
+      // Outside, a lantern over the door, and the night's moon and sky.
+      put(geometry.box(0.22, 0.3, 0.22), material.meshBasic({ color: '#ffd9a0' }), [0, 4.2, -0.02], null).castShadow = false;
+      world.scene.add(
+        light.directional({ color: '#c9d8ff', intensity: 1.2, position: [-7, 10, 8], castShadow: true }),
+        light.hemisphere({ color: '#6f87b3', groundColor: '#2a241f', intensity: 0.7 }),
+        light.point({ intensity: 40, intensityUnits: 'candelas', color: '#ffd29a', position: [0, 4.15, 0.3], distance: 9, castShadow: false }),
+      );
+
+      // ---- The leaves: each a kinematic body hung in a hinge group the clip turns. The body
+      // follows its node wherever the animation puts it, its speed taken from the move, and pushes
+      // what lies in its way with a mass no push can match.
+      const leafShape = geometry.box(OPEN.half - 0.02, OPEN.height - 0.04, 0.14);
+      const braceShape = geometry.box(OPEN.half - 0.3, 0.12, 0.06);
       for (const side of [-1, 1]) {
         const hinge = object.group();
         hinge.name = side < 0 ? 'leftDoor' : 'rightDoor';
-        hinge.position.set(side * 1.48, 1.75, 0.42);
+        hinge.position.set(side * OPEN.half, (OPEN.height - 0.04) / 2, -0.35);
         const leaf = object.mesh(leafShape, wood);
-        leaf.position.x = -side * 0.71;
+        leaf.position.x = -side * (OPEN.half / 2);
+        leaf.physics = 'kinematic';
         for (const y of [-1.1, 0, 1.1]) {
           const brace = object.mesh(braceShape, iron);
-          brace.position.set(-side * 0.71, y, 0.1);
+          brace.position.set(0, y, 0.09);
           leaf.add(brace);
         }
         hinge.add(leaf);
         world.scene.add(hinge);
       }
-
-      const platform = put(geometry.box(8, 0.2, 7), stone, [0, -0.1, 3]);
-      platform.receiveShadow = true;
-      platform.castShadow = false;
-      const railShape = geometry.box(0.18, 1.1, 7),
-        stepShape = geometry.box(1.1, 0.18, 0.5);
-      for (const side of [-1, 1]) {
-        put(railShape, stone, [side * 3.9, 0.55, 3]);
-        for (let step = 0; step < 5; step++)
-          put(stepShape, stone, [side * 2.7, step * 0.18, 6 - step * 0.45]);
-      }
-      world.scene.add(
-        light.directional({
-          color: '#ffd7ad',
-          intensity: 3.5,
-          position: [-7, 10, 8],
-          castShadow: true,
-        }),
-        light.hemisphere({ color: '#91acd4', groundColor: '#40342a', intensity: 0.9 }),
-      );
-
+      // A crate stands just inside, where the left leaf swings: the leaf shoves it aside.
+      const crate = put(geometry.box(0.5, 0.5, 0.5), material.meshStandard({ map: crateFace, roughness: 0.8, physics: 'wood' }), [-0.75, 0.25, -1.15], { type: 'dynamic', mass: 15 });
+      crate.rotation.y = 0.2;
+      // The clip: both leaves swung 75° inward over one second; its time is the doors' openness.
       const clip = animation.clip('open double doors', 1, [
-        animation.numberTrack('leftDoor.rotation.y', [0, 1], [0, -1.3]),
-        animation.numberTrack('rightDoor.rotation.y', [0, 1], [0, 1.3]),
+        animation.numberTrack('leftDoor.rotation.y', [0, 1], [0, 1.3]),
+        animation.numberTrack('rightDoor.rotation.y', [0, 1], [0, -1.3]),
       ]);
       const action = animation.createMixer(world.scene).clipAction(clip);
-      // Played once: a repeating clip would wrap time 1 back to 0 and shut the open doors.
       action.loop = 'once';
-      // The stopped action is posed at the openness, only when it changes.
+      // The stopped action is posed where the doors stand, only when that changes.
       let shown;
-      const sample = (openness) => {
-        openness = math.clamp(openness, 0, 1);
+      const pose = (openness) => {
         if (openness === shown) return;
         shown = openness;
         action.seek(openness);
       };
 
-      world.camera.position.set(7, 4.5, 11);
-      const entrance = math.vector3(0, 1.7, 0);
-      world.camera.lookAt(entrance);
-      world.controls.target.copy(entrance);
-      world.controls.minDistance = 1.5;
-      world.controls.maxDistance = 18;
-      world.controls.maxPolarAngle = Math.PI / 2 - 0.04;
-      const fullyOpen = 2;
-      const updateDoors = (settings = ui) => {
-        if (settings.mode === 'manual') return sample(settings.openness);
-        const distance = world.camera.position.distanceTo(entrance);
-        sample((settings.openingDistance - distance) / (settings.openingDistance - fullyOpen));
+      // ---- The trigger: a sensor box through the doorway, `depth` metres out on either side of
+      // the wall, which overlaps the avatar alone and collides with nothing. It reaches past the doors too, or they would shut on the visitor
+      // standing between them. It is kinematic: Jolt's sensors see a body that does not move — the
+      // character's capsule among them — only when they are kinematic themselves. Its box is
+      // hidden (a hidden body senses as any); its edge is marked on the floor.
+      const ZONE_WIDE = 2 * OPEN.half + 0.6;
+      const zone = put(geometry.box(ZONE_WIDE, 2.6, 1), material.meshBasic(), [0, 1.3, -0.4], null);
+      zone.visible = false;
+      const mark = object.group();
+      world.scene.add(mark);
+      const markLook = material.meshBasic({ color: '#ffd29a' }), markFill = material.meshBasic({ color: '#ffd29a', transparent: true, opacity: 0.1 });
+      // A rectangle of four bars `thick` wide, `inset` inside the zone's edge.
+      const outline = (long, inset, thick) => {
+        const w = ZONE_WIDE - 2 * inset, d = long - 2 * inset;
+        for (const [sx, sz, x, z] of [[w, thick, 0, (d - thick) / 2], [w, thick, 0, -(d - thick) / 2], [thick, d, (w - thick) / 2, 0], [thick, d, -(w - thick) / 2, 0]]) {
+          const bar = object.mesh(geometry.box(sx, 0.004, sz), markLook);
+          bar.position.set(x, 0.007, -0.4 + z);
+          bar.castShadow = false;
+          mark.add(bar);
+        }
       };
+      let inside = 0;
+      function makeZone(depth) {
+        inside = 0;
+        // The zone grows by its scale: a body made again at its new size.
+        zone.scale.z = 2 * depth + 0.7;
+        mark.clear();
+        const fill = object.mesh(geometry.box(ZONE_WIDE, 0.002, zone.scale.z), markFill);
+        fill.position.set(0, 0.004, -0.4);
+        fill.castShadow = false;
+        mark.add(fill);
+        outline(zone.scale.z, 0, 0.06);
+        outline(zone.scale.z, 0.14, 0.025);
+        zone.physics = { type: 'kinematic', sensor: true, collision: { profile: 'avatarZone' } };
+        // `other` is the camera when the character touches it: it names the capsule it carries.
+        zone.physics.on('enter', ({ other }) => other === world.camera && inside++);
+        zone.physics.on('leave', ({ other }) => other === world.camera && (inside = Math.max(0, inside - 1)));
+      }
+
+      // ---- The visitor: eyes at a person's height, walking at a stroll; until a key is pressed,
+      // a walk of its own up to the doors, through them, and back.
+      Object.assign(world.controls, { walkSpeed: 1.4 });
+      world.camera.position.set(0, 1.6, 6.8);
+      world.camera.lookAt(0, 1.7, 0);
+      const ROUTE = [[0, 2.6], [0, 2.6, 2.2], [0, -5.2], [0, -5.2, 1], [0, 7], [0, 7, 1.5]];
+      let piloting = true, leg = 0, held = 0;
+      const input = { wishX: 0, wishZ: 0 };
+      const pilot = (delta) => {
+        const [x, z, rest] = ROUTE[leg % ROUTE.length];
+        const feet = world.controls.feet, dx = x - feet.x, dz = z - feet.z, far = Math.hypot(dx, dz);
+        if (rest) {
+          input.wishX = input.wishZ = 0;
+          if ((held += delta) > rest) (held = 0), leg++;
+        } else if (far < 0.2) leg++;
+        else (input.wishX = dx / far), (input.wishZ = dz / far);
+      };
+      const setPilot = (on) => {
+        piloting = on;
+        world.controls.input = on ? input : null;
+      };
+      setPilot(true);
+      addEventListener('keydown', (event) => {
+        if (event.code === 'KeyP' && !event.repeat) return setPilot(!piloting);
+        if (piloting && ['KeyW', 'KeyA', 'KeyS', 'KeyD', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(event.code)) setPilot(false);
+      });
+
       const ui = controls(
         {
-          mode: ['proximity', 'manual'],
-          openingDistance: [3, 10, 6, 0.5],
+          mode: ['zone', 'manual'],
+          zoneDepth: [0.5, 5, 3, 0.5],
+          openTime: [0.3, 3, 1, 0.1],
           openness: [0, 1, 0, 0.05],
+          autopilot: () => setPilot(!piloting),
         },
-        updateDoors,
-        world,
+        (values, key) => {
+          if (key === undefined || key === 'zoneDepth') makeZone(values.zoneDepth);
+        },
       );
-      // Before the draw, after the orbit moved the camera: the doors never lag a frame.
-      world.beforeFrame(() => updateDoors());
-      world.invalidate();
-      addEventListener('pagehide', () => world.dispose());
+      const heard = readout('heard'), doors = readout('doors');
+
+      // Each frame the clip's time moves toward open while the zone holds the visitor, toward shut
+      // otherwise, at the pace the panel sets, and the clip poses the doors there. In manual mode
+      // the slider sets the time alone.
+      let openness = 0, started = false;
+      world.onFrame(({ delta, metrics }) => {
+        started ||= metrics.frameVerdict === 'drawn';
+        if (piloting && started) pilot(delta);
+        if (ui.mode === 'manual') openness = ui.openness;
+        else {
+          const step = delta / ui.openTime;
+          openness = Math.max(0, Math.min(1, openness + (inside ? step : -step)));
+        }
+        pose(openness);
+        heard(inside ? say('inside') : say('outside'));
+        doors(say('percent', { n: Math.round(openness * 100) }));
+      });
+      addEventListener('pagehide', () => world.dispose(), { once: true });
     </script>
   </body>
 </html>

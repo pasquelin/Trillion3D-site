@@ -1,0 +1,326 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>A fire in a volume</title>
+    <meta name="thumbnail" content="4" />
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #07090f;
+      }
+      canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+    <script type="module">
+      import { buffer, createWorld, effect, geometry, light, material, math, object, texture, wrap } from '../runtime/engine.js';
+      import { controls, readout, seeded, valueNoise } from '../runtime/kit.js';
+
+      // A fire and its smoke drawn by one volume material (`material.volume`): a box over the pit
+      // whose mesh draws no surface but is voxelised into the fog's volume, where a graph of the
+      // volume domain gives each cell a light of its own (the flames, `emissive`) and an
+      // extinction with an albedo (the smoke), in the volumetric fog.
+      const world = createWorld('view', { controls: 'orbit' });
+      world.exposure = 1;
+      world.scene.background = math.color('#07090f');
+      // The fog's volume holds none of the scene's fog near the pit (`densityScale: 0`, which
+      // scales the height fog's medium, not the objects voxelised); past its `reach` the analytic
+      // fog darkens the far flagstones into the night.
+      world.scene.sky = {
+        atmosphere: false,
+        sun: false,
+        skyLight: false,
+        clouds: false,
+        heightFog: { color: [0.004, 0.006, 0.012], baseDensity: 0.3, falloff: 0, volumetric: { reach: 14, densityScale: 0, anisotropy: 0.3 } },
+      };
+      world.effects.add(effect.bloom({ intensity: 0.15 }));
+      const noise = valueNoise({ math });
+      const smoothstep = (from, to, x) => {
+        const t = Math.min(1, Math.max(0, (x - from) / (to - from)));
+        return t * t * (3 - 2 * t);
+      };
+
+      // The courtyard's stones, painted here: courses of blocks for the walls, flags for the ground,
+      // each stone its own shade, the joints dark.
+      const next = seeded(7);
+      const masonry = (side, rows, columns, offset, base, mortar) => {
+        const texels = new Uint8Array(side * side * 4), shade = [];
+        for (let k = 0; k < rows * columns; k++) shade.push(0.8 + next() * 0.35);
+        const h = side / rows, w = side / columns;
+        for (let y = 0; y < side; y++)
+          for (let x = 0; x < side; x++) {
+            const row = Math.floor(y / h), shifted = (x + (row % 2) * offset * w) % side, column = Math.floor(shifted / w);
+            const joint = y % h < 3 || shifted % w < 3;
+            const tone = joint ? mortar : shade[row * columns + column] * (0.9 + 0.1 * next());
+            texels.set([base[0] * tone, base[1] * tone, base[2] * tone, 255], (y * side + x) * 4);
+          }
+        const picture = texture.data(texels, side, side, 'rgba');
+        picture.colorSpace = 'srgb';
+        picture.wrap = wrap.repeat;
+        return picture;
+      };
+      const blocks = masonry(256, 5, 3, 0.5, [112, 102, 92], 0.5), flags = masonry(256, 4, 3, 0.5, [96, 91, 86], 0.62);
+      blocks.repeat.set(3.4, 1);
+      flags.repeat.set(10, 10);
+      const ground = object.mesh(geometry.box(30, 0.2, 30), material.meshStandard({ map: flags, roughness: 0.9 }));
+      ground.position.y = -0.1;
+      world.scene.add(ground);
+      const wallLook = material.meshStandard({ map: blocks, roughness: 0.92 });
+      for (const [w, d, x, z] of [[10, 0.5, 0, -3.2], [0.5, 10, -3.2, 0]]) {
+        const wall = object.mesh(geometry.box(w, 3.2, d), wallLook);
+        wall.position.set(x, 1.6, z);
+        world.scene.add(wall);
+      }
+
+      // The ring of stones: rocks made here, each an icosahedron split once, its corners pushed
+      // in or out by a smooth noise and its base cut flat, every face flat-shaded
+      // (`geometry.createBuffer`, a normal per face); five shapes, each stone one of them turned
+      // and stretched its own way, in three greys.
+      const T = (1 + Math.sqrt(5)) / 2;
+      const ICOSAHEDRON = [-1, T, 0, 1, T, 0, -1, -T, 0, 1, -T, 0, 0, -1, T, 0, 1, T, 0, -1, -T, 0, 1, -T, T, 0, -1, T, 0, 1, -T, 0, -1, -T, 0, 1];
+      const TWENTY = [0, 11, 5, 0, 5, 1, 0, 1, 7, 0, 7, 10, 0, 10, 11, 1, 5, 9, 5, 11, 4, 11, 10, 2, 10, 7, 6, 7, 1, 8, 3, 9, 4, 3, 4, 2, 3, 2, 6, 3, 6, 8, 3, 8, 9, 4, 9, 5, 2, 4, 11, 6, 2, 10, 8, 6, 7, 9, 8, 1];
+      const unit = ([x, y, z]) => {
+        const length = Math.hypot(x, y, z);
+        return length > 1e-9 ? [x / length, y / length, z / length] : [0, 1, 0];
+      };
+      const rockShape = (seed) => {
+        const corners = Array.from({ length: 12 }, (_, k) => unit(ICOSAHEDRON.slice(k * 3, k * 3 + 3)));
+        const middles = new Map(), faces = [];
+        const middle = (a, b) => {
+          const key = a < b ? `${a},${b}` : `${b},${a}`;
+          if (!middles.has(key)) middles.set(key, corners.push(unit(corners[a].map((c, i) => c + corners[b][i]))) - 1);
+          return middles.get(key);
+        };
+        for (let f = 0; f < TWENTY.length; f += 3) {
+          const [a, b, c] = TWENTY.slice(f, f + 3), ab = middle(a, b), bc = middle(b, c), ca = middle(c, a);
+          faces.push(a, ab, ca, b, bc, ab, c, ca, bc, ab, bc, ca);
+        }
+        const at = corners.map(([x, y, z]) => {
+          const out = 0.88 + 0.24 * noise(x * 1.3 + seed * 7, y * 1.3, z * 1.3 + seed * 3) + 0.06 * noise(x * 4, y * 4 + seed * 5, z * 4);
+          return [x * out, Math.max(y * out, -0.45), z * out];
+        });
+        const position = [], normal = [];
+        for (let f = 0; f < faces.length; f += 3) {
+          let [p, q, s] = [at[faces[f]], at[faces[f + 1]], at[faces[f + 2]]];
+          const u = q.map((c, i) => c - p[i]), w = s.map((c, i) => c - p[i]);
+          let n = unit([u[1] * w[2] - u[2] * w[1], u[2] * w[0] - u[0] * w[2], u[0] * w[1] - u[1] * w[0]]);
+          // Each face wound counter-clockwise seen from outside, its normal outward.
+          if (n[0] * (p[0] + q[0] + s[0]) + n[1] * (p[1] + q[1] + s[1]) + n[2] * (p[2] + q[2] + s[2]) < 0) {
+            [q, s] = [s, q];
+            n = n.map((c) => -c);
+          }
+          position.push(...p, ...q, ...s);
+          normal.push(...n, ...n, ...n);
+        }
+        return geometry.createBuffer({ position: buffer.float32(new Float32Array(position), 3), normal: buffer.float32(new Float32Array(normal), 3), index: buffer.uint32(Array.from({ length: position.length / 3 }, (_, k) => k)) });
+      };
+      const rocks = Array.from({ length: 5 }, (_, k) => rockShape(k + 1));
+      const greys = ['#7d766e', '#6b655f', '#8a8379'].map((color) => material.meshStandard({ color, roughness: 0.97 }));
+      for (let k = 0; k < 13; k++) {
+        const angle = (k / 13) * Math.PI * 2 + next() * 0.15, size = 0.17 + next() * 0.07;
+        const stone = object.mesh(rocks[k % rocks.length], greys[k % greys.length]);
+        stone.scale.set(size * (1.15 + next() * 0.35), size * (0.6 + next() * 0.3), size * (0.85 + next() * 0.3));
+        stone.position.set(Math.cos(angle) * 0.95, stone.scale.y * 0.4, Math.sin(angle) * 0.95);
+        stone.rotation.set((next() - 0.5) * 0.3, -angle + (next() - 0.5) * 0.8, (next() - 0.5) * 0.3);
+        world.scene.add(stone);
+      }
+
+      // The fuel. Wood: five logs in a star, their inner ends in the fire. Their embers are painted
+      // here: a glow map (`emissiveMap`, which the emissive colour and strength multiply) of cracks
+      // in the char, burning along each log's underside and up its length to the end in the
+      // flames; the log's outer end, on the ground, is cold. Round the log goes the map's width,
+      // its underside three quarters of the way from the seam; along it the rows, the first at its
+      // foot.
+      const AROUND = 64, ALONG = 128;
+      const cracks = new Uint8Array(AROUND * ALONG * 4);
+      for (let y = 0; y < ALONG; y++)
+        for (let x = 0; x < AROUND; x++) {
+          const u = (x + 0.5) / AROUND, v = (y + 0.5) / ALONG;
+          const under = Math.exp(-((Math.abs(((u - 0.75 + 1.5) % 1) - 0.5) / 0.17) ** 2));
+          const crack = (1 - Math.abs(noise(u * 10, v * 22, 3))) ** 10 + 0.6 * (1 - Math.abs(noise(u * 23, v * 45, 7))) ** 14;
+          const heat = Math.min(1, smoothstep(0.35, 0.9, v) * (0.25 + 0.75 * under) * (0.12 + 1.2 * crack));
+          const k = (y * AROUND + x) * 4;
+          cracks[k] = cracks[k + 1] = cracks[k + 2] = 255 * heat;
+          cracks[k + 3] = 255;
+        }
+      const embers = texture.data(cracks, AROUND, ALONG, 'rgba');
+      embers.colorSpace = 'srgb';
+      const charred = material.meshStandard({ color: '#211812', roughness: 1, emissive: '#ff4a10', emissiveMap: embers, emissiveIntensity: 2.4 });
+      const logs = object.group();
+      for (let k = 0; k < 5; k++) {
+        const turn = object.group(), log = object.mesh(geometry.cylinder(0.065, 0.075, 0.85, 14), charred);
+        log.position.set(0.38, 0.11, 0);
+        log.rotation.z = Math.PI / 2 - 0.2;
+        turn.rotation.y = (k / 5) * Math.PI * 2 + 0.3;
+        turn.add(log);
+        logs.add(turn);
+      }
+      world.scene.add(logs);
+      // Gas: an iron burner ring on three legs, its hub, spokes and feed pipe — no logs.
+      const iron = material.meshStandard({ color: '#2b2b2e', metalness: 0.85, roughness: 0.4 });
+      const burner = object.group();
+      const part = (shape, [x, y, z], turn = [0, 0, 0]) => {
+        const mesh = object.mesh(shape, iron);
+        mesh.position.set(x, y, z);
+        mesh.rotation.set(...turn);
+        burner.add(mesh);
+      };
+      part(geometry.torus(0.28, 0.03, 12, 48), [0, 0.1, 0], [Math.PI / 2, 0, 0]);
+      part(geometry.cylinder(0.06, 0.06, 0.05, 20), [0, 0.1, 0]);
+      for (let k = 0; k < 3; k++) {
+        const a = (k / 3) * Math.PI * 2;
+        part(geometry.box(0.26, 0.02, 0.025), [Math.cos(a) * 0.15, 0.1, -Math.sin(a) * 0.15], [0, a, 0]);
+        part(geometry.cylinder(0.012, 0.012, 0.1, 8), [Math.cos(a + 1) * 0.28, 0.05, -Math.sin(a + 1) * 0.28]);
+      }
+      part(geometry.cylinder(0.02, 0.02, 1.1, 12), [0.8, 0.03, 0], [0, 0, Math.PI / 2]);
+      burner.visible = false;
+      world.scene.add(burner);
+      // A stack of wood by the wall.
+      const bark = material.meshStandard({ color: '#4a3524', roughness: 0.9 });
+      for (let k = 0; k < 9; k++) {
+        const log = object.mesh(geometry.cylinder(0.08, 0.08, 0.9, 12), bark);
+        log.rotation.x = Math.PI / 2;
+        log.position.set(-2.55 + (k % 4) * 0.17 + (Math.floor(k / 4) % 2) * 0.085, 0.08 + Math.floor(k / 4) * 0.15, -1.6);
+        world.scene.add(log);
+      }
+
+      // The graph, run at the centre of each cell of the volume the box covers: its context is
+      // that point (`worldPosition`), the box's origin (`objectPosition`) and the time.
+      // `up` is the height above the box's floor. The whole column leans with the wind, more the
+      // higher it is — `push`, the wind times the height squared — but never further than
+      // `REACH`, the room the box leaves the plume at its top: the lean is `REACH · s / (1 + |s|)`
+      // of `s = push / REACH`, so a gale bends it over without carrying it out of the box (the
+      // voxelisation covers the box alone; smoke past its side would be cut flat). `r` is the
+      // distance from the leaning axis.
+      const H = 3.6, WIDE = 5, DEEP = 2.2, REACH = 1.45;
+      const g = material.graph('volume');
+      const here = g.subtract(g.worldPosition(), g.objectPosition());
+      const up = g.add(g.componentMask(here, 'g'), H / 2);
+      const push = g.divide(g.multiply(g.multiply(up, up), g.multiply(g.scalarParameter('wind', 0), 0.1)), REACH);
+      const lean = g.multiply(g.divide(push, g.add(g.abs(push), 1)), REACH);
+      const r = g.length(g.subtract(g.componentMask(here, 'rb'), g.appendVector(lean, g.constant(0))));
+      const rising = g.multiply(g.time(), g.constant(0, 1, 0));
+      // The flames: a cone over the fuel (`height` metres, narrowing as it climbs), eroded by a
+      // noise stretched upward that rises at 4.5 m/s, so tongues lick up and tear off. What is
+      // left is the heat, 0 to 1, which picks the colour — ember, flame, a pale core — and,
+      // squared, the light the cell gives per metre of the ray that crosses it. The noise of four
+      // levels reaches past 0 and 1: it is held to them (`saturate`).
+      const flameH = g.scalarParameter('height', 1.5);
+      const u = g.divide(up, flameH);
+      const lick = g.saturate(g.noise({ position: g.subtract(g.multiply(here, g.constant(4, 2.2, 4)), g.multiply(rising, 4.5)), levels: 4, outputMin: 0, outputMax: 1 }));
+      const cone = g.saturate(g.divide(g.subtract(g.multiply(g.saturate(g.oneMinus(u)), 0.48), r), 0.22));
+      const heat = g.multiply(g.saturate(g.subtract(g.multiply(cone, g.multiply(g.oneMinus(g.multiply(u, 0.6)), 1.9)), g.multiply(g.oneMinus(lick), 1.05))), g.saturate(g.multiply(cone, 6)));
+      const warm = g.lerp(g.vectorParameter('ember', [0.5, 0.04, 0, 1]), g.vectorParameter('flame', [1, 0.32, 0.04, 1]), g.saturate(g.multiply(heat, 2)));
+      const glow = g.lerp(warm, g.vectorParameter('core', [1, 0.8, 0.45, 1]), g.saturate(g.subtract(g.multiply(heat, 2), 1)));
+      g.output('emissive', g.multiply(g.componentMask(glow, 'rgb'), g.multiply(g.multiply(heat, heat), g.scalarParameter('brightness', 30))));
+      // The smoke: a plume from the flames' upper part, widening as it climbs and fading under
+      // the box's top, broken into puffs by a slower noise. It absorbs and scatters (`baseColor`,
+      // its albedo) the light that crosses it; the flames add a little extinction. Fresh soot
+      // over the flames scatters the share the panel asks; as it climbs it darkens to a third
+      // of it, so the column turns from flame to a brown-grey smoke against the night.
+      const smokeFrom = g.subtract(up, g.multiply(flameH, 0.6));
+      const smokeR = g.add(0.2, g.multiply(g.max(smokeFrom, 0), 0.25));
+      const plume = g.multiply(g.multiply(g.saturate(g.divide(g.subtract(smokeR, r), smokeR)), g.saturate(g.multiply(smokeFrom, 2))), g.saturate(g.multiply(g.subtract(H, up), 1.2)));
+      const puffs = g.saturate(g.noise({ position: g.subtract(g.multiply(here, g.constant(1.8, 1.3, 1.8)), g.multiply(rising, 1.2)), levels: 4, outputMin: 0, outputMax: 1 }));
+      const smoke = g.multiply(g.saturate(g.multiply(g.subtract(g.add(puffs, g.multiply(plume, 1.2)), 1.05), 3)), g.saturate(g.multiply(plume, 6)));
+      g.output('subsurfaceColor', g.add(g.multiply(smoke, g.scalarParameter('smoke', 4)), g.multiply(heat, 1.5)));
+      g.output('baseColor', g.multiply(g.vectorParameter('soot', [0.35, 0.35, 0.35, 1]), g.lerp(1, 0.35, g.saturate(g.divide(up, H)))));
+      const fire = object.mesh(geometry.box(WIDE, H, DEEP), material.volume({ graph: g }));
+      fire.position.set(0, 0.05 + H / 2, 0);
+      world.scene.add(fire);
+
+      // The volume's light reaches the eye, not the surfaces: a lamp in the flames
+      // stands for the fire's light on the stones and the walls, flickering by two noises, a ball
+      // of a quarter metre (`radius`) whose shadows soften away from the stones. Its
+      // `fogScattering` lights the smoke from below, cell by cell, and a faint moon from above.
+      const fireLight = light.point({ color: '#ff8a3d', intensity: 12, intensityUnits: 'candelas', distance: 14, radius: 0.25, castShadow: true, position: [0, 0.95, 0] });
+      fireLight.fogScattering = 0.9;
+      const moon = light.directional({ color: '#7f9cff', intensity: 0.15, castShadow: false, position: [-4, 9, 6] });
+      world.scene.add(fireLight, moon, light.hemisphere({ color: '#1d2742', groundColor: '#120c08', intensity: 0.2 }));
+
+      // What burns: the flames' three colours (graph parameters, written by `g.set`: no new
+      // program), the lamp's, the embers' and the share of smoke. Copper salts thrown on the wood
+      // burn green — they colour the flame, not the char, whose embers stay orange; gas burns
+      // blue and nearly clean, from a burner, with 0.15 of the smoke the slider asks.
+      const FUELS = {
+        wood: { ember: [0.5, 0.04, 0, 1], flame: [1, 0.32, 0.04, 1], core: [1, 0.8, 0.45, 1], lamp: '#ff8a3d', embers: 1, smoke: 1 },
+        copper: { ember: [0.02, 0.2, 0.06, 1], flame: [0.12, 0.85, 0.3, 1], core: [0.75, 1, 0.65, 1], lamp: '#8cf5b0', embers: 0.7, smoke: 1 },
+        gas: { ember: [0.02, 0.04, 0.45, 1], flame: [0.15, 0.35, 1, 1], core: [0.75, 0.85, 1, 1], lamp: '#7d9bff', embers: 0, smoke: 0.15 },
+      };
+      let gust = 0;
+      const blow = () => (gust = 1);
+      const QUALITIES = ['ultra', 'high', 'low'];
+      const ui = controls(
+        {
+          fuel: Object.keys(FUELS),
+          heat: [0.4, 1.6, 1, 0.01],
+          smoke: [0, 12, 4, 0.1],
+          soot: [0, 1, 0.35, 0.01],
+          wind: [-3, 3, 0, 0.1],
+          blow,
+          history: [0, 0.95, 0.4, 0.05],
+          quality: QUALITIES,
+        },
+        (v) => {
+          const fuel = FUELS[v.fuel];
+          for (const name of ['ember', 'flame', 'core']) g.set(name, fuel[name]);
+          fireLight.color.set(fuel.lamp);
+          logs.visible = v.fuel !== 'gas';
+          burner.visible = v.fuel === 'gas';
+          charred.emissiveIntensity = 2.4 * fuel.embers * v.heat;
+          g.set('height', 1.5 * v.heat);
+          g.set('brightness', 30 * v.heat);
+          g.set('smoke', v.smoke * fuel.smoke);
+          g.set('soot', [v.soot, v.soot, v.soot, 1]);
+          // The volume's grid at the level chosen, and the share of the last image's light each
+          // cell keeps (`volumetricFogHistoryShare`): more is smoother, and smears what moves —
+          // at the engine's 0.9 the rising tongues streak; this page keeps 0.4.
+          world.volumetricFog = { volumetricFogQuality: v.quality, volumetricFogHistoryShare: v.history };
+          world.invalidate();
+        },
+      );
+      addEventListener('keydown', (event) => {
+        if (!event.repeat && event.code === 'KeyB') blow();
+      });
+
+      let clock = 0;
+      world.beforeFrame(({ delta }) => {
+        clock += delta;
+        // A gust leans the column and dies away; the lamp flickers, brighter with the heat.
+        gust = Math.max(0, gust - delta / 2.5);
+        g.set('wind', ui.wind + 2.5 * Math.sin(gust * Math.PI) * (0.8 + 0.4 * noise(clock * 3, 4)));
+        fireLight.intensity = 12 * ui.heat * (0.8 + 0.14 * noise(clock * 7, 0, 2) + 0.06 * noise(clock * 19, 0, 3));
+        // The graph's time moves the flames: the volume is voxelised again at each image.
+        world.invalidate();
+      });
+
+      // The volume's grid at the level chosen: the size the last image was drawn at
+      // (`world.quality.renderSize`, before it is rebuilt to the display) cut in cells of 16, 8
+      // or 4 pixels, by 64 or 128 slices in depth. The lamp that stands for the fire's light, now,
+      // and the smoke's extinction the graph is given.
+      const GRIDS = { low: [16, 64], high: [8, 128], ultra: [4, 128] };
+      const grid = readout('grid'), lamp = readout('lamp'), drawn = readout('smokeDrawn');
+      world.onFrame(() => {
+        const [cell, slices] = GRIDS[ui.quality], size = world.quality.renderSize;
+        grid(size ? `${Math.ceil(size.width / cell)} × ${Math.ceil(size.height / cell)} × ${slices}` : '—');
+        lamp(`${fireLight.intensity.toFixed(1)} cd`);
+        drawn(`${(ui.smoke * FUELS[ui.fuel].smoke).toFixed(1)} /m`);
+      });
+
+      world.camera.position.set(2.9, 1.5, 3.9);
+      world.controls.target.set(-0.15, 1.15, 0);
+      world.controls.minDistance = 2;
+      world.controls.maxDistance = 12;
+      world.controls.maxPolarAngle = Math.PI / 2 - 0.05;
+      addEventListener('pagehide', () => world.dispose(), { once: true });
+    </script>
+  </body>
+</html>

@@ -1,0 +1,529 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>A world ticked by hand</title>
+    <meta name="thumbnail" content="5" />
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #1b2233;
+      }
+      canvas#view {
+        display: block;
+        width: 100%;
+        height: 100%;
+      }
+      canvas#forecast {
+        position: absolute;
+        right: 0.75rem;
+        bottom: 0.75rem;
+        width: 440px;
+        max-width: calc(100vw - 1.5rem);
+        height: auto;
+        aspect-ratio: 880 / 500;
+        border-radius: 0.5rem;
+        background: rgb(12 16 26 / 0.8);
+        pointer-events: none;
+      }
+      p {
+        position: absolute;
+        bottom: 0;
+        margin: 0.5rem;
+        color: white;
+        font: 12px system-ui;
+      }
+      a {
+        color: inherit;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+    <canvas id="forecast" width="880" height="500" data-example-overlay></canvas>
+    <p>
+      Hero © Alban Pasquelin —
+      <a href="https://polyformproject.org/licenses/noncommercial/1.0.0/">PolyForm Noncommercial 1.0.0</a>.
+    </p>
+    <script type="module">
+      import { animation, createWorld, geometry, headless, light, material, math, object } from '../runtime/engine.js';
+      import { controls, readout, words } from '../runtime/kit.js';
+      const say = words();
+
+      // A WORLD TICKED BY HAND (`headless()`): `createWorld`'s own world — its scene, its clock, its
+      // clips and sequences, its hooks — holding no GPU device, opening no session, drawing nothing,
+      // whose `render()` lives one frame at once. It stands there
+      // for what a test, a tool or a
+      // server runs where there is no screen. Here it lives Hero's whole walk ahead of time, in a few
+      // milliseconds: where every step will land, how high each foot will lift, how fast it will go.
+      // Then the world that draws plays the same walk, and its Hero steps on the marks foreseen.
+      //
+      // Both worlds live one fixed step a frame (`fixedTimeStep`, a test setting: "two runs of one
+      // sequence of frames live one sequence of times"), 1/60 s, so their frame k is the same moment.
+      // The drawn world draws at most 60 frames a second (`maxFrameRate`), so on any display a frame
+      // is a sixtieth of a second of the walk; on a GPU that takes longer, the walk slows, and still
+      // lands on the same marks (the readout of its pace says by how much).
+      const STEP_MS = 1000 / 60;
+      const HERO = '../assets/examples/hero/cache/native/full/manifest.json';
+      const world = createWorld('view', { controls: 'orbit', fixedTimeStep: STEP_MS, maxFrameRate: 60 });
+      world.exposure = 1;
+
+      // A square at dusk: slate flags a metre wide with dark joints, a street lamp at each corner that
+      // the walk's sequence lights, the square's edge lost in the haze.
+      const dusk = math.color('#1b2233');
+      world.scene.background = dusk;
+      world.scene.sky = { atmosphere: false, sun: false, skyLight: false, clouds: false, heightFog: { color: dusk.toArray(), near: 12, far: 34 } };
+      const ground = object.mesh(geometry.box(70, 0.2, 70), material.meshStandard({ color: '#5d5f69', roughness: 0.72 }));
+      ground.position.y = -0.1;
+      ground.castShadow = false;
+      const REACH = 14;
+      const joints = object.instanced(geometry.box(1, 0.004, 0.022), material.meshStandard({ color: '#2a2b31', roughness: 0.9 }), 2 * (2 * REACH + 1));
+      const turn = math.matrix4(), along = math.matrix4();
+      for (let k = -REACH; k <= REACH; k++) {
+        along.makeScale(2 * REACH, 1, 1).premultiply(turn.makeTranslation(0, 0.002, k + 0.5));
+        joints.setMatrixAt(k + REACH, along);
+        along.makeScale(2 * REACH, 1, 1).premultiply(turn.makeRotationY(Math.PI / 2)).premultiply(turn.makeTranslation(k + 0.5, 0.002, 0));
+        joints.setMatrixAt(3 * REACH + 1 + k, along);
+      }
+      joints.castShadow = false;
+      world.scene.add(ground, joints);
+      world.scene.add(
+        light.directional({ color: '#a9bcff', intensity: 1.3, castShadow: true, position: [-5, 9, 4] }),
+        light.hemisphere({ color: '#6a7cab', groundColor: '#2e2722', intensity: 0.9 }),
+      );
+      // Four lamps on iron posts at the square's corners, 14 m apart, a stone planter of box hedge
+      // beside each: far enough out that the view following Hero never has a post between it and
+      // the walk.
+      const iron = material.meshStandard({ color: '#202329', metalness: 0.6, roughness: 0.45 });
+      const stone = material.meshStandard({ color: '#8a8478', roughness: 0.8 });
+      const hedge = material.meshStandard({ color: '#2f4a2c', roughness: 0.9 });
+      const LAMPS = [[-7, -7], [7, -7], [7, 7], [-7, 7]];
+      const lampLights = LAMPS.map(([x, z]) => {
+        const post = object.mesh(geometry.cylinder(0.05, 0.07, 3.2, 16), iron);
+        post.position.set(x, 1.6, z);
+        const glow = material.meshStandard({ color: '#000000', emissive: '#ffcf8f', emissiveIntensity: 0 });
+        const globe = object.mesh(geometry.sphere(0.17, 24, 16), glow);
+        globe.position.set(x, 3.3, z);
+        globe.castShadow = false;
+        const lamp = light.point({ color: '#ffc982', intensity: 0, intensityUnits: 'candelas', distance: 18, castShadow: false, position: [x, 3.3, z] });
+        const planter = object.mesh(geometry.box(1.3, 0.5, 1.3), stone);
+        planter.position.set(x + Math.sign(x) * 0.95, 0.25, z + Math.sign(z) * 0.95);
+        const bush = object.mesh(geometry.sphere(0.62, 32, 16), hedge);
+        bush.scale.set(1, 0.7, 1);
+        bush.position.set(planter.position.x, 0.78, planter.position.z);
+        world.scene.add(post, globe, lamp, planter, bush);
+        return { lamp, glow };
+      });
+
+      // THE WALK. A route is a list of moves; each move is one of Hero's clips, played until the next
+      // one fades in: a gait (walk, jog, run, a sidestep) for so many seconds, or a quarter turn,
+      // a wave or a greeting played once to its end. Hero's clips carry it by root motion
+      // (`mixer.rootBone`, `action.rootMotion`, `mixer.applyRootMotion`): nothing in this page
+      // steers it, so where it ends up is the sum of its clips' own steps — what can only be known
+      // by living them. Each route sets off from its own corner, facing +X, so that its walk keeps
+      // to the middle of the square (about 5 m by 5 m, measured by living them).
+      const ROUTES = {
+        square: { from: [-2.5, 2.5], moves: [...Array(4)].flatMap(() => [['walk', 1.6], ['run', 1.2], ['walk', 1.0], ['turnLeft']]).concat([['wave']]) },
+        staircase: { from: [-1.6, 2.6], moves: [...Array(3)].flatMap(() => [['walk', 1.3], ['turnLeft'], ['jog', 1.1], ['turnRight']]).concat([['greet']]) },
+        stroll: { from: [-1.7, -2.3], moves: [['walk', 1.5], ['jog', 1.4], ['turnRight'], ['run', 1.1], ['walk', 0.9], ['turnRight'], ['strafeLeft', 1.6], ['walk', 1.1], ['turnRight'], ['walk', 1.4], ['wave']] },
+      };
+      const HEADING = Math.PI / 2;
+      const ONCE = new Set(['turnLeft', 'turnRight', 'wave', 'greet']);
+
+      // The same cast in both worlds: Hero, its mixer and the walk's sequence (a sequence): an event track whose keys say when each move starts, and number tracks
+      // that light each lamp and its globe as Hero sets off and dim them as it comes to
+      // rest. A sequence's head is moved by the frames of the world whose scene holds it, before the
+      // clips: in either world, one frame, one step of both.
+      const LIT = 200, GLOW = 9;
+      async function cast(into, hero, lamps) {
+        const clips = Object.fromEntries(hero.animations.map((clip) => [clip.name, clip]));
+        for (const name of ['idle', 'walk', 'jog', 'run', 'strafeLeft', 'turnLeft', 'turnRight', 'wave', 'greet'])
+          if (!clips[name]) throw new Error(`Hero must keep its ${name}`);
+        const mixer = animation.createMixer(hero);
+        mixer.rootBone = 'Root';
+        mixer.applyRootMotion = true;
+        const act = Object.fromEntries(Object.keys(clips).map((name) => [name, mixer.clipAction(clips[name])]));
+        for (const action of Object.values(act)) action.rootMotion = true;
+        for (const name of ONCE) act[name].loop = 'once';
+        let doing = 'idle', fade = 0.3, film = null, from = [0, 0];
+        const go = (name) => {
+          act[doing].fadeOut(fade);
+          act[name].stop();
+          act[name].fadeIn(fade);
+          doing = name;
+        };
+        return {
+          // The route's sequence, written again for each route and fade: a move's keys, then idle.
+          // Each lamp's curve rises as Hero sets off and falls to dark over the last second, so the
+          // sequence ends where it started; what a number track leaves at the end (its `completion`,
+          // `'restore'` by default) is then that same dark.
+          async plan(route, fadeSeconds) {
+            fade = fadeSeconds;
+            from = route.from;
+            film?.dispose();
+            const keys = [];
+            let time = 0.6;
+            for (const [name, seconds] of route.moves) {
+              keys.push({ time, name });
+              time += seconds ?? clips[name].duration - fade;
+            }
+            keys.push({ time, name: 'idle' });
+            const end = time + 1.4;
+            const ramp = (peak) => ({ keys: [{ time: 0, value: 0 }, { time: 0.6, value: 0 }, { time: 2.4, value: peak }, { time: end - 1, value: peak }, { time: end, value: 0 }] });
+            film = await animation.sequence(into.scene, {
+              end,
+              tracks: [
+                { kind: 'event', keys },
+                ...lamps.flatMap(({ lamp, glow }) => [
+                  { kind: 'number', target: lamp, property: 'intensity', channel: ramp(LIT) },
+                  ...(glow ? [{ kind: 'number', target: glow, property: 'emissiveIntensity', channel: ramp(GLOW) }] : []),
+                ]),
+              ],
+            });
+            film.onEvent((name) => go(name));
+            return { keys, end };
+          },
+          // Back to the start of the walk: every clip stopped, idle alone, Hero where it sets off,
+          // the head at 0 and playing.
+          restart() {
+            for (const action of Object.values(act)) action.stop();
+            act.idle.play();
+            doing = 'idle';
+            hero.position.set(from[0], 0, from[1]);
+            hero.rotation.set(0, HEADING, 0);
+            film.stop();
+            film.play();
+          },
+          // Idling where a route sets off, before any walk is planned.
+          idle(route) {
+            act.idle.play();
+            hero.position.set(route.from[0], 0, route.from[1]);
+            hero.rotation.set(0, HEADING, 0);
+          },
+        };
+      }
+
+      // The world that draws, and its Hero.
+      const hero = await world.scene.load(HERO);
+      const shown = await cast(world, hero, lampLights);
+
+      // THE HEADLESS WORLD: the engine's `createWorld` in its headless family, fetched on first use.
+      // No canvas: one of its own, 300 × 150, in no document; no device, no session, no benchmark,
+      // no physics session (its physics would simulate nothing). It loads the same Hero — its skeleton, clips and joints, whose pages it
+      // never draws — and the same lamps, which light nothing.
+      const { createWorld: headlessWorld } = await headless();
+      const ahead = headlessWorld(null, { fixedTimeStep: STEP_MS, interactive: false });
+      const ghost = await ahead.scene.load(HERO);
+      const ghostLamps = LAMPS.map(([x, z]) => {
+        const lamp = light.point({ intensity: 0, intensityUnits: 'candelas', distance: 18, position: [x, 3.3, z] });
+        ahead.scene.add(lamp);
+        return { lamp };
+      });
+      const lived = await cast(ahead, ghost, ghostLamps);
+
+      // What each frame is measured by, in either world: the root joint's place on the floor, each
+      // foot's height and its toes' direction, read after the frame's clips (`onFrame`).
+      const joint = (model, name) => model.getObjectByName(name);
+      const probe = (model) => ({ root: joint(model, 'Root'), feet: ['Left', 'Right'].map((side) => [joint(model, `${side}Foot`), joint(model, `${side}Toes`)]) });
+      const probes = { shown: probe(hero), lived: probe(ghost) };
+      const at = math.vector3(), toe = math.vector3();
+      function measure({ root, feet }) {
+        root.getWorldPosition(at);
+        const row = [at.x, at.z];
+        for (const [foot, toes] of feet) {
+          foot.getWorldPosition(at);
+          toes.getWorldPosition(toe);
+          row.push(at.x, at.y, at.z, Math.atan2(toe.x - at.x, toe.z - at.z));
+        }
+        return row;
+      }
+
+      // LIVING IT AHEAD: the headless world restarted, then `render()` called once a frame — each
+      // call one 1/60 s step of its clock, its sequence, its clips and its hooks, at once, nothing
+      // drawn — until its sequence has played to its end. Every frame's measures are kept.
+      let forecast = { rows: [], keys: [], end: 0, ms: 0 };
+      // The rows are kept by the headless world's own frame hook (`onFrame`), as the drawn world's
+      // are by its: a row for each frame that lived a step, so row k of either world is the moment
+      // its walk had lived k steps. A frame that lives no time (a world's first) adds none.
+      let livedRows = null;
+      ahead.onFrame(({ delta }) => {
+        if (!livedRows || delta <= 0) return;
+        ghost.updateMatrixWorld(true);
+        livedRows.push(measure(probes.lived));
+      });
+      async function liveAhead(route, fade) {
+        const { keys, end } = await lived.plan(route, fade);
+        lived.restart();
+        const rows = (livedRows = [measure(probes.lived)]);
+        const ticks = Math.ceil((end * 1000) / STEP_MS);
+        const started = performance.now();
+        for (let guard = 0; rows.length <= ticks && guard < 2 * ticks; guard++) ahead.render();
+        const ms = performance.now() - started;
+        livedRows = null;
+        return { rows, keys, end, ms };
+      }
+
+      // THE MARKS the forecast leaves on the drawn world's floor: a glowing dot every 12 cm of the
+      // root's path, and a footprint where each foot will be planted — the frame its foot comes down
+      // and stops, turned the way its toes point.
+      const pathDots = object.instanced(geometry.cylinder(0.025, 0.025, 0.004, 12), material.meshStandard({ color: '#000000', emissive: '#6fd3ff', emissiveIntensity: 1.6 }), 800);
+      // Each footprint twice: foreseen, dim, from the start; landed, bright, once the drawn foot
+      // comes down on it — the forecast's frame of that step passed in the drawn world. Each set of
+      // marks is an instanced mesh of its own (`object.instanced`): its `count` says how many of
+      // its matrices are drawn.
+      const footprint = (tint, glow) => object.instanced(geometry.cylinder(0.05, 0.05, 0.005, 24), material.meshStandard({ color: '#000000', emissive: tint, emissiveIntensity: glow }), 80);
+      const prints = ['#ff7a2e', '#5f86ff'].map((tint) => footprint(tint, 1.1));
+      const landed = ['#ff7a2e', '#5f86ff'].map((tint) => footprint(tint, 4));
+      const printTicks = [[], []];
+      for (const marks of [pathDots, ...prints, ...landed]) {
+        marks.castShadow = false;
+        marks.count = 0;
+        world.scene.add(marks);
+      }
+      const place = math.matrix4(), stretch = math.matrix4(), lift = math.matrix4();
+      let planted = [0, 0];
+      const lowest = [0, 0];
+      function markFloor({ rows }) {
+        let dots = 0, last = null;
+        for (const [x, z] of rows)
+          if (!last || Math.hypot(x - last[0], z - last[1]) > 0.12) {
+            if (dots < 800) pathDots.setMatrixAt(dots++, place.makeTranslation(x, 0.003, z));
+            last = [x, z];
+          }
+        pathDots.count = dots;
+        pathDots.instanceMatrix.needsUpdate = true;
+        // A foot is planted where it stands within 1.5 cm of its usual height on the floor — the
+        // height it keeps a fifth of the walk or more, which a turn's odd dip does not move — and
+        // has stopped moving.
+        planted = [0, 1].map((side) => {
+          const o = 2 + side * 4;
+          lowest[side] = rows.map((row) => row[o + 1]).sort((a, b) => a - b)[Math.floor(rows.length * 0.2)];
+          let count = 0, down = false;
+          printTicks[side] = [];
+          rows.forEach((row, k) => {
+            const before = rows[k - 1] ?? row;
+            const still = Math.hypot(row[o] - before[o], row[o + 2] - before[o + 2]) < 0.004;
+            const now = row[o + 1] < lowest[side] + 0.015 && still;
+            if (now && !down && count < 80) {
+              stretch.makeScale(0.9, 1, 2.3).premultiply(lift.makeRotationY(row[o + 3]));
+              stretch.premultiply(place.makeTranslation(row[o], 0.004, row[o + 2]));
+              prints[side].setMatrixAt(count, stretch);
+              landed[side].setMatrixAt(count++, stretch.premultiply(place.makeTranslation(0, 0.001, 0)));
+              printTicks[side].push(k);
+            }
+            down = now;
+          });
+          prints[side].count = count;
+          landed[side].count = 0;
+          for (const marks of [prints[side], landed[side]]) marks.instanceMatrix.needsUpdate = true;
+          return count;
+        });
+      }
+
+      // THE DRAWN WORLD'S RUN: restarted with the forecast, its frames counted from there; each
+      // frame's measures are held against the forecast's same frame. The wall clock is noted at the
+      // start: a frame of the drawn world is 1/60 s of the walk whatever time the GPU took to draw it.
+      let tick = 0, worst = 0, running = false, waiting = 0, since = 0;
+      function playDrawn() {
+        shown.restart();
+        tick = 0;
+        worst = 0;
+        since = performance.now();
+        running = true;
+      }
+
+      // Each change lives the walk again, one after the other; a change made while one is living
+      // (a fade dragged, a frame an input) replaces any that waits, so only the last is lived.
+      let ui;
+      let busy = Promise.resolve(), asked = 0;
+      function replan() {
+        const mine = ++asked;
+        busy = busy.then(async () => {
+          if (mine !== asked) return;
+          const route = ROUTES[ui.route];
+          forecast = await liveAhead(route, ui.fade);
+          await shown.plan(route, ui.fade);
+          markFloor(forecast);
+          playDrawn();
+          showLived();
+          world.invalidate();
+        });
+      }
+
+      ui = controls(
+        {
+          route: ['square', 'staircase', 'stroll'],
+          fade: [0.1, 0.8, 0.3, 0.05],
+          liveAgain: () => replan(),
+          marks: true,
+        },
+        (values, key) => {
+          if (key === 'marks') {
+            for (const marks of [pathDots, ...prints, ...landed]) marks.visible = values.marks;
+            world.invalidate();
+          } else if (key === 'route' || key === 'fade') replan();
+        },
+      );
+      const livedTicks = readout('livedTicks'), livedIn = readout('livedIn'), pace = readout('pace'), drawnAt = readout('drawnAt'), drawnPace = readout('drawnPace'), gap = readout('gap'), steps = readout('steps');
+      function showLived() {
+        const { rows, end, ms } = forecast;
+        livedTicks(say('ticks', { count: rows.length - 1, seconds: end.toFixed(1) }));
+        livedIn(`${ms.toFixed(1)} ms`);
+        pace(`${Math.round((end * 1000) / Math.max(ms, 0.01))}×`);
+        steps(String(planted[0] + planted[1]));
+      }
+
+      // THE CHART of the forecast: each foot's lift over its planted height, the root's speed over
+      // the floor, the moves' names where they start; the drawn world's frame a line across it and
+      // its own measures as dots, which sit on the curves.
+      const chart = document.getElementById('forecast').getContext('2d');
+      const tint = { left: '#ff9a52', right: '#86a4ff', speed: '#7fe0a8', line: 'rgb(255 255 255 / 0.12)', text: 'rgb(255 255 255 / 0.62)' };
+      function speedAt(rows, k) {
+        const a = rows[Math.max(0, k - 3)], b = rows[Math.min(rows.length - 1, k + 3)];
+        const span = (Math.min(rows.length - 1, k + 3) - Math.max(0, k - 3)) * (STEP_MS / 1000);
+        return span > 0 ? Math.hypot(b[0] - a[0], b[1] - a[1]) / span : 0;
+      }
+      function drawChart(now) {
+        const { rows, keys, end } = forecast;
+        const { width, height } = chart.canvas, left = 70, right = width - 24, top = 62, middle = 270, bottom = height - 64;
+        chart.clearRect(0, 0, width, height);
+        if (rows.length < 2) return;
+        const u = (seconds) => left + (seconds / end) * (right - left);
+        const lift = (cm) => middle - 14 - (Math.max(-1, Math.min(cm, 30)) / 30) * (middle - 14 - top);
+        const fast = (mps) => bottom - (Math.min(mps, 3.2) / 3.2) * (bottom - middle - 16);
+        chart.font = '22px system-ui';
+        chart.lineWidth = 2;
+        chart.strokeStyle = tint.line;
+        chart.beginPath();
+        for (let s = 0; s <= end; s += 1) chart.moveTo(u(s), top), chart.lineTo(u(s), bottom);
+        chart.moveTo(left, middle - 14), chart.lineTo(right, middle - 14);
+        chart.moveTo(left, bottom), chart.lineTo(right, bottom);
+        chart.stroke();
+        // The moves, named where each starts, on two rows: a name takes the first row where the
+        // name before it has ended, a tick from it down to the chart.
+        chart.fillStyle = tint.text;
+        chart.strokeStyle = tint.text;
+        chart.font = '18px system-ui';
+        const free = [-1e9, -1e9];
+        chart.beginPath();
+        for (const { time, name } of keys) {
+          const x = u(time), row = free.findIndex((end) => x >= end);
+          if (row < 0) continue;
+          const y = 22 + row * 22;
+          chart.fillText(say(name), x + 4, y);
+          chart.moveTo(x, y - 14), chart.lineTo(x, top);
+          free[row] = x + 4 + chart.measureText(say(name)).width + 8;
+        }
+        chart.lineWidth = 1;
+        chart.stroke();
+        const curve = (colour, value) => {
+          chart.strokeStyle = colour;
+          chart.lineWidth = 3;
+          chart.beginPath();
+          rows.forEach((row, k) => (k ? chart.lineTo : chart.moveTo).call(chart, u((k * STEP_MS) / 1000), value(row, k)));
+          chart.stroke();
+        };
+        curve(tint.left, (row) => lift((row[3] - lowest[0]) * 100));
+        curve(tint.right, (row) => lift((row[7] - lowest[1]) * 100));
+        curve(tint.speed, (_, k) => fast(speedAt(rows, k)));
+        // The legend under the chart, each name beside a swatch of its colour; the scales on the left.
+        chart.font = '20px system-ui';
+        let x = left;
+        for (const [colour, name] of [[tint.left, 'leftFoot'], [tint.right, 'rightFoot'], [tint.speed, 'speed']]) {
+          chart.fillStyle = colour;
+          chart.fillRect(x, height - 34, 22, 6);
+          chart.fillText(say(name), x + 30, height - 22);
+          x += 30 + chart.measureText(say(name)).width + 26;
+        }
+        chart.fillStyle = tint.text;
+        const span = say('seconds', { count: Math.round(end) });
+        chart.fillText(span, right - chart.measureText(span).width, height - 22);
+        chart.fillText('30 cm', 6, top + 8);
+        chart.fillText('3 m/s', 6, fast(3) + 8);
+        // The drawn world's frame and its own measures.
+        if (now) {
+          const x = u((now.tick * STEP_MS) / 1000);
+          chart.strokeStyle = '#ffffff';
+          chart.lineWidth = 2;
+          chart.beginPath();
+          chart.moveTo(x, top - 4), chart.lineTo(x, bottom);
+          chart.stroke();
+          for (const [colour, y] of [[tint.left, lift((now.row[3] - lowest[0]) * 100)], [tint.right, lift((now.row[7] - lowest[1]) * 100)]]) {
+            chart.fillStyle = colour;
+            chart.beginPath();
+            chart.arc(x, y, 7, 0, Math.PI * 2);
+            chart.fill();
+          }
+        }
+      }
+
+      // Each frame of the drawn world, after its clips: its measures against the forecast's same
+      // frame — the gap is how far the drawn root stands from the root foreseen, the worst since the
+      // run started. The view follows the drawn Hero: the orbit's target eases onto its root, the
+      // camera moved by as much, so the reader's own angle and distance are kept (6 m off by
+      // default, Hero a third of the picture's height under the 50° field).
+      const target = world.controls.target;
+      const aim = math.vector3(ROUTES.square.from[0], 0.9, ROUTES.square.from[1]);
+      target.copy(aim);
+      world.camera.position.set(aim.x + 3.2, 3.5, aim.z + 4.6);
+      world.controls.minDistance = 3;
+      world.controls.maxDistance = 26;
+      world.controls.maxPolarAngle = Math.PI / 2 - 0.08;
+      const move = math.vector3();
+      world.onFrame(({ delta }) => {
+        const ease = 1 - Math.exp(-3 * Math.min(delta, 0.05));
+        move.subVectors(aim, target).multiplyScalar(ease);
+        target.add(move);
+        world.camera.position.add(move);
+        if (!running || !forecast.rows.length) return;
+        hero.updateMatrixWorld(true);
+        const row = measure(probes.shown);
+        aim.set(row[0], 0.9, row[1]);
+        if (delta > 0) tick++;
+        const last = forecast.rows.length - 1, now = Math.min(tick, last);
+        const foreseen = forecast.rows[now];
+        if (tick <= last) worst = Math.max(worst, Math.hypot(row[0] - foreseen[0], row[1] - foreseen[1]));
+        drawnAt(say('frameAt', { tick: now, seconds: ((now * STEP_MS) / 1000).toFixed(2) }));
+        // How fast the drawn walk goes: the seconds of walk its frames lived over the seconds the
+        // wall clock took. Under 100 %, the GPU draws fewer than 60 frames a second, and the walk
+        // slows down with it — on the same marks.
+        if (tick >= 30 && tick <= last) drawnPace(say('ofRealTime', { percent: Math.round((100 * tick * STEP_MS) / (performance.now() - since)) }));
+        gap(`${(worst * 1000).toFixed(2)} mm`);
+        drawChart({ tick: now, row });
+        for (const side of [0, 1]) landed[side].count = printTicks[side].filter((k) => k <= tick).length;
+        // Two seconds after the walk ends, it is played again on the same forecast.
+        if (tick >= last) {
+          waiting += delta;
+          if (waiting > 2) {
+            waiting = 0;
+            playDrawn();
+          }
+        }
+        world.invalidate();
+      });
+
+      // The headless world goes with the page, as the drawn one does: it holds no device, but its
+      // listeners and its timers.
+      addEventListener(
+        'pagehide',
+        () => {
+          ahead.dispose();
+          world.dispose();
+        },
+        { once: true },
+      );
+      // The first walk is lived once the drawn world has lived a frame of Hero idling with its root
+      // motion taken: what a clip asks beyond a plain blend (root motion, fades) is the mixers'
+      // richer update, fetched on demand, and a frame that draws waits for it — by then it has
+      // arrived for both worlds, and the headless one never ticks without it.
+      shown.idle(ROUTES[ui.route]);
+      await new Promise((done) => {
+        const stop = world.onFrame(({ delta }) => delta > 0 && (stop(), done()));
+        world.invalidate();
+      });
+      replan();
+    </script>
+  </body>
+</html>

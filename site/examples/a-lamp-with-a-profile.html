@@ -1,0 +1,148 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>A lamp with a profile</title>
+    <meta name="thumbnail" content="7" />
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #0b0b0d;
+      }
+      canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+    <script type="module">
+      import { createWorld, geometry, light, loader, material, math, object } from '../runtime/engine.js';
+      import { controls, flights, language, readout } from '../runtime/kit.js';
+
+      // A light profile: the shape of the light a real lamp gives, as a
+      // photometric file (IESNA LM-63, `.ies`) measures it — the candela it sends at each angle
+      // from its axis. A downlight near a wall draws that shape on the plaster: the "scallop" a
+      // lighting designer picks a fitting by. `loader.lightProfile` reads the file; a point or spot
+      // light wears it (`light.iesProfile`), read along the way it shines (toward its `target`)
+      // and round its own up.
+      const world = createWorld('view', { controls: 'orbit' });
+      world.scene.background = math.color('#0b0b0d');
+
+      // Four profiles, written for this example in code (`scripts/docs/examples/ies-profiles.ts`):
+      // a narrow spot, a wide wash cut sharp by its shield, a batwing that throws two wings of
+      // light sideways, and a faceted reflector whose facets leave broad striations round a hot
+      // core. The four give comparable light, some 450 to 600 lumens: the narrow spot packs its
+      // into 12°, so its peak (9,000 cd) is twenty-five times the wash's (360 cd).
+      const FILES = ['narrow-spot', 'wide-wash', 'batwing', 'faceted-reflector'];
+      const profiles = Object.fromEntries(await Promise.all(FILES.map(async (name) => [name, await loader.lightProfile(`../assets/examples/a-lamp-with-a-profile/${name}.ies`)])));
+
+      // A showroom wall of smooth pale plaster with a slim skirting, a ceiling with four recessed
+      // cans 45 cm from the wall (their setback), 2.1 m apart so each scallop stands alone, and a
+      // polished mid-grey floor whose pools and reflections show the four shapes again.
+      const add = (shape, matter, x, y, z) => {
+        const mesh = object.mesh(shape, matter);
+        mesh.position.set(x, y, z);
+        world.scene.add(mesh);
+        return mesh;
+      };
+      const plaster = material.meshStandard({ color: '#dcd8d2', roughness: 0.94 });
+      const HEIGHT = 3, SETBACK = 0.45, XS = [-3.15, -1.05, 1.05, 3.15];
+      add(geometry.box(12, 0.2, 9), material.meshStandard({ color: '#6a6a6c', roughness: 0.15 }), 0, -0.1, 2.5);
+      add(geometry.box(8.4, HEIGHT, 0.2), plaster, 0, HEIGHT / 2, -0.1);
+      add(geometry.box(8.4, 0.12, 1.6), plaster, 0, HEIGHT + 0.06, 0.8);
+      add(geometry.box(8.4, 0.08, 0.016), material.meshStandard({ color: '#3a3936', roughness: 0.6 }), 0, 0.04, 0.008);
+      const trim = material.meshStandard({ color: '#1c1c1f', metalness: 0.8, roughness: 0.35 });
+      // Each can's lens glows a little, as a lit lens seen from below does.
+      const lens = material.meshStandard({ color: '#000000', emissive: '#fff4e2', emissiveIntensity: 40 });
+      for (const x of XS) {
+        add(geometry.cylinder(0.075, 0.075, 0.02, 40), trim, x, HEIGHT - 0.005, SETBACK);
+        add(geometry.cylinder(0.05, 0.05, 0.022, 40), lens, x, HEIGHT - 0.006, SETBACK);
+      }
+
+      // The lamps, in the cans, aimed down and tipped toward the wall by the tilt, as an
+      // adjustable downlight's gimbal is (the `target` each shines toward). Each can holds a point
+      // light and a spot at the same place, and the scene holds the one the panel asks for. A
+      // spot's cone multiplies the profile: a cone narrower than the profile cuts it, one wider
+      // leaves it whole. A profile is read round the light's own up: each lamp is turned so that
+      // its up lies along the wall, and the batwing's two wings — its horizontal angles of 90° and
+      // 270° — spread left and right on it. A flat wall holds no shadow, so no lamp casts one.
+      // With `useIesBrightness` a lamp gives its file's own brightness — its greatest candela
+      // (`profile.brightness`) — times `iesBrightnessScale`, in place of its `intensity`.
+      const lamps = XS.map((x) => {
+        const place = { color: '#fff4e2', intensityUnits: 'candelas', radius: 0.03, castShadow: false, position: [x, HEIGHT - 0.03, SETBACK] };
+        const pair = { point: light.point(place), spot: light.spot(place) };
+        for (const lamp of Object.values(pair)) lamp.rotation.z = -Math.PI / 2;
+        world.scene.add(pair.point);
+        return pair;
+      });
+      // A faint fill, a lux or two, so the room round the wall is not black.
+      world.scene.add(light.hemisphere({ color: '#ffffff', groundColor: '#606060', intensity: 1.5 }));
+
+      // The camera exposes for some 140 lux on the wall, as a photographer would: an exposure
+      // value of log2(140 × 100 / 250), the image scaled by 1 / (1.2 × 2^EV). The scallops' cores
+      // are far brighter, as they are in a showroom.
+      const ev = Math.log2((140 * 100) / 250);
+      world.exposure = 1 / (1.2 * 2 ** ev);
+
+      // Each lamp wears the profile its list names, or none: a bare point light, the same all
+      // round, or a bare spot, its cone alone. `fileBrightness` off, every lamp gives the same
+      // `intensity`, and the profiles keep only their shapes: the same peak, very different light.
+      let shown, spots = false;
+      const apply = (values) => {
+        const reach = Math.tan(math.degToRad(values.tilt)) * HEIGHT;
+        shown ??= lamps.map((_, k) => readout(`peak${k + 1}`));
+        const swap = values.spot !== spots;
+        spots = values.spot;
+        lamps.forEach((pair, k) => {
+          const [lamp, idle] = spots ? [pair.spot, pair.point] : [pair.point, pair.spot];
+          if (swap) {
+            idle.removeFromParent();
+            world.scene.add(lamp);
+          }
+          lamp.target.position.set(lamp.position.x, 0, SETBACK - reach);
+          if (spots) {
+            lamp.outerConeAngle = math.degToRad(values.cone);
+            lamp.innerConeAngle = 0.85 * lamp.outerConeAngle;
+          }
+          const name = values[`lamp${k + 1}`];
+          const profile = name === 'none' ? null : profiles[name];
+          lamp.iesProfile = profile;
+          lamp.useIesBrightness = values.fileBrightness;
+          lamp.iesBrightnessScale = values.brightness;
+          lamp.intensity = values.intensity;
+          const peak = profile && values.fileBrightness ? profile.brightness * values.brightness : values.intensity;
+          shown[k](`${Math.round(peak).toLocaleString(language())} cd`);
+        });
+        world.invalidate();
+      };
+      // Each lamp's list starts at its own profile, the others after it, then none.
+      const firstOf = (k) => [FILES[k], ...FILES.filter((_, j) => j !== k), 'none'];
+      controls({
+        lamp1: firstOf(0),
+        lamp2: firstOf(1),
+        lamp3: firstOf(2),
+        lamp4: firstOf(3),
+        tilt: [0, 35, 25, 1],
+        spot: false,
+        cone: [8, 60, 30, 1],
+        fileBrightness: true,
+        brightness: [0, 2, 1, 0.05],
+        intensity: [0, 4000, 1000, 10],
+      }, apply);
+
+      const TARGET = [-0.1, 1.4, 0];
+      world.controls.target.set(...TARGET);
+      world.controls.minDistance = 1.5;
+      world.controls.maxDistance = 12;
+      world.controls.maxPolarAngle = Math.PI / 2 - 0.04;
+      world.camera.position.set(-3.4, 0.6, 2.2);
+      flights({ math }, world)({ position: [-0.8, 1.6, 6.6], target: TARGET }, 3.5);
+      addEventListener('pagehide', () => world.dispose(), { once: true });
+    </script>
+  </body>
+</html>

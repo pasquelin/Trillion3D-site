@@ -1,0 +1,544 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Wind in the leaves</title>
+    <meta name="thumbnail" content="7" />
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #8fa9c4;
+      }
+      canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+    <script type="module">
+      import { createWorld, animation, buffer, geometry, light, material, math, object } from '../runtime/engine.js';
+      import { controls, ease, language, mix, opening, readout, seeded, words } from '../runtime/kit.js';
+      const say = words();
+
+      // A lone tree in a meadow, and the two ways the engine moves vegetation in the wind:
+      // the big, slow sway of the trunk and the branches by bones a wind clip turns
+      // (`animation.windClip`), and the quick motion of every leaf and blade of grass by the
+      // material, which moves its vertices in the vertex stage (the graph's `worldPositionOffset`).
+      const world = createWorld('view', { controls: 'orbit' });
+      world.exposure = 1.5;
+      // The engine's sky: the atmosphere lit by the sun, its volumetric clouds, and a thin haze
+      // that takes the sky's colour on the far hills.
+      world.scene.sky = { atmosphere: true, sun: false, skyLight: true, clouds: true, heightFog: { baseDensity: 0.002, falloff: 0.02 } };
+      const sun = light.directional({ color: '#ffe8c8', intensity: 5, position: [-60, 52, -58], castShadow: true, atmosphereSunIndex: 0 });
+      world.scene.add(sun);
+
+      // THE WIND, ONE SET OF NUMBERS FOR EVERY MATERIAL: a parameter collection
+      // (a parameter collection). The leaves and the grass read where the wind blows to (`toward`, a
+      // unit vector on the ground), how hard (`strength`, 0 to 1) and how far its gusts have
+      // travelled (`travel`, metres): a write (`wind.set`) reaches both graphs at the next image,
+      // and nothing compiles again.
+      const wind = material.parameterCollection('Wind', { toward: [1, 0, 0], strength: 0.5, travel: 0 });
+
+      const random = seeded(7);
+      const between = (a, b) => a + (b - a) * random();
+      const smoothstep = (a, b, x) => {
+        const t = Math.min(1, Math.max(0, (x - a) / (b - a)));
+        return t * t * (3 - 2 * t);
+      };
+      const v3 = (x = 0, y = 0, z = 0) => math.vector3(x, y, z);
+      const UP = v3(0, 1, 0);
+      const turned = (v, axis, angle) => v.clone().applyQuaternion(math.quaternion().setFromAxisAngle(axis, angle));
+      // The land: a low knoll under the tree, and hills that rise with the distance.
+      const groundAt = (x, z) => {
+        const far = Math.min(1, Math.max(0, (Math.hypot(x, z) - 60) / 500));
+        return 0.6 * Math.cos(x / 13) * Math.cos(z / 17) - 0.6 + 0.25 * Math.sin((x + z) / 7) + far * far * (40 + 22 * Math.sin(x / 140 + 1) * Math.cos(z / 170) + 9 * Math.sin((x - z) / 61));
+      };
+
+      // ─── The tree's plan ────────────────────────────────────────────────────────────────────────
+      // A trunk forks into limbs, limbs into branches, branches into twigs, every one turned away
+      // from its parent by the golden angle. The trunk, the limbs and the branches have bones —
+      // the nodes the wind will turn —; a twig and its leaves ride on the bone of the branch they
+      // grow from. Every bone is unturned at rest: only its place is written.
+      const bones = []; // { name, parent, at }
+      const bark = []; // { points, radii, carriers, length }: a tube, each ring on a bone
+      const sprigs = []; // { points, carriers, level }: where leaves grow, each point on a bone
+      const chains = { trunk: [], limbs: [], branches: [] };
+      const LEVEL = [
+        // Steps along it, its bones (where they stand, from 0 to 1), its length, how much it
+        // turns upward, how many children it has and where along it they start.
+        { steps: 12, stations: [0, 0.4, 0.8], length: [2.2, 2.4], bend: 0, children: 5, start: [0.7, 1] },
+        { steps: 9, stations: [0, 0.4, 0.75], length: [3.0, 3.6], bend: 0.55, children: 7, start: [0.2, 1] },
+        { steps: 6, stations: [0, 0.5], length: [1.5, 2.1], bend: 0.3, children: 12, start: [0.1, 1] },
+        { steps: 4, stations: [], length: [0.7, 1.1], bend: 0.15, children: 0 },
+      ];
+      function grow(from, heading, radius, level, carrier) {
+        const { steps, stations, length: [shortest, longest], bend, children, start } = LEVEL[level];
+        const length = between(shortest, longest), points = [], directions = [];
+        const at = from.clone(), toward = heading.clone();
+        for (let k = 0; k <= steps; k++) {
+          points.push(at.clone());
+          directions.push(toward.clone());
+          // Reaching for the light: each step turns a little upward.
+          toward.addScaledVector(UP, bend / steps).normalize();
+          at.addScaledVector(toward, length / steps);
+        }
+        const radii = points.map((_, k) => radius * (1 - 0.55 * (k / steps)));
+        const chain = [];
+        stations.forEach((t, j) => {
+          const name = `bone${bones.length}`;
+          bones.push({ name, parent: j ? chain[j - 1] : carrier, at: points[Math.round(t * steps)] });
+          chain.push(name);
+        });
+        // The bone a point rides on: the last one standing at or below it.
+        const carrierAt = (k) => (chain.length ? chain[stations.findLastIndex((t) => t * steps <= k + 1e-6)] : carrier);
+        const carriers = points.map((_, k) => carrierAt(k));
+        bark.push({ points, radii, carriers, length });
+        [chains.trunk, chains.limbs, chains.branches][level]?.push(chain);
+        // Leaves along the outer half of a limb, the whole of a branch and every twig.
+        const leafy = [null, Math.floor(steps / 2), 1, 0][level];
+        if (leafy !== null) sprigs.push({ points: points.slice(leafy), carriers: carriers.slice(leafy), level });
+        for (let c = 0; c < children; c++) {
+          // The trunk's last child goes on up, its leader: it starts inside the trunk's top, as
+          // wide as the trunk is there, and leans out hardly at all, so the bark runs on
+          // unbroken. The others start narrower and lean out.
+          const leader = level === 0 && c === children - 1;
+          const t = leader ? 0.94 : start[0] + (start[1] - start[0]) * (c / (children - 1));
+          const k = Math.min(steps - 1, Math.floor(t * steps)), f = t * steps - k;
+          const base = points[k].clone().lerp(points[k + 1], f), wide = radii[k] + (radii[k + 1] - radii[k]) * f;
+          const along = directions[k];
+          const side = turned(along.clone().cross(Math.abs(along.y) < 0.9 ? UP : v3(1, 0, 0)).normalize(), along, c * 2.4 + random());
+          const tilt = leader ? 0.06 : level === 0 ? between(0.75, 1.0) : between(0.6, 1.0);
+          const child = along.clone().multiplyScalar(Math.cos(tilt)).addScaledVector(side, Math.sin(tilt)).normalize();
+          grow(base, child, leader ? wide * 1.03 : wide * (level === 0 ? 0.62 : 0.58), level + 1, carrierAt(k));
+        }
+      }
+      grow(v3(0, groundAt(0, 0) - 0.3, 0), v3(0.04, 1, 0.03).normalize(), 0.3, 0, null);
+
+      // The skeleton, made from the plan: each bone a node (`object.group`) named and placed
+      // from its parent. Bark and leaves are skinned to the one skeleton, bound in the pose as
+      // built (`animation.skeleton` with no matrices reads the bind pose from the bones now).
+      const byName = new Map(bones.map((bone) => [bone.name, bone]));
+      const makeBones = () => {
+        const made = new Map();
+        for (const { name, parent, at } of bones) {
+          const node = object.group();
+          node.name = name;
+          node.position.copy(at).sub(parent ? byName.get(parent).at : v3());
+          made.set(name, node);
+          if (parent) made.get(parent).add(node);
+        }
+        return made;
+      };
+      const live = makeBones();
+      const rig = live.get('bone0');
+      world.scene.add(rig);
+      rig.updateMatrixWorld(true);
+      const rank = new Map(bones.map(({ name }, i) => [name, i]));
+      const skeleton = animation.skeleton(bones.map(({ name }) => live.get(name)));
+
+      // A skinned shape: every vertex on one bone (`skinIndex`, `skinWeight`, four each).
+      const skinned = (attributes, joints) => {
+        const shape = geometry.createBuffer(attributes);
+        if (!attributes.normal) shape.computeVertexNormals();
+        shape.setAttribute('skinIndex', buffer.uint16(joints.flatMap((joint) => [joint, 0, 0, 0]), 4));
+        shape.setAttribute('skinWeight', buffer.float32(joints.flatMap(() => [1, 0, 0, 0]), 4));
+        return shape;
+      };
+
+      // ─── The bark: tubes along the plan, one skinned mesh ──────────────────────────────────────
+      {
+        const position = [], normal = [], uv = [], joints = [], index = [];
+        for (const { points, radii, carriers, length } of bark) {
+          const sides = radii[0] > 0.2 ? 20 : radii[0] > 0.08 ? 14 : radii[0] > 0.03 ? 8 : 5, first = position.length / 3;
+          let side = v3(1, 0, 0);
+          points.forEach((point, k) => {
+            // The ring's frame carried along the tube, so it never twists.
+            const along = points[Math.min(points.length - 1, k + 1)].clone().sub(points[Math.max(0, k - 1)]).normalize();
+            side = side.clone().addScaledVector(along, -side.dot(along));
+            if (side.length() < 1e-3) side = v3(0, 0, 1).addScaledVector(along, -along.z);
+            side.normalize();
+            const other = along.clone().cross(side);
+            for (let s = 0; s <= sides; s++) {
+              const angle = (s / sides) * Math.PI * 2;
+              const out = side.clone().multiplyScalar(Math.cos(angle)).addScaledVector(other, Math.sin(angle));
+              position.push(...point.clone().addScaledVector(out, radii[k]).toArray());
+              normal.push(...out.toArray());
+              // Around (0 to 1), then metres along.
+              uv.push(s / sides, (k / (points.length - 1)) * length);
+              joints.push(rank.get(carriers[k]));
+            }
+            if (k < points.length - 1)
+              for (let s = 0; s < sides; s++) {
+                const a = first + k * (sides + 1) + s, b = a + sides + 1;
+                index.push(a, b, a + 1, a + 1, b, b + 1);
+              }
+          });
+        }
+        const shape = skinned({ position: buffer.float32(position, 3), normal: buffer.float32(normal, 3), uv: buffer.float32(uv, 2), index: buffer.uint32(index, 1) }, joints);
+        // The furrows: a creased noise (`turbulence`, the default: the levels add the noise's
+        // absolute value, which folds into sharp valleys) of the texture coordinates, not of the
+        // world, so they ride with the bark as it sways. The coordinate around is laid on a circle
+        // (`cosine`, `sine` with a period of 1), so the noise closes round the tube without a seam;
+        // the one along is stretched, so the ridges run up the trunk.
+        const g = material.graph('surface');
+        const around = g.componentMask(g.texCoord(0), 'r'), up = g.componentMask(g.texCoord(0), 'g');
+        const furrow = (u, v) => g.noise({ position: g.appendVector(g.appendVector(g.multiply(g.cosine(u, 1), 2.5), g.multiply(g.sine(u, 1), 2.5)), g.multiply(v, 3)), levels: 3, outputMin: 0, outputMax: 1 });
+        // Its relief, as a normal map is (the graph's `normal`, in the surface's tangent space):
+        // the noise's slope, read a twentieth of a cell away around and along, tilts the normal
+        // against it, so the ridges catch the low sun on one side.
+        const height = furrow(around, up);
+        const slopeAround = g.subtract(furrow(g.add(around, 0.0032), up), height);
+        const slopeAlong = g.subtract(furrow(around, g.add(up, 0.0167)), height);
+        g.output('normal', g.normalize(g.appendVector(g.appendVector(g.multiply(slopeAround, -6), g.multiply(slopeAlong, -6)), g.constant(1))));
+        // Grey-brown on the ridges, near black in the furrows, which are shaded too.
+        g.output('baseColor', g.lerp(g.constant(0.016, 0.014, 0.012), g.constant(0.062, 0.056, 0.048), g.saturate(g.multiply(height, 1.6))));
+        g.output('ambientOcclusion', g.lerp(0.45, 1, g.saturate(g.multiply(height, 2))));
+        g.output('roughness', g.constant(0.92));
+        g.output('specular', g.constant(0.3));
+        const trunk = object.mesh(shape, material.meshStandard({ graph: g }));
+        trunk.skeleton = skeleton;
+        world.scene.add(trunk);
+      }
+
+      // ─── The leaves: one skinned mesh, each leaf on the bone of the place it grows from ────────
+      // A leaf is a blade of fourteen vertices folded along its midrib. Its texture coordinates
+      // say where a vertex lies on it (across, then along from the stalk, 0, to the tip, 1); its
+      // vertex colour carries its own green and, in alpha, a random phase for its flutter.
+      const OUTLINE = [[0.14, 0.34], [0.36, 0.5], [0.6, 0.44], [0.82, 0.26]]; // [along, half width]
+      const TINTS = ['#2f6e1c', '#3a7b20', '#468825', '#53922b', '#62a032', '#3f7a1d', '#74a83a'].map((hex) => math.color(hex));
+      const leafGraph = material.graph('surface');
+      let leaves, leafCount = 0;
+      {
+        const position = [], uv = [], color = [], joints = [], index = [];
+        const addLeaf = (stalk, length, along, facing, bone, tint, phase) => {
+          const first = position.length / 3, width = length * 0.62, across = facing.clone().cross(along).normalize();
+          const put = (a, w, fold) => {
+            position.push(...stalk.clone().addScaledVector(along, a * length).addScaledVector(across, w * width).addScaledVector(facing, fold * length).toArray());
+            uv.push(0.5 + w, a);
+            color.push(tint.r, tint.g, tint.b, phase);
+            joints.push(rank.get(bone));
+          };
+          put(0, 0, 0);
+          for (const [a, w] of OUTLINE) {
+            put(a, -w, 0.08 * w);
+            put(a, 0, -0.02);
+            put(a, w, 0.08 * w);
+          }
+          put(1, 0, 0.04);
+          const at = (station, part) => first + 1 + station * 3 + part;
+          index.push(first, at(0, 0), at(0, 1), first, at(0, 1), at(0, 2));
+          for (let s = 0; s < 3; s++)
+            index.push(at(s, 0), at(s + 1, 0), at(s, 1), at(s, 1), at(s + 1, 0), at(s + 1, 1), at(s, 1), at(s + 1, 1), at(s, 2), at(s, 2), at(s + 1, 1), at(s + 1, 2));
+          index.push(at(3, 0), first + 13, at(3, 1), at(3, 1), first + 13, at(3, 2));
+          leafCount++;
+        };
+        // Leaves spiral along every twig, every branch and the outer half of every limb, facing
+        // the sky: thirty on a limb, forty on a branch, sixty on a twig.
+        const LEAVES = [0, 30, 40, 60];
+        for (const { points, carriers, level } of sprigs) {
+          const count = LEAVES[level];
+          for (let n = 0; n < count; n++) {
+            const t = 0.08 + 0.92 * (n / count), k = t * (points.length - 1), i = Math.min(points.length - 2, Math.floor(k));
+            const stem = points[i].clone().lerp(points[i + 1], k - i);
+            const twig = points[i + 1].clone().sub(points[i]).normalize();
+            const side = turned(twig.clone().cross(Math.abs(twig.y) < 0.9 ? UP : v3(1, 0, 0)).normalize(), twig, n * 2.4);
+            const out = side.addScaledVector(twig, 0.7).addScaledVector(UP, between(-0.3, 0.2)).normalize();
+            const stalk = stem.addScaledVector(out, between(0.03, 0.1));
+            const facing = UP.clone().addScaledVector(out, between(-0.5, 0.5)).add(v3(between(-0.5, 0.5), 0, between(-0.5, 0.5))).normalize();
+            const along = facing.clone().cross(out).cross(facing).normalize();
+            addLeaf(stalk, between(0.2, 0.28) * (1 - 0.2 * t), along, facing, carriers[i], TINTS[Math.floor(random() * TINTS.length)], random());
+          }
+        }
+        const shape = skinned({ position: buffer.float32(position, 3), uv: buffer.float32(uv, 2), color: buffer.float32(color, 4), index: buffer.uint32(index, 1) }, joints);
+
+        // The leaf's graph. Its colour from the vertex (`vertexColor`: the `rgb` output, the alpha
+        // its own `a` output), a paler midrib, and the light it lets through (`subsurfaceColor`),
+        // which the two-sided foliage model shows on the side away from the sun.
+        const g = leafGraph;
+        const colour = g.vertexColor(), tint = g.channel(colour, 'rgb'), phase = g.channel(colour, 'a');
+        const along = g.componentMask(g.texCoord(0), 'g'), across = g.componentMask(g.texCoord(0), 'r');
+        const rib = g.saturate(g.subtract(1, g.multiply(g.abs(g.subtract(across, 0.5)), 28)));
+        g.output('baseColor', g.lerp(tint, g.multiply(tint, g.constant(1.5, 1.45, 1.1)), g.multiply(rib, 0.6)));
+        g.output('subsurfaceColor', g.multiply(tint, g.constant(0.9, 1, 0.45)));
+        g.output('roughness', g.constant(0.6));
+        g.output('specular', g.constant(0.3));
+        // THE FLUTTER, evaluated at every vertex where the skinning left it (`worldPositionOffset`,
+        // in metres in the world's axes): each leaf swings about its stalk along its own normal,
+        // the tip most, at nine to sixteen radians a second (`time()` in seconds, `sine` in radians with
+        // a period of 0), and leans a little with the wind. Its strength is the collection's.
+        const strength = g.collectionParameter(wind, 'strength');
+        const pace = g.add(g.multiply(g.time(), g.add(9, g.multiply(phase, 7))), g.multiply(phase, 40));
+        const swing = g.multiply(g.sine(pace, 0), g.multiply(g.multiply(strength, along), 0.06));
+        const lean = g.multiply(g.collectionParameter(wind, 'toward'), g.multiply(g.multiply(strength, along), 0.04));
+        g.output('worldPositionOffset', g.add(g.multiply(g.vertexNormal(), swing), lean));
+        // `shadingModel: 'twoSidedFoliage'`: the graph's
+        // `subsurfaceColor` the light a leaf transmits. `maxWorldPositionOffset` holds the offset
+        // to 10 cm and grows the leaves' cluster bounds by as much, so the culling never cuts a
+        // leaf the wind moved out of them.
+        leaves = object.mesh(shape, material.meshStandard({ graph: g, shadingModel: 'twoSidedFoliage', side: 'double', maxWorldPositionOffset: 0.1 }));
+        leaves.skeleton = skeleton;
+        world.scene.add(leaves);
+      }
+
+      // ─── The land ──────────────────────────────────────────────────────────────────────────────
+      // One mesh 3 km square, on a grid whose lines stand half a metre apart over the meadow, where
+      // the grass stands on the land, then each 6 % further apart than the last, up to 30 m, out to
+      // the far hills: under every blade the drawn land lies within a millimetre of `groundAt`.
+      {
+        const lines = [];
+        for (let at = 0; at <= 42; at += 0.5) lines.push(at);
+        for (let at = 42, step = 0.5; at < 1500; ) lines.push((at = Math.min(1500, at + (step = Math.min(30, step * 1.06)))));
+        const axis = [...lines.slice(1).reverse().map((at) => -at), ...lines], n = axis.length;
+        const position = new Float32Array(n * n * 3), index = [];
+        for (let j = 0; j < n; j++)
+          for (let i = 0; i < n; i++) position.set([axis[i], groundAt(axis[i], axis[j]), axis[j]], (j * n + i) * 3);
+        for (let j = 0; j < n - 1; j++)
+          for (let i = 0; i < n - 1; i++) {
+            const a = j * n + i, b = a + 1, c = a + n, d = c + 1;
+            index.push(a, c, b, b, c, d);
+          }
+        const ground = geometry.createBuffer({ position: buffer.float32(position, 3), index: buffer.uint32(index, 1) });
+        ground.computeVertexNormals();
+        // The earth's colour, from noises of the world position (`noise` with nothing wired, smooth:
+        // `turbulence` off): greener and darker patches some twenty metres across, as the grass
+        // looks from afar near the meadow, so the meadow thins into it with no seam; further out,
+        // patches of straw some two hundred metres across, drier still up the hills, and bare
+        // earth where the land is steep (`vertexNormal`, its height); a fine noise over all.
+        const g = material.graph('surface');
+        const at = g.worldPosition();
+        const fromTree = g.length(g.componentMask(at, 'rb'));
+        const lush = g.noise({ scale: 0.05, levels: 4, turbulence: false, outputMin: 0, outputMax: 1 });
+        const broad = g.noise({ scale: 0.006, levels: 3, turbulence: false, outputMin: 0, outputMax: 1 });
+        const fine = g.noise({ scale: 0.7, levels: 2, turbulence: false, outputMin: 0.85, outputMax: 1.12 });
+        const green = g.lerp(g.constant(0.05, 0.1, 0.017), g.constant(0.085, 0.145, 0.025), lush);
+        const straw = g.lerp(g.constant(0.12, 0.11, 0.034), g.constant(0.17, 0.14, 0.05), lush);
+        const away = g.saturate(g.multiply(g.subtract(fromTree, 45), 0.01));
+        const uphill = g.saturate(g.multiply(g.componentMask(at, 'g'), 0.01));
+        const dry = g.multiply(away, g.saturate(g.add(g.multiply(g.subtract(broad, 0.45), 2.5), uphill)));
+        const steep = g.saturate(g.multiply(g.subtract(0.985, g.componentMask(g.vertexNormal(), 'g')), 8));
+        const soil = g.lerp(g.lerp(green, straw, dry), g.constant(0.09, 0.07, 0.042), g.multiply(steep, 0.6));
+        g.output('baseColor', g.multiply(soil, fine));
+        g.output('roughness', g.constant(1));
+        g.output('specular', g.constant(0.1));
+        const earth = object.mesh(ground, material.meshStandard({ graph: g }));
+        earth.castShadow = false;
+        world.scene.add(earth);
+      }
+
+      // Tufts of blades and a few flowers, one mesh. The tufts thin out between 20 and 40 m — a
+      // tuft is kept less often there, and grows shorter — so the meadow fades into the land.
+      // A blade is a strip of three quads and a tip, a flower a stem and a head. Their texture
+      // coordinates carry what the material reads of them: the second, how far up a vertex is (0 at
+      // the root, 1 at the tip); the first, the blade's height in metres.
+      const TUFTS = 52000, FLOWERS = 1500;
+      const grassGraph = material.graph('surface');
+      let grass, blades = 0;
+      {
+        const position = [], uv = [], color = [], index = [];
+        const GREENS = ['#3e6a1e', '#4a7824', '#58862a', '#679033', '#7a963c', '#38611a', '#8a9a48'].map((hex) => math.color(hex));
+        const vertex = (x, y, z, height, up, tint, phase) => {
+          position.push(x, y, z);
+          uv.push(height, up);
+          color.push(tint.r, tint.g, tint.b, phase);
+        };
+        const blade = (x, z, height, width, turn, lay, tint, phase) => {
+          const [cx, sx] = [Math.cos(turn), Math.sin(turn)], base = groundAt(x, z) - 0.03, first = position.length / 3;
+          for (let l = 0; l < 3; l++) {
+            const up = l / 3, half = width * (1 - up * 0.85) * 0.5, lean = lay * up * up * height;
+            const px = x + sx * lean, pz = z - cx * lean, py = base + height * up;
+            vertex(px - cx * half, py, pz - sx * half, height, up, tint, phase);
+            vertex(px + cx * half, py, pz + sx * half, height, up, tint, phase);
+          }
+          vertex(x + sx * lay * height, base + height, z - cx * lay * height, height, 1, tint, phase);
+          index.push(first, first + 2, first + 1, first + 1, first + 2, first + 3, first + 2, first + 4, first + 3, first + 3, first + 4, first + 5, first + 4, first + 6, first + 5);
+          blades++;
+          return [x + sx * lay * height, base + height, z - cx * lay * height];
+        };
+        for (let n = 0; n < TUFTS; n++) {
+          const r = 40 * Math.sqrt(random()), a = random() * Math.PI * 2, x = r * Math.cos(a), z = r * Math.sin(a);
+          const rim = smoothstep(20, 40, r);
+          if (r < 0.5 || random() < rim) continue;
+          const tall = between(0.3, 0.7) * (0.55 + 0.45 * Math.min(1, r / 5)) * (1 - 0.45 * rim);
+          for (let b = 0; b < 5; b++)
+            blade(x + between(-0.07, 0.07), z + between(-0.07, 0.07), tall * between(0.6, 1.1), between(0.03, 0.05), random() * Math.PI, between(-0.35, 0.35), GREENS[Math.floor(random() * GREENS.length)], random());
+        }
+        // Daisies and buttercups: a thin stem, and a head of eight petals round a heart, all at
+        // the stem's top, so the head sways as the tip of its stem does.
+        const PETALS = [math.color('#f4f1e6'), math.color('#f2d43a'), math.color('#c9b3e8')], HEART = math.color('#e8b820');
+        for (let n = 0; n < FLOWERS; n++) {
+          const r = 20 * Math.sqrt(random()), a = random() * Math.PI * 2, x = r * Math.cos(a), z = r * Math.sin(a);
+          if (r < 1.2) continue;
+          const height = between(0.45, 0.8), phase = random(), petal = PETALS[random() < 0.6 ? 0 : random() < 0.7 ? 1 : 2];
+          const [hx, hy, hz] = blade(x, z, height, 0.012, random() * Math.PI, between(-0.1, 0.1), GREENS[0], phase);
+          const first = position.length / 3, size = between(0.04, 0.065), tilt = between(0, Math.PI * 2);
+          vertex(hx, hy + 0.004, hz, height, 1, HEART, phase);
+          for (let p = 0; p < 8; p++) {
+            const angle = (p / 8) * Math.PI * 2;
+            vertex(hx + Math.cos(angle) * size, hy + 0.15 * size * Math.cos(angle - tilt), hz + Math.sin(angle) * size, height, 1, petal, phase);
+            index.push(first, first + 1 + ((p + 1) % 8), first + 1 + p);
+          }
+        }
+        const shape = geometry.createBuffer({ position: buffer.float32(position, 3), uv: buffer.float32(uv, 2), color: buffer.float32(color, 4), index: buffer.uint32(index, 1) });
+        shape.computeVertexNormals();
+
+        const g = grassGraph;
+        const colour = g.vertexColor(), tint = g.channel(colour, 'rgb'), phase = g.channel(colour, 'a');
+        const height = g.componentMask(g.texCoord(0), 'r'), up = g.componentMask(g.texCoord(0), 'g');
+        g.output('baseColor', g.multiply(tint, g.lerp(0.25, 1, up)));
+        g.output('subsurfaceColor', g.multiply(tint, g.multiply(g.constant(0.8, 0.9, 0.4), up)));
+        g.output('roughness', g.constant(0.75));
+        g.output('specular', g.constant(0.25));
+        // THE GUSTS, as waves that roll across the meadow the way the wind blows: how far a vertex
+        // lies along the wind (`dot` of its world position with `toward`), less how far the gusts
+        // have travelled, through a sine 19 m long, squared into crests. A blade bends from its
+        // root, its tip most (up², times its height in metres), leaning with the wind and
+        // flicking across it at its own pace.
+        const toward = g.collectionParameter(wind, 'toward'), strength = g.collectionParameter(wind, 'strength');
+        const ahead = g.dot(g.worldPosition(), toward);
+        const wave = g.saturate(g.add(0.5, g.multiply(g.sine(g.multiply(g.subtract(ahead, g.collectionParameter(wind, 'travel')), 0.33), 0), 0.5)));
+        const bend = g.multiply(g.multiply(up, up), height);
+        const leanBy = g.multiply(g.multiply(strength, bend), g.add(0.2, g.multiply(g.multiply(wave, wave), 0.7)));
+        const flick = g.multiply(g.sine(g.add(g.multiply(g.time(), g.add(5, g.multiply(phase, 4))), g.multiply(phase, 30)), 0), g.multiply(g.multiply(strength, bend), 0.12));
+        const across = g.cross(toward, g.constant(0, 1, 0));
+        // As a blade leans its tip sinks, so it keeps its length: down by lean² over twice the
+        // height reached.
+        const sink = g.divide(g.multiply(leanBy, leanBy), g.add(g.multiply(g.multiply(up, height), 2), 0.01));
+        g.output('worldPositionOffset', g.add(g.add(g.multiply(toward, leanBy), g.multiply(across, flick)), g.multiply(g.constant(0, -1, 0), sink)));
+        grass = object.mesh(shape, material.meshStandard({ graph: g, shadingModel: 'twoSidedFoliage', side: 'double', maxWorldPositionOffset: 0.7 }));
+        // A hundred and fifty thousand blades moving every image would draw the shadow maps
+        // again every image: the grass takes shadows and casts none.
+        grass.castShadow = false;
+        world.scene.add(grass);
+      }
+
+      // ─── The wind on the bones ──────────────────────────────────────────────────────────────────
+      // `animation.windClip(bones, { direction, angle, frequency })` writes a looping clip that
+      // turns each bone about the axis across the wind, from its rest pose: leant with the wind
+      // and swaying back, each bone further along the list bending more and later — the last by
+      // `angle`, the first by `angle` over the number listed. So a clip is made for each chain:
+      // the trunk's, each limb's, and each branch's two bones, the outer one bending by the whole
+      // angle on top of the inner one's half; every branch at a pace of its own, a tenth either
+      // way, so they never sway in step. Every angle is the wind's strength times a reach: no wind,
+      // no sway. The clip reads the bones' rest pose when it is made, so it is made from a twin of
+      // the skeleton that nothing animates: a clip made later, when the wind changes, never takes
+      // a swaying pose for the rest. Its tracks name the bones, and the mixer of the tree plays
+      // them on the tree's own.
+      const twin = makeBones();
+      const of = (names) => names.map((name) => twin.get(name));
+      const BRANCH = { angle: (s) => 0.24 * s, frequency: (s) => 0.55 + 0.45 * s };
+      const swaying = [
+        { bones: of(chains.trunk[0]), angle: (s) => 0.048 * s, frequency: (s) => 0.16 + 0.12 * s },
+        ...chains.limbs.map((names, i) => ({ bones: of(names), angle: (s) => 0.14 * s, frequency: (s) => (0.28 + 0.22 * s) * (0.85 + 0.06 * i) })),
+        ...chains.branches.map((names) => {
+          const pace = between(0.9, 1.1);
+          return { bones: of(names), angle: BRANCH.angle, frequency: (s) => BRANCH.frequency(s) * pace };
+        }),
+      ];
+      const mixer = animation.createMixer(rig);
+      // The clips made, by wind, the wind read to 5° and to a twentieth of its strength; and the
+      // action each chain plays now. A change of wind cross-fades each chain to its new clip over
+      // 1.2 s (`crossFadeTo`), as a gust turns; a clip already made is played again.
+      const clips = new Map(), playing = [];
+      const settled = (from, strength) => ({ from: Math.round(from / 5) * 5, strength: Math.round(strength * 20) / 20 });
+      function blow(asked, strength, on) {
+        const now = settled(asked, strength), rad = math.degToRad(now.from), direction = [-Math.sin(rad), Math.cos(rad)];
+        swaying.forEach((chain, i) => {
+          if (!on) {
+            playing[i]?.fadeOut(1);
+            playing[i] = null;
+            return;
+          }
+          const key = `${i}:${now.from}:${now.strength}`;
+          if (!clips.has(key)) clips.set(key, animation.windClip(chain.bones, { direction, angle: chain.angle(now.strength), frequency: chain.frequency(now.strength) }));
+          const next = mixer.clipAction(clips.get(key));
+          if (next === playing[i]) return;
+          if (playing[i]) playing[i].crossFadeTo(next, 1.2);
+          else next.fadeIn(1);
+          playing[i] = next;
+        });
+      }
+
+      // ─── Controls ───────────────────────────────────────────────────────────────────────────────
+      const leafMaterial = leaves.material, grassMaterial = grass.material;
+      const gustSpeed = (strength) => 2 + 7 * strength;
+      let swayShown, gustShown;
+      // What the readouts say of the wind now: the most a branch's outer bone turns and the
+      // branches' mean pace, and the gusts' speed.
+      const tell = ({ from, strength, bones: on }) => {
+        const played = settled(from, strength).strength;
+        swayShown?.(on ? say('sway', { degrees: math.radToDeg(BRANCH.angle(played)).toFixed(1), hertz: BRANCH.frequency(played).toFixed(2) }) : '—');
+        gustShown?.(say('speed', { speed: gustSpeed(strength).toFixed(1) }));
+      };
+      const ui = controls(
+        {
+          from: [0, 360, 250, 1],
+          strength: [0, 1, 0.5, 0.01],
+          bones: true,
+          flutter: true,
+          grassWaves: true,
+          foliage: ['twoSidedFoliage', 'defaultLit'],
+        },
+        (values) => {
+          // The wind blows from `from` (a compass bearing: 0 from the north, -z; 90 from the
+          // east, +x), so toward the opposite bearing.
+          const rad = math.degToRad(values.from);
+          wind.set('toward', [-Math.sin(rad), 0, Math.cos(rad)]);
+          wind.set('strength', values.strength);
+          blow(values.from, values.strength, values.bones);
+          // An object's switch for its surfaces' offsets: off, its vertices stay where the geometry and the skinning put them.
+          leaves.evaluateWorldPositionOffset = values.flutter;
+          grass.evaluateWorldPositionOffset = values.grassWaves;
+          // The shading model is the material's: the leaves and the grass lit as thin two-sided
+          // foliage, or as an opaque surface that lets no light through.
+          leafMaterial.shadingModel = grassMaterial.shadingModel = values.foliage;
+          tell(values);
+          world.invalidate();
+        },
+      );
+      swayShown = readout('branchSway');
+      gustShown = readout('gusts');
+      readout('bones')(say('bones', { bones: bones.length, clips: swaying.length }));
+      readout('leaves')(leafCount.toLocaleString(language()));
+      readout('blades')(blades.toLocaleString(language()));
+      tell(ui);
+      // What the engine compiled of each offset: the instructions of the vertex program that
+      // evaluates it (`material.cost`).
+      const leafCost = readout('leafOffset'), grassCost = readout('grassOffset');
+      Promise.all([material.cost(leafGraph), material.cost(grassGraph)]).then(([leaf, blade]) => {
+        leafCost(say('instructions', { count: leaf.vertex.instructions }));
+        grassCost(say('instructions', { count: blade.vertex.instructions }));
+      });
+
+      // The gusts' travel, written each frame at the wind's speed: a stronger wind rolls them
+      // faster, with no jump where the speed changes.
+      let travel = 0;
+      world.beforeFrame(({ delta }) => {
+        travel += delta * gustSpeed(ui.strength);
+        wind.set('travel', travel);
+      });
+
+      // ─── Camera ─────────────────────────────────────────────────────────────────────────────────
+      world.camera.near = 0.1;
+      world.camera.far = 6000;
+      world.controls.maxPolarAngle = Math.PI / 2 - 0.03;
+      world.controls.minDistance = 2.5;
+      world.controls.maxDistance = 45;
+      // The opening: a slow walk through the grass toward the tree, which ends looking up into
+      // its crown against the clouds, the sun behind it lighting the leaves through.
+      const FAR = { eye: [9, 1.05, 18.5], look: [0, 3.2, 0] };
+      const NEAR = { eye: [5, 1.2, 9.5], look: [0, 3.8, 0] };
+      opening(world, (time) => {
+        const t = ease.inOut(time / 5);
+        world.camera.position.fromArray(mix({ math }, FAR.eye, NEAR.eye, t));
+        world.controls.target.fromArray(mix({ math }, FAR.look, NEAR.look, t));
+        return t < 1;
+      });
+      addEventListener('pagehide', () => world.dispose(), { once: true });
+    </script>
+  </body>
+</html>

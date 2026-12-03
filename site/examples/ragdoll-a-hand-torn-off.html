@@ -1,0 +1,197 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>A hand torn off</title>
+    <meta name="thumbnail" content="3" />
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #cfd6de;
+      }
+      canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+      }
+      p {
+        position: absolute;
+        bottom: 0;
+        margin: 0.5rem;
+        color: white;
+        font: 12px system-ui;
+      }
+      a {
+        color: inherit;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+    <p>
+      Hero © Alban Pasquelin —
+      <a href="https://polyformproject.org/licenses/noncommercial/1.0.0/">PolyForm Noncommercial 1.0.0</a>.
+    </p>
+    <script type="module">
+      import { animation, createWorld, geometry, light, material, math, object, ragdollBehaviour, texture, wrap } from '../runtime/engine.js';
+      import { controls, onClick, readout, stage, words } from '../runtime/kit.js';
+      const say = words();
+
+      // One idea: a limb torn off. Given a strength, the engine's ragdoll tears a joint pulled
+      // harder than its flesh stands — that stress over the section of the thinner part it joins —:
+      // the part below comes off for good, a body of its own that falls, and the rest goes on
+      // without it. The catalogue's row `breakable` sets it (`ragdoll.tuning = { tear }`) and shows
+      // it with a blow across the right hand, from before it: the hand comes off at the wrist.
+      const TEAR = ragdollBehaviour('breakable');
+
+      const world = createWorld('view', { controls: 'orbit', physics: true });
+      world.exposure = 1;
+      stage(world, { geometry, light, material, math, object, texture, wrap }, { width: 12, depth: 9 });
+
+      // A ROBOT WORKSHOP: a rubber mat Hero stands on, a workbench to its left — a static top, a
+      // toolbox and two spare arms laid on it —, a pegboard of tools on the wall, a lamp.
+      const look = (color, roughness = 0.6, metalness = 0) => material.meshStandard({ color, roughness, metalness });
+      const put = (mesh, x, y, z) => (mesh.position.set(x, y, z), world.scene.add(mesh), mesh);
+      const mat = put(object.mesh(geometry.box(2.6, 0.01, 2.6), look('#2c4a3a', 0.9)), 0, 0.005, 0);
+      mat.castShadow = false;
+      mat.material.physics = 'stone'; // as the stage's floor
+      mat.physics = 'static';
+      const steel = look('#6a7079', 0.4, 0.7);
+      put(object.mesh(geometry.box(2.2, 0.06, 0.8), look('#8a6a44', 0.7)), 2.3, 0.9, -3.2).physics = 'static';
+      for (const [x, z] of [[1.3, -2.9], [3.3, -2.9], [1.3, -3.5], [3.3, -3.5]]) put(object.mesh(geometry.box(0.06, 0.87, 0.06), steel), x, 0.435, z);
+      put(object.mesh(geometry.box(0.5, 0.22, 0.26), look('#b3261e', 0.45, 0.2)), 3, 1.04, -3.3);
+      for (const x of [1.7, 2.2]) put(object.mesh(geometry.capsule(0.04, 0.32, 6, 16), steel), x, 0.97, -3.05).rotation.set(0, 0.3, Math.PI / 2);
+      put(object.mesh(geometry.box(2.4, 1.1, 0.03), look('#c49a62', 0.8)), 2.3, 1.75, -4.47);
+      for (const [x, h] of [[1.5, 0.34], [1.9, 0.26], [2.3, 0.4], [2.7, 0.3], [3.1, 0.22]]) put(object.mesh(geometry.box(0.05, h, 0.02), steel), x, 1.8, -4.44);
+      world.scene.add(light.spot({ color: '#fff1d8', intensity: 40, intensityUnits: 'candelas', distance: 10, outerConeAngle: 0.6, innerConeAngle: 0.3, castShadow: true, position: [-2, 2.6, 2], target: [0, 1, 0] }));
+
+      // HERO, breathing in its idle clip, facing the eye (+z); its ragdoll active: its muscles drive
+      // each part toward the clip, its reflexes keep its balance and get it up after a fall.
+      const model = await world.scene.load('../assets/examples/hero/cache/native/full/manifest.json');
+      const clip = (name) => model.animations.find((each) => each.name === name);
+      animation.createMixer(model).clipAction(clip('idle')).play();
+      const ragdoll = await model.ragdoll();
+      ragdoll.mode = 'active';
+      ragdoll.getUpClips = { faceUp: clip('getUpFaceUp'), faceDown: clip('getUpFaceDown') };
+      const SPEC = ragdoll.asset.parts;
+      // A push as the catalogue counts it, in the body's legs a second: `speed × leg × mass` N·s.
+      const mass = SPEC.reduce((sum, part) => sum + part.mass, 0);
+      const pushOf = (speed) => speed * ragdoll.measures.leg * mass;
+      const centreOf = (part) => math.vector3().fromArray(SPEC[part.index].center).applyQuaternion(part.quaternion).add(part.position);
+
+      // A clock of the frames to wait on: `await after(s)` says whether the turn is still the latest.
+      let clock = 0,
+        turn = 0,
+        touched = false;
+      const waits = [];
+      const after = (seconds, mine = turn) => new Promise((done) => waits.push({ at: clock + seconds, done: () => done(mine === turn) }));
+
+      // A flash where a blow lands, for a moment.
+      const flash = put(object.mesh(geometry.sphere(0.06, 12, 8), material.meshBasic({ color: '#ffe08a', transparent: true, opacity: 0.9, blending: 'additive', depthWrite: false })), 0, -1, 0);
+      flash.castShadow = false;
+      let flashing = 0;
+      const flashAt = (point) => (flash.position.copy(point), (flashing = 0.15));
+
+      // HOW STRONG ITS FLESH IS, in kPa: the row's trigger, `ragdoll.perform('breakable',
+      // { strength })`, sets the tuning group `tear` in MPa — the row's own at first; 0 tears
+      // nothing. The blow a click lands starts at the row's own push (`stimulus.speed`).
+      const kPa = (mpa) => Math.round(mpa * 1000);
+      const ui = controls(
+        {
+          strike: () => play(),
+          flesh: [0, kPa(4 * TEAR.params.strength.default), kPa(TEAR.params.strength.default), 5],
+          blow: [2, 80, Math.min(80, Math.max(2, Math.round(pushOf(TEAR.stimulus.speed)))), 1],
+          reset: () => mend(),
+        },
+        (values, key) => (!key || key === 'flesh') && ragdoll.perform(TEAR.id, { strength: values.flesh / 1000 }),
+      );
+
+      // WHOLE AGAIN: a part torn off is its own again only once its ragdoll is made again. Hero put
+      // back on its clip where its model stands (`'animated'`), its ragdoll made again from its own
+      // asset there (`setAsset`; its tuning kept), then active a moment later.
+      async function mend() {
+        const mine = ++turn;
+        touched = true;
+        model.position.set(0, 0, 0);
+        model.quaternion.identity();
+        ragdoll.mode = 'animated';
+        ragdoll.setAsset(ragdoll.asset);
+        if (!(await after(0.3, mine))) return false;
+        ragdoll.mode = 'active';
+        return after(0.6, mine);
+      }
+
+      // What came off: each part torn whose parent is not — a forearm torn off takes its hand.
+      const lost = () => ragdoll.parts.filter((part) => part.torn && !ragdoll.parts[SPEC[part.index].parent]?.torn);
+
+      // THE ROW'S OWN BLOW, on a body whole (not `is('torn')`) and on its feet: `ragdoll.show(
+      // 'breakable', { strength })` sets its flesh's strength, then strikes its right hand.
+      async function play() {
+        touched = true;
+        if ((ragdoll.is('torn') || ragdoll.mode !== 'active' || !ragdoll.is('standing')) && !(await mend())) return;
+        ragdoll.show(TEAR.id, { strength: ui.flesh / 1000 });
+        flashAt(centreOf(ragdoll.part(TEAR.stimulus.role, TEAR.stimulus.side)));
+      }
+
+      // A CLICK strikes the part the ray meets, where it meets it, along the ray: the physics names
+      // the part (`hit.part`), and `ragdoll.hit(point, impulse, part)` pushes that very part.
+      onClick(document.getElementById('view'), async (event) => {
+        const hit = await world.raycast({ x: event.offsetX, y: event.offsetY }, { exact: true, channels: ['prop'] });
+        if (hit?.object !== model || !hit.part || ragdoll.mode !== 'active') return;
+        touched = true;
+        const way = math.vector3().subVectors(hit.point, world.camera.position).normalize();
+        ragdoll.hit(hit.point, way.multiplyScalar(ui.blow), hit.part);
+        flashAt(hit.point);
+      });
+      addEventListener('keydown', (event) => {
+        if (event.repeat) return;
+        if (event.code === 'Space') {
+          event.preventDefault();
+          play();
+        } else if (event.code === 'KeyR') mend();
+      });
+
+      // WHAT CAME OFF, from the engine's own word (`part.torn`, `ragdoll.on('torn')`): a soft glow
+      // on each piece where it lies, and its name in the status line.
+      const glow = material.meshBasic({ color: '#ffb347', transparent: true, opacity: 0.3, blending: 'additive', depthWrite: false });
+      const marks = SPEC.map(() => {
+        const mark = put(object.mesh(geometry.sphere(1, 16, 12), glow), 0, -1, 0);
+        mark.castShadow = mark.visible = false;
+        return mark;
+      });
+      ragdoll.on('torn', (part) => flashAt(centreOf(part)));
+      const nameOf = (part) => (part.side ? say('sided', { side: say(part.side < 0 ? 'left' : 'right'), part: say(part.role) }) : say(part.role));
+      const status = readout('status');
+      world.onFrame(({ delta }) => {
+        clock += delta;
+        for (let k = waits.length - 1; k >= 0; k--) if (waits[k].at <= clock) waits.splice(k, 1)[0].done();
+        flash.visible = (flashing -= delta) > 0;
+        const off = ragdoll.mode === 'animated' ? [] : lost();
+        for (const mark of marks) mark.visible = false;
+        for (const part of off) {
+          const mark = marks[part.index];
+          mark.visible = true;
+          mark.position.copy(centreOf(part));
+          mark.scale.setScalar(SPEC[part.index].radius * (2 + 0.3 * Math.sin(clock * 6)));
+        }
+        if (ragdoll.mode === 'animated') status(say('mending'));
+        else if (off.length) status(say(ragdoll.is('standing') ? 'tornStanding' : 'tornDown', { parts: off.map(nameOf).join(', ') }));
+        else status(say(ui.flesh === 0 ? 'untearable' : 'whole'));
+      });
+
+      // In front of Hero, a little to its right: its right arm toward the eye, the bench behind.
+      world.camera.position.set(-1.6, 1.45, 2.7);
+      world.controls.target.set(0, 1.0, 0);
+      world.controls.minDistance = 1.2;
+      world.controls.maxDistance = 9;
+      world.controls.maxPolarAngle = Math.PI / 2 - 0.05;
+      addEventListener('pagehide', () => world.dispose(), { once: true });
+
+      // Once by itself, a moment in: the row's blow takes its right hand off.
+      await after(1.5);
+      if (!touched) play();
+    </script>
+  </body>
+</html>

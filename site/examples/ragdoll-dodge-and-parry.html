@@ -1,0 +1,233 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Dodge and parry</title>
+    <meta name="thumbnail" content="4" />
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #cfd6de;
+      }
+      canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+      }
+      p {
+        position: absolute;
+        bottom: 0;
+        margin: 0.5rem;
+        color: white;
+        font: 12px system-ui;
+      }
+      a {
+        color: inherit;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+    <p>
+      Hero © Alban Pasquelin —
+      <a href="https://polyformproject.org/licenses/noncommercial/1.0.0/">PolyForm Noncommercial 1.0.0</a>.
+    </p>
+    <script type="module">
+      import { animation, createWorld, geometry, light, material, math, object, texture, wrap } from '../runtime/engine.js';
+      import { controls, onClick, pointerOnPlane, readout, stage, words } from '../runtime/kit.js';
+      const say = words();
+
+      // One idea: a ball launcher throws a medicine ball at Hero, and Hero answers it three ways,
+      // three rows of the ragdoll's catalogue: it parries (its forearms held up toward what
+      // comes), it dodges (thrown aside off its planted feet), or it braces (its guard follows the
+      // ball as the launcher rolls round, before it is thrown). The ball is a body of the
+      // simulation: what strikes Hero is its contact, which the physics answers.
+      const world = createWorld('view', { controls: 'orbit', physics: true });
+      world.exposure = 1;
+      stage(world, { geometry, light, material, math, object, texture, wrap }, { width: 14, depth: 12 });
+      const add = (shape, look, x, y, z, parent = world.scene) => {
+        const mesh = object.mesh(shape, look);
+        mesh.position.set(x, y, z);
+        parent.add(mesh);
+        return mesh;
+      };
+      // A mat under Hero, a static body it stands on (stone, as the stage's floor).
+      const mat = add(geometry.box(3, 0.01, 3), material.meshStandard({ color: '#24518c', roughness: 0.6, physics: 'stone' }), 0, 0.005, 0);
+      mat.castShadow = false;
+      mat.physics = 'static';
+
+      // THE LAUNCHER, a pitching machine on a post: its head, two wheels either side of the
+      // barrel, turns to aim. Drawn, not simulated: it is moved by the page.
+      const steel = material.meshStandard({ color: '#3a3e44', metalness: 0.75, roughness: 0.45 });
+      const paint = material.meshStandard({ color: '#d9622b', roughness: 0.45, metalness: 0.2 });
+      const dark = material.meshStandard({ color: '#151618', roughness: 0.85 });
+      const launcher = object.group();
+      const HEAD = 1.1,
+        MUZZLE = 0.42;
+      add(geometry.cylinder(0.32, 0.38, 0.06, 28), dark, 0, 0.03, 0, launcher);
+      add(geometry.cylinder(0.03, 0.03, HEAD, 12), steel, 0, HEAD / 2, 0, launcher);
+      const head = add(geometry.box(0.3, 0.24, 0.34), paint, 0, HEAD, 0, launcher);
+      for (const x of [-0.17, 0.17]) add(geometry.cylinder(0.12, 0.12, 0.05, 28), dark, x, 0, 0.12, head).rotation.z = Math.PI / 2;
+      add(geometry.cylinder(0.07, 0.07, 0.24, 24), steel, 0, 0, 0.29, head).rotation.x = Math.PI / 2;
+      world.scene.add(launcher);
+
+      // Its spot: 4 m from Hero's mark, at a bearing from Hero's front (+z), rolled there smoothly.
+      const DISTANCE = 4;
+      const spot = math.vector3();
+      let bearing = 0.7;
+      const placeAt = (angle) => spot.set(DISTANCE * Math.sin((bearing = angle)), 0, DISTANCE * Math.cos(angle));
+      launcher.position.copy(placeAt(bearing));
+      const UP = math.vector3(0, 1, 0);
+      const muzzle = () => math.vector3(0, 0, MUZZLE).applyQuaternion(head.quaternion).add(launcher.position).addScaledVector(UP, HEAD);
+
+      // Hero, breathing in its idle clip, its ragdoll active, facing the launcher's arc.
+      const model = await world.scene.load('../assets/examples/hero/cache/native/full/manifest.json');
+      const clip = (name) => model.animations.find((each) => each.name === name);
+      animation.createMixer(model).clipAction(clip('idle')).play();
+      const ragdoll = await model.ragdoll();
+      ragdoll.mode = 'active';
+      ragdoll.getUpClips = { faceUp: clip('getUpFaceUp'), faceDown: clip('getUpFaceDown') };
+      const centreOf = (part) => math.vector3().fromArray(ragdoll.asset.parts[part.index].center).applyQuaternion(part.quaternion).add(part.position);
+      const nameOf = (part) => (part.side ? say('sided', { side: say(part.side < 0 ? 'left' : 'right'), part: say(part.role) }) : say(part.role));
+
+      const ui = controls({
+        answer: ['parry', 'dodge', 'brace'],
+        speed: [3, 20, 9, 0.5],
+        mass: [1, 10, 4, 0.5],
+        throw: () => pitch(),
+        reset: () => reset(),
+      });
+
+      // The world's clock: every wait counts the seconds the simulation lives.
+      let clock = 0;
+      const waits = [];
+      const after = (seconds) => new Promise((done) => waits.push({ at: clock + seconds, done }));
+
+      // THE BALL: loaded at the launcher's mouth, no body yet; thrown, a dynamic body launched to
+      // arrive at `goal`, gravity made up for. Its touch on Hero is its own, however soft
+      // (`physics.on('contact')`, a real touch), naming the part it met (`part`); a blow Hero's
+      // reflexes answer names the part it struck and what struck it
+      // (`ragdoll.on('struck', (part, by) => …)`), told over the touch. An arm guarding blocked
+      // it; any other part, it struck.
+      const ballShape = geometry.sphere(0.115, 32, 16),
+        ballLook = material.meshStandard({ color: '#b8322a', roughness: 0.65 });
+      const balls = [];
+      let loaded = null,
+        thrown = null,
+        touched = false,
+        told = say('ready');
+      const met = (part, how) => {
+        touched = how;
+        const guarded = ui.answer !== 'dodge' && ['lowerArm', 'hand', 'upperArm'].includes(part.role);
+        told = say(guarded ? 'blocked' : 'struck', { part: nameOf(part) });
+      };
+      function fire(ball, goal) {
+        [loaded, thrown, touched] = [null, ball, false];
+        const from = ball.position.clone();
+        const t = from.distanceTo(goal) / ui.speed;
+        ball.physics = { type: 'dynamic', mass: ui.mass, ccd: true, friction: 0.8, restitution: 0.15 };
+        ball.physics.velocity.copy(goal).sub(from).multiplyScalar(1 / t).addScaledVector(UP, 0.5 * 9.81 * t);
+        ball.physics.on('contact', ({ other, part }) => ball === thrown && !touched && other === model && part && met(part, 'touch'));
+      }
+      ragdoll.on('struck', (part, by) => thrown && by === thrown && touched !== 'blow' && met(part, 'blow'));
+
+      // A THROW: the launcher rolls to its spot, then Hero answers as the panel says.
+      // - brace, the row 'braceForImpact': `ragdoll.show(id, { object })`, its guard held toward the
+      //   ball and following it, from the moment it is loaded, as the launcher rolls round;
+      // - parry, the row 'parry': its act `'guard'`, held toward the launcher, a way in the world;
+      // - dodge, the row 'dodge': its act `'dodge'`, over by itself, thrown across the ball's line.
+      // The guard is up a reaction and an ease after it is asked (`ragdoll.tuning.body`).
+      let turn = 0;
+      async function pitch(angle = bearing) {
+        const mine = ++turn;
+        letGo();
+        if (loaded) world.scene.remove(loaded);
+        loaded = add(ballShape, ballLook, 0, 0, 0);
+        loaded.position.copy(muzzle());
+        const ball = loaded;
+        const moving = placeAt(angle).distanceTo(launcher.position) > 0.05;
+        [thrown, told] = [null, say('coming')];
+        if (ui.answer === 'brace') ragdoll.show('braceForImpact', { object: ball });
+        await after(moving ? 1 : 0.2);
+        if (mine !== turn) return;
+        const pelvis = ragdoll.part('pelvis').position;
+        const fromHero = math.vector3(launcher.position.x - pelvis.x, 0, launcher.position.z - pelvis.z).normalize();
+        if (ui.answer === 'parry') ragdoll.act('guard', { toward: fromHero });
+        const { reaction, ease } = ragdoll.tuning.body;
+        if (ui.answer !== 'dodge') await after(reaction + ease + 0.2);
+        if (mine !== turn) return;
+        fire(ball, centreOf(ragdoll.part(ui.answer === 'dodge' ? 'chest' : 'head')));
+        if (ui.answer === 'dodge') ragdoll.act('dodge', { toward: math.vector3().crossVectors(UP, fromHero) });
+        balls.push(ball);
+        if (balls.length > 3) world.scene.remove(balls.shift());
+        await after(1.5);
+        if (mine !== turn) return;
+        if (!touched) told = say('missed');
+        // Its verdict told, the ball is thrown no more (`thrown`): one rolling back into Hero later
+        // tells nothing over it.
+        thrown = null;
+        letGo();
+      }
+      const letGo = () => ragdoll.acting('guard') && ragdoll.act('guard', null);
+
+      // A click on the floor: the launcher rolls to that bearing, in front of Hero, and throws.
+      onClick(document.getElementById('view'), (event) => {
+        const at = pointerOnPlane(world, event);
+        if (at) pitch(Math.max(-1.6, Math.min(1.6, Math.atan2(at[0], at[1]))));
+      });
+
+      // Reset: the throw called off, the balls cleared, Hero back on its mark, eased onto its clip
+      // (`ragdoll.recover`, `'animated'` while it eases), then active again.
+      const RECOVER = 0.5;
+      let recovering = 0;
+      function reset() {
+        turn++;
+        letGo();
+        for (const ball of [...balls, loaded]) if (ball) world.scene.remove(ball);
+        balls.length = 0;
+        [loaded, thrown] = [null, null];
+        placeAt(0.7);
+        model.position.set(0, 0, 0);
+        model.quaternion.identity();
+        ragdoll.recover(RECOVER);
+        recovering = RECOVER;
+        told = say('ready');
+      }
+      addEventListener('keydown', (event) => {
+        if (event.repeat) return;
+        if (event.code === 'Space') {
+          event.preventDefault();
+          pitch();
+        } else if (event.code === 'KeyR') reset();
+      });
+
+      // Each frame: the waits, the launcher rolling to its spot, its head aimed at Hero's head,
+      // the ball it holds at its mouth; a first throw 1.5 s in; the line of what happened.
+      const status = readout('status');
+      let shown = false;
+      world.onFrame(({ delta }) => {
+        clock += delta;
+        for (let k = waits.length - 1; k >= 0; k--) if (waits[k].at <= clock) waits.splice(k, 1)[0].done();
+        launcher.position.lerp(spot, 1 - Math.exp(-4 * delta));
+        head.lookAt(centreOf(ragdoll.part('head')));
+        if (loaded) loaded.position.copy(muzzle());
+        if (!shown && clock > 1.5) {
+          shown = true;
+          pitch(0);
+        }
+        if (recovering > 0 && (recovering -= delta) <= 0 && ragdoll.mode === 'animated') ragdoll.mode = 'active';
+        status(ragdoll.mode === 'animated' ? say('gettingUp') : ragdoll.fallen ? say('down') : told);
+      });
+
+      // From the side of the ball's path: Hero on the left, the launcher's arc on the right.
+      world.camera.position.set(-5, 2.2, 2.6);
+      world.controls.target.set(0.3, 1, 1.8);
+      world.controls.minDistance = 2;
+      world.controls.maxDistance = 12;
+      world.controls.maxPolarAngle = Math.PI / 2 - 0.05;
+      addEventListener('pagehide', () => world.dispose(), { once: true });
+    </script>
+  </body>
+</html>

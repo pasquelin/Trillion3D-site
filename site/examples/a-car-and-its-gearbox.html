@@ -1,0 +1,255 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>A car and its gearbox</title>
+    <meta name="thumbnail" content="8" />
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #a4cbec;
+      }
+      canvas#view {
+        display: block;
+        width: 100%;
+        height: 100%;
+      }
+      canvas#trace {
+        position: absolute;
+        left: 0.75rem;
+        bottom: 0.75rem;
+        width: 360px;
+        height: 120px;
+        border-radius: 0.5rem;
+        background: rgb(15 20 30 / 0.55);
+        pointer-events: none;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+    <canvas id="trace" width="720" height="240" data-example-overlay></canvas>
+    <script type="module">
+      import { VEHICLE_SPECS, createWorld, geometry, light, material, math, object, terrain, vehicle } from '../runtime/engine.js';
+      import { controls, readout, valueNoise, vehicles, words } from '../runtime/kit.js';
+      const say = words();
+
+      const world = createWorld('view', { physics: true });
+      world.exposure = 1;
+      const haze = math.color('#a4cbec');
+      world.scene.background = haze;
+      world.scene.sky = { atmosphere: false, sun: false, skyLight: false, clouds: false, heightFog: { color: [0.194, 0.557, 1.466], near: 150, far: 520 } };
+      world.camera.far = 600;
+      const sun = light.directional({ color: '#ffe2b8', intensity: 3, castShadow: true, position: [120, 140, 60] });
+      world.scene.add(sun, light.hemisphere({ intensity: 0.5, color: '#cfe2ff', groundColor: '#6d7a5a' }));
+
+      // Rolling country, the engine's terrain: 6 × 6 components of 64 quads two metres apart. A ring
+      // road 220 m out is laid on it, its heights eased flat across and gently up and down along.
+      const COMPONENTS = 6,
+        GRAIN = 64,
+        QUAD = 2,
+        SAMPLES = COMPONENTS * GRAIN + 1,
+        HALF = ((SAMPLES - 1) * QUAD) / 2,
+        RING = 220,
+        ROAD = 9;
+      const noise = valueNoise({ math });
+      const hills = (x, z) => 9 * noise(x / 140, z / 140) + 3 * noise(x / 45, z / 45, 0, 1);
+      const heights = new Float32Array(SAMPLES * SAMPLES),
+        road = new Float32Array(SAMPLES * SAMPLES),
+        grass = new Float32Array(SAMPLES * SAMPLES);
+      for (let j = 0; j < SAMPLES; j++)
+        for (let i = 0; i < SAMPLES; i++) {
+          const x = i * QUAD - HALF,
+            z = j * QUAD - HALF,
+            k = j * SAMPLES + i;
+          const off = Math.abs(Math.hypot(x, z) - RING),
+            angle = Math.atan2(z, x);
+          // The road's own level, sampled on the ring where it passes, eased into the hills.
+          const level = hills(RING * Math.cos(angle), RING * Math.sin(angle)) * 0.6,
+            onRoad = Math.min(1, Math.max(0, (off - ROAD) / 18));
+          heights[k] = level + (hills(x, z) - level) * onRoad * onRoad * (3 - 2 * onRoad);
+          road[k] = off < ROAD ? 1 : Math.max(0, 1 - (off - ROAD) / 1.5);
+          grass[k] = 1 - road[k];
+        }
+      const land = await terrain.create(world, {
+        components: [COMPONENTS, COMPONENTS],
+        grain: GRAIN,
+        quad: QUAD,
+        heights,
+        layers: [
+          { name: 'grass', physicalMaterial: { name: 'grass', friction: 0.7 } },
+          { name: 'asphalt', physicalMaterial: { name: 'asphalt', friction: 1 } },
+        ],
+      });
+      land.position.set(-HALF, 0, -HALF);
+      const whole = { x: 0, z: 0, width: SAMPLES, depth: SAMPLES };
+      land.writeWeights(0, whole, grass);
+      land.writeWeights(1, whole, road);
+      const g = material.graph('surface');
+      const speckle = (scale, low, high) => g.noise({ scale, levels: 3, outputMin: low, outputMax: high, turbulence: false });
+      g.output('baseColor', land.blendLayers(g, [g.lerp(g.constant(0.05, 0.1, 0.03), g.constant(0.11, 0.17, 0.05), speckle(0.06, 0, 1)), g.multiply(g.constant(0.05, 0.05, 0.055), speckle(2, 0.8, 1.2))]));
+      g.output('roughness', land.blendLayers(g, [g.constant(0.95), g.constant(0.7)]));
+      land.material = material.meshStandard({ graph: g });
+
+      // The car: the kit's Corvette, its gearbox Jolt's own — automatic, shifting up past
+      // `shiftUpRPM` and down below `shiftDownRPM`; at each shift the clutch opens, the gear is
+      // changed over `switchTime` and the clutch closes again over `clutchReleaseTime`; no other
+      // shift is made for `switchLatency` after. The panel changes them, and the steering's lock and
+      // the engine's peak torque: the car is made again where it runs, keeping its pace.
+      // And the machine itself (`VehicleSpec`), from a few presets over the engine's Corvette
+      // (`VEHICLE_SPECS.car`): the torque curve, points `[rpm / maxRPM, torque / peak]`; the redline,
+      // the gears and the final drive; the springs' ride frequency (Hz), damping ratio (0 none, 1
+      // critical) and travel (m), longer than the sag their frequency asks; and the grip the brakes
+      // lock the wheels at.
+      const MACHINES = {
+        corvette: {},
+        racer: {
+          maxRPM: 8000,
+          torqueCurve: [[0, 0.45], [0.5, 0.75], [0.85, 1], [1, 0.92]],
+          gears: [2.9, 2.2, 1.75, 1.45, 1.22, 1.05],
+          finalDrive: 4.1,
+          suspensionFrequency: 2.6,
+          suspensionDamping: 0.7,
+          suspensionTravel: 0.08,
+          brakeGrip: 1.4,
+        },
+        tourer: {
+          idleRPM: 600,
+          maxRPM: 4500,
+          torqueCurve: [[0, 0.85], [0.35, 1], [0.7, 0.95], [1, 0.7]],
+          gears: [3, 1.95, 1.35, 1, 0.74],
+          finalDrive: 2.9,
+          suspensionFrequency: 1,
+          suspensionDamping: 0.3,
+          suspensionTravel: 0.3,
+          brakeGrip: 0.7,
+        },
+      };
+      const { car, park, right, chase } = vehicles(world, { geometry, material, object, math, vehicle }, { above: 80 });
+      let driven = null;
+      const ui = controls(
+        {
+          autopilot: true,
+          cruise: [20, 200, 150, 5],
+          machine: Object.keys(MACHINES),
+          switchTime: [0, 2, 0.5, 0.05],
+          clutchReleaseTime: [0, 1, 0.3, 0.05],
+          switchLatency: [0, 2, 0.5, 0.05],
+          shiftUpRPM: [3000, 7500, 5400, 100],
+          maxSteerAngle: [0.2, 1, 0.5, 0.01],
+          maxTorque: [200, 800, 475, 25],
+          reset: () => right(driven),
+        },
+        (values, key) => {
+          if (!driven) return;
+          if (key !== 'autopilot' && key !== 'cruise') refit();
+          // The keys drive it once the autopilot lets go: W or ↑ accelerates, S or ↓ brakes, A D or ← → steer.
+          world.controls.enabled = !values.autopilot;
+        },
+      );
+      // The machine picked, its shifts the panel's: up held under its redline (the engine refuses a
+      // shift up at or past it), down at 0.6 of that, below where each preset's largest step between
+      // gears lands, so that a shift never hunts back.
+      const options = () => {
+        const machine = MACHINES[ui.machine],
+          up = Math.min(ui.shiftUpRPM, 0.9 * (machine.maxRPM ?? VEHICLE_SPECS.car.maxRPM));
+        return {
+          ...machine,
+          switchTime: ui.switchTime,
+          clutchReleaseTime: ui.clutchReleaseTime,
+          switchLatency: ui.switchLatency,
+          shiftUpRPM: up,
+          shiftDownRPM: up * 0.6,
+          maxSteerAngle: ui.maxSteerAngle,
+          maxTorque: ui.maxTorque,
+        };
+      };
+      driven = { ...car(options()), eye: [0, 3.2, 9] };
+      // Set on the road where the page wrote its height: no ray need wait for the ground to stream in.
+      await park(driven, [RING, 0], 0, heights[Math.round(HALF / QUAD) * SAMPLES + Math.round((RING + HALF) / QUAD)]);
+      world.scene.add(driven.body);
+      world.physics.add(driven.driver);
+      world.controls.vehicle = driven.driver;
+      world.controls.kind = 'vehicle';
+      world.controls.enabled = !ui.autopilot;
+      function refit() {
+        world.physics.remove(driven.driver);
+        driven.driver = vehicle.car(driven.body, { ...options(), wheels: driven.wheels });
+        world.physics.add(driven.driver);
+        world.controls.vehicle = driven.driver;
+      }
+
+      // The autopilot keeps the car on the ring at the cruise speed: it steers for a point 25 m
+      // ahead on the road, and opens the throttle or brakes by how far the speed is from it.
+      const forward = math.vector3(),
+        ahead = math.vector3();
+      const autopilot = () => {
+        const { body, driver } = driven;
+        forward.set(0, 0, -1).applyQuaternion(body.quaternion);
+        const angle = Math.atan2(body.position.z, body.position.x) - 25 / RING;
+        ahead.set(RING * Math.cos(angle) - body.position.x, 0, RING * Math.sin(angle) - body.position.z).normalize();
+        const turn = Math.atan2(forward.x * ahead.z - forward.z * ahead.x, forward.x * ahead.x + forward.z * ahead.z);
+        const gap = ui.cruise / 3.6 - driver.speed;
+        driver.drive({ throttle: Math.min(1, Math.max(0, gap * 0.4)), brake: Math.min(1, Math.max(0, -gap * 0.2 - 0.2)), steer: Math.min(1, Math.max(-1, turn * 2.5)), handbrake: false });
+      };
+
+      // The gauges, and the last shift: from which gear to which, at what engine speed.
+      const speed = readout('speed'),
+        gear = readout('gear'),
+        rpm = readout('rpm'),
+        shift = readout('lastShift'),
+        specLine = readout('spec');
+      const named = (g) => (g === -1 ? 'R' : g === 0 ? 'N' : String(g));
+      // The engine speed and the gear over the last twelve seconds, drawn on the trace: each shift
+      // a step of the gear and a dip of the engine while the clutch is open.
+      const trace = document.getElementById('trace').getContext('2d');
+      const SPAN = 12,
+        history = [];
+      let time = 0,
+        held = driven.driver.gear;
+      const draw = () => {
+        const { width, height } = trace.canvas;
+        trace.clearRect(0, 0, width, height);
+        trace.lineWidth = 3;
+        for (const [field, colour, scale] of [
+          ['rpm', '#ffd166', Math.max(6500, driven.driver.spec.maxRPM * 1.08)],
+          ['gear', '#7fe3ff', 7],
+        ]) {
+          trace.strokeStyle = colour;
+          trace.beginPath();
+          for (const [k, sample] of history.entries()) {
+            const x = ((sample.time - time + SPAN) / SPAN) * width,
+              y = height - (Math.max(0, sample[field]) / scale) * (height - 12) - 6;
+            k ? trace.lineTo(x, y) : trace.moveTo(x, y);
+          }
+          trace.stroke();
+        }
+      };
+      world.beforeFrame(({ delta }) => {
+        if (ui.autopilot) autopilot();
+        chase(driven, delta);
+        world.invalidate();
+      });
+      world.onFrame(({ delta }) => {
+        const { driver } = driven;
+        time += delta;
+        history.push({ time, rpm: driver.rpm, gear: driver.gear });
+        while (history[0].time < time - SPAN) history.shift();
+        if (driver.gear !== held) {
+          shift(`${named(held)} → ${named(driver.gear)} · ${Math.round(driver.rpm)} rpm`);
+          held = driver.gear;
+        }
+        speed(`${Math.round(Math.abs(driver.speed) * 3.6)} km/h`);
+        gear(named(driver.gear));
+        rpm(`${Math.round(driver.rpm)}`);
+        // The machine as the vehicle reads it (`driver.spec`: the kind's own, the options over it).
+        const { spec } = driver;
+        specLine(say('spec', { gears: spec.gears.length, finalDrive: spec.finalDrive, redline: spec.maxRPM, hz: spec.suspensionFrequency }));
+        draw();
+      });
+      world.camera.position.set(RING + 6, 6, 12);
+    </script>
+  </body>
+</html>

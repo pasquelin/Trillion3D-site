@@ -1,0 +1,291 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Shadows from distance fields</title>
+    <meta name="thumbnail" content="10" />
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #d9a77a;
+      }
+      canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+    <script type="module">
+      import { createWorld, geometry, light, material, math, object, texture, wrap } from '../runtime/engine.js';
+      import { controls, ease, opening, readout, seeded, srgbByte, valueNoise, words } from '../runtime/kit.js';
+      const say = words();
+
+      // A stone circle on a chalk plain at sundown, in metres, north −z and east +x, and a hundred
+      // and twenty standing stones out to two kilometres, every shadow of them traced through
+      // DISTANCE FIELDS. A mesh's distance field is a small 3D
+      // texture that holds, round the mesh, how far its nearest surface is. The sun's shadow is
+      // then a ray from each pixel toward the sun that strides through the fields by those
+      // distances — long strides over open ground, a stop where it meets a stone — and how close
+      // it passed to a surface on the way gives the penumbra, wider for a wider sun. No shadow map
+      // is drawn for the far stones.
+      // - `runtimeMeshFields`: a mesh made in the page has no field, as no compiler saw
+      //   it; with this setting the engine builds one for each shape on the page's device, once,
+      //   shared by every mesh that wears the shape;
+      // - `shadowVirtualEnable: false`: the sun's shadows are the classic ones, where a
+      //   distance-field cascade follows the shadow maps' cascades. Here the maps are given half a
+      //   metre (`shadowDistance`), so the fields draw every shadow you see, out to the light's
+      //   `fieldShadowDistance`, each ray going at most `fieldShadowTraceDistance`
+      //   toward the sun.
+      const world = createWorld('view', { controls: 'orbit' });
+      world.worldField = { runtimeMeshFields: true };
+      world.shadows = { shadowVirtualEnable: false };
+      world.camera.near = 0.2;
+      world.camera.far = 50000;
+      // The air, a sky light, and a thin haze over the plain that swallows its far edge.
+      world.scene.sky = { atmosphere: true, sun: false, skyLight: true, clouds: false, heightFog: { baseDensity: 0.0006, falloff: 0.01 } };
+
+      // THE PLAIN: grass forty kilometres across, flat as chalk downland, its edge lost in the haze
+      // 20 km out. The four kilometres round the circle are one square of two triangles, in the
+      // distance fields' scene as every mesh is: its own field is a thin slab. Round it, four
+      // strips run on to the horizon; flat and past every stone, they shadow nothing, so they stay
+      // out of that scene (`affectDistanceFieldLighting: false`): no field is built for them, and
+      // they do not count among its objects. The turf is painted once, patches of green and dry
+      // grass 125 m across, its coordinates scaled on each piece so that the patches run on
+      // across the seams.
+      const noise = valueNoise({ math });
+      // Value noise on a lattice that wraps every `period` cells, for the fine grain.
+      const hash = (i, j, seed) => {
+        let h = Math.imul(i, 374761393) ^ Math.imul(j, 668265263) ^ Math.imul(seed + 1, 1597334677);
+        h = Math.imul(h ^ (h >>> 13), 1274126177);
+        return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
+      };
+      const tiled = (x, y, period, seed) => {
+        const i = Math.floor(x), j = Math.floor(y), u = ease.smooth(x - i), v = ease.smooth(y - j);
+        const at = (a, b) => hash(((a % period) + period) % period, ((b % period) + period) % period, seed);
+        return math.lerp(math.lerp(at(i, j), at(i + 1, j), u), math.lerp(at(i, j + 1), at(i + 1, j + 1), u), v);
+      };
+      const TURF = 256, TILE = 125, turfTexels = new Uint8Array(TURF * TURF * 4);
+      for (let y = 0; y < TURF; y++)
+        for (let x = 0; x < TURF; x++) {
+          const u = (x / TURF) * Math.PI * 2, v = (y / TURF) * Math.PI * 2;
+          // The broad patches sampled on a loop in each direction, so the picture tiles with no seam.
+          const dry = math.clamp(0.5 + 0.6 * noise(Math.cos(u) * 2, Math.sin(u) * 2, Math.cos(v) * 2 + Math.sin(v) * 0.5, 5) + 0.5 * (tiled(x / 8, y / 8, TURF / 8, 6) - 0.5), 0, 1);
+          turfTexels.set([srgbByte(0.09 + 0.07 * dry), srgbByte(0.11 + 0.03 * dry), srgbByte(0.035 + 0.01 * dry), 255], (y * TURF + x) * 4);
+        }
+      const turfMap = texture.data(turfTexels, TURF, TURF, 'rgba');
+      turfMap.colorSpace = 'srgb';
+      turfMap.wrap = wrap.repeat;
+      const grass = material.meshStandard({ map: turfMap, roughness: 0.95 });
+      // A piece `width` by `depth` centred at (x, z); every edge lies on a multiple of the tile.
+      const field = (width, depth, x, z, inScene) => {
+        const shape = geometry.plane(width, depth).rotateX(-Math.PI / 2);
+        const uv = shape.attributes.uv.array;
+        for (let k = 0; k < uv.length; k += 2) {
+          uv[k] *= width / TILE;
+          uv[k + 1] *= depth / TILE;
+        }
+        const piece = object.mesh(shape, grass);
+        piece.position.set(x, 0, z);
+        piece.affectDistanceFieldLighting = inScene;
+        world.scene.add(piece);
+      };
+      field(4000, 4000, 0, 0, true);
+      for (const side of [-1, 1]) {
+        field(40000, 18000, 0, side * 11000, false);
+        field(18000, 4000, side * 11000, 0, false);
+      }
+
+      // THE STONES: one block a metre on each side, worn by every stone at its own size and turn —
+      // one shape, so one field built for all of them. Its section is a slab's: eight sides, four
+      // broad faces along x and z and four narrow chamfers at the corners, every corner pushed in
+      // or out by a little noise, its top uneven. One slice of height: a shape made here of more
+      // casts no field shadow (an engine defect, reported). Few triangles: a field is
+      // built for each shape on the page's GPU.
+      const block = geometry.cylinder(0.5, 0.5, 1, 8, 1);
+      const corners = block.attributes.position.array;
+      const eighth = Math.PI / 8;
+      for (let i = 0; i < corners.length; i += 3) {
+        const [x0, y, z0] = [corners[i], corners[i + 1], corners[i + 2]];
+        // Turned an eighth of a side, so that faces look along x and z, at ±0.5.
+        let x = (x0 * Math.cos(eighth) - z0 * Math.sin(eighth)) / Math.cos(eighth);
+        let z = (x0 * Math.sin(eighth) + z0 * Math.cos(eighth)) / Math.cos(eighth);
+        // The narrow chamfers: each corner's lesser coordinate moved out toward the square's.
+        if (Math.abs(x) < Math.abs(z)) x *= 1.55;
+        else if (Math.abs(z) < Math.abs(x)) z *= 1.55;
+        const chip = 1 + 0.12 * noise(x0 * 4 + y * 7, z0 * 4, 0, 1);
+        corners[i] = x * chip * (1 - 0.1 * (y + 0.5));
+        corners[i + 2] = z * chip * (1 - 0.1 * (y + 0.5));
+        corners[i + 1] = y + 0.5 + (y > 0 ? 0.04 * noise(x0 * 5, z0 * 5, 0, 3) : 0);
+      }
+      block.computeVertexNormals();
+      // The stones' greys: three sarsens, a little warmer or greener, on the same shape.
+      const SARSENS = ['#a39a86', '#968f7c', '#aaa292'].map((color) => material.meshStandard({ color, roughness: 0.92 }));
+      const random = seeded(23);
+      const stones = [];
+      // A stone `width` along its turn's x, `depth` across, `height` tall, sunk 30 cm unless set.
+      const stand = (x, z, width, height, depth, turn, y = -0.3, lying = false) => stones.push({ x, y, z, width, height, depth, turn, lying });
+      // Where a stone's top is lowest: its foot and the low edge of its uneven top.
+      const topOf = (height, y = -0.3) => y + height * 0.97;
+
+      // THE CIRCLE: thirty uprights round a ring 33 m across, their broad faces to the centre, two
+      // fallen; a lintel on each pair still standing, but at six gaps, laid on the lower of its two
+      // stones. Inside, a horseshoe of five trilithons, the tallest 7 m: two uprights 2 m wide with
+      // a narrow gap between, one lintel across them.
+      const RING = 16.5, UPRIGHTS = 30, FALLEN = new Set([7, 19]);
+      const heights = Array.from({ length: UPRIGHTS }, () => 4.1 + random() * 0.3);
+      for (let k = 0; k < UPRIGHTS; k++) {
+        const angle = (k / UPRIGHTS) * Math.PI * 2;
+        if (FALLEN.has(k)) {
+          // Lying where it fell, outward, on a broad face, half sunk in the turf.
+          stand(Math.cos(angle) * (RING + 0.4), Math.sin(angle) * (RING + 0.4), 2.1, heights[k], 1.1, -angle - Math.PI / 2, 0.2, true);
+          continue;
+        }
+        stand(Math.cos(angle) * RING, Math.sin(angle) * RING, 2.1, heights[k], 1.1, -angle + Math.PI / 2);
+        const next = (k + 1) % UPRIGHTS;
+        if (k % 5 === 3 || FALLEN.has(next)) continue;
+        const half = angle + Math.PI / UPRIGHTS;
+        stand(Math.cos(half) * RING, Math.sin(half) * RING, 3.4, 0.8, 1, -half + Math.PI / 2, Math.min(topOf(heights[k]), topOf(heights[next])));
+      }
+      let tallest = 0;
+      for (let k = 0; k < 5; k++) {
+        const angle = Math.PI * (0.15 + 0.175 * k) + Math.PI / 2, height = k === 2 ? 7 : k % 4 === 0 ? 6 : 6.5;
+        const [x, z] = [Math.cos(angle) * 9, Math.sin(angle) * 9];
+        const side = [-Math.sin(angle), Math.cos(angle)];
+        for (const s of [-1, 1]) stand(x + side[0] * s * 1.35, z + side[1] * s * 1.35, 2, height, 1.2, -angle + Math.PI / 2);
+        stand(x, z, 4.6, 1, 1.2, -angle + Math.PI / 2, topOf(height));
+        tallest = Math.max(tallest, topOf(height) + 1);
+      }
+      // The avenue: two rows of stones running north-east from the circle for half a kilometre.
+      for (let k = 0; k < 16; k++) {
+        const along = 30 + k * 24;
+        for (const s of [-1, 1]) stand(along * 0.7 + s * 8 * 0.7, -along * 0.7 + s * 8 * 0.7, 1.6, 2.4 + random() * 1.2, 0.9, Math.PI / 4 + (random() - 0.5) * 0.3);
+      }
+      // A hundred and twenty standing stones scattered over the plain, out to two kilometres.
+      for (let k = 0; k < 120; k++) {
+        const far = 50 + 1950 * random() ** 1.6, angle = random() * Math.PI * 2;
+        stand(Math.cos(angle) * far, Math.sin(angle) * far, 1.2 + random() * 1.8, 2 + random() * 5, 0.8 + random() * 0.8, random() * Math.PI);
+      }
+      // Every stone a mesh wearing the block: the shape's triangles are cut once, and its field
+      // built once, for all of them. A fallen one is tipped onto its broad face inside a group
+      // turned to where it fell: its height along the ground, away from the circle.
+      for (const { x, y, z, width, height, depth, turn, lying } of stones) {
+        const stone = object.mesh(block, SARSENS[Math.floor(random() * SARSENS.length)]);
+        const holder = lying ? object.group() : stone;
+        holder.position.set(x, y, z);
+        holder.rotation.set(0, turn, 0);
+        if (lying) {
+          stone.rotation.set(-Math.PI / 2, 0, 0);
+          holder.add(stone);
+        }
+        stone.scale.set(width, height, depth);
+        world.scene.add(holder);
+      }
+      // Round barrows on the skyline: low mounds, their own shape and field. With the stones and
+      // the near plain, 229 objects in the distance fields' scene: past 256, the engine draws no
+      // field shadow at all (an engine defect, reported).
+      const mound = geometry.sphere(1, 14, 4, 0, Math.PI * 2, 0, Math.PI / 2);
+      const turf = material.meshStandard({ color: '#5f6034', roughness: 0.95 });
+      for (let k = 0; k < 10; k++) {
+        const far = 250 + random() * 1300, angle = random() * Math.PI * 2, size = 10 + random() * 14;
+        const barrow = object.mesh(mound, turf);
+        barrow.position.set(Math.cos(angle) * far, -0.5, Math.sin(angle) * far);
+        barrow.scale.set(size, size * 0.3, size);
+        world.scene.add(barrow);
+      }
+
+      // THE SUN: low over the plain, the air's first light; its shadow settings are its own
+      // properties, read the next frame.
+      const sun = light.directional({
+        intensity: 10,
+        castShadow: true,
+        atmosphereSunIndex: 0,
+        shadowDistance: 0.5,
+        fieldShadowCascade: true,
+        fieldShadowDistance: 2000,
+        fieldShadowTraceDistance: 200,
+      });
+      world.scene.add(sun);
+
+      const ui = controls(
+        {
+          shadows: ['fields', 'maps'],
+          reach: [100, 3000, 2000, 50],
+          rayLength: [10, 400, 200, 5],
+          sunSize: [0.2, 4, 0.53, 0.01],
+          sunHeight: [2, 45, 7, 0.5],
+          sunBearing: [200, 340, 230, 1],
+        },
+        (values) => {
+          // The choice between the two is a setting of the view's shadows (`world.shadows`); the
+          // paged shadow maps draw every caster at every distance, and trace no field.
+          world.shadows = { shadowVirtualEnable: values.shadows === 'maps' };
+          sun.fieldShadowDistance = values.reach;
+          sun.fieldShadowTraceDistance = values.rayLength;
+          // The sun's disc: the wider, the wider each ray's cone and the softer the penumbra.
+          sun.angularRadius = math.degToRad(values.sunSize) / 2;
+          // `sunHeight` above the horizon, `sunBearing` from north toward east: at the default,
+          // from the south-west, the circle's shadow runs up the avenue.
+          const h = math.degToRad(values.sunHeight), b = math.degToRad(values.sunBearing);
+          sun.position.set(Math.sin(b) * Math.cos(h) * 100, Math.sin(h) * 100, -Math.cos(b) * Math.cos(h) * 100);
+          world.invalidate();
+        },
+      );
+
+      // What the shadows cost, measured. Opening a reader of the frame's time
+      // (`world.diagnostic.time.open`, one image in four) asks the device to time its passes; each
+      // sampled image's passes then come with the frame's metrics (`gpuPassMs`, a few images
+      // late), by label, each with its own share (`ownMs`). The distance-field cascade is the
+      // passes labelled `Trillion3D sun distance-field …`: the stones' lists for the sun's tiles,
+      // the trace and its upsample to the image. The shadow maps are every pass labelled `pagedShadow.…`:
+      // with the virtual maps, their pages, their drawing and the projection; with the classic
+      // ones, their half metre and the projection the cascade is laid into. And how long the
+      // tallest trilithon's shadow is, worked out from the sun's height: past the ray's length, a
+      // shadow traced through the fields is cut short.
+      const fieldTime = readout('fieldTime'), mapsTime = readout('mapsTime'), imageTime = readout('imageTime'), longest = readout('tallestShadow');
+      const printed = (ms) => (ms < 0.9995 ? `${(ms * 1000).toPrecision(3)} µs` : `${ms.toPrecision(3)} ms`);
+      const timeOf = (passes) => {
+        if (!passes.length) return say('none');
+        if (passes.some((pass) => pass.gpuMs == null)) return say('notMeasured');
+        return printed(passes.reduce((sum, pass) => sum + (pass.ownMs ?? pass.gpuMs), 0));
+      };
+      for (const shown of [fieldTime, mapsTime, imageTime]) shown(say('notMeasured'));
+      world.onFrame(({ metrics }) => {
+        const length = tallest / Math.tan(math.degToRad(ui.sunHeight));
+        longest(ui.shadows === 'fields' && length > ui.rayLength ? say('cut', { length: Math.round(length), ray: ui.rayLength }) : `${Math.round(length)} m`);
+        if (!metrics.gpuPassMs) return;
+        const passes = metrics.gpuPassMs.passes;
+        fieldTime(timeOf(passes.filter((pass) => pass.name.startsWith('Trillion3D sun distance-field'))));
+        mapsTime(timeOf(passes.filter((pass) => pass.name.startsWith('pagedShadow.'))));
+        imageTime(metrics.gpuFrameMs == null ? say('notMeasured') : printed(metrics.gpuFrameMs));
+      });
+
+      // The opening: from high over the plain, where the shadows of the far stones show, down to
+      // the south-east of the circle, its shadows and the far stones' running across the image.
+      world.controls.target.set(2, 2, -3);
+      world.controls.minDistance = 6;
+      world.controls.maxDistance = 900;
+      world.controls.maxPolarAngle = Math.PI / 2 - 0.03;
+      opening(world, (time) => {
+        const t = ease.inOut(time / 5), bearing = math.degToRad(205 - 65 * t), reach = 420 - 348 * t;
+        world.camera.position.set(Math.sin(bearing) * reach, 160 - 140 * t, -Math.cos(bearing) * reach);
+        return t < 1;
+      });
+      let timer = null;
+      addEventListener(
+        'pagehide',
+        () => {
+          timer?.close();
+          world.dispose();
+        },
+        { once: true },
+      );
+      // The reader arrives with the engine's diagnostics code, loaded on demand.
+      timer = await world.diagnostic.time.open({ every: 4 });
+    </script>
+  </body>
+</html>

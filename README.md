@@ -62,7 +62,7 @@ and eight minutes. Only their caches, 2.6 and 2.9 GB, are published.
 | `pnpm run docs:serve`         | Builds, then serves `dist/site/` cross-origin isolated (`PORT` overrides)      |
 | `pnpm run docs:dev`           | The same, rebuilding and reloading on each change of `site/` or the engine     |
 | `pnpm run docs:gallery`       | Regenerates the gallery's observatory and compiles its cache                   |
-| `pnpm run test:docs`          | Every unit test (`node --test`)                                                |
+| `pnpm run test:docs`          | Every unit test (`node --test`), the caches its page tests load compiled first |
 | `pnpm run validate`           | Every gate the CI runs, in its order                                           |
 | `pnpm run check:site-types`   | Type-checks `site/` against the engine                                         |
 | `pnpm run check:tools-types`  | Type-checks the scripts and tests                                              |
@@ -70,13 +70,14 @@ and eight minutes. Only their caches, 2.6 and 2.9 GB, are published.
 | `pnpm run check:i18n`         | Every language gives English's keys                                            |
 | `pnpm run check:translations` | Every translation follows its English (`--write`, `--accept <entry>`)          |
 | `pnpm run check:english`      | A ratchet on French words left in the code                                     |
+| `pnpm run check:names`        | No text names another engine, editor or library outside its allowed places     |
 | `pnpm run check:thumbnails`   | Lists the examples whose thumbnail is still to capture (a report)              |
 | `pnpm run check:docs-bundles` | Refuses a built file tracked by git                                            |
 
 ## Structure
 
 ```text
-site/app/        the portal (React): primitives ui/, layouts layout/, pages, editor
+site/app/        the portal (React): primitives ui/, layouts layout/, pages
 site/content/    entries, API reference translations, examples list; site/demos/ per-entry demos
 site/i18n/       the portal's words, one file a language; site/examples/i18n/ the examples' words
 site/examples/   one standalone page per example, and their kit (kit/)

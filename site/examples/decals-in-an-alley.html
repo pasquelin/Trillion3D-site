@@ -1,0 +1,229 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Decals in an alley</title>
+    <meta name="thumbnail" content="6" />
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #1c2233;
+      }
+      canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+    <script type="module">
+      import { createWorld, effect, geometry, light, loader, material, math, object } from '../runtime/engine.js';
+      import { controls, language, readout, words } from '../runtime/kit.js';
+      const say = words();
+
+      const world = createWorld('view', { controls: 'orbit' });
+      world.exposure = 1;
+      world.scene.background = math.color('#1c2233');
+
+      // The corner of an alley at dusk: a tiled floor and a brick wall, each a box with its colour
+      // and its relief. A decal lays its outputs over theirs, so the pictures are read once here.
+      const TEXTURES = '../assets/examples/compressed-textures/source/textures/';
+      const [tiles, tilesRelief, bricks, bricksRelief, signs] = await Promise.all([
+        loader.texture(`${TEXTURES}tiles.png`),
+        loader.data(`${TEXTURES}tiles-normal.png`),
+        loader.texture(`${TEXTURES}bricks.png`),
+        loader.data(`${TEXTURES}bricks-normal.png`),
+        loader.texture('../assets/examples/long-district/source/textures/signs.png'),
+      ]);
+      // A relief read as plain numbers, turned upright as its colour picture is.
+      tilesRelief.flipY = bricksRelief.flipY = true;
+      for (const map of [tiles, tilesRelief]) map.repeat.set(5, 3.5);
+      for (const map of [bricks, bricksRelief]) map.repeat.set(5, 2.25);
+      const floor = object.mesh(geometry.box(10, 0.2, 7), material.meshStandard({ map: tiles, normalMap: tilesRelief, roughness: 0.6 }));
+      floor.position.set(0, -0.1, 2);
+      const wall = object.mesh(geometry.box(10, 4.5, 0.3), material.meshStandard({ map: bricks, normalMap: bricksRelief, roughness: 0.85 }));
+      wall.position.set(0, 2.25, -0.15);
+      world.scene.add(floor, wall);
+      world.scene.add(
+        light.directional({ color: '#ffd2a0', intensity: 2.2, position: [-6, 7, 6], castShadow: false }),
+        light.hemisphere({ color: '#9fb6e0', groundColor: '#2a2420', intensity: 0.7 }),
+        light.point({ color: '#ffb46b', intensity: 22, intensityUnits: 'candelas', position: [1.6, 3.9, 1.6], distance: 12, castShadow: false }),
+      );
+      world.effects.add(effect.bloom({ intensity: 0.06 }));
+
+      // A decal is a box: a mesh that wears a decal material draws nothing of its own, and the
+      // engine projects its box along its own -z onto the opaque surfaces inside it, laying the
+      // material's outputs over theirs before they are lit. Its texture coordinates run across
+      // the box, (0, 0) at its corner (-x, -y). One on the wall faces it as it stands; one on the
+      // floor is turned down.
+      const decals = [];
+      function decal(size, look, [x, y, z], { onFloor = false, turn = 0, order = 0 } = {}) {
+        const mesh = object.mesh(geometry.box(...size), look);
+        mesh.position.set(x, y, z);
+        if (onFloor) mesh.rotation.set(-Math.PI / 2, 0, turn);
+        mesh.renderOrder = order;
+        world.scene.add(mesh);
+        decals.push({ mesh, size });
+        return mesh;
+      }
+
+      // Puddles: a graph of the decal domain. Noise over the world's position shapes the water,
+      // held inside each box by its distance from the centre; the water lays a dark base, a
+      // mirror's roughness and a flat normal that hides the tiles' relief, and a damp rim lays
+      // half of it.
+      const pool = material.graph('deferredDecal');
+      {
+        const g = pool, uv = g.texCoord(0);
+        const inside = g.saturate(g.multiply(g.subtract(0.5, g.length(g.subtract(uv, g.constant(0.5, 0.5)))), 5));
+        const lay = g.add(g.noise({ scale: 0.7, levels: 3, outputMin: 0, outputMax: 1, turbulence: false }), inside);
+        const water = g.saturate(g.multiply(g.subtract(lay, 1.25), 10));
+        const damp = g.multiply(g.saturate(g.multiply(g.subtract(lay, 1.05), 5)), 0.5);
+        g.output('baseColor', g.constant(0.03, 0.035, 0.04));
+        g.output('roughness', g.constant(0.04));
+        g.output('normal', g.constant(0, 0, 1));
+        g.output('opacity', g.max(water, damp));
+      }
+      const puddleLook = material.deferredDecal({ graph: pool });
+      const puddles = [
+        decal([2.8, 1.9, 0.3], puddleLook, [-1.7, 0, 2.7], { onFloor: true }),
+        decal([1.9, 1.4, 0.3], puddleLook, [2.4, 0, 3.8], { onFloor: true, turn: 0.4 }),
+        decal([1.3, 1, 0.3], puddleLook, [0.5, 0, 0.9], { onFloor: true, turn: -0.3 }),
+      ];
+
+      // Footprints: one graph for every print, a sole and a heel with tread lines, in mud. Someone
+      // crosses the alley every PERIOD seconds at a walk: each print appears as they reach it — the
+      // time the world has run, against how far along x the pixel lies — and fades out after LIFE
+      // seconds. No print is written by the page once laid: the graph alone makes them come and go.
+      const PERIOD = 13, LIFE = 6, SPEED = 1.25, START = -4.4, STEP = 0.62;
+      const prints = material.graph('deferredDecal');
+      {
+        const g = prints, uv = g.texCoord(0);
+        const blob = (cx, cy, rx, ry) => g.saturate(g.multiply(g.subtract(1, g.length(g.divide(g.subtract(uv, g.constant(cx, cy)), g.constant(rx, ry)))), 6));
+        const shape = g.max(blob(0.5, 0.64, 0.42, 0.34), blob(0.5, 0.2, 0.34, 0.17));
+        const tread = g.add(0.6, g.multiply(0.4, g.saturate(g.sine(g.multiply(g.componentMask(uv, 'g'), 9)))));
+        const age = g.subtract(g.fmod(g.time(), g.constant(PERIOD)), g.divide(g.subtract(g.componentMask(g.worldPosition(), 'r'), START), SPEED));
+        const fading = g.saturate(g.subtract(1, g.divide(age, LIFE)));
+        const fade = g.if(age, 0, fading, fading, g.constant(0));
+        g.output('baseColor', g.constant(0.07, 0.05, 0.035));
+        g.output('roughness', g.constant(0.95));
+        g.output('opacity', g.multiply(g.multiply(shape, tread), g.multiply(fade, 0.85)));
+      }
+      const printLook = material.deferredDecal({ graph: prints });
+      const steps = [];
+      for (let k = 0; START + k * STEP <= 4.4; k++) {
+        const x = START + k * STEP;
+        // Left, right: each print a hand's width off the walker's line, pointing the way they go.
+        steps.push(decal([0.13, 0.3, 0.3], printLook, [x, 0, 2.3 + 0.25 * Math.sin(x * 0.5) + (k % 2 ? 0.11 : -0.11)], { onFloor: true, turn: -Math.PI / 2 + 0.06 * (k % 2 ? 1 : -1), order: 1 }));
+      }
+
+      // A sign and a poster: tiles of the long district's test chart, one picture of four by four
+      // read through each box's own corner of it. The sign glows: its emission, added to the lit
+      // image, follows the `glow` parameter, written in place with no compile.
+      const panel = (column, row, glows) => {
+        const g = material.graph('deferredDecal'), uv = g.texCoord(0);
+        // The tile's own square, a little inside its edges so the next tile never bleeds in.
+        const inTile = g.add(g.multiply(g.add(g.multiply(uv, 0.94), 0.03), 0.25), g.constant(column / 4, (3 - row) / 4));
+        const colour = g.channel(g.textureSample(signs, { uv: inTile }), 'rgb');
+        g.output('baseColor', colour);
+        g.output('roughness', g.constant(glows ? 0.3 : 0.75));
+        if (glows) g.output('emissive', g.multiply(colour, g.scalarParameter('glow', 3)));
+        g.output('opacity', g.constant(1));
+        return g;
+      };
+      const glowing = panel(3, 2, true);
+      decal([1.5, 1.5, 0.4], material.deferredDecal({ graph: glowing }), [-3, 2.5, 0]);
+      decal([1.3, 1.3, 0.4], material.deferredDecal({ graph: panel(2, 3, false) }), [1.1, 1.9, 0], { order: 2 });
+
+      // Graffiti sprayed partly over the poster: two wavy strokes worked out from the box's own
+      // coordinates, the first magenta to orange in a black rim over a thinner cyan one, grained
+      // by a fine noise. It is laid `alphaComposite`, as spray is: its outputs are already
+      // multiplied by their coverage and added to what lies under them, the wall's relief kept.
+      const spray = material.graph('deferredDecal');
+      {
+        const g = spray, uv = g.texCoord(0), u = g.componentMask(uv, 'r'), v = g.componentMask(uv, 'g');
+        const away = (centre, amplitude, turns, phase) => g.abs(g.subtract(v, g.add(centre, g.multiply(amplitude, g.sine(g.add(g.multiply(u, turns), phase))))));
+        const within = (distance, width) => g.saturate(g.multiply(g.subtract(width, distance), 40));
+        const ends = g.saturate(g.multiply(g.min(g.subtract(u, 0.05), g.subtract(0.95, u)), 20));
+        const grain = g.noise({ scale: 30, levels: 2, outputMin: 0.8, outputMax: 1, turbulence: false });
+        const first = away(0.56, 0.17, 1.6, 0), second = away(0.3, 0.1, 2.3, 0.3);
+        const over = g.multiply(within(first, 0.1), ends), under = g.multiply(within(second, 0.05), ends);
+        const hue = g.multiply(g.lerp(g.constant(0.9, 0.05, 0.45), g.constant(1, 0.45, 0.02), u), within(first, 0.068));
+        const colour = g.add(g.multiply(hue, over), g.multiply(g.multiply(g.constant(0.05, 0.75, 0.85), under), g.subtract(1, over)));
+        const coverage = g.add(over, g.multiply(under, g.subtract(1, over)));
+        g.output('baseColor', g.multiply(colour, grain));
+        g.output('roughness', g.multiply(g.multiply(coverage, grain), 0.4));
+        g.output('opacity', g.multiply(coverage, grain));
+      }
+      const graffiti = decal([3.4, 1.5, 0.4], material.deferredDecal({ graph: spray, blending: 'alphaComposite' }), [2.6, 1.5, 0], { order: 3 });
+
+      // A sheet of paper the wind pushes across the floor: a plain decal, its colour laid by its
+      // opacity, no graph. The page moves its mesh; the world writes the decal again where it is.
+      const sheet = decal([0.3, 0.42, 0.3], material.deferredDecal({ color: '#efe9d8', opacity: 0.95 }), [0, 0, 2], { onFloor: true, order: 4 });
+
+      // Each decal's box drawn as a guide, on demand: a unit cube's twelve edges, placed by the
+      // mesh's world and stretched to its box.
+      const cube = [];
+      for (const [a, b] of [[0, 1], [1, 3], [3, 2], [2, 0], [4, 5], [5, 7], [7, 6], [6, 4], [0, 4], [1, 5], [2, 6], [3, 7]])
+        for (const c of [a, b]) cube.push((c & 1) - 0.5, ((c >> 1) & 1) - 0.5, ((c >> 2) & 1) - 0.5);
+      const stretch = math.matrix4(), placed = math.matrix4();
+      for (const each of decals) each.box = world.guides.lines({ positions: cube, color: '#7fe3ff', width: 1.5 }).setVisible(false);
+      const showBox = ({ mesh, size, box }, shown) => {
+        mesh.updateMatrixWorld();
+        box.setTransform(placed.copy(mesh.matrixWorld).multiply(stretch.makeScale(size[0], size[1], size[2]))).setVisible(shown && mesh.visible);
+      };
+      const showBoxes = (shown) => {
+        for (const each of decals) showBox(each, shown);
+      };
+
+      let ordered = null;
+      const ui = controls(
+        {
+          glow: [0, 8, 3, 0.1],
+          graffitiOnTop: true,
+          footprints: true,
+          puddles: true,
+          wind: true,
+          boxes: false,
+        },
+        (values) => {
+          glowing.set('glow', values.glow);
+          // Of two decals over one pixel, the one of the greater `renderOrder` — the decal's
+          // `sortOrder` — is laid last.
+          graffiti.renderOrder = values.graffitiOnTop ? 3 : 1;
+          ordered?.(say(values.graffitiOnTop ? 'graffitiLast' : 'posterLast'));
+          for (const step of steps) step.visible = values.footprints;
+          for (const puddle of puddles) puddle.visible = values.puddles;
+          showBoxes(values.boxes);
+          world.invalidate();
+        },
+      );
+      readout('decals')(decals.length.toLocaleString(language()));
+      readout('graphs')(new Set(decals.map(({ mesh }) => mesh.material.graph).filter(Boolean)).size.toLocaleString(language()));
+      ordered = readout('laidLast');
+      ordered(say(ui.graffitiOnTop ? 'graffitiLast' : 'posterLast'));
+
+      // The sheet's drift, placed before each image and a next one asked while it drifts. The
+      // prints need no frame of the page's: a decal whose graph reads the time has the engine
+      // draw every image.
+      const sheetBox = decals.find(({ mesh }) => mesh === sheet);
+      world.beforeFrame(({ time }) => {
+        if (!ui.wind) return;
+        sheet.position.set(3.6 * Math.sin(time * 0.21), 0, 2.5 + 1.4 * Math.sin(time * 0.37 + 1));
+        sheet.rotation.z = 0.7 * time;
+        if (ui.boxes) showBox(sheetBox, true);
+      });
+      world.onFrame(() => ui.wind && world.invalidate());
+
+      world.camera.position.set(2.4, 2.7, 7.6);
+      world.controls.target.set(0, 1.2, 0.8);
+      world.controls.minDistance = 2;
+      world.controls.maxDistance = 14;
+      world.controls.maxPolarAngle = Math.PI / 2 - 0.05;
+      addEventListener('pagehide', () => world.dispose(), { once: true });
+    </script>
+  </body>
+</html>

@@ -1,0 +1,219 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>In the water</title>
+    <meta name="thumbnail" content="6" />
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #cfd6de;
+      }
+      canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+      }
+      p {
+        position: absolute;
+        bottom: 0;
+        margin: 0.5rem;
+        color: white;
+        font: 12px system-ui;
+      }
+      a {
+        color: inherit;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+    <p>
+      Hero © Alban Pasquelin —
+      <a href="https://polyformproject.org/licenses/noncommercial/1.0.0/">PolyForm Noncommercial 1.0.0</a>.
+    </p>
+    <script type="module">
+      import { animation, createWorld, geometry, light, material, math, object, ragdollBehaviour, texture, wrap } from '../runtime/engine.js';
+      import { controls, language, readout, seeded, stage, words } from '../runtime/kit.js';
+      const say = words();
+      const metres = (value, digits = 1) => value.toLocaleString(language(), { minimumFractionDigits: digits, maximumFractionDigits: digits });
+
+      // One feature: water — the world's (`world.physics.water`), which bears each part up by the
+      // water it displaces and slows what moves through it. 'buoyancy' (`ragdoll.act('afloat')`)
+      // floats it up off its feet. 'underwater' lets it sink through deep water it is heavier
+      // than. 'swim' (`ragdoll.act('swim')`, afloat on its own) swims a head-up breaststroke.
+      const ROWS = ['buoyancy', 'underwater', 'swim'].map((id) => ragdollBehaviour(id));
+
+      const world = createWorld('view', { controls: 'orbit', physics: true });
+      world.exposure = 1;
+      stage(world, { geometry, light, material, math, object, texture, wrap }, { width: 14, depth: 8, height: 8 });
+      const random = seeded(11);
+
+      // Hero facing along the tank (+x), on its idle clip.
+      const model = await world.scene.load('../assets/examples/hero/cache/native/full/manifest.json');
+      const clip = (name) => model.animations.find((each) => each.name === name);
+      animation.createMixer(model).clipAction(clip('idle')).play();
+      model.rotation.y = Math.PI / 2;
+      const ragdoll = await model.ragdoll();
+      ragdoll.mode = 'active';
+      ragdoll.getUpClips = { faceUp: clip('getUpFaceUp'), faceDown: clip('getUpFaceDown') };
+      const { height } = ragdoll.measures;
+      const HEAD = ragdoll.part('head');
+      // Its density, kg/m³: its parts' masses over their capsules' volume, at its scale.
+      const volume = ({ radius: r, halfHeight: h }) => Math.PI * r * r * (2 * h + (4 / 3) * r) * model.scale.x ** 3;
+      const DENSITY = ragdoll.asset.parts.reduce((sum, part) => sum + part.mass, 0) / ragdoll.asset.parts.reduce((sum, part) => sum + volume(part), 0);
+
+      // WHAT EACH BEHAVIOUR'S SCENE HOLDS (`row.needs`, in Hero's heights): water `lift` times as
+      // dense as Hero, its surface `up` heights over its soles; for one that starts falling
+      // (`row.from`), a drop, let go that high above the bottom. A swim starts at the tank's left end.
+      const LENGTH = 8,
+        WIDTH = 2.4;
+      const need = (row, kind) => row.needs.find((each) => each.kind === kind);
+      const dropOf = (row) => (row.from === 'falling' ? (need(row, 'drop')?.height ?? 0) * height : 0);
+      const levelOf = (row) => dropOf(row) + need(row, 'water').up * height;
+      const startOf = (row) => (Object.hasOwn(row.params, 'toward') ? -LENGTH / 2 + 1 : 0);
+
+      // THE TANK, as deep as the deepest of them needs: glass panes, static bodies that keep the
+      // body in, on steel posts. `fill` lays the world's water at a row's level and density —
+      // still, no waves —, drawn as a tinted box stretched to it; drained, none.
+      const TALL = Math.max(...ROWS.map(levelOf)) + 0.4;
+      const glass = material.meshStandard({ color: '#d8eef2', roughness: 0.04, transparent: true, opacity: 0.1, depthWrite: false });
+      const steel = material.meshStandard({ color: '#3d4b59', roughness: 0.45, metalness: 0.7 });
+      const piece = (w, d, x, z, look, solid) => {
+        const mesh = object.mesh(geometry.box(w, TALL, d), look);
+        mesh.position.set(x, TALL / 2, z);
+        mesh.castShadow = !solid;
+        if (solid) mesh.physics = 'static';
+        world.scene.add(mesh);
+      };
+      for (const z of [-WIDTH / 2, WIDTH / 2]) piece(LENGTH, 0.04, 0, z, glass, true);
+      for (const x of [-LENGTH / 2, LENGTH / 2]) piece(0.04, WIDTH, x, 0, glass, true);
+      for (const x of [-LENGTH / 2, LENGTH / 2]) for (const z of [-WIDTH / 2, WIDTH / 2]) piece(0.08, 0.08, x, z, steel, false);
+      const waterLook = material.meshStandard({ color: '#1d6f86', roughness: 0.06, transparent: true, opacity: 0.3, depthWrite: false, side: 'double' });
+      const water = object.mesh(geometry.box(LENGTH - 0.02, 1, WIDTH - 0.02), waterLook);
+      water.castShadow = false;
+      world.scene.add(water);
+      let level = 0;
+      const fill = (row) => {
+        level = row ? levelOf(row) : 0;
+        water.visible = level > 0;
+        water.scale.y = Math.max(0.01, level);
+        water.position.y = level / 2;
+        world.physics.water = row ? { waves: [], level, density: need(row, 'water').lift * DENSITY } : null;
+      };
+      fill(null);
+      // Bubbles from Hero's head while it is under, each rising to the surface.
+      const bubbleShape = geometry.sphere(1, 10, 8);
+      const bubbleLook = material.meshStandard({ color: '#eefcff', roughness: 0.1, transparent: true, opacity: 0.55, depthWrite: false });
+      const bubbles = Array.from({ length: 24 }, () => {
+        const bubble = object.mesh(bubbleShape, bubbleLook);
+        bubble.castShadow = bubble.visible = false;
+        world.scene.add(bubble);
+        return bubble;
+      });
+      let puff = 0,
+        next = 0;
+
+      // Hero put at `x` on the bottom, `y` above it: its bodies set at once on its clip where the
+      // model now stands (`'animated'`), then active a moment later, when `then` runs.
+      let then = null,
+        wait = 0;
+      const place = (x, y, run) => {
+        for (const { trigger } of ROWS) ragdoll.act(trigger.act, null);
+        model.position.set(x, y, 0);
+        ragdoll.mode = 'animated';
+        then = run;
+        wait = 0.15;
+      };
+
+      // INTO THE WATER: the tank filled as the behaviour needs, Hero where it starts, then the
+      // behaviour played whole from the catalogue (`ragdoll.show`): its act, in the world's water.
+      let row = ROWS[0],
+        playing = false;
+      const start = math.vector3();
+      const play = () => {
+        row = ragdollBehaviour(ui.behaviour);
+        playing = true;
+        fill(row);
+        start.set(startOf(row), 0, 0);
+        place(startOf(row), dropOf(row), () => {
+          ragdoll.show(row.id);
+          start.copy(ragdoll.parts[0].position);
+        });
+      };
+      // The tank drained, Hero back on its feet in the middle.
+      const reset = () => {
+        playing = false;
+        fill(null);
+        place(0, 0, () => {});
+      };
+
+      const ui = controls(
+        {
+          behaviour: ROWS.map((each) => each.id),
+          dive: () => play(),
+          reset: () => reset(),
+        },
+        (values, key) => key === 'behaviour' && play(),
+      );
+      // The keys the banner names: Space plays the behaviour chosen, R resets.
+      addEventListener('keydown', (event) => {
+        if (event.repeat) return;
+        if (event.code === 'Space') {
+          event.preventDefault();
+          play();
+        } else if (event.code === 'KeyR') reset();
+      });
+
+      // One line: where it is in the water — afloat, sinking and how fast, swimming and how far.
+      const state = readout('state');
+      const head = math.vector3();
+      let played = false,
+        lastY = 0,
+        sinking = 0;
+      world.onFrame(({ delta, time }) => {
+        // On load, the first behaviour plays once by itself.
+        if (!played && time > 1.5) {
+          played = true;
+          play();
+        }
+        if (then && (wait -= delta) <= 0) {
+          ragdoll.mode = 'active';
+          const run = then;
+          then = null;
+          run();
+        }
+        // Its head's middle (its capsule's, `ragdoll.asset.parts`), and how deep under it is.
+        head.fromArray(ragdoll.asset.parts[HEAD.index].center).applyQuaternion(HEAD.quaternion).add(HEAD.position);
+        const under = level - head.y;
+        if ((puff -= delta) <= 0 && under > 0.1) {
+          puff = 0.15 + random() * 0.35;
+          const bubble = bubbles[next++ % bubbles.length];
+          bubble.position.copy(head);
+          bubble.scale.setScalar(0.01 + random() * 0.015);
+          bubble.visible = true;
+        }
+        for (const bubble of bubbles) if (bubble.visible && (bubble.position.y += 0.4 * delta) > level) bubble.visible = false;
+        const hips = ragdoll.parts[0].position;
+        if (delta > 0) sinking += 0.1 * ((lastY - hips.y) / delta - sinking);
+        lastY = hips.y;
+        if (!playing) return state(say('dry'));
+        if (!ragdoll.is('floating')) return state(say('bottom'));
+        const far = Math.hypot(hips.x - start.x, hips.z - start.z);
+        if (row.id === 'swim') state(say('swimming', { far: metres(far) }));
+        else if (row.id === 'underwater') state(say(sinking > 0.03 ? 'sinking' : 'resting', { speed: metres(sinking, 2), depth: metres(under) }));
+        else state(say(under > 0.05 ? 'afloatUnder' : 'afloat', { depth: metres(under) }));
+      });
+
+      // From the tank's side, through the glass, a little above the bottom.
+      world.camera.position.set(1.2, 2.2, 8.6);
+      world.controls.target.set(-0.4, 1.4, 0);
+      world.controls.minDistance = 2;
+      world.controls.maxDistance = 20;
+      world.controls.maxPolarAngle = Math.PI / 2 - 0.05;
+      addEventListener('pagehide', () => world.dispose(), { once: true });
+    </script>
+  </body>
+</html>

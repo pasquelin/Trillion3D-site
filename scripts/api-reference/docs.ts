@@ -94,7 +94,10 @@ export function readDoc(symbol: ts.Symbol, checker: ts.TypeChecker, owner?: ts.S
   }
   const codes = tags.some((candidate) => candidate.name === 'errorCodes')
     ? ENGINE_ERROR_CODES.flatMap((names) =>
-        names.map((code): [string, string] => [code, ENGINE_ERROR_MEANINGS[names[0]]]),
+        names.map((code): [string, string] => [
+          code,
+          ENGINE_ERROR_MEANINGS[code] ?? ENGINE_ERROR_MEANINGS[names[0]],
+        ]),
       )
     : []
   const text = found

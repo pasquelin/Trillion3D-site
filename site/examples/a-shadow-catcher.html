@@ -1,0 +1,239 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>A shadow catcher</title>
+    <meta name="thumbnail" content="3" />
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #3c4a5c;
+      }
+      canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+      }
+      p {
+        position: absolute;
+        bottom: 0;
+        margin: 0.5rem;
+        color: white;
+        font: 12px system-ui;
+      }
+      a {
+        color: inherit;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+    <p>
+      Hero © Alban Pasquelin —
+      <a href="https://polyformproject.org/licenses/noncommercial/1.0.0/">PolyForm Noncommercial 1.0.0</a>.
+    </p>
+    <script type="module">
+      import { animation, buffer, createWorld, geometry, light, loader, material, object, side, texture } from '../runtime/engine.js';
+      import { controls, irradianceAt, luminance, onClick, panoramaDirection, projectBands, readout, srgbByte } from '../runtime/kit.js';
+
+      // One idea: a floor that is not drawn, but catches the shadows that fall on it
+      // (`material.shadow`). Each of its pixels takes its `color` at its
+      // `opacity` times the share of the shadowed lights' light a shadow takes away there: nothing
+      // where the sun reaches it, and the photograph behind shows through. So a figure stands on a
+      // photographed ground, and its shadow falls on the photograph.
+
+      // THE PHOTOGRAPH: a plain under a high sun, every direction at once, in a Radiance .hdr file
+      // whose pixels are light itself (`lit-by-an-hdr-image` reads the same). Rows of four bytes,
+      // red, green, blue and a shared exponent, run-length coded channel by channel.
+      function decodeHdr(bytes) {
+        bytes = new Uint8Array(bytes);
+        let at = 0;
+        const line = () => {
+          let text = '';
+          while (at < bytes.length && bytes[at] !== 10) text += String.fromCharCode(bytes[at++]);
+          at++;
+          return text;
+        };
+        while (line() !== '');
+        const [, height, width] = /-Y (\d+) \+X (\d+)/.exec(line()).map(Number);
+        const pixels = new Float32Array(width * height * 3), row = new Uint8Array(width * 4);
+        for (let y = 0; y < height; y++) {
+          at += 4;
+          for (let channel = 0; channel < 4; channel++)
+            for (let x = 0; x < width; ) {
+              let count = bytes[at++];
+              if (count > 128) {
+                count -= 128;
+                const value = bytes[at++];
+                while (count--) row[x++ * 4 + channel] = value;
+              } else while (count--) row[x++ * 4 + channel] = bytes[at++];
+            }
+          for (let x = 0; x < width; x++) {
+            const scale = row[x * 4 + 3] ? 2 ** (row[x * 4 + 3] - 136) : 0;
+            for (let c = 0; c < 3; c++) pixels[(y * width + x) * 3 + c] = row[x * 4 + c] * scale;
+          }
+        }
+        return { width, height, pixels };
+      }
+      const { width, height, pixels } = decodeHdr(await loader.file('../assets/examples/lit-by-an-hdr-image/plains.hdr', 'arraybuffer'));
+
+      // ITS LIGHT, read once. The middle of its pixels sets the exposure; the sun is the pixels far
+      // brighter than the sky: each is cut down to that bound, and what it held above it, times the
+      // solid angle it covers, is the sun's light, along its direction.
+      const area = (y) => Math.sin(((y + 0.5) / height) * Math.PI) * (Math.PI / height) * ((2 * Math.PI) / width);
+      const some = [];
+      let brightest = 0;
+      for (let k = 0; k < width * height; k++) {
+        const l = luminance(pixels, k * 3);
+        brightest = Math.max(brightest, l);
+        if (k % 7 === 0) some.push(l);
+      }
+      some.sort((a, b) => a - b);
+      const typical = some[some.length >> 1], high = some[Math.floor(some.length * 0.995)], bound = Math.max(high * 8, brightest * 0.05);
+      const sunLight = [0, 0, 0], axis = [0, 0, 0];
+      for (let k = 0; k < width * height; k++) {
+        const l = luminance(pixels, k * 3), y = Math.floor(k / width);
+        if (l <= bound) continue;
+        const d = panoramaDirection(((k % width) + 0.5) / width, (y + 0.5) / height);
+        for (let c = 0; c < 3; c++) {
+          sunLight[c] += pixels[k * 3 + c] * (1 - bound / l) * area(y);
+          axis[c] += d[c] * (l - bound) * area(y);
+          pixels[k * 3 + c] *= bound / l;
+        }
+      }
+      const toSun = axis.map((v) => v / Math.hypot(...axis));
+
+      const world = createWorld('view', { controls: 'orbit' });
+      world.exposure = 0.18 / typical;
+      world.camera.far = 300;
+
+      // THE BACKDROP: the picture on a sphere round the eye, 1.7 m up, as the camera stood; under
+      // the horizon each direction is followed down to the ground (y = 0), so the photographed
+      // ground lies flat under Hero's feet instead of at infinity. Stored in 8-bit sRGB at a level
+      // that clips only the sun, shown unlit (its `emissive`, at that level: light again), and it
+      // casts no shadow.
+      const EYE = 1.7, RADIUS = 80, ROWS = 96, COLUMNS = 160, level = high * 1.5;
+      const canvas = document.createElement('canvas');
+      canvas.width = width;
+      canvas.height = height;
+      const brush = canvas.getContext('2d'), image = brush.createImageData(width, height);
+      for (let k = 0; k < width * height; k++) {
+        for (let c = 0; c < 3; c++) image.data[k * 4 + c] = srgbByte(pixels[k * 3 + c] / level);
+        image.data[k * 4 + 3] = 255;
+      }
+      brush.putImageData(image, 0, 0);
+      const at = [], uv = [], up = [], index = [];
+      for (let i = 0; i <= ROWS; i++)
+        for (let j = 0; j <= COLUMNS; j++) {
+          const v = i / ROWS, [x, y, z] = panoramaDirection(j / COLUMNS, v), reach = y < 0 ? Math.min(RADIUS, EYE / -y) : RADIUS;
+          at.push(x * reach, EYE + y * reach, z * reach);
+          uv.push(j / COLUMNS, 1 - v);
+          up.push(0, 1, 0);
+        }
+      for (let i = 0; i < ROWS; i++)
+        for (let j = 0; j < COLUMNS; j++) {
+          const a = i * (COLUMNS + 1) + j, b = a + COLUMNS + 1;
+          index.push(a, b, b + 1, a, b + 1, a + 1);
+        }
+      const backdrop = object.mesh(
+        geometry.createBuffer({ position: buffer.float32(at, 3), uv: buffer.float32(uv, 2), normal: buffer.float32(up, 3), index: buffer.uint32(index, 1) }),
+        material.meshLambert({ color: '#000000', emissive: '#ffffff', emissiveMap: texture.canvas(canvas), emissiveIntensity: level, side: side.double }),
+      );
+      backdrop.castShadow = false;
+
+      // THE LIGHT on Hero is the picture's: its sun a directional light from where it is painted,
+      // with its shadows; the rest of the sky a probe of nine bands (`light.probe`), the picture
+      // averaged in cells of the kit's grid and projected on them (`projectBands`).
+      const strength = Math.max(...sunLight);
+      const sun = light.directional({ castShadow: true, intensity: strength, color: sunLight.map((c) => c / strength) });
+      sun.position.set(toSun[0] * 20, toSun[1] * 20, toSun[2] * 20);
+      const cellRows = height >> 4, cellColumns = width >> 4;
+      const sh = projectBands((_, row, column) => {
+        const mean = [0, 0, 0];
+        for (let y = row * 16; y < row * 16 + 16; y++)
+          for (let x = column * 16; x < column * 16 + 16; x++) for (let c = 0; c < 3; c++) mean[c] += pixels[(y * width + x) * 3 + c] / 256;
+        return mean;
+      }, cellRows, cellColumns);
+      // What reaches the ground in the sun: the sun's light at its height and the sky's
+      // (`irradianceAt`). In the shade only the sky's is left: a shadow takes away the sun's share,
+      // which is the catcher's opacity at first.
+      const fromSun = luminance(sunLight) * Math.max(0, toSun[1]), share = fromSun / (fromSun + luminance(irradianceAt(sh, [0, 1, 0])));
+
+      // THE CATCHER: a disc a hair over the photographed ground, black at the sun's share, and the
+      // same disc in plain grey, to see where it is.
+      const disc = geometry.circle(6, 96).rotateX(-Math.PI / 2);
+      const catcher = object.mesh(disc, material.shadow({ color: '#000000', opacity: share }));
+      const plain = object.mesh(disc, material.meshStandard({ color: '#8c8c88', roughness: 0.9 }));
+      catcher.position.y = plain.position.y = 0.004;
+      plain.visible = false;
+      world.scene.add(backdrop, sun, light.probe({ sh }), catcher, plain);
+
+      // The camera a quarter-turn from the sun and a little toward it, so the shadow falls across
+      // the view; Hero on the disc, turned to face it, its idle clip playing.
+      const flat = Math.hypot(toSun[0], toSun[2]) || 1, sx = toSun[0] / flat, sz = toSun[2] / flat;
+      const ex = -sz + 0.6 * sx, ez = sx + 0.6 * sz, eye = Math.hypot(ex, ez);
+      world.camera.position.set((ex / eye) * 4, 1.5, (ez / eye) * 4);
+      world.controls.target.set(0, 0.85, 0);
+      world.controls.minDistance = 1.8;
+      world.controls.maxDistance = 9;
+      world.controls.maxPolarAngle = Math.PI / 2 - 0.08;
+      const model = await world.scene.load('../assets/examples/hero/cache/native/full/manifest.json');
+      model.rotation.y = Math.atan2(ex, ez);
+      const clip = (name) => model.animations.find((each) => each.name === name);
+      const mixer = animation.createMixer(model);
+      mixer.play(clip('idle'));
+
+      // The wave: its clip once over the idle (`playMontage`), the arm's shadow swinging on the
+      // ground. R lets it go.
+      let waving = null;
+      const wave = () => (waving = mixer.playMontage(clip('wave'), { blendIn: 0.3, blendOut: 0.4 }));
+      const reset = () => {
+        waving?.fadeOut(0.3);
+        waving = null;
+      };
+
+      // The panel: what the floor is — the catcher, nothing (Hero stands on air), or a plain
+      // floor that hides the photograph —, how dark a shadow it lays (its `opacity`) and in what
+      // colour (its `color`). Both are values the catcher reads at the next frame.
+      controls(
+        {
+          floor: ['catcher', 'none', 'plain'],
+          darkness: [0, 1, Math.round(share * 100) / 100, 0.01],
+          colour: '#000000',
+          wave: () => wave(),
+          reset: () => reset(),
+        },
+        (values) => {
+          catcher.visible = values.floor === 'catcher';
+          plain.visible = values.floor === 'plain';
+          catcher.material.opacity = values.darkness;
+          catcher.material.color.set(values.colour);
+          world.invalidate();
+        },
+      );
+      readout('sunShare')(`${Math.round(share * 100)} %`);
+
+      // A click (not a drag) waves; so does Space, and R resets.
+      onClick(world.canvas, () => wave());
+      addEventListener('keydown', (event) => {
+        if (event.repeat) return;
+        if (event.code === 'Space') {
+          event.preventDefault();
+          wave();
+        } else if (event.code === 'KeyR') reset();
+      });
+      addEventListener('pagehide', () => world.dispose(), { once: true });
+
+      // Once by itself, a moment after it stands; then it waits for you.
+      let since = 0;
+      const first = world.onFrame(({ delta }) => {
+        since += delta;
+        if (since < 1.5) return;
+        first();
+        if (!waving) wave();
+      });
+    </script>
+  </body>
+</html>

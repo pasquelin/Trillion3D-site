@@ -1,0 +1,188 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Transparency without sorting</title>
+    <meta name="thumbnail" content="4" />
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #cfc9c0;
+      }
+      canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+    <script type="module">
+      import { createWorld, effect, geometry, light, material, math, object } from '../runtime/engine.js';
+      import { controls, readout, words } from '../runtime/kit.js';
+
+      const say = words();
+      // `oitSortedPixels` is the project switch of the per-pixel sorted translucency (order-independent
+      // transparency): read once, when the session opens, because the programs of
+      // the see-through surfaces are compiled with the stage that collects their fragments. It
+      // goes to `createWorld`, not to a later setting.
+      const world = createWorld('view', { controls: 'orbit', oitSortedPixels: true });
+      world.exposure = 1;
+      world.scene.background = math.color('#cfc9c0');
+
+      // A gallery: a pale floor and wall, a white plinth.
+      const floor = object.mesh(geometry.box(40, 0.2, 40), material.meshStandard({ color: '#d9d3c9', roughness: 0.8 }));
+      floor.position.y = -0.1;
+      const wall = object.mesh(geometry.box(40, 14, 0.2), material.meshStandard({ color: '#d4cdc2', roughness: 0.92 }));
+      wall.position.set(0, 7, -4.5);
+      const plinth = object.mesh(geometry.box(0.9, 0.9, 0.9), material.meshStandard({ color: '#f1eee8', roughness: 0.7 }));
+      plinth.position.y = 0.45;
+      world.scene.add(floor, wall, plinth);
+
+      // On it, an armillary orb: twenty discs of tinted glass, each held in a brass ring, all
+      // turned about the one vertical axis. Every disc crosses every other along that axis, so no
+      // order of the discs is right for the whole image: a disc is in front of its neighbour on
+      // one side of the axis and behind it on the other.
+      const brass = material.meshStandard({ color: '#c9a25a', metalness: 1, roughness: 0.28 });
+      const RADIUS = 0.62, CENTRE = 1 + RADIUS;
+      const rod = object.mesh(geometry.cylinder(0.012, 0.012, 2 * RADIUS + 0.16, 16), brass);
+      rod.position.y = CENTRE;
+      const foot = object.mesh(geometry.cylinder(0.05, 0.11, 0.1, 48), brass);
+      foot.position.y = 0.95;
+      const cap = object.mesh(geometry.sphere(0.025, 24, 16), brass);
+      cap.position.y = CENTRE + RADIUS + 0.08;
+      world.scene.add(rod, foot, cap);
+
+      const orb = object.group();
+      orb.position.y = CENTRE;
+      const COUNT = 20;
+      const disc = geometry.circle(RADIUS, 96);
+      const ring = geometry.torus(RADIUS, 0.005, 8, 160);
+      const glasses = [];
+      for (let k = 0; k < COUNT; k++) {
+        // A blended surface (`transparent`, `blending` 'normal' by default) seen from both sides
+        // (`side: 'double'`): one layer a pixel for each disc, twenty over the axis. A blended
+        // surface writes no depth, so before any sorting two discs are told apart only by the
+        // order they are drawn in. Lit `'forward'` (`litFrom`): each light evaluated
+        // at each pixel of the glass.
+        const glass = material.meshStandard({
+          color: math.color().setHSL(k / COUNT, 0.8, 0.5),
+          roughness: 0.08,
+          transparent: true,
+          opacity: 0.45,
+          side: 'double',
+          depthWrite: false,
+          litFrom: 'forward',
+        });
+        const sheet = object.mesh(disc, glass);
+        sheet.add(object.mesh(ring, brass));
+        const turn = (k / COUNT) * Math.PI;
+        sheet.rotation.y = turn;
+        // Each disc stands between 1.5 and 7.5 cm off the axis along its own normal, so that no two
+        // share a centre: the order by object then changes as the orb turns, as it would for any
+        // set of objects that cross.
+        const off = (k % 2 ? 1 : -1) * 0.015 * (1 + (k % 5));
+        sheet.position.set(Math.sin(turn) * off, 0, Math.cos(turn) * off);
+        orb.add(sheet);
+        glasses.push(glass);
+      }
+      world.scene.add(orb);
+
+      // A high sun through a skylight casts the rings' shadow on the wall, and the sky's light
+      // fills the room. Two lights only: every disc is lit at each of its pixels by each light,
+      // twenty layers deep at the axis, so each light more is paid twenty times there.
+      world.scene.add(light.directional({ intensity: 2.4, color: '#fff3e2', position: [-3, 7, 4], castShadow: true }));
+      world.scene.add(light.hemisphere({ color: '#eef2ff', groundColor: '#9a8c7a', intensity: 1 }));
+      world.effects.add(effect.bloom({ intensity: 0.04 }));
+
+      // The orb in the middle of the view, its cap clear of the banner.
+      world.camera.position.set(0.4, 2.0, 3.1);
+      world.controls.target.set(0, CENTRE, 0);
+      world.controls.minDistance = 1.4;
+      world.controls.maxDistance = 8;
+      world.controls.maxPolarAngle = Math.PI / 2 - 0.05;
+      world.controls.update();
+
+      // The sorting needs the fragment stage to bind ten storage buffers: the engine's eight, and
+      // the two the fragments are collected in. A device that grants fewer keeps the layers in the
+      // order they are drawn. The engine asks the adapter for all it offers, so the adapter's
+      // limits are the device's.
+      const adapter = await navigator.gpu?.requestAdapter();
+      const limits = adapter?.limits;
+      const buffers = Math.min(limits?.maxStorageBuffersPerShaderStage ?? 8, limits?.maxStorageBuffersInFragmentStage ?? Infinity);
+      const sorts = buffers >= 10;
+
+      // The switch: `world.orderIndependentTranslucency` writes the run-time settings, read by the
+      // next image. `oitSortedPixelsEnable` sorts the layers per pixel: each fragment of a
+      // see-through layer is kept, with its light, its transmittance and its depth, in a short list
+      // its pixel holds, and the lists are composed front to back once every layer is drawn. Off,
+      // the layers blend in the order they are drawn, objects sorted far to near by the distance
+      // from the eye to their box's centre. `oitMaxSampleCount` is how many fragments a pixel
+      // keeps in depth order, from 1 to 16; the engine rounds it down to a square, the fragments
+      // tiling a square of texels, so the slider sets the square's side (1 to 4) and writes its
+      // square. The fragments behind those a pixel keeps are merged into the last one.
+      let perPixel = true;
+      let shownSorting = () => {}, shownKept = () => {}, values;
+      const sorting = () => {
+        perPixel = !perPixel;
+        apply();
+      };
+      // On a device that cannot sort, a switch would swap two images that are the same: the panel
+      // says why in its place, and S does nothing.
+      const ui = controls(
+        {
+          ...(sorts ? { sorting } : { unsorted: 'note' }),
+          opacity: [0.1, 0.9, 0.45, 0.01],
+          side: [1, 4, 2, 1],
+          turn: true,
+          glass: [25, 100, 100, 25],
+          upscale: ['nearestDepth', 'bilinear'],
+        },
+        (now) => apply((values = now)),
+      );
+      function apply() {
+        for (const glass of glasses) glass.opacity = values.opacity;
+        // The glass's resolution (`world.separateTranslucency`). Every see-through layer is drawn
+        // apart from the lit image, into targets of its own, and composed over it. Under 100
+        // (`translucencyScreenPercentage`, a share of the render size) those targets, the sorted
+        // layers' lists and the depth the layers are tested against are that share of the image,
+        // and the composition scales them up: the tints soften, the brass, opaque, stays sharp. At
+        // 50 exactly, the scale-up takes, of the four texels round a pixel, the one whose depth is
+        // nearest the scene's there (`translucencyUpsampleMode` 1), so the glass keeps off the rod
+        // before it; 0, or any other share, blends the four (bilinear) and the tint spills over it.
+        world.separateTranslucency = { translucencyScreenPercentage: values.glass, translucencyUpsampleMode: values.upscale === 'bilinear' ? 0 : 1 };
+        world.orderIndependentTranslucency = { oitSortedPixelsEnable: perPixel, oitMaxSampleCount: values.side * values.side };
+        shownSorting(say(!perPixel ? 'perObject' : sorts ? 'perPixel' : 'perObjectDevice'));
+        // No layer is kept where the objects are sorted: the readout says so rather than echo the slider.
+        shownKept(perPixel && sorts ? String(values.side * values.side) : say('none'));
+        world.invalidate();
+      }
+      shownSorting = readout('sorting');
+      shownKept = readout('kept');
+      readout('buffers')(String(buffers));
+      const shownGlass = readout('glassSize'), shownUpscaled = readout('upscaled');
+      apply();
+      if (sorts) addEventListener('keydown', (event) => event.code === 'KeyS' && !event.repeat && sorting());
+
+      world.onFrame(({ delta }) => {
+        // The size the glass is drawn at: the image's as last drawn (`world.quality.renderSize`),
+        // each side times the share, cut to a whole pixel; and its scale-up as the engine picks
+        // it, by the glass's width over the image's: nearest depth at a half exactly, so at 50 on
+        // an image of an even width alone.
+        const size = world.quality.renderSize, share = values.glass / 100;
+        if (size) {
+          const wide = Math.max(1, Math.trunc(size.width * share)), high = Math.max(1, Math.trunc(size.height * share));
+          shownGlass(`${wide} × ${high}`);
+          shownUpscaled(say(share === 1 ? 'notScaled' : values.upscale === 'nearestDepth' && wide * 2 === size.width ? 'nearestDepth' : 'bilinear'));
+        }
+        if (!ui.turn) return;
+        orb.rotation.y += delta * 0.15;
+        world.invalidate();
+      });
+      addEventListener('pagehide', () => world.dispose(), { once: true });
+    </script>
+  </body>
+</html>

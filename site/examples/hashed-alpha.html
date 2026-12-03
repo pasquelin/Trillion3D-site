@@ -1,0 +1,136 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Hashed alpha</title>
+    <meta name="thumbnail" content="4" />
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #cdc6bb;
+      }
+      canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+    <script type="module">
+      import { createWorld, geometry, light, material, math, object, texture } from '../runtime/engine.js';
+      import { controls, readout, words } from '../runtime/kit.js';
+
+      const say = words();
+      const world = createWorld('view', { controls: 'orbit' });
+      world.exposure = 1;
+      world.scene.background = math.color('#cdc6bb');
+
+      // A studio: a floor and a wall in warm grey, two plinths, each with a steel turntable.
+      const floor = object.mesh(geometry.box(40, 0.2, 40), material.meshStandard({ color: '#d8d1c6', roughness: 0.8 }));
+      floor.position.y = -0.1;
+      const wall = object.mesh(geometry.box(40, 14, 0.2), material.meshStandard({ color: '#d2cabe', roughness: 0.92 }));
+      wall.position.set(0, 7, -3.2);
+      world.scene.add(floor, wall);
+      const stone = material.meshStandard({ color: '#efebe4', roughness: 0.7 });
+      const steel = material.meshStandard({ color: '#a4a9ae', metalness: 1, roughness: 0.32 });
+      const PLINTH = 0.75, TABLE = 0.03;
+      for (const x of [-0.9, 0.9]) {
+        const plinth = object.mesh(geometry.box(0.7, PLINTH, 0.7), stone);
+        plinth.position.set(x, PLINTH / 2, 0);
+        world.scene.add(plinth);
+      }
+
+      // The knot, torusKnot(0.36, 0.11, …, 2, 3): its tube winds round the centre at 0.36 × (2 + cos 1.5u) / 2,
+      // and passes lowest a third of the way along its length (u = 4.49 of 4π), 0.62 m under the
+      // centre, 0.12 m to its left and 0.08 m in front. A steel rod holds it there, 18 cm over
+      // its turntable.
+      const knot = geometry.torusKnot(0.36, 0.11, 360, 48, 2, 3);
+      const LOW = [-0.115, -0.509 - 0.11, 0.079], HELD = 0.357, ROD = 0.18;
+      const HEIGHT = PLINTH + TABLE + ROD - LOW[1];
+
+      // The opacity can come from a picture too: the knot's tube is mapped along its length (the
+      // map's u), and this strip is opaque where the rod holds the tube and clear half a length
+      // away. Its colour is white: only its alpha matters.
+      const STRIP = 256;
+      const texels = new Uint8Array(STRIP * 4).fill(255);
+      for (let i = 0; i < STRIP; i++) texels[i * 4 + 3] = Math.round(255 * (0.5 + 0.5 * Math.cos(2 * Math.PI * ((i + 0.5) / STRIP - HELD))));
+      const strip = texture.data(texels, STRIP, 1, 'rgba');
+
+      // Two glazed knots, the same shape, the same colour and the same opacity, the strip's or not.
+      // On the left the usual see-through surface: blended (`transparent`), lit `'forward'` as the
+      // opaque one is, each light at each pixel (`litFrom`). It writes no depth, so
+      // where the knot's tube passes behind itself the parts are told apart only by the order its
+      // triangles are drawn in, and the back of the tube shows through the front.
+      // On the right, hashed alpha (Blender's Alpha Hashed): an
+      // opaque surface with a cutout (`alphaTest`) whose cut is dithered (`ditherOpacityMask`). Each
+      // pixel compares its opacity — `opacity` times the map's alpha — with the cut moved by a
+      // blue noise that changes every image, and is drawn whole or not at all: it writes its
+      // depth, hides what is behind it, casts a dithered shadow and takes the full lighting of the
+      // opaque scene. With the cut at 0.42 the share of pixels kept is (opacity − 0.09) / 0.83:
+      // none below an opacity of 0.09, every one above 0.92. The temporal anti-aliasing then
+      // blends each image's dots with those of the images before.
+      const GLAZE = { color: '#d65a31', roughness: 0.28 };
+      const blended = material.meshStandard({ ...GLAZE, transparent: true, opacity: 1, depthWrite: false, side: 'double', transparentShadow: true, litFrom: 'forward' });
+      const hashed = material.meshStandard({ ...GLAZE, alphaTest: 0.42, ditherOpacityMask: true, opacity: 1 });
+      const knots = [[blended, -0.9], [hashed, 0.9]].map(([worn, x]) => {
+        const mesh = object.mesh(knot, worn);
+        mesh.position.set(x, HEIGHT, 0);
+        mesh.rotation.y = 0.5;
+        // The rod and the turntable are the knot's own children, so they turn with it.
+        const rod = object.mesh(geometry.cylinder(0.008, 0.008, ROD + 0.06, 12), steel);
+        rod.position.set(LOW[0], LOW[1] - ROD / 2 + 0.03, LOW[2]);
+        const table = object.mesh(geometry.cylinder(0.26, 0.26, TABLE, 64), steel);
+        table.position.y = PLINTH + TABLE / 2 - HEIGHT;
+        mesh.add(rod, table);
+        world.scene.add(mesh);
+        return mesh;
+      });
+
+      // A sun and the sky's light: both knots are lit by the same two, the blended one at each
+      // pixel (`'forward'`), the hashed one by the opaque scene's lighting.
+      world.scene.add(light.directional({ intensity: 2.8, color: '#fff3e2', position: [-2.5, 6, 4], castShadow: true }));
+      world.scene.add(light.hemisphere({ color: '#eef2ff', groundColor: '#9a8c7a', intensity: 1 }));
+
+      // Both knots side by side, their tops clear of the banner, the plinths whole.
+      world.camera.position.set(0, 2.0, 3.4);
+      world.controls.target.set(0, 1.4, 0);
+      world.controls.minDistance = 1.2;
+      world.controls.maxDistance = 8;
+      world.controls.maxPolarAngle = Math.PI / 2 - 0.05;
+      world.controls.update();
+
+      // The panel: the knots' opacity, from the strip or even, the dither of the cut (off, the cut
+      // is a plain threshold: the knot is whole above 0.42 and gone below), and the temporal
+      // anti-aliasing (`world.temporalAntialiasing`; off, each image shows its own dots). On, the
+      // page gives the setting back (`null`) to the quality preset, whose level it then reads:
+      // `true` would ask the highest level whatever the preset.
+      const ui = controls(
+        { opacity: [0, 1, 1, 0.01], fade: ['strip', 'even'], hash: true, smoothing: true, turn: false },
+        (values) => {
+          for (const worn of [blended, hashed]) {
+            worn.opacity = values.opacity;
+            worn.map = values.fade === 'strip' ? strip : null;
+          }
+          hashed.ditherOpacityMask = values.hash;
+          world.temporalAntialiasing = values.smoothing ? null : false;
+          world.invalidate();
+        },
+      );
+      // The level the world resolved over the page and the preset: `'off'`, or the quality it
+      // blends the images at (`'low'` to `'max'`).
+      const shownSmoothing = readout('smoothing');
+
+      world.onFrame(({ delta }) => {
+        shownSmoothing(say(String(world.temporalAntialiasing)));
+        if (!ui.turn) return;
+        for (const mesh of knots) mesh.rotation.y += delta * 0.25;
+        world.invalidate();
+      });
+      addEventListener('pagehide', () => world.dispose(), { once: true });
+    </script>
+  </body>
+</html>

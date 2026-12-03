@@ -1,0 +1,183 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Custom attributes</title>
+    <meta name="thumbnail" content="5" />
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        overflow: hidden;
+        background: #0b0d12;
+      }
+      canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+    <script type="module">
+      import { buffer, createWorld, effect, geometry, light, material, math, object, side } from '../runtime/engine.js';
+      import { controls, readout, seeded, words } from '../runtime/kit.js';
+
+      // DATA OF THE PAGE'S OWN ON EVERY VERTEX, read by the material. A knot is broken into its
+      // triangles, and each triangle's three corners carry numbers the page writes for it: its
+      // colour and the moment it lets go in the vertex colour (`color`, four numbers), how far it
+      // flies and how it flutters in a second texture set (`uv1`, two numbers). The material's
+      // graph reads them back (`vertexColor`, `texCoord(1)`), where the vertices are placed
+      // (`worldPositionOffset`) and where the pixels are shaded: the knot bursts into its pieces
+      // and gathers again, each piece on its own course, the geometry never rewritten. These two
+      // lists are the ones a graph reads (a mesh's vertex colour and
+      // custom texture coordinates); the engine has no node that reads an attribute by any other
+      // name.
+      const world = createWorld('view', { controls: 'orbit' });
+      world.exposure = 1;
+      world.scene.background = math.color('#0b0d12');
+      world.effects.add(effect.bloom({ intensity: 0.04 }));
+
+      // The shape: a knot, every triangle with corners of its own (`toNonIndexed`), its normals
+      // worked out again (`computeVertexNormals`) — each the face's, so a piece flies straight out
+      // of the surface.
+      const shape = geometry.torusKnot(0.62, 0.2, 220, 18, 2, 3).toNonIndexed();
+      shape.computeVertexNormals();
+      const position = shape.attributes.position;
+      const corners = position.count, pieces = corners / 3;
+      // The page's numbers, a piece at a time, the same on its three corners. Its colour: along
+      // a palette by its height; its moment: its height, the top letting go first, a little
+      // jitter; how far: half a metre to a metre and a half; its flutter's phase.
+      const random = seeded(11);
+      const colours = new Float32Array(corners * 4), second = new Float32Array(corners * 2);
+      const PALETTE = ['#ffcf5a', '#ff7f50', '#e8457a', '#7a5cff', '#2ec5d6'].map((hex) => math.color(hex));
+      let low = Infinity, high = -Infinity;
+      for (let k = 0; k < corners; k++) {
+        low = Math.min(low, position.getY(k));
+        high = Math.max(high, position.getY(k));
+      }
+      const tint = math.color();
+      for (let piece = 0; piece < pieces; piece++) {
+        const y = (position.getY(piece * 3) + position.getY(piece * 3 + 1) + position.getY(piece * 3 + 2)) / 3;
+        const up = (y - low) / (high - low);
+        const along = (1 - up) * (PALETTE.length - 1), rank = Math.min(PALETTE.length - 2, Math.floor(along));
+        tint.copy(PALETTE[rank]).lerp(PALETTE[rank + 1], along - rank);
+        const moment = Math.min(1, Math.max(0, (1 - up) * 0.8 + random() * 0.2));
+        const reach = 0.5 + random(), phase = random();
+        for (let c = 0; c < 3; c++) {
+          colours.set([tint.r, tint.g, tint.b, moment], (piece * 3 + c) * 4);
+          second.set([reach, phase], (piece * 3 + c) * 2);
+        }
+      }
+      shape.setAttribute('color', buffer.float32(colours, 4));
+      shape.setAttribute('uv1', buffer.float32(second, 2));
+
+      // The graph. `burst`, 0 to 1, is how far the burst has gone; a piece lets go once it passes
+      // the piece's moment (the colour's alpha), and goes out along its normal as far as its
+      // reach (the second set's u) asks, turning a little sideways as it flutters (its v, a phase).
+      // The burst is a function of the graph's own clock (`time`), not a number the page writes
+      // each frame: the engine works out where each vertex was at the image before by asking the
+      // offset again at that image's clock, and the temporal pass follows the pieces by that
+      // motion — a parameter written each frame would move them with no motion it could follow,
+      // and leave ghosts behind them. It breathes in and out (`breathe` 1), or runs from `from`
+      // to `to` at half a burst a second (`breathe` 0), counted from `start`; a held burst runs
+      // from a value to itself.
+      const g = material.graph('surface');
+      const since = g.subtract(g.time(), g.scalarParameter('start', 0));
+      const breathing = g.subtract(0.5, g.multiply(g.cosine(g.add(g.multiply(since, 0.45), g.scalarParameter('phase', 0)), 0), 0.5));
+      const from = g.scalarParameter('from', 0), to = g.scalarParameter('to', 0);
+      const run = g.lerp(from, to, g.saturate(g.divide(g.multiply(since, 0.5), g.max(g.abs(g.subtract(to, from)), 0.001))));
+      const burst = g.lerp(run, breathing, g.scalarParameter('breathe', 0));
+      const colour = g.vertexColor();
+      const mine = g.texCoord(1);
+      const reach = g.componentMask(mine, 'r'), phase = g.componentMask(mine, 'g');
+      const out = g.saturate(g.multiply(g.subtract(burst, g.multiply(g.channel(colour, 'a'), 0.6)), 2.5));
+      const eased = g.multiply(out, g.multiply(out, g.subtract(3, g.multiply(out, 2))));
+      const normal = g.vertexNormal();
+      const sideways = g.normalize(g.cross(normal, g.constant(0, 1, 0.001)));
+      const flutter = g.multiply(g.sine(g.add(g.multiply(g.time(), 0.6), phase)), 0.18);
+      const travel = g.add(g.multiply(normal, g.multiply(reach, 0.9)), g.multiply(sideways, flutter));
+      g.output('worldPositionOffset', g.multiply(travel, eased));
+      // Shaded with the piece's own colour; a piece in flight glows a little, its edge lit by
+      // its own heat.
+      const rgb = g.channel(colour, 'rgb');
+      g.output('baseColor', rgb);
+      g.output('metallic', g.constant(0.6));
+      g.output('roughness', g.constant(0.28));
+      g.output('emissive', g.multiply(rgb, g.multiply(eased, 1.4)));
+      const look = material.meshStandard({ graph: g, side: side.double, maxWorldPositionOffset: 1.8 });
+      const knot = object.mesh(shape, look);
+      knot.position.set(0, 1.35, 0);
+      world.scene.add(knot);
+
+      // A dark floor and a ring of lights.
+      const floor = object.mesh(geometry.cylinder(7, 7, 0.1, 128), material.meshStandard({ color: '#14171d', roughness: 0.5 }));
+      floor.position.y = -0.05;
+      world.scene.add(floor);
+      world.scene.add(light.directional({ color: '#fff1de', intensity: 2.6, position: [3, 7, 4], castShadow: true }));
+      world.scene.add(light.hemisphere({ color: '#8fa3c8', groundColor: '#1a1612', intensity: 0.7 }));
+      const rim = light.point({ color: '#7fb0ff', intensity: 5, intensityUnits: 'candelas', distance: 10, position: [-2.5, 2.4, -2.5], castShadow: false });
+      world.scene.add(rim);
+
+      // The page keeps the graph's clock — the world's, the sum of the steps it lived — to know
+      // the burst the graph draws now, and writes the parameters only when the reader acts.
+      let clock = 0, motion = { breathe: 0, start: 0, phase: 0, from: 0, to: 0 };
+      const burstAt = (t) => {
+        const since = t - motion.start;
+        if (motion.breathe) return 0.5 - 0.5 * Math.cos(since * 0.45 + motion.phase);
+        const span = Math.max(Math.abs(motion.to - motion.from), 0.001);
+        return motion.from + (motion.to - motion.from) * Math.min(1, Math.max(0, (since * 0.5) / span));
+      };
+      const move = (change) => {
+        motion = { ...motion, ...change, start: clock };
+        for (const [name, value] of Object.entries(motion)) g.set(name, value);
+        world.invalidate();
+      };
+      // Breathing starts from the burst as it stands, its phase the one that gives it.
+      const breathe = () => move({ breathe: 1, phase: Math.acos(1 - 2 * burstAt(clock)) });
+      const hold = (value) => move({ breathe: 0, from: value, to: value });
+
+      // The panel: the burst by hand — a drag holds it there —, the breathing started or held, and
+      // B, which bursts or gathers the knot and holds it.
+      controls(
+        {
+          burst: [0, 1, 0, 0.01],
+          breathe: () => (motion.breathe ? hold(burstAt(clock)) : breathe()),
+          burstOrGather: () => burstOrGather(),
+        },
+        (values, changed) => changed === 'burst' && hold(values.burst),
+      );
+      const burstOrGather = () => {
+        const now = burstAt(clock);
+        move({ breathe: 0, from: now, to: now > 0.5 ? 0 : 1 });
+      };
+      addEventListener('keydown', (event) => event.code === 'KeyB' && !event.repeat && burstOrGather());
+
+      // What the geometry carries: its vertices, its pieces, and the numbers of its own on each
+      // vertex; and how far the burst has gone.
+      const say = words();
+      const vertices = readout('vertices'), triangles = readout('pieces'), carried = readout('carried'), shown = readout('burst');
+      vertices(corners.toLocaleString('en-US'));
+      triangles(pieces.toLocaleString('en-US'));
+      carried(say('carried', { color: shape.attributes.color.itemSize, uv1: shape.attributes.uv1.itemSize }));
+      // The breathing starts once the world has drawn what it holds (`world.awaitPages`): the
+      // first image shows the knot whole.
+      world.awaitPages().then(() => motion.from === 0 && motion.to === 0 && !motion.breathe && move({ breathe: 1, phase: 0 }));
+      world.beforeFrame(({ delta }) => {
+        clock += delta;
+        const now = burstAt(clock);
+        shown(say(motion.breathe ? 'breathing' : 'held', { burst: Math.round(now * 100) }));
+        world.invalidate();
+      });
+
+      world.camera.position.set(0.4, 1.9, 4.4);
+      world.controls.target.set(0, 1.3, 0);
+      world.controls.minDistance = 1.6;
+      world.controls.maxDistance = 10;
+      world.controls.maxPolarAngle = Math.PI / 2 - 0.05;
+      addEventListener('pagehide', () => world.dispose(), { once: true });
+    </script>
+  </body>
+</html>

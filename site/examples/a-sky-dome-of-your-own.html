@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>A sky dome of your own</title>
+    <meta name="thumbnail" content="3" />
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #1d2430;
+      }
+      canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+    <script type="module">
+      import { createWorld, geometry, light, material, math, object, texture, wrap } from '../runtime/engine.js';
+      import { controls, readout, words } from '../runtime/kit.js';
+      const say = words();
+
+      // A sky the page paints, worn by a dome as a sky material:
+      // `material.meshBasic({ sky: true, map })` draws it after the opaque surfaces and before the
+      // fog, unlit, and the real-time sky light captures it — the objects under it are lit by the
+      // colours it paints. Another picture, and the light follows.
+      const world = createWorld('view', { controls: 'orbit' });
+      world.exposure = 1;
+      world.scene.sky = { atmosphere: false, sun: false, skyLight: true, clouds: false };
+
+      // The sky's picture: a panorama of 256 × 128 texels, its horizon in the middle, painted for
+      // a time of day — the zenith's colour, the horizon's, the sun's glow and where it stands.
+      const W = 256, H = 128;
+      const texels = new Uint8Array(W * H * 4);
+      const sky = texture.data(texels, W, H, 'rgba');
+      sky.colorSpace = 'srgb';
+      const TIMES = {
+        dawn: { zenith: [40, 60, 120], horizon: [250, 160, 120], sun: [255, 190, 130], height: 0.05 },
+        noon: { zenith: [40, 110, 220], horizon: [170, 205, 240], sun: [255, 250, 235], height: 0.8 },
+        dusk: { zenith: [30, 25, 70], horizon: [230, 90, 60], sun: [255, 120, 60], height: 0.02 },
+      };
+      const paint = ({ zenith, horizon, sun, height }) => {
+        for (let y = 0; y < H; y++)
+          for (let x = 0; x < W; x++) {
+            const up = 1 - (2 * y) / H, along = (x / W) * Math.PI * 2;
+            const t = Math.pow(1 - Math.max(0, up), 3);
+            // The angle to the sun, which stands at the middle of the panorama, `height` of the way up.
+            const [e, s] = [(up * Math.PI) / 2, (height * Math.PI) / 2];
+            const toSun = Math.acos(math.clamp(Math.sin(e) * Math.sin(s) + Math.cos(e) * Math.cos(s) * Math.cos(along - Math.PI), -1, 1));
+            const glow = Math.exp(-toSun * 6) + (toSun < 0.05 ? 4 : 0);
+            const below = up < 0 ? 0.35 : 1;
+            const colour = [0, 1, 2].map((c) => Math.min(255, (zenith[c] * (1 - t) + horizon[c] * t) * below + sun[c] * glow * 0.6));
+            texels.set([...colour, 255], (y * W + x) * 4);
+          }
+        sky.needsUpdate = true;
+        world.invalidate();
+      };
+      const dome = object.mesh(geometry.sphere(200, 48, 24), material.meshBasic({ sky: true, map: sky, side: 'back' }));
+      dome.castShadow = false;
+      world.scene.add(dome);
+
+      // What the sky lights: a pale ground and three white shapes, no other light.
+      const white = material.meshStandard({ color: '#e8e6e0', roughness: 0.6 });
+      const ground = object.mesh(geometry.cylinder(8, 8, 0.1, 64), material.meshStandard({ color: '#9a968c', roughness: 0.9 }));
+      ground.position.y = -0.05;
+      world.scene.add(ground);
+      [[geometry.sphere(0.6, 48, 24), [-1.6, 0.6, 0]], [geometry.box(1, 1, 1), [0, 0.5, -0.4]], [geometry.torusKnot(0.4, 0.14, 128, 16), [1.6, 0.8, 0]]].forEach(([shape, [x, y, z]]) => {
+        const mesh = object.mesh(shape, white);
+        mesh.position.set(x, y, z);
+        world.scene.add(mesh);
+      });
+
+      // The panel's button, and the key N: the next time of day, painted again.
+      const ORDER = Object.keys(TIMES);
+      let time = 0;
+      const nextTime = () => {
+        time = (time + 1) % ORDER.length;
+        paint(TIMES[ORDER[time]]);
+      };
+      controls({ nextTime });
+      addEventListener('keydown', (event) => event.code === 'KeyN' && !event.repeat && nextTime());
+      paint(TIMES[ORDER[time]]);
+
+      const shown = readout('time');
+      world.onFrame(() => shown(say(ORDER[time])));
+
+      world.camera.position.set(0, 1.8, 5.5);
+      world.controls.target.set(0, 0.7, 0);
+      world.controls.minDistance = 2;
+      world.controls.maxDistance = 15;
+      world.controls.maxPolarAngle = Math.PI / 2 - 0.05;
+      addEventListener('pagehide', () => world.dispose(), { once: true });
+    </script>
+  </body>
+</html>

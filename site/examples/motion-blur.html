@@ -1,0 +1,399 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Motion blur</title>
+    <meta name="thumbnail" content="4" />
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #bcd4ec;
+      }
+      canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+      }
+      p {
+        position: absolute;
+        bottom: 0;
+        margin: 0.5rem;
+        color: white;
+        font: 12px system-ui;
+        text-shadow: 0 0 3px #000;
+      }
+      a {
+        color: inherit;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+    <p>
+      Hero © Alban Pasquelin —
+      <a href="https://polyformproject.org/licenses/noncommercial/1.0.0/">PolyForm Noncommercial 1.0.0</a>.
+    </p>
+    <script type="module">
+      import { animation, createWorld, geometry, light, material, math, object, texture, wrap } from '../runtime/engine.js';
+      import { controls, readout, seeded, words } from '../runtime/kit.js';
+      const say = words();
+
+      // A sunlit room under a ceiling fan, filmed by a camera that moves: the motion blur is the
+      // engine's own pass (`effect.motionBlur`). Each pixel gathers its colour
+      // along the motion it had since the last image — measured for every pixel from where its
+      // surface stood the image before —, a streak as long as the shutter's share of one frame's
+      // motion (`amount` of a `targetFps` frame), held to a longest streak (`max`, in percent of
+      // the image's width). The camera's own motion blurs the image as an object's does unless
+      // `cameraMotion` is off: then only what moves in the scene is blurred.
+      const world = createWorld('view', { controls: 'orbit' });
+      world.exposure = 1;
+
+      // Every world starts with a motion blur in its effect chain (`world.effects`), ahead of the
+      // bloom, its shutter open a twentieth of a frame (`amount` 0.05) so a walking camera keeps
+      // its detail. The page takes that pass and opens its shutter wider.
+      const blur = world.effects.passes.find((pass) => pass.kind === 'motionBlur');
+
+      // The sky past the window is the engine's atmosphere, lit by the sun the page adds
+      // (`atmosphereSunIndex`). It lights nothing itself (`skyLight` off): a soft sky fill stands
+      // in for it indoors.
+      world.scene.sky = { atmosphere: true, sun: false, skyLight: false, clouds: false, heightFog: false };
+
+      const next = seeded(9);
+      const place = (mesh, x, y, z, turn = 0) => {
+        mesh.position.set(x, y, z);
+        mesh.rotation.y = turn;
+        world.scene.add(mesh);
+        return mesh;
+      };
+      const paint = (color, roughness = 0.8, extra = {}) => material.meshStandard({ color, roughness, ...extra });
+      const box = (w, h, d, matter, x, y, z, turn = 0) => place(object.mesh(geometry.box(w, h, d), matter), x, y, z, turn);
+      // A picture painted here texel by texel, tiled.
+      const painted = (size, texel, repeatU, repeatV) => {
+        const texels = new Uint8Array(size * size * 4);
+        for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) texels.set([...texel(x, y), 255], (y * size + x) * 4);
+        const picture = texture.data(texels, size, size, 'rgba');
+        picture.colorSpace = 'srgb';
+        picture.wrap = wrap.repeat;
+        picture.repeat.set(repeatU, repeatV);
+        return picture;
+      };
+
+      // The room, 7 × 6.4 m and 3 m high: oak boards painted plank by plank, a panelled dado under
+      // plaster, oak beams, and a tall window in the far wall that lets the sun in.
+      const W = 7, D = 6.4, H = 3;
+      const tones = Array.from({ length: 64 }, () => 0.8 + next() * 0.4);
+      const oak = painted(
+        512,
+        (x, y) => {
+          const plank = Math.floor(x / 64), along = y + plank * 97, joint = x % 64 < 2 || along % 256 < 2;
+          const grain = 0.9 + 0.08 * Math.sin((x % 64) * 0.9 + Math.sin(y * 0.05 + plank) * 3) + next() * 0.04;
+          const tone = joint ? 0.45 : tones[(plank * 7 + Math.floor(along / 256)) % 64] * grain;
+          return [168 * tone, 116 * tone, 72 * tone];
+        },
+        W / 1.6,
+        D / 1.6,
+      );
+      box(W, 0.1, D, material.meshStandard({ map: oak, roughness: 0.38 }), 0, -0.05, 0);
+      const plaster = paint('#f0e8da', 0.9), dado = paint('#7f9479', 0.7), rail = paint('#efe9dc', 0.5);
+      box(W, 0.1, D, plaster, 0, H + 0.05, 0);
+      // Six beams, the fan hung between the middle two.
+      const beam = paint('#5b3d26', 0.7);
+      for (let k = -3; k < 3; k++) box(0.16, 0.22, D, beam, (k + 0.5) * 1.3, H - 0.11, 0);
+      // The walls but the far one: plaster over a panelled dado and its rail.
+      for (const [w, x, z, turn] of [[D, -W / 2, 0, Math.PI / 2], [D, W / 2, 0, -Math.PI / 2], [W, 0, D / 2, Math.PI]]) {
+        box(w, H, 0.1, plaster, x - Math.sin(turn) * 0.05, H / 2, z - Math.cos(turn) * 0.05, turn);
+        box(w, 0.95, 0.12, dado, x, 0.475, z, turn);
+        box(w, 0.05, 0.16, rail, x, 0.97, z, turn);
+      }
+      // The far wall round its window: 3 m wide, from 0.6 m to 2.6 m, its mullions and transom.
+      const [winW, sill, head, FAR] = [3, 0.6, 2.6, -D / 2];
+      box((W - winW) / 2, H, 0.2, plaster, -(W + winW) / 4, H / 2, FAR - 0.1);
+      box((W - winW) / 2, H, 0.2, plaster, (W + winW) / 4, H / 2, FAR - 0.1);
+      box(winW, sill, 0.2, plaster, 0, sill / 2, FAR - 0.1);
+      box(winW, H - head, 0.2, plaster, 0, (H + head) / 2, FAR - 0.1);
+      for (const x of [-(W + winW) / 4, (W + winW) / 4]) box((W - winW) / 2, 0.95, 0.12, dado, x, 0.475, FAR + 0.06);
+      const frame = paint('#f7f4ee', 0.45);
+      for (let k = 0; k <= 4; k++) box(0.06, head - sill, 0.1, frame, -winW / 2 + (k * winW) / 4, (sill + head) / 2, FAR - 0.1);
+      box(winW, 0.06, 0.1, frame, 0, 2.05, FAR - 0.1);
+      box(winW + 0.2, 0.05, 0.32, frame, 0, sill, FAR + 0.02);
+
+      // A garden past the open window, in the sun: a lawn of painted grass, shrubs of several leafy
+      // lumps, two young trees and a clipped hedge at the back.
+      const lawn = painted(
+        128,
+        (x, y) => {
+          const blade = 0.82 + next() * 0.3 + 0.06 * Math.sin(x * 0.7 + y * 0.31);
+          return [96 * blade, 142 * blade, 64 * blade];
+        },
+        16,
+        12,
+      );
+      box(40, 0.1, 30, material.meshStandard({ map: lawn, roughness: 0.95 }), 0, -0.2, FAR - 15.3);
+      const leaves = ['#4d7a34', '#5f8c3a', '#3e6a2a', '#6f9440'].map((colour) => paint(colour, 0.85));
+      const lump = (x, y, z, r, flat = 0.75) => {
+        const mesh = place(object.mesh(geometry.sphere(r, 20, 14), leaves[Math.floor(next() * leaves.length)]), x, y, z, next() * Math.PI);
+        mesh.scale.set(1 + next() * 0.2, flat, 1 + next() * 0.2);
+      };
+      for (let k = 0; k < 9; k++) {
+        const [x, z] = [-8 + k * 2 + next() * 0.6, FAR - 6.5 - next() * 1.6];
+        for (let part = 0; part < 4; part++) lump(x + (next() - 0.5) * 1.1, 0.35 + next() * 0.45, z + (next() - 0.5) * 0.8, 0.45 + next() * 0.35);
+      }
+      const bark = paint('#5e4a38', 0.9);
+      for (const [x, z] of [[-4.6, FAR - 9], [3.8, FAR - 10.5]]) {
+        place(object.mesh(geometry.cylinder(0.08, 0.13, 2.6, 10), bark), x, 1.2, z);
+        for (let part = 0; part < 6; part++) lump(x + (next() - 0.5) * 1.6, 2.6 + next() * 1.2, z + (next() - 0.5) * 1.6, 0.6 + next() * 0.35, 0.7);
+      }
+      box(30, 1.8, 1, paint('#3a5f2a', 0.9), 0, 0.75, FAR - 13);
+      for (let k = 0; k < 30; k++) lump(-14.5 + k + next() * 0.3, 1.65, FAR - 13 + (next() - 0.5) * 0.3, 0.55, 0.45);
+
+      // A rug, a low table, a sofa, a bookcase filled with books of every colour, pictures, a
+      // plant: fine detail the camera's motion draws out into streaks.
+      box(3.0, 0.012, 2.1, paint('#8a2f2a', 0.95), -0.2, 0.006, 0.3);
+      box(2.7, 0.014, 1.8, paint('#c79a52', 0.95), -0.2, 0.007, 0.3);
+      box(2.3, 0.016, 1.4, paint('#2d4d6b', 0.95), -0.2, 0.008, 0.3);
+      const walnut = paint('#5a3a24', 0.4);
+      box(1.1, 0.05, 0.6, walnut, -0.2, 0.42, 0.3);
+      for (const [x, z] of [[-0.7, 0.05], [0.3, 0.05], [-0.7, 0.55], [0.3, 0.55]]) box(0.05, 0.4, 0.05, walnut, x, 0.2, z);
+      const book = (x, z, turn, colour) => box(0.22, 0.04, 0.3, paint(colour, 0.7), x, 0.465, z, turn);
+      book(-0.45, 0.25, 0.3, '#b23a3a');
+      book(-0.43, 0.27, 0.1, '#e0b23a').position.y = 0.505;
+      // The sofa along the right wall, facing the room: a base, a back, arms and two cushions.
+      const cloth = paint('#3f6b63', 0.95);
+      const sofa = object.group();
+      for (const [w, h, d, x, y, z] of [[2.2, 0.4, 0.9, 0, 0.2, 0], [2.2, 0.5, 0.22, 0, 0.62, 0.34], [0.2, 0.28, 0.9, -1.0, 0.54, 0], [0.2, 0.28, 0.9, 1.0, 0.54, 0], [0.92, 0.16, 0.68, -0.47, 0.48, -0.06], [0.92, 0.16, 0.68, 0.47, 0.48, -0.06]]) {
+        const part = object.mesh(geometry.box(w, h, d), cloth);
+        part.position.set(x, y, z);
+        sofa.add(part);
+      }
+      for (const [x, colour] of [[-0.75, '#e0b23a'], [0.72, '#d9733a']]) {
+        const pillow = object.mesh(geometry.box(0.4, 0.38, 0.12), paint(colour, 0.95));
+        pillow.position.set(x, 0.78, 0.2);
+        pillow.rotation.set(-0.25, 0, x * 0.2);
+        sofa.add(pillow);
+      }
+      sofa.position.set(W / 2 - 0.55, 0, 0.6);
+      sofa.rotation.y = Math.PI / 2;
+      world.scene.add(sofa);
+      // The bookcase on the left wall: six shelves of books of every colour and height.
+      const shelf = paint('#f2ede4', 0.6);
+      const BOOKS = ['#b23a3a', '#2f5e8c', '#e0b23a', '#3f7d4f', '#7a3f8c', '#d9733a', '#1f2a44', '#c9c2b2', '#8c2f4d', '#3a8c8a'];
+      const caseX = -W / 2 + 0.25;
+      box(0.03, 2.5, 2.2, shelf, -W / 2 + 0.075, 1.25, -0.3);
+      for (const z of [-1.39, 0.79]) box(0.36, 2.5, 0.03, shelf, caseX + 0.02, 1.25, z);
+      box(0.38, 0.04, 2.24, shelf, caseX + 0.02, 2.5, -0.3);
+      for (let row = 0; row < 6; row++) {
+        const y = 0.12 + row * 0.4;
+        box(0.36, 0.03, 2.1, shelf, caseX + 0.02, y, -0.3);
+        for (let z = -1.33; z < 0.72; ) {
+          const thick = 0.025 + next() * 0.035, tall = 0.22 + next() * 0.12;
+          box(0.22, tall, thick, paint(BOOKS[Math.floor(next() * BOOKS.length)], 0.7), caseX + 0.07, y + 0.015 + tall / 2, z + thick / 2);
+          z += thick + 0.004;
+        }
+      }
+      // Pictures: canvases in bands of colour, framed in black.
+      const picture = (x, y, z, turn, w, h, bands) => {
+        const art = object.group();
+        art.add(object.mesh(geometry.box(w + 0.08, h + 0.08, 0.03), paint('#1b1b1d', 0.4)));
+        bands.forEach((colour, k) => {
+          const band = object.mesh(geometry.box(w, h / bands.length, 0.035), paint(colour, 0.85));
+          band.position.y = -h / 2 + (k + 0.5) * (h / bands.length);
+          art.add(band);
+        });
+        art.position.set(x, y, z);
+        art.rotation.y = turn;
+        world.scene.add(art);
+      };
+      picture(W / 2 - 0.03, 1.75, 0.6, -Math.PI / 2, 1.3, 0.75, ['#e2b04a', '#d76b3c', '#9b3a3a']);
+      picture(-2.55, 1.75, FAR + 0.02, 0, 0.55, 0.75, ['#2f5e8c', '#7fb0c8', '#e9e1d4']);
+      picture(2.55, 1.75, FAR + 0.02, 0, 0.55, 0.75, ['#3f7d4f', '#a8c27a', '#f0e2b0']);
+      // A plant in a pot in the window's corner: leaves on stalks.
+      place(object.mesh(geometry.cylinder(0.22, 0.17, 0.45, 32), paint('#c2603e', 0.7)), 2.15, 0.225, FAR + 0.55);
+      const leaf = paint('#3e7a3a', 0.6, { side: 'double' });
+      const stalk = paint('#5d6b33', 0.7);
+      for (let k = 0; k < 22; k++) {
+        const turn = next() * Math.PI * 2, rise = 0.45 + next() * 0.9, out = 0.1 + next() * 0.32;
+        const [x, y, z] = [2.15 + Math.cos(turn) * out, 0.45 + rise, FAR + 0.55 + Math.sin(turn) * out];
+        const stem = place(object.mesh(geometry.cylinder(0.006, 0.008, rise, 6), stalk), (x + 2.15) / 2, 0.45 + rise / 2, (z + FAR + 0.55) / 2);
+        stem.rotation.set(Math.sin(turn) * out * 0.9 / rise, 0, -Math.cos(turn) * out * 0.9 / rise);
+        // A leaf: a flattened disc, broad and long, tipped outward from the pot.
+        const blade = place(object.mesh(geometry.sphere(0.13, 20, 10), leaf), x, y, z);
+        blade.scale.set(0.7, 0.07, 1.2);
+        blade.rotation.set(0.5 + next() * 0.4, -turn + Math.PI / 2, 0);
+      }
+
+      // The fan, hung low between two beams: a downrod from the ceiling, a motor, five walnut
+      // blades pitched to push the air, and a frosted globe under it. The blades turn as one: a
+      // group the page spins each frame, whose motion the engine measures from where each blade
+      // stood the image before.
+      const brass = material.meshStandard({ color: '#c89b56', metalness: 1, roughness: 0.3 });
+      const FAN = 2.42, REACH = 0.84;
+      place(object.mesh(geometry.cylinder(0.09, 0.09, 0.05, 32), brass), 0, H - 0.025, 0);
+      place(object.mesh(geometry.cylinder(0.016, 0.016, H - FAN - 0.05, 16), brass), 0, (H + FAN) / 2, 0);
+      place(object.mesh(geometry.lathe([[0, 0], [0.11, 0], [0.16, 0.03], [0.17, 0.08], [0.14, 0.13], [0.04, 0.16], [0, 0.16]], 48), brass), 0, FAN - 0.1, 0);
+      const rotor = object.group();
+      rotor.position.set(0, FAN - 0.07, 0);
+      const bladeWood = paint('#4a2c1a', 0.45);
+      for (let k = 0; k < 5; k++) {
+        const arm = object.group();
+        arm.rotation.y = (k / 5) * Math.PI * 2;
+        const iron = object.mesh(geometry.box(0.2, 0.015, 0.05), brass);
+        iron.position.set(0.2, -0.01, 0);
+        const wood = object.mesh(geometry.box(0.62, 0.012, 0.15), bladeWood);
+        wood.position.set(0.53, -0.02, 0);
+        wood.rotation.x = 0.2;
+        arm.add(iron, wood);
+        rotor.add(arm);
+      }
+      world.scene.add(rotor);
+      place(object.mesh(geometry.sphere(0.13, 32, 16, 0, Math.PI * 2, Math.PI / 2, Math.PI / 2), material.meshStandard({ color: '#fff6e8', emissive: '#ffe2b8', emissiveIntensity: 1.6, roughness: 0.6 })), 0, FAN - 0.11, 0);
+
+      // The light: the sun from high on the right, past the window, which falls across the floor
+      // and on Hero and lights the garden from the side; the sky's fill; the globe under the fan.
+      world.scene.add(
+        light.directional({ color: '#fff0d8', intensity: 7, castShadow: true, atmosphereSunIndex: 0, position: [7, 8, FAR - 6], target: [0, 0, FAR] }),
+        light.hemisphere({ color: '#dce8f5', groundColor: '#9a7a56', intensity: 0.7 }),
+        light.point({ color: '#ffdcae', intensity: 18, intensityUnits: 'candelas', distance: 8, castShadow: false, position: [0, FAN - 0.25, 0] }),
+      );
+
+      // The camera, low by the low table, looking up at the fan — its disc seen from about 35°
+      // below, in the upper left of the picture — against the window; it sways round the room,
+      // and is the reader's to drag.
+      world.camera.fov = 64;
+      world.camera.position.set(1.2, 1.0, 1.6);
+      world.controls.target.set(0.3, 2.72, -2.6);
+      world.controls.minDistance = 2.5;
+      world.controls.maxDistance = 6;
+      world.controls.minPolarAngle = Math.PI / 2 - 0.2;
+      world.controls.maxPolarAngle = Math.PI / 2 + 0.45;
+
+      // Hero, the robot of Trillion3D, by the window in the sun, waving every nine seconds: its arm
+      // blurs too. It comes in once loaded; the room is drawn and the clock runs before.
+      let mixer = null, hero = null, clips = null;
+      const wave = () => {
+        if (mixer) mixer.playMontage(clips.wave, { blendIn: 0.2, blendOut: 0.3 });
+      };
+
+      // The pass's settings, and how the world draws it (`world.motionBlur`): the samples a pixel
+      // gathers by quality level, 16 at the finest, 4 at `low`, where the grain shows.
+      let rpm = 200, moving = true, whip = -1;
+      // A whip asked while one runs is let finish.
+      const whipPan = () => {
+        if (whip < 0) whip = 0;
+      };
+      controls(
+        {
+          amount: [0, 1, 0.5, 0.01],
+          max: [0, 20, 10, 0.5],
+          targetFps: ['24', '30', '60', '0'],
+          cameraBlurs: true,
+          fan: [0, 300, 200, 5],
+          cameraMoves: true,
+          whipPan,
+          wave,
+          quality: ['veryHigh', 'high', 'medium', 'low', 'off'],
+        },
+        (values) => {
+          blur.amount = values.amount;
+          blur.max = values.max;
+          blur.targetFps = Number(values.targetFps);
+          blur.cameraMotion = values.cameraBlurs;
+          rpm = values.fan;
+          moving = values.cameraMoves;
+          world.motionBlur = { motionBlurQuality: values.quality };
+        },
+      );
+
+      // The fan turns at its speed. While the camera moves, it sways ±9° round the room every
+      // 12 s, and every 8 s, the first at 4 s, it whips round to the bookcase: a pan of 75° in a
+      // second, the fan swept across the picture, a breath there, and back — a blur of the whole
+      // room. The world draws every frame.
+      const offset = math.vector3(), turned = math.vector3();
+      // A vector turned about the vertical by `angle` radians, anticlockwise seen from above.
+      const turnY = (v, angle) => {
+        const [c, s] = [Math.cos(angle), Math.sin(angle)];
+        return v.set(v.x * c + v.z * s, v.y, v.z * c - v.x * s);
+      };
+      const WHIP = 1.31, OUT = 1, HOLD = 0.6;
+      // How far the pan has turned `t` seconds into it: out with a speed that swells and falls
+      // (half a cosine), held, then back the same way.
+      const panAt = (t) => {
+        const swing = (u) => (1 - Math.cos(Math.PI * Math.min(1, Math.max(0, u)))) / 2;
+        return WHIP * (t < OUT + HOLD ? swing(t / OUT) : 1 - swing((t - OUT - HOLD) / OUT));
+      };
+      let clock = 0, swayClock = 0, swayed = 0, panned = 0, waved = 5.7, started = false;
+      world.beforeFrame(({ delta }) => {
+        rotor.rotation.y -= (rpm / 60) * Math.PI * 2 * delta;
+        if (!started) {
+          world.invalidate();
+          return;
+        }
+        const before = clock;
+        clock += delta;
+        if (moving && Math.floor((before + 4) / 8) < Math.floor((clock + 4) / 8)) whipPan();
+        if ((waved += delta) > 9) {
+          waved = 0;
+          wave();
+        }
+        if (whip >= 0) {
+          // The pan turns the look round the camera: the target swings away and comes back.
+          whip += delta;
+          const want = panAt(whip);
+          turnY(turned.subVectors(world.controls.target, world.camera.position), want - panned);
+          panned = want;
+          world.controls.target.copy(world.camera.position).add(turned);
+          world.controls.update();
+          if (whip >= 2 * OUT + HOLD) whip = -1;
+        } else if (moving) {
+          // The sway's own clock stops while the camera whips, so it takes up where it left.
+          swayClock += delta;
+          const want = 0.16 * Math.sin((swayClock / 12) * Math.PI * 2);
+          turnY(offset.subVectors(world.camera.position, world.controls.target), want - swayed);
+          swayed = want;
+          world.camera.position.copy(world.controls.target).add(offset);
+          world.controls.update();
+        }
+        world.invalidate();
+      });
+
+      // What the shutter does now: its angle — the share of a frame it stays open, 360° a whole
+      // one —, the time it stays open, the fan, and the arc a blade sweeps in that time. At the
+      // blade's tip that arc is a streak on the screen; past the longest streak (`max`) the pass
+      // holds it there, and only the arc that fits is drawn.
+      const shutterShown = readout('shutter'),
+        fanShown = readout('fan'),
+        sweepShown = readout('sweep');
+      const hub = math.vector3(0, FAN - 0.07, 0);
+      let rate = 60, shown = 0;
+      world.onFrame(({ delta, metrics }) => {
+        // The loop's clock starts with the first image that draws the room (or after three seconds
+        // of frames that do not say what they drew).
+        if (!started && (metrics.drawnTriangles > 0 || (shown += delta) > 3)) started = true;
+        if (delta > 0) rate += (1 / delta - rate) * 0.05;
+        const open = blur.amount / (blur.targetFps || rate);
+        shutterShown(blur.amount > 0 ? say('shutter', { angle: Math.round(blur.amount * 360), time: Math.round(1 / open) }) : say('closed'));
+        const tip = (rpm / 60) * 2 * Math.PI * REACH;
+        fanShown(say('fan', { rpm, tip: tip.toFixed(1) }));
+        const arc = (rpm / 60) * 360 * open;
+        // The tip's streak in pixels, the fan's distance and the view's width in metres there.
+        const across = 2 * world.camera.position.distanceTo(hub) * Math.tan(math.degToRad(world.camera.fov) / 2) * (world.canvas.clientWidth / Math.max(1, world.canvas.clientHeight));
+        const streak = ((tip * open) / across) * 100;
+        sweepShown(streak > blur.max && streak > 0 ? say('held', { angle: Math.round(arc), drawn: Math.round((arc * blur.max) / streak), max: blur.max }) : say('sweep', { angle: Math.round(arc) }));
+      });
+      addEventListener('keydown', (event) => {
+        if (event.repeat || event.target !== document.body) return;
+        if (event.code === 'Space') whipPan();
+      });
+      addEventListener('pagehide', () => world.dispose(), { once: true });
+
+      hero = await world.scene.load('../assets/examples/hero/cache/native/full/manifest.json');
+      clips = Object.fromEntries(hero.animations.map((clip) => [clip.name, clip]));
+      if (!clips.idle || !clips.wave) throw new Error('Hero must keep its idle and its wave');
+      hero.position.set(-1.9, 0, FAR + 0.9);
+      hero.rotation.y = 0.55;
+      mixer = animation.createMixer(hero);
+      mixer.clipAction(clips.idle).play();
+    </script>
+  </body>
+</html>

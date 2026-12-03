@@ -1,0 +1,386 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Ten thousand lamps</title>
+    <meta name="thumbnail" content="5" />
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #04050a;
+      }
+      canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+      }
+      p {
+        position: absolute;
+        bottom: 0;
+        margin: 0.5rem;
+        color: white;
+        font: 12px system-ui;
+      }
+      a {
+        color: inherit;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+    <p>
+      Hero © Alban Pasquelin —
+      <a href="https://polyformproject.org/licenses/noncommercial/1.0.0/">PolyForm Noncommercial 1.0.0</a>.
+    </p>
+    <script type="module">
+      import { animation, createWorld, effect, geometry, light, material, math, object } from '../runtime/engine.js';
+      import { controls, language, readout, seeded, words } from '../runtime/kit.js';
+      const say = words();
+
+      const world = createWorld('view', { controls: 'orbit' });
+      world.exposure = 1;
+      world.scene.background = math.color('#05060c');
+      world.scene.sky = { atmosphere: false, sun: false, skyLight: false, clouds: false, heightFog: { color: [0.02, 0.022, 0.035], near: 40, far: 200 } };
+      world.effects.add(effect.bloom({ intensity: 0.12 }));
+
+      // THE STREET: 200 m of wet road between two pavements and two rows of houses, at night.
+      const LENGTH = 200, ROAD = 9, WALK = 2, SIDE = ROAD / 2 + WALK;
+      const add = (shape, look, x, y, z) => {
+        const mesh = object.mesh(shape, look);
+        mesh.position.set(x, y, z);
+        world.scene.add(mesh);
+        return mesh;
+      };
+      // Many copies of one part are one instanced mesh (`object.instanced`): one submission, a
+      // matrix a copy (`setMatrixAt`), and the copies drawn the first `count`.
+      const at = math.matrix4(), turn = math.quaternion(), size = math.vector3(), spot = math.vector3(), UP = math.vector3(0, 1, 0);
+      const placeAt = (instances, index, x, y, z, yaw = 0, sx = 1, sy = 1, sz = 1) => {
+        turn.setFromAxisAngle(UP, yaw);
+        instances.setMatrixAt(index, at.compose(spot.set(x, y, z), turn, size.set(sx, sy, sz)));
+      };
+      const instanced = (shape, look, capacity) => {
+        const copies = object.instanced(shape, look, capacity);
+        copies.count = 0;
+        world.scene.add(copies);
+        return copies;
+      };
+
+      // Rain-wet asphalt: dark and glossy, so each lamp draws a streak in it; a dashed line down
+      // its middle, kerbs and pavements of stone.
+      add(geometry.box(ROAD, 0.2, LENGTH + 40), material.meshStandard({ color: '#202126', roughness: 0.24 }), 0, -0.1, 0);
+      const dashes = instanced(geometry.box(0.12, 0.012, 3), material.meshStandard({ color: '#cfcfc6', roughness: 0.5 }), 30);
+      for (let z = -LENGTH / 2 - 18; z < LENGTH / 2 + 20; z += 9) placeAt(dashes, dashes.count++, 0, 0.006, z);
+      const stone = material.meshStandard({ color: '#4a4a4e', roughness: 0.4 });
+      const kerb = material.meshStandard({ color: '#77777b', roughness: 0.5 });
+      for (const side of [-1, 1]) {
+        add(geometry.box(WALK, 0.32, LENGTH + 40), stone, side * (ROAD / 2 + WALK / 2), 0.06, 0);
+        add(geometry.box(0.18, 0.34, LENGTH + 40), kerb, side * (ROAD / 2 + 0.09), 0.07, 0);
+      }
+
+      // THE HOUSES: terraces in blocks of three to five, each block of one height, two to five
+      // floors over a tall shop floor. A house is a front of brick or render on a dark body, so
+      // where a block stands higher than the next only dark masonry shows above the lower roof;
+      // a cornice and a coping close its top, a string course and a shop sign its ground floor,
+      // an awning over half the shops. Every window has its frame, its sill and its bar, the
+      // glass a little behind the frame; some are lit, warm or by a screen's blue.
+      const GROUND = 4, STOREY = 3, BAY = 2.6;
+      const random = seeded(4);
+      const pick = (list) => list[Math.floor(random() * list.length)];
+      const fronts = ['#8a5a48', '#7a6a5c', '#5f6672', '#8a7258', '#9c8c76', '#a07862'].map((color) => material.meshStandard({ color, roughness: 0.85 }));
+      const trim = material.meshStandard({ color: '#d2c9b8', roughness: 0.7 });
+      const masonry = material.meshStandard({ color: '#19181b', roughness: 0.95 });
+      const signs = ['#1f3a2e', '#3a1c22', '#1c2440', '#141416', '#4a3a1c'].map((color) => material.meshStandard({ color, roughness: 0.5 }));
+      const canvas = ['#8c1f24', '#1f5a3a', '#203a6a', '#a8742a'].map((color) => material.meshStandard({ color, roughness: 0.9 }));
+      const parts = {
+        jamb: instanced(geometry.box(0.09, 1, 0.1), trim, 2600),
+        head: instanced(geometry.box(0.12, 0.14, 1), trim, 1400),
+        sill: instanced(geometry.box(0.16, 0.07, 1), trim, 1200),
+        bar: instanced(geometry.box(0.05, 0.05, 1), trim, 1200),
+        riser: instanced(geometry.box(0.1, 1, 1), trim, 300),
+        glass: instanced(geometry.box(0.04, 1, 1), material.meshStandard({ color: '#0b0d12', roughness: 0.06 }), 1600),
+        warm: instanced(geometry.box(0.04, 1, 1), material.meshStandard({ color: '#000000', emissive: '#ffb45e', emissiveIntensity: 1.6 }), 1600),
+        blue: instanced(geometry.box(0.04, 1, 1), material.meshStandard({ color: '#000000', emissive: '#9cc0ff', emissiveIntensity: 1.1 }), 1600),
+        shop: instanced(geometry.box(0.04, 1, 1), material.meshStandard({ color: '#000000', emissive: '#ffd39a', emissiveIntensity: 1.3 }), 400),
+        door: instanced(geometry.box(0.05, 1, 1), material.meshStandard({ color: '#3a2416', roughness: 0.6 }), 200),
+      };
+      // A part on the front of the side `side` (-1 left, 1 right), its middle `out` metres before
+      // the front, `high` and `wide` its scale up and along the street.
+      const put = (part, side, out, y, z, high = 1, wide = 1) => placeAt(parts[part], parts[part].count++, side * (SIDE - out), y, z, 0, 1, high, wide);
+      // An opening `wide` by `high` centred at height y: the glass, its two jambs, a head, a sill,
+      // a bar across.
+      const opening = (side, y, z, wide, high, look, sill = true) => {
+        put(look, side, 0.03, y, z, high, wide);
+        for (const along of [-1, 1]) put('jamb', side, 0.045, y, z + along * (wide / 2 + 0.05), high + 0.16);
+        put('head', side, 0.06, y + high / 2 + 0.07, z, 1, wide + 0.3);
+        if (!sill) return;
+        put('sill', side, 0.08, y - high / 2 - 0.035, z, 1, wide + 0.3);
+        put('bar', side, 0.045, y + high * 0.12, z, 1, wide);
+      };
+      function house(side, z, bays, ups) {
+        const w = bays * BAY, h = GROUND + ups * STOREY + 0.9, mid = z + w / 2;
+        add(geometry.box(7, h - 0.3, w - 0.02), masonry, side * (SIDE + 3.8), (h - 0.3) / 2, mid);
+        add(geometry.box(0.3, h, w - 0.02), pick(fronts), side * (SIDE + 0.15), h / 2, mid);
+        add(geometry.box(0.12, 0.16, w), trim, side * (SIDE - 0.06), GROUND + 0.08, mid);
+        add(geometry.box(0.42, 0.3, w), trim, side * (SIDE - 0.21), h - 0.45, mid);
+        add(geometry.box(0.36, 0.1, w), trim, side * (SIDE - 0.03), h + 0.05, mid);
+        add(geometry.box(0.14, 0.6, w - 0.3), pick(signs), side * (SIDE - 0.07), 3.55, mid);
+        // The awning, hinged under the sign and sloping 22° down toward the road, and its valance.
+        if (random() < 0.55) {
+          const slope = 0.38, deep = 1.1, look = pick(canvas);
+          const awning = add(geometry.box(deep, 0.03, w - 0.5), look, side * (SIDE - (deep / 2) * Math.cos(slope)), 3.22 - (deep / 2) * Math.sin(slope), mid);
+          awning.rotation.z = side * slope;
+          add(geometry.box(0.02, 0.22, w - 0.5), look, side * (SIDE - deep * Math.cos(slope)), 3.22 - deep * Math.sin(slope) - 0.1, mid);
+        }
+        for (let bay = 0; bay < bays; bay++) {
+          const along = z + (bay + 0.5) * BAY;
+          if (bay === 0) {
+            // The door, its fanlight and frame.
+            put('door', side, 0.03, 1.47, along, 2.5, 1.05);
+            put(random() < 0.5 ? 'shop' : 'glass', side, 0.03, 2.95, along, 0.36, 1.05);
+            for (const edge of [-1, 1]) put('jamb', side, 0.045, 1.7, along + edge * 0.575, 2.98);
+            put('head', side, 0.06, 2.75, along, 1, 1.2);
+            put('head', side, 0.06, 3.2, along, 1, 1.35);
+          } else {
+            // A shop window over its riser, lit in some shops.
+            opening(side, 1.82, along, 2.1, 2.4, random() < 0.45 ? 'shop' : 'glass', false);
+            put('riser', side, 0.05, 0.42, along, 0.4, 2.3);
+          }
+          for (let floor = 1; floor <= ups; floor++) {
+            const lit = random();
+            opening(side, GROUND + (floor - 1) * STOREY + 1.55, along, 1.1, 1.5, lit < 0.16 ? 'warm' : lit < 0.21 ? 'blue' : 'glass');
+          }
+        }
+      }
+      for (const side of [-1, 1])
+        for (let z = -LENGTH / 2 - 20; z < LENGTH / 2 + 20; ) {
+          const ups = 2 + Math.floor(random() * 4), houses = 3 + Math.floor(random() * 3);
+          for (let k = 0; k < houses && z < LENGTH / 2 + 20; k++) {
+            const bays = 2 + Math.floor(random() * 3);
+            house(side, z, bays, ups);
+            z += bays * BAY;
+          }
+        }
+      // A faint night sky's light from above, so the upper floors keep their shape.
+      world.scene.add(light.hemisphere({ color: '#3a4a7a', groundColor: '#0a0a0c', intensity: 0.04 }));
+
+      // THE LAMPS: 125 strings across the street from one house front to the other, every 1.6 m,
+      // each a dark cable sagging between two iron brackets and 80 bulbs hung from it: ten
+      // thousand. Every bulb is a lamp of the engine (`light.point`), with its own colour and a
+      // reach of a few metres (`distance`), past which it gives nothing. The engine sorts the
+      // lamps into the cells of a grid cut from the view, in depth slices (its light grid): a pixel is lit by the lamps of its cell alone, so what a pixel
+      // costs follows the lamps that reach it, never the ten thousand.
+      const STRINGS = 125, BULBS = 80, HIGH = 4.4, SAG = 0.7, COUNT = STRINGS * BULBS;
+      const SPAN = SIDE - 0.26;
+      const cable = (u) => HIGH - SAG * 4 * u * (1 - u);
+      const iron = material.meshStandard({ color: '#151517', roughness: 0.6, metalness: 0.4 });
+      const brackets = instanced(geometry.box(0.26, 0.05, 0.05), iron, 2 * STRINGS);
+      const bulbShape = geometry.sphere(0.032, 10, 8);
+      // One glowing material for the bulbs of each string, so a whole string changes colour or
+      // brightness at once, its lit bulbs one instanced mesh; the bulbs whose lamp is off, one
+      // dark instanced mesh for the street.
+      const stringLooks = Array.from({ length: STRINGS }, () => material.meshStandard({ color: '#000000', emissive: '#ffffff', emissiveIntensity: 5 }));
+      const stringBulbs = stringLooks.map((look) => instanced(bulbShape, look, BULBS));
+      const darkBulbs = instanced(bulbShape, material.meshStandard({ color: '#2a2a2e', roughness: 0.4 }), COUNT);
+      const lamps = [], stringLamps = stringLooks.map(() => []);
+      for (let s = 0; s < STRINGS; s++) {
+        const z = -LENGTH / 2 + (s + 0.5) * (LENGTH / STRINGS);
+        for (const side of [-1, 1]) placeAt(brackets, brackets.count++, side * (SIDE - 0.13), HIGH + 0.02, z);
+        const wire = object.mesh(geometry.tube(math.curve(Array.from({ length: 13 }, (_, j) => [(j / 12 - 0.5) * 2 * SPAN, cable(j / 12), z])), 48, 0.006, 4), iron);
+        wire.castShadow = false;
+        world.scene.add(wire);
+        for (let b = 0; b < BULBS; b++) {
+          const u = (b + 0.5) / BULBS, x = (u - 0.5) * 2 * SPAN, y = cable(u) - 0.045;
+          const lamp = light.point({ intensity: 0.45, intensityUnits: 'candelas', distance: 4.5, castShadow: false, position: [x, y, z] });
+          world.scene.add(lamp);
+          lamps.push({ lamp, s, x, y, z });
+          stringLamps[s].push(lamp);
+        }
+      }
+      for (const bulbs of [...stringBulbs, darkBulbs]) bulbs.castShadow = false;
+      // The order the lamps are switched on in, shuffled: any count is spread over the street.
+      const order = lamps.map((_, k) => k);
+      const shuffle = seeded(17);
+      for (let k = order.length - 1; k > 0; k--) {
+        const j = Math.floor(shuffle() * (k + 1));
+        [order[k], order[j]] = [order[j], order[k]];
+      }
+      // The grid's cells hold 512 lamps here, sixteen times the default
+      // (`world.hiz.lightGridMaxCulledLightsPerCell`; the cells share one pool of entries, their
+      // count times this): under a canopy this dense the street asks about a million entries, more
+      // with a longer reach or a look up into the bulbs, and a lamp past a full pool would be
+      // dropped from its cells.
+      world.hiz = { lightGridMaxCulledLightsPerCell: 512 };
+
+      // The colours: a rainbow that runs through every hue each 48 m down the street, one hue a
+      // string, or all the same warm white.
+      const RAINBOW = 48;
+      const PALETTES = {
+        rainbow: (s, colour) => colour.setHSL((((STRINGS - 1 - s) * LENGTH) / STRINGS / RAINBOW) % 1, 0.9, 0.55),
+        warmWhite: (s, colour) => colour.set('#ffc98a'),
+      };
+      function paint(palette) {
+        stringLooks.forEach((look, s) => PALETTES[palette](s, look.emissive));
+        for (const { lamp, s } of lamps) lamp.color.copy(stringLooks[s].emissive);
+      }
+
+      // Hero walks a loop of the road under the lamps: up the right lane toward the eye, round,
+      // and back down the left one.
+      const hero = await world.scene.load('../assets/examples/hero/cache/native/full/manifest.json');
+      const clips = Object.fromEntries(hero.animations.map((clip) => [clip.name, clip]));
+      if (!clips.walk) throw new Error('Hero must keep its walk');
+      const mixer = animation.createMixer(hero);
+      // The walk on the spot (`rootMotion`): the page carries Hero along the loop at the walk's
+      // 0.8 m/s, turned along it (Hero faces its +z).
+      mixer.rootBone = 'Root';
+      const walk = mixer.clipAction(clips.walk);
+      walk.rootMotion = true;
+      walk.play();
+      world.scene.add(hero);
+      const LANE = 1.5, NEAR = 80, FAR = 30, STRAIGHT = NEAR - FAR, ROUND = Math.PI * LANE, LOOP = 2 * (STRAIGHT + ROUND);
+      function walkTo(walked) {
+        const d = walked % LOOP;
+        if (d < STRAIGHT) {
+          hero.position.set(LANE, 0, FAR + d);
+          hero.rotation.y = 0;
+        } else if (d < STRAIGHT + ROUND) {
+          const a = (d - STRAIGHT) / LANE;
+          hero.position.set(LANE * Math.cos(a), 0, NEAR + LANE * Math.sin(a));
+          hero.rotation.y = -a;
+        } else if (d < 2 * STRAIGHT + ROUND) {
+          hero.position.set(-LANE, 0, NEAR - (d - STRAIGHT - ROUND));
+          hero.rotation.y = Math.PI;
+        } else {
+          const a = (d - 2 * STRAIGHT - ROUND) / LANE;
+          hero.position.set(-LANE * Math.cos(a), 0, FAR - LANE * Math.sin(a));
+          hero.rotation.y = Math.PI - a;
+        }
+      }
+      let walked = 40;
+      walkTo(walked);
+
+      // The eye stands at the street's end, under the strings, and looks down it: held between
+      // the house fronts and under the bulbs (`minAzimuthAngle`, `maxAzimuthAngle`,
+      // `minPolarAngle`, `maxPolarAngle`, at most 9 m from its pivot), the pivot fixed
+      // (`enablePan`), so the street always fills the view.
+      world.camera.position.set(-1.6, 1.75, 90);
+      world.controls.target.set(0.3, 2.2, 83);
+      world.camera.far = 400;
+      world.controls.minDistance = 1.5;
+      world.controls.maxDistance = 9;
+      world.controls.minPolarAngle = 1.44;
+      world.controls.maxPolarAngle = 1.66;
+      world.controls.minAzimuthAngle = -0.58;
+      world.controls.maxAzimuthAngle = 0.58;
+      world.controls.enablePan = false;
+
+      // THE SAMPLED LIGHTING (`world.sampledLights`). In place of walking
+      // every lamp its cell holds, a pixel draws a few of them, each by the light it would give
+      // (four samples for each block of 2 × 2 pixels: `sampledLightsSamplesPerPixel`,
+      // `sampledLightsDownsample`), traces one shadow ray toward each, and the image is denoised
+      // over time and space: what a pixel costs no longer follows the lamps that reach it, and
+      // every lamp may cast a shadow. A lamp's ray is traced only where its `castShadow` is set:
+      // the page sets it on all ten thousand while the sampled lighting is on, and takes it off
+      // with it — under the grid alone the shadow maps hold 64 lights at most, the rest lit
+      // without one. How the rays are shadowed (`sampledLightsShadowMethod`): 'rayTracing',
+      // marched through the image's depth, then through the world field;
+      // 'pagedShadowMap', through the shadow map of each lamp that holds one, the others by rays.
+      function lightWith(mode) {
+        const sampled = mode !== 'grid';
+        world.sampledLights = { sampledLights: sampled, sampledLightsShadowMethod: sampled ? mode : null };
+        if (lamps[0].lamp.castShadow !== sampled) for (const { lamp } of lamps) lamp.castShadow = sampled;
+      }
+
+      // THE PANEL: how many lamps are lit, how far each reaches, their colours, a chase of light
+      // down the strings, and the lighting: the grid's, or sampled.
+      let lit = COUNT;
+      const ui = controls({
+        lit: [0, COUNT, COUNT, 100],
+        reach: [1, 5, 4.5, 0.1],
+        palette: Object.keys(PALETTES),
+        chase: false,
+        lighting: ['grid', 'rayTracing', 'pagedShadowMap'],
+      }, (values, key) => {
+        if (key === undefined || key === 'lighting') lightWith(values.lighting);
+        if (key === undefined || key === 'palette') paint(values.palette);
+        if (key === undefined || key === 'reach') for (const { lamp } of lamps) lamp.distance = values.reach;
+        if (key === undefined || key === 'lit') {
+          // A lamp switched off leaves the light grid at once (`visible = false`), and its bulb
+          // moves to the dark ones.
+          stringBulbs.forEach((bulbs) => (bulbs.count = 0));
+          darkBulbs.count = 0;
+          for (let k = 0; k < COUNT; k++) {
+            const { lamp, s, x, y, z } = lamps[order[k]], on = k < values.lit;
+            lamp.visible = on;
+            const bulbs = on ? stringBulbs[s] : darkBulbs;
+            placeAt(bulbs, bulbs.count++, x, y, z);
+          }
+          lit = values.lit;
+        }
+        if (key === 'chase' && !values.chase) for (let s = 0; s < STRINGS; s++) shine(s, 1);
+        world.invalidate();
+      });
+      // A brightness for a string: its bulbs' glow and its lamps' candelas move together. The
+      // chase writes a string only when its level has moved, thirty times a second at most.
+      const levels = new Float32Array(STRINGS).fill(1);
+      function shine(s, level) {
+        levels[s] = level;
+        stringLooks[s].emissiveIntensity = 5 * level;
+        for (const lamp of stringLamps[s]) lamp.intensity = 0.45 * level;
+      }
+
+      // THE COST, live: what the engine reports of the image it drew (`metrics`, with the frame's
+      // pass timings that `world.diagnostic.time.open` asks the device for, here one image in
+      // four, read a few images late): the entries its light grid asked of the pool, whether the
+      // pool was full (`tileLightPoolOverflowed`: lamps past it would be dropped from their
+      // cells), and the GPU's time on the light grid, on the lighting and on the whole image. The
+      // sampled lighting's own passes are counted in the whole image alone. And how many lamps
+      // cast a shadow: every one lit, while the lighting is sampled.
+      const timer = await world.diagnostic.time.open({ every: 4 });
+      const shownLit = readout('lit'),
+        shownShadowed = readout('shadowed'),
+        shownEntries = readout('entries'),
+        shownFull = readout('full'),
+        shownLists = readout('lists'),
+        shownLighting = readout('lighting'),
+        shownImage = readout('image');
+      const count = (n) => n.toLocaleString(language());
+      const ms = (value) => (value == null ? say('notMeasured') : `${value.toFixed(2)} ms`);
+      let clock = 0, since = 1, sinceChase = 1, timed = null;
+      world.onFrame(({ delta, metrics }) => {
+        const step = Math.min(delta, 0.1);
+        clock += step;
+        walkTo((walked += 0.8 * step));
+        // The chase: a wave of light that runs up the street, 12 m a second.
+        if (ui.chase && (sinceChase += delta) >= 1 / 30) {
+          sinceChase = 0;
+          for (let s = 0; s < STRINGS; s++) {
+            const level = 0.25 + 0.75 * Math.max(0, Math.sin((s * LENGTH) / STRINGS / 6 - clock * 2)) ** 3;
+            if (Math.abs(level - levels[s]) > 0.03) shine(s, level);
+          }
+        }
+        world.invalidate();
+        // The timings of the last image whose lighting was timed: one the engine drew in full.
+        if (metrics.gpuLightingMs != null) timed = { lists: metrics.gpuLightListsMs, lighting: metrics.gpuLightingMs, image: metrics.gpuFrameMs };
+        if ((since += delta) < 0.5) return;
+        since = 0;
+        shownLit(count(lit));
+        shownShadowed(count(ui.lighting === 'grid' ? 0 : lit));
+        if (metrics.tileLightPoolReserved != null) shownEntries(`${(metrics.tileLightPoolReserved / 1e6).toFixed(2)} M / ${(metrics.tileLightPoolCapacity / 1e6).toFixed(2)} M`);
+        if (metrics.tileLightPoolOverflowed != null) shownFull(say(metrics.tileLightPoolOverflowed ? 'yes' : 'no'));
+        shownLists(ms(timed?.lists));
+        shownLighting(ms(timed?.lighting));
+        shownImage(ms(timed?.image));
+      });
+      addEventListener(
+        'pagehide',
+        () => {
+          timer.close();
+          world.dispose();
+        },
+        { once: true },
+      );
+    </script>
+  </body>
+</html>

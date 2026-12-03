@@ -22,7 +22,8 @@
     <canvas id="view"></canvas>
     <script type="module">
       import { createWorld, light, math } from '../runtime/engine.js';
-      import { controls, ease, opening } from '../runtime/kit.js';
+      import { controls, ease, opening, readout, words } from '../runtime/kit.js';
+      const say = words();
 
       const world = createWorld('view', { controls: 'orbit' });
       world.scene.background = math.color('#07080b');
@@ -57,10 +58,27 @@
         return time < 5;
       });
 
+      // HOW THE BOUNCE IS GATHERED. Each image places a probe on every tile of its pixels, traces
+      // from it, and each pixel reads its bounced light from the probes round it. Their level
+      // (`world.indirectLight.viewProbes`, a `ViewProbeLevel`): 'off' gathers nothing; 'high'
+      // a probe every 32 pixels, its light kept as a small map; 'ultra', the default, every 16;
+      // 'cinematic' every 8, with four times the rays. 'preset' writes `null`: the level goes back to
+      // the one the quality preset chose for this device.
+      // Far from the pixels their rays read the world's probes, a cache of light held in four
+      // levels of cubes round the eye (`BOUNCE_SETTINGS`): 48 cells a side each, the first's 1.04 m
+      // across, then 2.08, 4.17 and 8.33 m, reaching 25, 50, 100 and 200 m; a cell the image reads
+      // takes a probe from a pool of 16 384 and gives it back when it is no longer read. The whole
+      // room lies in the first level. `probeCacheVisualize` draws a sphere at each probe alive,
+      // coloured by the light it holds (1) or by the share of its rays that left through the
+      // window and the open side (2), three times larger than the engine's own
+      // (`probeCacheVisualizeRadiusScale`).
+      const LEVELS = ['preset', 'off', 'high', 'ultra', 'cinematic'];
+      const PROBES = { hidden: 0, 'their light': 1, 'sky they see': 2 };
+
       // THE CONTROLS: bounce on or off (`world.bounce`), the sun's height and its turn, which
       // walk the patch of sunlight from the floor up the red wall; the sweep moves it on its own,
       // and the bounced light follows it live, frame after frame.
-      let along = 0;
+      let along = 0, levelShown = null;
       const ui = controls(
         {
           bounce: true,
@@ -68,14 +86,24 @@
           sunTurn: [-40, 40, -12, 1],
           sweep: true,
           sunColour: '#fff1dc',
+          level: LEVELS,
+          probes: Object.keys(PROBES),
         },
         (values) => {
           world.bounce = values.bounce;
           sun.color.set(values.sunColour);
+          world.indirectLight = {
+            viewProbes: values.level === 'preset' ? null : values.level,
+            probeCacheVisualize: PROBES[values.probes],
+            probeCacheVisualizeRadiusScale: 3,
+          };
+          levelShown?.(say(world.indirectLight.viewProbes));
           world.invalidate();
         },
-        world,
       );
+      // The level in effect, the preset's where the panel leaves it to it.
+      levelShown = readout('levelInEffect');
+      levelShown(say(world.indirectLight.viewProbes));
       world.onFrame(({ delta }) => {
         if (ui.sweep) along += Math.min(delta, 0.05);
         // The sun stands off the blue wall's side (+x), a little behind the room, so it enters

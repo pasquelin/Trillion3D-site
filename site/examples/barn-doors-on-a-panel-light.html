@@ -1,0 +1,113 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Barn doors on a panel light</title>
+    <meta name="thumbnail" content="2" />
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #1d2430;
+      }
+      canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+    <script type="module">
+      import { createWorld, geometry, light, material, math, object, texture, wrap } from '../runtime/engine.js';
+      import { controls, readout, stage } from '../runtime/kit.js';
+
+      // A rectangle light's barn doors: four flaps hinged on the edges
+      // of its face, opened at an angle from its normal (`barnDoorAngle`, 0° closed along the
+      // beam, 90° folded flat) and as long as `barnDoorLength`. They cut the light's spread: the
+      // patch it lights narrows and its edge sharpens as they close or grow.
+      const world = createWorld('view', { controls: 'orbit' });
+      world.exposure = 1;
+      // The room's sun and sky dimmed, so the panel's light reads on the floor and the wall.
+      stage(world, { geometry, light, material, math, object, texture, wrap }, { width: 12, depth: 8, daylight: 0.08 });
+
+      // The panel hangs 2.6 m up, tilted down toward the wall, its face 1 × 0.6 m.
+      const WIDTH = 1, HEIGHT = 0.6;
+      const rig = object.group();
+      rig.position.set(0, 2.6, 0.8);
+      rig.rotation.x = -Math.PI / 2 + 0.45;
+      world.scene.add(rig);
+      // A rectangle light shines along its -z, so the rig's -z looks down at the floor by the wall.
+      const panel = light.rectArea({ color: '#fff1dc', intensity: 60, intensityUnits: 'candelas', castShadow: true });
+      [panel.width, panel.height] = [WIDTH, HEIGHT];
+      rig.add(panel);
+      // The lamp's housing: its glowing face, a frame behind it, and the four doors drawn where
+      // the light's own doors stand. They are the lamp's look alone: none casts a shadow, the
+      // light's doors are what shade.
+      const housing = material.meshStandard({ color: '#2a2d33', roughness: 0.6, metalness: 0.4 });
+      const face = object.mesh(geometry.plane(WIDTH, HEIGHT), material.meshBasic({ color: '#fff1dc' }));
+      face.rotation.y = Math.PI;
+      const back = object.mesh(geometry.box(WIDTH + 0.06, HEIGHT + 0.06, 0.08), housing);
+      back.position.z = 0.045;
+      rig.add(face, back);
+      // Each door hangs from an edge: a hinge at the edge, the door along the hinge's -z.
+      const doors = [
+        [0, HEIGHT / 2, WIDTH, 'x', 1],
+        [0, -HEIGHT / 2, WIDTH, 'x', -1],
+        [WIDTH / 2, 0, HEIGHT, 'y', -1],
+        [-WIDTH / 2, 0, HEIGHT, 'y', 1],
+      ].map(([x, y, span, axis, side]) => {
+        const hinge = object.group();
+        hinge.position.set(x, y, 0);
+        const door = object.mesh(geometry.box(axis === 'x' ? span : 0.01, axis === 'x' ? 0.01 : span, 1), housing);
+        door.castShadow = false;
+        hinge.add(door);
+        rig.add(hinge);
+        return { hinge, door, axis, side };
+      });
+
+      // The doors' angle and length and the panel's light are the panel's sliders. Its button, and
+      // the key L, show the light's shape: the box its doors leave it, drawn by the engine's light
+      // shape view.
+      let shown = false;
+      const shape = () => {
+        shown = !shown;
+        world.lightShape = { visualizeLightShape: shown };
+        world.invalidate();
+      };
+      controls({ angle: [0, 90, 45, 1], length: [0, 0.6, 0.25, 0.01], intensity: [0, 150, 60, 1], shape }, (values) => {
+        panel.barnDoorAngle = values.angle;
+        panel.barnDoorLength = values.length;
+        panel.intensity = values.intensity;
+        const turn = math.degToRad(values.angle);
+        for (const { hinge, door, axis, side } of doors) {
+          door.visible = values.length > 0;
+          door.scale.z = Math.max(values.length, 0.001);
+          door.position.z = -values.length / 2;
+          hinge.rotation.set(axis === 'x' ? side * turn : 0, axis === 'y' ? side * turn : 0, 0);
+        }
+        world.invalidate();
+      });
+      addEventListener('keydown', (event) => event.code === 'KeyL' && !event.repeat && shape());
+
+      // What the doors leave of the beam across the panel's width: the widest angle off its axis
+      // a ray leaves the face by, from one edge past the far door's tip; 180° with no doors.
+      const spread = readout('spread'), drawn = readout('shapeShown');
+      world.onFrame(() => {
+        const turn = math.degToRad(panel.barnDoorAngle), length = panel.barnDoorLength;
+        const wide = Math.atan2(WIDTH + length * Math.sin(turn), length * Math.cos(turn));
+        spread(`${Math.round((2 * wide * 180) / Math.PI)}°`);
+        drawn(world.lightShape.visualizeLightShape ? '✓' : '—');
+      });
+
+      world.camera.position.set(4.5, 2.6, 5.5);
+      world.controls.target.set(0, 1, -1.5);
+      world.controls.minDistance = 2;
+      world.controls.maxDistance = 16;
+      world.controls.maxPolarAngle = Math.PI / 2 - 0.05;
+      addEventListener('pagehide', () => world.dispose(), { once: true });
+    </script>
+  </body>
+</html>

@@ -1,0 +1,515 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Hair cards</title>
+    <meta name="thumbnail" content="3" />
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #0e0d10;
+      }
+      canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+    <script type="module">
+      import { createWorld, buffer, geometry, light, material, math, object, side, texture } from '../runtime/engine.js';
+      import { circling, controls, readout, language, seeded, sineHash } from '../runtime/kit.js';
+
+      const world = createWorld('view', { controls: 'orbit' });
+      world.exposure = 1;
+      world.scene.background = math.color('#0e0d10');
+
+      // HAIR CARDS ARE how real-time hair is mostly drawn: strips of a few triangles laid along the
+      // hair, each painted with a clump of strands and cut out by their alpha. What makes them hair
+      // here is the engine's hair shading model on its cards
+      // (`shadingModel: 'hair'` on `material.meshStandard`): a pixel of it is lit as a fibre, not as a
+      // surface, by the three lobes of the Marschner model along the fibre: a white reflection off it
+      // (R, its strength `specularIntensity`), the light through it (TT, the hair's colour, bright from
+      // behind) and the light reflected once inside it (TRT, a second, coloured highlight). Its
+      // `metalness` is read as the scatter, the share of light the fibres pass to one another (a
+      // Kajiya-Kay diffuse). The fibre's direction is the mesh's vertex `tangent`, which takes the
+      // normal's place and runs toward the root. A hair pixel reflects nothing of the scene (the
+      // fibre has no specular lobe for the reflections to fill): its indirect light is the fibre's
+      // response to the light around it.
+      const next = seeded(7);
+      const gauss = () => Math.sqrt(-2 * Math.log(1 - next())) * Math.cos(2 * Math.PI * next());
+
+      // THE BUST: a wig maker's head, smooth but for the ridge of its nose, on a mannequin's
+      // shoulders, sculpted as a signed distance (ellipsoids and capsules blended into one another)
+      // and meshed here into triangles. The same distance is what the hair grows over and is kept
+      // off.
+      const len = (x, y, z) => Math.sqrt(x * x + y * y + z * z);
+      function ellipsoid(x, y, z, cx, cy, cz, rx, ry, rz) {
+        const px = (x - cx) / rx, py = (y - cy) / ry, pz = (z - cz) / rz;
+        const k0 = len(px, py, pz), k1 = len(px / rx, py / ry, pz / rz);
+        return k1 > 0 ? (k0 * (k0 - 1)) / k1 : -Math.min(rx, ry, rz);
+      }
+      function capsule(x, y, z, ax, ay, az, bx, by, bz, r) {
+        const px = x - ax, py = y - ay, pz = z - az, dx = bx - ax, dy = by - ay, dz = bz - az;
+        const h = Math.min(1, Math.max(0, (px * dx + py * dy + pz * dz) / (dx * dx + dy * dy + dz * dz)));
+        return len(px - dx * h, py - dy * h, pz - dz * h) - r;
+      }
+      const smin = (a, b, k) => {
+        const h = Math.max(k - Math.abs(a - b), 0) / k;
+        return Math.min(a, b) - h * h * k * 0.25;
+      };
+      const smax = (a, b, k) => -smin(-a, -b, k);
+      // The head is sculpted at a smaller size and scaled up by `HEAD` about the top of the neck.
+      const HEAD = 1.1, NECK = 0.42;
+      const scaled = (y) => NECK + (y - NECK) * HEAD;
+      function head(x, y, z) {
+        const hx = x / HEAD, hy = NECK + (y - NECK) / HEAD, hz = z / HEAD;
+        // Away from the head a sphere round it is distance enough: its features are not worked out.
+        const far = len(hx, hy - 0.49, hz + 0.003) - 0.14;
+        if (far > 0.03) return far * HEAD;
+        let d = smin(ellipsoid(hx, hy, hz, 0, 0.518, -0.016, 0.076, 0.09, 0.098), ellipsoid(hx, hy, hz, 0, 0.452, 0.016, 0.06, 0.07, 0.072), 0.03);
+        d = smin(d, ellipsoid(hx, hy, hz, 0, 0.398, 0.042, 0.027, 0.02, 0.025), 0.02); // chin
+        d = smin(d, capsule(hx, hy, hz, 0, 0.497, 0.08, 0, 0.463, 0.097, 0.01), 0.016); // nose
+        return d * HEAD;
+      }
+      function body(x, y, z) {
+        const ax = Math.abs(x);
+        const far = Math.max(ax - 0.21, y - 0.5, Math.abs(z + 0.012) - 0.11);
+        if (far > 0.03) return far;
+        const neck = smin(capsule(x, y, z, 0, 0.28, -0.024, 0, 0.445, -0.006, 0.05), capsule(ax, y, z, 0.02, 0.31, -0.03, 0.125, 0.252, -0.025, 0.04), 0.04);
+        const torso = smin(capsule(ax, y, z, 0.05, 0.235, -0.02, 0.145, 0.232, -0.02, 0.058), ellipsoid(x, y, z, 0, 0.14, -0.012, 0.17, 0.13, 0.092), 0.06);
+        return smin(neck, torso, 0.05);
+      }
+      const bust = (x, y, z) => smax(smin(head(x, y, z), body(x, y, z), 0.025), 0.07 - y, 0.01);
+      // The skull, centre and radii, the roots are spread over.
+      const SKULL = [0, scaled(0.518), -0.016 * HEAD, 0.076 * HEAD, 0.09 * HEAD, 0.098 * HEAD];
+      const gradient = (sdf, x, y, z, out, here = sdf(x, y, z)) => {
+        const e = 2e-4;
+        const gx = sdf(x + e, y, z) - here, gy = sdf(x, y + e, z) - here, gz = sdf(x, y, z + e) - here;
+        const l = len(gx, gy, gz) || 1;
+        out[0] = gx / l; out[1] = gy / l; out[2] = gz / l;
+        return out;
+      };
+
+      // Surface nets: the distance sampled on a 5 mm grid, a vertex in each cell the surface
+      // crosses (the mean of where it crosses the cell's edges), a quad across each edge it crosses.
+      // The distance is read first on a grid twice as coarse: a point of the fine grid that the
+      // coarse reading puts more than three cells from the surface takes that reading, for only its
+      // sign counts there. A quarter of the readings, and the page's first image comes sooner.
+      function meshOf(sdf, [x0, y0, z0], [x1, y1, z1], h) {
+        const nx = Math.round((x1 - x0) / h) + 1, ny = Math.round((y1 - y0) / h) + 1, nz = Math.round((z1 - z0) / h) + 1;
+        const at = (i, j, k) => i + nx * (j + ny * k);
+        const mx = (nx >> 1) + 1, my = (ny >> 1) + 1, mz = (nz >> 1) + 1;
+        const coarse = new Float32Array(mx * my * mz);
+        for (let k = 0, o = 0; k < mz; k++) for (let j = 0; j < my; j++) for (let i = 0; i < mx; i++) coarse[o++] = sdf(x0 + 2 * i * h, y0 + 2 * j * h, z0 + 2 * k * h);
+        const field = new Float32Array(nx * ny * nz), band = 3 * h;
+        for (let k = 0, o = 0; k < nz; k++)
+          for (let j = 0; j < ny; j++)
+            for (let i = 0; i < nx; i++, o++) {
+              const guess = coarse[(i >> 1) + mx * ((j >> 1) + my * (k >> 1))];
+              field[o] = Math.abs(guess) > band ? guess : sdf(x0 + i * h, y0 + j * h, z0 + k * h);
+            }
+        const CORNER = [[0, 0, 0], [1, 0, 0], [0, 1, 0], [1, 1, 0], [0, 0, 1], [1, 0, 1], [0, 1, 1], [1, 1, 1]];
+        const EDGE = [[0, 1], [2, 3], [4, 5], [6, 7], [0, 2], [1, 3], [4, 6], [5, 7], [0, 4], [1, 5], [2, 6], [3, 7]];
+        const cell = new Int32Array(nx * ny * nz).fill(-1), v = new Float32Array(8), n = [0, 0, 0];
+        const positions = [], normals = [], index = [];
+        for (let k = 0; k < nz - 1; k++)
+          for (let j = 0; j < ny - 1; j++)
+            for (let i = 0; i < nx - 1; i++) {
+              let inside = 0;
+              for (let c = 0; c < 8; c++) if ((v[c] = field[at(i + CORNER[c][0], j + CORNER[c][1], k + CORNER[c][2])]) < 0) inside++;
+              if (inside === 0 || inside === 8) continue;
+              let sx = 0, sy = 0, sz = 0, count = 0;
+              for (const [a, b] of EDGE) {
+                if (v[a] < 0 === v[b] < 0) continue;
+                const t = v[a] / (v[a] - v[b]);
+                sx += CORNER[a][0] + (CORNER[b][0] - CORNER[a][0]) * t;
+                sy += CORNER[a][1] + (CORNER[b][1] - CORNER[a][1]) * t;
+                sz += CORNER[a][2] + (CORNER[b][2] - CORNER[a][2]) * t;
+                count++;
+              }
+              const px = x0 + (i + sx / count) * h, py = y0 + (j + sy / count) * h, pz = z0 + (k + sz / count) * h;
+              cell[at(i, j, k)] = positions.length / 3;
+              positions.push(px, py, pz);
+              normals.push(...gradient(sdf, px, py, pz, n));
+            }
+        const quad = (inside, a, b, c, d) => (inside ? index.push(a, b, c, a, c, d) : index.push(a, c, b, a, d, c));
+        for (let k = 1; k < nz - 1; k++)
+          for (let j = 1; j < ny - 1; j++)
+            for (let i = 1; i < nx - 1; i++) {
+              const here = field[at(i, j, k)] < 0;
+              if (here !== field[at(i + 1, j, k)] < 0) quad(here, cell[at(i, j - 1, k - 1)], cell[at(i, j, k - 1)], cell[at(i, j, k)], cell[at(i, j - 1, k)]);
+              if (here !== field[at(i, j + 1, k)] < 0) quad(here, cell[at(i - 1, j, k - 1)], cell[at(i - 1, j, k)], cell[at(i, j, k)], cell[at(i, j, k - 1)]);
+              if (here !== field[at(i, j, k + 1)] < 0) quad(here, cell[at(i - 1, j - 1, k)], cell[at(i, j - 1, k)], cell[at(i, j, k)], cell[at(i - 1, j, k)]);
+            }
+        return { positions, normals, index };
+      }
+      const sculpted = meshOf(bust, [-0.25, 0.06, -0.15], [0.25, 0.66, 0.16], 0.005);
+      const bustShape = geometry.createBuffer({
+        position: buffer.float32(sculpted.positions, 3),
+        normal: buffer.float32(sculpted.normals, 3),
+        index: buffer.uint32(sculpted.index, 1),
+      });
+      const mannequin = object.mesh(bustShape, material.meshStandard({ vertexColors: true, roughness: 0.55 }));
+      mannequin.castShadow = mannequin.receiveShadow = true;
+      const plinth = object.mesh(geometry.cylinder(0.13, 0.15, 0.6, 64), material.meshStandard({ color: '#1b1a1d', roughness: 0.35 }));
+      plinth.position.y = -0.23;
+      world.scene.add(mannequin, plinth);
+
+      // THE GROOM, grown here: roots spread evenly over the scalp above a hairline, each strand
+      // combed away from a side parting, then stepped a centimetre at a time under gravity and kept
+      // off the bust (and off the face) by the distance. Each one is the spine of a card.
+      const FACE = [0, scaled(0.44), 0.075 * HEAD, 0.07 * HEAD, 0.11 * HEAD, 0.065 * HEAD];
+      const keptOff = (x, y, z) => Math.min(bust(x, y, z), ellipsoid(x, y, z, ...FACE));
+      const PART = 0.022;
+      // How high the hairline stands, as the height of a direction from the skull's centre, by the
+      // direction's angle from the front: the forehead, the temples, over the ears, the nape.
+      const HAIRLINE = [[0, 0.5], [30, 0.44], [55, 0.3], [80, 0.15], [95, 0.1], [115, -0.06], [140, -0.36], [180, -0.56]];
+      function hairline(angle) {
+        for (let k = 1; k < HAIRLINE.length; k++)
+          if (angle <= HAIRLINE[k][0]) {
+            const [[a0, h0], [a1, h1]] = [HAIRLINE[k - 1], HAIRLINE[k]];
+            return h0 + ((h1 - h0) * (angle - a0)) / (a1 - a0);
+          }
+        return HAIRLINE[HAIRLINE.length - 1][1];
+      }
+      const smooth = (a, b, x) => {
+        const t = Math.min(1, Math.max(0, (x - a) / (b - a)));
+        return t * t * (3 - 2 * t);
+      };
+      // The scalp is painted the hair's colour, darker, under the cards (as a game's hair cards
+      // sit on a painted scalp) so that no gap between two cards shows the mannequin's white.
+      const scalp = new Float32Array(sculpted.positions.length / 3);
+      for (let v = 0; v < scalp.length; v++) {
+        const [x, y, z] = sculpted.positions.slice(v * 3, v * 3 + 3);
+        const dx = (x - SKULL[0]) / SKULL[3], dy = (y - SKULL[1]) / SKULL[4], dz = (z - SKULL[2]) / SKULL[5], l = len(dx, dy, dz);
+        const angle = (Math.abs(Math.atan2(dx, dz)) * 180) / Math.PI;
+        scalp[v] = smooth(hairline(angle) - 0.02, hairline(angle) + 0.06, dy / l) * smooth(1.25, 1.1, l);
+      }
+      const tint = buffer.float32(new Float32Array(sculpted.positions.length), 3);
+      bustShape.setAttribute('color', tint);
+      const skin = math.color('#d9d3ca');
+      function paintScalp(hair) {
+        for (let v = 0; v < scalp.length; v++) {
+          const k = scalp[v];
+          tint.setXYZ(v, skin.r + (hair.r * 0.6 - skin.r) * k, skin.g + (hair.g * 0.6 - skin.g) * k, skin.b + (hair.b * 0.6 - skin.b) * k);
+        }
+        tint.needsUpdate = true;
+      }
+      const STEP = 0.0125, GRAVITY = 16;
+      function grow(root, normal, length, offset) {
+        const [x, , z] = root;
+        const up = normal[1], front = Math.max(0, normal[2]), away = x > PART ? 1 : -1;
+        // The comb: away from the parting on the crown and off the forehead, back from the crown's
+        // whorl, down everywhere else.
+        const top = smooth(0.3, 0.85, up), brow = smooth(0.15, 0.5, front), crown = smooth(-0.05, -0.4, normal[2]) * top;
+        let fx = away * (0.15 + 0.85 * top + brow) * (1 - 0.7 * crown), fy = top - 1 - 0.2 * brow, fz = -0.2 - 0.7 * brow - crown;
+        const along = fx * normal[0] + fy * normal[1] + fz * normal[2];
+        fx -= normal[0] * along; fy -= normal[1] * along; fz -= normal[2] * along;
+        let l = len(fx, fy, fz);
+        let dx = fx / l + normal[0] * 0.04, dy = fy / l + normal[1] * 0.04, dz = fz / l + normal[2] * 0.04;
+        // Below the jaw the hair falls behind the shoulders, but a lock from the front of the
+        // heavy side, which sweeps forward over its shoulder: the sweep turns a strand so far and
+        // no further.
+        const sweep = away < 0 && z > 0 ? 5 : -7;
+        const spine = [root.slice()], out = [normal.slice()], n = [0, 0, 0];
+        let [px, py, pz] = root, free = false;
+        const steps = Math.ceil(length / STEP);
+        for (let s = 1; s <= steps; s++) {
+          // Gravity, twice as strong on a strand that hangs free below the head: off a shoulder it
+          // falls, rather than standing out in the air.
+          dy -= GRAVITY * STEP * (free && py < 0.4 ? 2 : 1);
+          if (sweep < 0 ? pz > -0.1 && dz > -0.5 : pz < 0.08 && dz < 0.5) dz += sweep * STEP * smooth(0.5, 0.42, py);
+          l = len(dx, dy, dz);
+          let qx = px + (dx / l) * STEP, qy = py + (dy / l) * STEP, qz = pz + (dz / l) * STEP;
+          const d = keptOff(qx, qy, qz);
+          gradient(keptOff, qx, qy, qz, n, d);
+          // Kept off the bust by the layer's offset; held to the head while the head's surface
+          // faces up or out, as combed hair is, and let fall where it turns under.
+          const hold = d < offset ? offset - d : d < offset + 0.03 && s * STEP < 0.25 ? 0.6 * (offset - d) * smooth(-0.45, 0.05, n[1]) : 0;
+          (qx += n[0] * hold), (qy += n[1] * hold), (qz += n[2] * hold);
+          (dx = qx - px), (dy = qy - py), (dz = qz - pz);
+          // On the body below the head a strand does not slide along as a bead on a wire: it loses
+          // its run sideways there and drapes over the shoulder, the way it is combed.
+          if (d < offset && py < 0.4) dx *= 0.4;
+          l = len(dx, dy, dz);
+          (dx /= l), (dy /= l), (dz /= l);
+          (px += dx * STEP), (py += dy * STEP), (pz += dz * STEP);
+          free = d > offset + 0.015;
+          spine.push([px, py, pz]);
+          out.push(n.slice());
+        }
+        return { spine, out };
+      }
+
+      // Roots: points spread evenly over a sphere (a Fibonacci spiral), placed on the skull and
+      // pulled onto the bust's surface, kept where they lie above the hairline.
+      function roots(count, offset) {
+        const found = [], n = [0, 0, 0], golden = Math.PI * (3 - Math.sqrt(5));
+        for (let k = 0; k < count; k++) {
+          const y = 1 - (2 * (k + 0.5)) / count, r = Math.sqrt(1 - y * y), a = golden * k + offset;
+          const d = [Math.cos(a) * r, y, Math.sin(a) * r];
+          const angle = (Math.abs(Math.atan2(d[0], d[2])) * 180) / Math.PI;
+          if (d[1] < hairline(angle)) continue;
+          let p = [SKULL[0] + d[0] * SKULL[3], SKULL[1] + d[1] * SKULL[4], SKULL[2] + d[2] * SKULL[5]];
+          for (let it = 0; it < 6; it++) {
+            const s = bust(...p);
+            gradient(bust, ...p, n);
+            p = [p[0] - n[0] * s, p[1] - n[1] * s, p[2] - n[2] * s];
+          }
+          found.push({ root: p, normal: gradient(bust, ...p, [0, 0, 0]) });
+        }
+        return found;
+      }
+      // The lock a root grows in: the patch of scalp about two centimetres across that holds it, by
+      // the root's direction from the skull's centre in steps of 0.2 round the head and 0.2 up it.
+      // `k` draws a number in [0, 1) of that lock, the same for every card of it.
+      function lockOf(root, k) {
+        const dx = (root[0] - SKULL[0]) / SKULL[3], dy = (root[1] - SKULL[1]) / SKULL[4], dz = (root[2] - SKULL[2]) / SKULL[5];
+        const round = Math.round(Math.atan2(dx, dz) / 0.2), up = Math.round(dy / len(dx, dy, dz) / 0.2);
+        return sineHash(round * 16 + up, k);
+      }
+
+      // THE CARDS: three layers, the inner the widest and the closest to the scalp; each a strip
+      // along its spine, its width across the hair's surface, narrowing to its tip.
+      const LAYERS = [
+        { count: 1700, offset: 0.003, width: 0.024, length: 0.4 },
+        { count: 1450, offset: 0.007, width: 0.02, length: 0.42 },
+        { count: 1150, offset: 0.011, width: 0.017, length: 0.44 },
+      ];
+      const ATLAS = 4;
+      const positions = [], normals = [], tangents = [], uvs = [], tints = [], index = [];
+      // The cards' shadow stand-in (see the lights): the inner layer's cards as plain strips.
+      const shadowPositions = [], shadowNormals = [], shadowIndex = [];
+      let cardCount = 0;
+      LAYERS.forEach((layer, rank) => {
+        for (const { root, normal } of roots(layer.count, rank * 0.7)) {
+          const { spine: grown, out } = grow(root, normal, layer.length * (0.88 + 0.24 * next()), layer.offset + next() * 0.003);
+          // Waves set in the hair: each strand lifted off the head and let back by the height, not
+          // at all on the crown and fully from the jaw down. Each lock waves at a phase and a
+          // period of its own, each card of it a little out of step, so that the hair waves in
+          // locks rather than as one corrugated sheet.
+          const phase = (lockOf(root, 1) - 0.5) * 3 + (next() - 0.5) * 0.4, lift = 0.006 + 0.003 * next();
+          const period = 0.07 * (0.8 + 0.4 * lockOf(root, 2));
+          const spine = grown.map(([x, y, z], s) => {
+            const n = out[s];
+            const a = lift * smooth(0.06, 0.2, s * STEP) * smooth(0.52, 0.4, y) * Math.sin((y * 6.28) / period + phase);
+            let [px, py, pz] = [x + n[0] * a, y + n[1] * a, z + n[2] * a];
+            const d = keptOff(px, py, pz);
+            if (d < 0.002) (px += n[0] * (0.002 - d)), (py += n[1] * (0.002 - d)), (pz += n[2] * (0.002 - d));
+            return [px, py, pz];
+          });
+          const wave = 0.001 + next() * 0.002, swayPeriod = 0.11 + next() * 0.04, twist = gauss() * 0.2;
+          const column = Math.floor(next() * ATLAS), flip = next() < 0.5;
+          // Each card a shade of its own, as no two locks of hair are quite the same colour.
+          const shade = 0.82 + 0.3 * next(), warm = 1 + gauss() * 0.04;
+          const base = positions.length / 3, count = spine.length;
+          for (let s = 0; s < count; s++) {
+            const t = s / (count - 1), [x, y, z] = spine[s];
+            const [ax, ay, az] = spine[Math.min(s + 1, count - 1)], [bx, by, bz] = spine[Math.max(s - 1, 0)];
+            let tx = ax - bx, ty = ay - by, tz = az - bz;
+            let l = len(tx, ty, tz);
+            (tx /= l), (ty /= l), (tz /= l);
+            const n = out[s];
+            // Across the card: perpendicular to the strand and lying on the hair's surface, turned
+            // a little about the strand so that no two cards catch the light alike.
+            let cx = ty * n[2] - tz * n[1], cy = tz * n[0] - tx * n[2], cz = tx * n[1] - ty * n[0];
+            l = len(cx, cy, cz) || 1;
+            (cx /= l), (cy /= l), (cz /= l);
+            let ox = cy * tz - cz * ty, oy = cz * tx - cx * tz, oz = cx * ty - cy * tx;
+            const turn = twist * (0.5 + t), cos = Math.cos(turn), sin = Math.sin(turn);
+            [cx, cy, cz, ox, oy, oz] = [cx * cos + ox * sin, cy * cos + oy * sin, cz * cos + oz * sin, ox * cos - cx * sin, oy * cos - cy * sin, oz * cos - cz * sin];
+            if (ox * n[0] + oy * n[1] + oz * n[2] < 0) (ox = -ox), (oy = -oy), (oz = -oz);
+            const sway = wave * smooth(0.06, 0.2, t * layer.length) * Math.sin((t * layer.length * 6.28) / swayPeriod + phase * 10);
+            const half = (layer.width * (1 - 0.7 * t * t)) / 2;
+            for (const edge of [-1, 1]) {
+              const w = edge * half + sway;
+              positions.push(x + cx * w, y + cy * w, z + cz * w);
+              normals.push(ox, oy, oz);
+              // The fibre's direction for the hair model: along the card, toward the root.
+              tangents.push(-tx, -ty, -tz, 1);
+              const across = (edge > 0) !== flip ? 1 : 0;
+              uvs.push((column + 0.04 + 0.92 * across) / ATLAS, t);
+              tints.push(shade * warm, shade, shade / warm);
+            }
+            if (s < count - 1) {
+              const k = base + s * 2;
+              index.push(k, k + 2, k + 1, k + 1, k + 2, k + 3);
+            }
+            // The stand-in's strip: every third point of the inner layer's spines, two thirds of
+            // the card's width, a millimetre and a half nearer the head than the card it stands
+            // for, so that it never shadows that card itself.
+            if (rank === 0 && (s % 3 === 0 || s === count - 1)) {
+              for (const edge of [-1, 1])
+                shadowPositions.push(x + cx * half * 0.65 * edge - n[0] * 0.0015, y + cy * half * 0.65 * edge - n[1] * 0.0015, z + cz * half * 0.65 * edge - n[2] * 0.0015);
+              shadowNormals.push(ox, oy, oz, ox, oy, oz);
+              const k = shadowPositions.length / 3 - 4;
+              if (s > 0) shadowIndex.push(k, k + 2, k + 1, k + 1, k + 2, k + 3);
+            }
+          }
+          cardCount++;
+        }
+      });
+      const cardShape = geometry.createBuffer({
+        position: buffer.float32(positions, 3),
+        normal: buffer.float32(normals, 3),
+        uv: buffer.float32(uvs, 2),
+        color: buffer.float32(tints, 3),
+        index: buffer.uint32(index, 1),
+      });
+      cardShape.setAttribute('tangent', buffer.float32(tangents, 4));
+
+      // THE STRANDS ON A CARD, painted here: four variants side by side, each nine clumps of sixteen
+      // hairs a pixel wide, ending at uneven lengths and fading over the last 15% of their length,
+      // a little darker at the root. The alpha is the hairs' coverage, which the cutout cuts; the
+      // colour is grey, which the material tints.
+      const W = 128, H = 1024;
+      const picture = document.createElement('canvas');
+      picture.width = W * ATLAS;
+      picture.height = H;
+      const paint = picture.getContext('2d'), image = paint.createImageData(W * ATLAS, H);
+      const alpha = new Float32Array(W * ATLAS * H), shade = new Float32Array(W * ATLAS * H), weight = new Float32Array(W * ATLAS * H);
+      for (let column = 0; column < ATLAS; column++)
+        for (let clump = 0; clump < 9; clump++) {
+          // A clump: sixteen hairs that gather toward its middle at their tips.
+          const centre = column * W + 8 + ((clump + 0.5) / 9) * (W - 16) + gauss() * 3, gather = 0.4 + 0.4 * next();
+          for (let hair = 0; hair < 16; hair++) {
+            const from = gauss() * 6, end = 0.45 + 0.55 * Math.sqrt(next()), lean = (next() - 0.5) * 5, wobble = 0.3 + next() * 0.8, turns = 2 + next() * 4, phase = next() * 6.28;
+            const bright = 0.84 + 0.18 * next();
+            for (let row = Math.floor(next() * 0.02 * H); row < end * H; row++) {
+              const t = row / H, x = centre + from * (1 - gather * t) + lean * t + wobble * Math.sin(t * turns * 6.28 + phase);
+              const half = 0.5 * Math.min(1, (end - t) * 25), fade = Math.min(1, (end - t) / (0.15 * end));
+              for (let px = Math.floor(x - 2); px <= Math.ceil(x + 2); px++) {
+                if (px < column * W || px >= (column + 1) * W) continue;
+                const cover = Math.max(0, Math.min(1, half + 0.5 - Math.abs(px + 0.5 - x))) * fade;
+                if (!cover) continue;
+                const o = row * W * ATLAS + px;
+                alpha[o] = 1 - (1 - alpha[o]) * (1 - cover);
+                shade[o] += cover * bright * (0.8 + 0.2 * Math.min(1, t * 6));
+                weight[o] += cover;
+              }
+            }
+          }
+        }
+      for (let o = 0; o < alpha.length; o++) {
+        const grey = weight[o] ? (255 * shade[o]) / weight[o] : 200;
+        image.data.set([grey, grey, grey, 255 * Math.min(1, alpha[o] * 1.6)], o * 4);
+      }
+      paint.putImageData(image, 0, 0);
+      const strands = texture.canvas(picture);
+
+      // The cards' materials, the hair model beside the same cards lit as an ordinary surface. The
+      // cutout is dithered (`ditherOpacityMask`): each
+      // pixel compares the hairs' coverage with a cut moved by a blue noise that changes every
+      // image, and the temporal anti-aliasing averages the dots into soft tips and fine hairs,
+      // where a plain `alphaTest` would cut each clump into a solid strip. With the cut at 0.4 a
+      // pixel is kept from a coverage of about 0.07, always from 0.9: nothing between the hairs.
+      const COLOURS = { darkBrown: '#2e1d12', black: '#120d0b', chestnut: '#5a3a22', auburn: '#7a2e14', blonde: '#b9935e', silver: '#a9a6a2' };
+      const cut = { map: strands, alphaTest: 0.4, ditherOpacityMask: true, side: side.double, vertexColors: true };
+      const asHair = material.meshStandard({ ...cut, shadingModel: 'hair', color: COLOURS.darkBrown, roughness: 0.38, metalness: 0.3, specularIntensity: 0.5 });
+      const asSurface = material.meshStandard({ ...cut, color: COLOURS.darkBrown, roughness: 0.38 });
+      const cards = object.mesh(cardShape, asHair);
+      // The cards cast no shadow map: thousands of cut-out strips drawn again into the shadow pages
+      // cost more than the rest of the image. Their shadow is cast by a stand-in that no view draws:
+      // the inner layer's cards as plain opaque strips, no map and
+      // no cutout, an eighth of the triangles (`visible = false`, `castHiddenShadow = true`).
+      cards.castShadow = false;
+      cards.receiveShadow = true;
+      const standIn = object.mesh(
+        geometry.createBuffer({ position: buffer.float32(shadowPositions, 3), normal: buffer.float32(shadowNormals, 3), index: buffer.uint32(shadowIndex, 1) }),
+        material.meshStandard({ side: side.double }),
+      );
+      standIn.visible = false;
+      standIn.castShadow = standIn.castHiddenShadow = true;
+      // It is in light group 1 alone, which only the key holds beside channel 0: a caster casts
+      // into the shadow maps of the lights it shares a channel with (`lightGroups`), so the back
+      // light still reaches the locks from behind, as it reaches through real hair.
+      standIn.lightGroups = { channel0: false, channel1: true, channel2: false };
+      world.scene.add(cards, standIn);
+
+      // A studio, as on a turntable: the lights keep their place about the camera however it turns.
+      // A warm key beside the camera, a little above, casts the bust's shadow, the hair's (through
+      // the stand-in) and contact shadows (`contactShadowLength`, 3 cm here: a short march toward the
+      // light through the image's depth) that darken each layer of hair under the one above it. A
+      // strong cool light stands almost straight behind the bust, above it, for the rim the hair
+      // glows in: the light through the fibres (TT) at the silhouette. It casts the bust's shadow
+      // too, so that it never lights the hair in front of the face through the head. A dim fill
+      // comes from the sky and the floor.
+      const key = light.directional({
+        color: '#ffe1c2', intensity: 6, castShadow: true, contactShadowLength: 0.03, contactShadowLengthInWorldSpace: true,
+        lightGroups: { channel0: true, channel1: true, channel2: false },
+      });
+      const back = light.directional({ color: '#e2ebff', intensity: 10, castShadow: true });
+      world.scene.add(key, back, light.hemisphere({ color: '#8f9bbb', groundColor: '#2a221c', intensity: 0.4 }));
+      let backTurn = 0;
+      const place = (lamp, azimuth, height) => lamp.position.set(Math.sin(azimuth) * 1.6, height, Math.cos(azimuth) * 1.6);
+      // Works round an engine defect (reported): the image is not redrawn once the program of a
+      // material just worn has been made, so after a change the frames are asked for a second more.
+      let settle = 0, placed = NaN;
+      world.beforeFrame(() => {
+        const { position } = world.camera, { target } = world.controls;
+        const facing = Math.atan2(position.x - target.x, position.z - target.z);
+        // Moved only when the camera has turned, so a still view keeps its shadow maps.
+        if (!(Math.abs(facing + backTurn - placed) <= 1e-4)) {
+          place(key, facing + 0.3, 0.9);
+          place(back, facing + Math.PI + backTurn, 0.7);
+          placed = facing + backTurn;
+        }
+        if (settle > 0 && settle--) world.invalidate();
+      });
+
+      // The camera opens close on the head, on the side of the parting, and circles the bust toward
+      // its face until the first drag; three seconds in (the thumbnail) it sees the head in a
+      // three-quarter profile, the hair in the back light's rim.
+      world.camera.near = 0.02;
+      world.camera.far = 20;
+      world.controls.target.set(0, 0.43, 0);
+      world.controls.minDistance = 0.3;
+      world.controls.maxDistance = 2.2;
+      world.camera.position.set(0.755, 0.5, 0.194);
+      const turn = circling(world, -0.12);
+
+      controls(
+        {
+          shading: ['hair', 'surface'],
+          colour: Object.keys(COLOURS),
+          roughness: [0.1, 0.7, 0.38, 0.01],
+          specular: [0, 1, 0.5, 0.01],
+          scatter: [0, 1, 0.3, 0.01],
+          backLight: [-120, 120, 8, 1],
+          view: ['beauty', 'wireframe'],
+          turn: true,
+        },
+        (values, changed) => {
+          if (changed === 'turn') return values.turn ? turn.restart() : turn.stop();
+          // Written only when chosen here, so that a view picked in the stats panel stays.
+          if (changed === 'view') world.diagnostic.mode = values.view;
+          if (!changed || changed === 'colour') {
+            const colour = math.color(COLOURS[values.colour]);
+            for (const each of [asHair, asSurface]) each.color = colour;
+            paintScalp(colour);
+          }
+          cards.material = values.shading === 'hair' ? asHair : asSurface;
+          // The same roughness and specular on both, for a fair comparison; the scatter is the hair
+          // model's alone.
+          for (const each of [asHair, asSurface]) {
+            each.roughness = values.roughness;
+            each.specularIntensity = values.specular;
+          }
+          asHair.metalness = values.scatter;
+          backTurn = (values.backLight * Math.PI) / 180;
+          settle = 60;
+          world.invalidate();
+        },
+      );
+      readout('cards')(cardCount.toLocaleString(language()));
+      readout('triangles')((index.length / 3).toLocaleString(language()));
+      readout('standIn')((shadowIndex.length / 3).toLocaleString(language()));
+      addEventListener('pagehide', () => world.dispose(), { once: true });
+    </script>
+  </body>
+</html>

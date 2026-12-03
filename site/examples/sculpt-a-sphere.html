@@ -22,9 +22,10 @@
     <canvas id="view"></canvas>
     <script type="module">
       import { createWorld, geometry, material, object, light, math, buffer } from '../runtime/engine.js';
-      import { controls } from '../runtime/kit.js';
+      import { controls, latestOnly, onPress } from '../runtime/kit.js';
 
       const world = createWorld('view', { controls: 'orbit' });
+      world.exposure = 1;
       world.scene.background = math.color('#1a1918');
 
       // The clay: a sphere with every vertex shared. `geometry.sphere` repeats the vertices of its
@@ -51,7 +52,7 @@
       const clayPaint = material.meshStandard({ color: '#c0704e', roughness: 0.62 });
       const clay = object.mesh(shape, clayPaint);
       clay.position.set(...CENTRE);
-      clay.castShadow = clay.receiveShadow = true;
+      clay.castShadow = true;
 
       // A turned plinth and a pale studio floor.
       const plinth = object.mesh(geometry.cylinder(0.7, 0.85, 0.24, 64), material.meshStandard({ color: '#3a3633', roughness: 0.4 }));
@@ -65,7 +66,7 @@
       const box = object.group();
       box.position.set(-3, 3.6, 2.4);
       box.lookAt(...CENTRE);
-      const softbox = light.rectArea({ color: '#fff4e8', width: 2.4, height: 1.6, intensity: 9 });
+      const softbox = light.rectArea({ color: '#fff4e8', width: 2.4, height: 1.6, intensity: 4.5, intensityUnits: 'nits' });
       softbox.rotation.set(0, Math.PI, 0);
       const panel = object.mesh(geometry.plane(2.4, 1.6), material.meshBasic({ color: '#fff4e8' }));
       panel.castShadow = false;
@@ -108,7 +109,7 @@
         clayPaint.color.set(values.clay);
         ring.scale.set(values.brush, values.brush, values.brush);
         world.invalidate();
-      }, world);
+      });
 
       // A stroke: every vertex within the brush moves along the normal of the face under the
       // pointer, the most at the centre and nothing at the rim. With `mirror`, each half of the
@@ -162,28 +163,33 @@
       // Pressing on the clay sculpts and holds the camera still; pressing beside it turns the
       // camera as usual.
       let pointer = null, moved = false, sculpting = null, hit = null;
-      // The ring under the pointer, on the surface as it is now.
-      function aimRing() {
-        hit = aim();
+      // The ring under the pointer, on the surface as it is now: one ray in flight, its answer a
+      // frame later, the latest pointer asked once it lands.
+      const ringAt = (answer) => {
+        hit = pointer ? answer : null;
         ring.visible = !!hit;
+        world.invalidate();
         if (!hit) return;
         const { point, normal } = hit;
         ring.position.set(point.x + normal.x * 0.02, point.y + normal.y * 0.02, point.z + normal.z * 0.02);
         ring.lookAt(point.x + normal.x, point.y + normal.y, point.z + normal.z);
-      }
-      const aim = () => pointer && world.raycast(pointer, { objects: [clay] });
+      };
+      const aim = (at) => world.raycast(at, { objects: [clay] });
+      const aimed = latestOnly(aim, ringAt);
+      const aimRing = () => (pointer ? aimed(pointer) : ringAt(null));
       const follow = (event) => {
         pointer = event.type === 'pointerleave' ? null : { x: event.offsetX, y: event.offsetY };
         moved = true;
         world.invalidate();
       };
       for (const name of ['pointermove', 'pointerleave']) world.canvas.addEventListener(name, follow);
-      world.canvas.addEventListener('pointerdown', (event) => {
+      onPress(world.canvas, async (event, stillDown) => {
         follow(event);
         if (event.button !== 0 || sculpting) return;
-        aimRing();
         moved = false;
-        if (!hit) return;
+        ringAt(await aim(pointer));
+        // A press released while its ray flew sculpts nothing.
+        if (!hit || sculpting || !stillDown()) return;
         sculpting = { id: event.pointerId, controls: world.controls.enabled };
         world.controls.enabled = false;
         world.canvas.setPointerCapture(event.pointerId);

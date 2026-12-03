@@ -145,7 +145,7 @@ export const TREE_DEMOS: Record<string, DemoDef> = {
         valueView('the child, attached then detached', [
           ['under the root', Array.from(attached, formatNumber).join(', ')],
           ['reparented to the world', Array.from(read(tree, child), formatNumber).join(', ')],
-          ['note', 'matrices do not move until the next update, like the reference `add`'],
+          ['note', 'matrices do not move until the next update, like a scene graph’s `add`'],
         ]),
       ]
     },

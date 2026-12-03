@@ -1,13 +1,15 @@
 // The key parity of the portal's languages: each dictionary of `site/i18n/` gives exactly the keys
 // the English one gives, each other language translates exactly the text of the generated API
 // reference that English shows (`site/content/reference/api.<language>.json`), and each gives
-// the examples' words (`site/examples/i18n/<language>.json`) with English's keys and `{blanks}`.
+// the examples' words (`site/examples/i18n/<language>.json`) with English's keys and `{blanks}`, and
+// the prompt of every written example that has one (`site/content/prompts/<language>.json`).
 // A key given on one side only is a page that would show a raw key, or a word nothing reads.
 import generated from '../site/content/reference/api.json' with { type: 'json' }
 import { DEFAULT_LANGUAGE } from '../site/content/i18n/dictionary.ts'
 import { existsSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { FLAG_SOURCE } from './docs/build-flags.ts'
+import { hasPrompt, writtenEntries } from '../site/app/examples/list.ts'
 import { readJsonFolder } from '../site/content/i18n/jsonFolder.ts'
 import { referenceTexts } from '../site/content/reference/translate.ts'
 import type { Dictionary } from '../site/content/i18n/dictionary.ts'
@@ -27,6 +29,12 @@ export const REFERENCE_TRANSLATIONS = readJsonFolder<Record<string, ReferenceTex
 /** The examples' words (`site/examples/kit/words.ts`), by language code. */
 export const EXAMPLE_WORDS = readJsonFolder<object>(
   new URL('../site/examples/i18n/', import.meta.url),
+  /^(.+)\.json$/,
+)
+
+/** The examples' prompts (`site/content/prompts/<language>.json`), by language code. */
+export const PROMPTS = readJsonFolder<Record<string, string>>(
+  new URL('../site/content/prompts/', import.meta.url),
   /^(.+)\.json$/,
 )
 
@@ -102,6 +110,17 @@ function exampleMismatch(code: string, english: string[]): KeyMismatch[] {
   return compareKeys(file, english, leafKeys(given, '', blanks))
 }
 
+/** The written examples that have a prompt (`hasPrompt`). */
+const PROMPTED = writtenEntries.filter(hasPrompt).map(({ id }) => id)
+
+/** The prompts of `code`: one for each written example that has one, no other. */
+function promptMismatch(code: string): KeyMismatch[] {
+  const file = `site/content/prompts/${code}.json`
+  const given = PROMPTS[code]
+  if (!given) return [{ file, missing: [file], extra: [] }]
+  return compareKeys(file, PROMPTED, Object.keys(given))
+}
+
 /** The files of `folder` for a language the portal has no dictionary of: nothing checks them. */
 const orphans = (files: object, languages: string[], prefix: string): KeyMismatch[] =>
   Object.keys(files)
@@ -123,6 +142,7 @@ export function keyMismatches(): KeyMismatch[] {
     ...languages.flatMap((code) => [
       ...flagMismatch(code),
       ...exampleMismatch(code, examples),
+      ...promptMismatch(code),
       ...compareKeys(`site/i18n/${code}.json`, english, leafKeys(DICTIONARIES[code])),
       ...(code === DEFAULT_LANGUAGE
         ? []
@@ -134,6 +154,7 @@ export function keyMismatches(): KeyMismatch[] {
     ]),
     ...orphans(REFERENCE_TRANSLATIONS, languages, 'site/content/reference/api.'),
     ...orphans(EXAMPLE_WORDS, languages, 'site/examples/i18n/'),
+    ...orphans(PROMPTS, languages, 'site/content/prompts/'),
   ]
 }
 
