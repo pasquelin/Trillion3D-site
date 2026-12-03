@@ -251,10 +251,14 @@ const stampOf = (scene: CookedScene, root = ROOT) => {
  *  the published caches hashes it (`publish-site-caches.ts`). */
 export function sourcePrint(scene: CookedScene, root = ROOT): string {
   if (scene.download) return JSON.stringify(stampFields(scene, [scene.download.sha256]))
-  const folder = sourceOf(scene, root),
+  // Asked from the root: a source folder only the library fills is not there before its placing.
+  const folder = `${scene.directory}/source/`,
     library = resolve(root, MODEL_LIBRARY)
   const files = new Map(
-    gitPathsSync(['ls-files', '-z'], folder).map((path) => [path, resolve(folder, path)]),
+    gitPathsSync(['ls-files', '-z', '--', folder], root).map((path) => [
+      path.slice(folder.length),
+      resolve(root, path),
+    ]),
   )
   for (const [path, file] of Object.entries(libraryFilesOf(basename(scene.directory), library)))
     files.set(path, resolve(library, file))
