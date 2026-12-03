@@ -1,0 +1,207 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Hanging on</title>
+    <meta name="thumbnail" content="6" />
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #cfd6de;
+      }
+      canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+      }
+      p {
+        position: absolute;
+        bottom: 0;
+        margin: 0.5rem;
+        color: white;
+        font: 12px system-ui;
+      }
+      a {
+        color: inherit;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+    <p>
+      Hero © Alban Pasquelin —
+      <a href="https://polyformproject.org/licenses/noncommercial/1.0.0/">PolyForm Noncommercial 1.0.0</a>.
+    </p>
+    <script type="module">
+      import { animation, createWorld, geometry, light, material, math, object, ragdollBehaviour, texture, wrap } from '../runtime/engine.js';
+      import { controls, onClick, readout, stage, words } from '../runtime/kit.js';
+      const say = words();
+
+      // One idea: Hero holds on by its hands. Four behaviours of the engine's catalogue
+      // (`ragdollBehaviour(id)`), each staged and played by `ragdoll.show(id, params, stimulus,
+      // world)`: hanging from a ledge, it pulls itself up and stands on top ('ledgeHang', the act
+      // `mantle`); hanging from a bar, it stills the swing a shove gives it ('dangle'); its grips
+      // tire under its weight and let go ('gripFatigue': a person's grip, set in
+      // `ragdoll.tuning.grip`); it climbs a ladder ('ladder').
+      const ROWS = { ledge: 'ledgeHang', swing: 'dangle', tire: 'gripFatigue', ladder: 'ladder' };
+      const row = (does) => ragdollBehaviour(ROWS[does]);
+
+      const world = createWorld('view', { controls: 'orbit', physics: true });
+      world.exposure = 1;
+      stage(world, { geometry, light, material, math, object, texture, wrap }, { width: 12, depth: 12 });
+      const v3 = (x = 0, y = 0, z = 0) => math.vector3(x, y, z);
+      const look = (color, roughness = 0.8, metalness = 0) => material.meshStandard({ color, roughness, metalness });
+      // What a staging builds, by the need that asks it (`look`): a loft's timber floor, a ladder's
+      // wood, a steel bar, and the box a hanging start stands Hero on (its `'floor'`).
+      const LOOK = { platform: look('#9a7b55'), ladder: look('#8b6a45'), bar: look('#7d848c', 0.4, 0.7), floor: look('#3f6f8f', 0.7) };
+
+      // Hero facing −z: its idle clip, its get-up clips. Its measure (metres): how high its hips
+      // stand over its soles (`stand`).
+      const model = await world.scene.load('../assets/examples/hero/cache/native/full/manifest.json');
+      const clip = (name) => model.animations.find((each) => each.name === name);
+      animation.createMixer(model).clipAction(clip('idle')).play();
+      model.rotation.y = Math.PI;
+      const ragdoll = await model.ragdoll();
+      ragdoll.mode = 'active';
+      ragdoll.getUpClips = { faceUp: clip('getUpFaceUp'), faceDown: clip('getUpFaceDown') };
+      const { stand } = ragdoll.measures;
+
+      // Waits `seconds` of the world's own time (`onFrame`'s `time`).
+      let clock = 0;
+      const after = (seconds) =>
+        new Promise((done) => {
+          const end = clock + seconds;
+          const off = world.onFrame(({ time }) => time >= end && (off(), done()));
+        });
+
+      // Hero back at its place: the staging before stopped and taken away (`dispose`), its acts and
+      // grips let go, its tuning given back (`resetTuning`: a grip that never tires); a new signal
+      // for what follows.
+      let state = 'ready', since = 0, best = 0, rose = 0;
+      let staged = null, stop = null, bar = null, foot = null, loft = 0;
+      function home() {
+        stop?.abort();
+        staged?.dispose();
+        staged = null;
+        for (const act of ['mantle', 'dangle', 'ladder']) ragdoll.act(act, null);
+        ragdoll.release();
+        ragdoll.resetTuning();
+        model.position.set(0, 0, 0);
+        model.rotation.set(0, Math.PI, 0);
+        state = 'ready';
+        return (stop = new AbortController()).signal;
+      }
+      async function reset() {
+        const signal = home();
+        ragdoll.mode = 'animated';
+        await after(0.2);
+        if (signal.aborted) return;
+        ragdoll.mode = 'active';
+        tell('ready');
+      }
+
+      // The act of the panel, staged (`ragdoll.show` given the world): the scene its `needs` ask
+      // built about Hero — a loft, a bar, a ladder —, its start reached — stood on a box under its
+      // hold, a hand to each side, the box taken away once both grip —, then its trigger and its
+      // stimulus: the bar's row shoves the hanging body forward.
+      async function play() {
+        const does = ui.does, ROW = row(does), signal = home();
+        if (ROW.from === 'hanging') tell('reaching');
+        try {
+          staged = await ragdoll.show(ROW.id, {}, undefined, world, { look: LOOK, signal });
+        } catch (error) {
+          if (signal.aborted) return;
+          console.warn(error);
+          tell('missed');
+          return;
+        }
+        // The bar's middle; the ladder's foot, under its lowest rung (`nodes`, lowest first); the
+        // loft's floor, the top of the box the engine built (`math.box3().setFromObject`).
+        bar = staged.nodes.get('bar')?.[0].position;
+        const rung = staged.nodes.get('ladder')?.[0].position, platform = staged.nodes.get('platform')?.[0];
+        foot = rung && v3(rung.x, 0, rung.z);
+        loft = platform ? math.box3().setFromObject(platform).max.y : 0;
+        [state, since, best, rose] = [does, clock, 0, clock];
+        tell({ ledge: 'pulling', swing: 'swinging', tire: 'holding', ladder: 'climbing' }[does], { degrees: 0, seconds: 0, metres: 0 });
+        await after(ROW.within);
+        if (!signal.aborted && state === 'ledge') done(ragdoll.gripping ? 'tooWeak' : 'fell');
+      }
+
+      // Space or a click: shoved again as it hangs from the bar (the row shown anew, on the body as
+      // it hangs); down the ladder from its top (its own speed, negative); else the act from its start.
+      function go() {
+        const ROW = row(ui.does);
+        if (state === 'swing' && ragdoll.is('hanging')) ragdoll.show(ROW.id);
+        else if (state === 'top') {
+          ragdoll.show(ROW.id, { at: foot, speed: -ROW.params.speed.default });
+          [state, best, rose] = ['down', 0, clock];
+        } else play();
+      }
+
+      const ui = controls(
+        {
+          does: Object.keys(ROWS),
+          muscle: [40, 150, 100, 5],
+          go: () => go(),
+          reset: () => reset(),
+        },
+        (values, key) => {
+          ragdoll.strength = values.muscle / 100;
+          if (key === 'does') reset();
+        },
+      );
+      const line = readout('now');
+      const tell = (key, values) => line(say(key, values));
+      const done = (key, values) => ((state = 'ready'), tell(key, values));
+
+      // What it does, told as it goes: its swing — how far its hips swing about the bar —, how long
+      // its grip has held, how high it has climbed; and what it tells (`ragdoll.on`).
+      const hips = () => ragdoll.part('pelvis').position;
+      let mean = 0, swing = 0;
+      world.onFrame(({ time, delta }) => {
+        clock = time;
+        if (state === 'swing' && ragdoll.is('hanging')) {
+          const angle = (Math.atan2(hips().z - bar.z, bar.y - hips().y) * 180) / Math.PI;
+          mean += (angle - mean) * Math.min(1, delta / 2);
+          swing = Math.max(Math.abs(angle - mean), swing * Math.exp(-delta / 0.8));
+          tell(swing > 2 ? 'swinging' : 'still', { degrees: Math.round(swing) });
+        } else if (state === 'tire') tell('holding', { seconds: (time - since).toFixed(1) });
+        else if (state === 'ladder' || state === 'down') {
+          const up = hips().y - stand;
+          if (Math.abs(up - best) > 0.03) [best, rose] = [up, time];
+          if (state === 'ladder' && up > 0.3 && time - rose > 1.2) state = 'top'; // risen, then still
+          tell(state === 'top' ? 'atTop' : state === 'ladder' ? 'climbing' : 'climbingDown', { metres: Math.max(0, up).toFixed(1) });
+        }
+      });
+      ragdoll.on('released', () => {
+        if (state === 'ledge' && hips().y > loft) done('onTop');
+        else if (state === 'tire') done('gaveOut', { seconds: (clock - since).toFixed(1) });
+        else if (state === 'down') done('down');
+      });
+      ragdoll.on('gotUp', () => state === 'ready' && tell('up'));
+
+      // A click anywhere, or Space: go. R: back to the start.
+      onClick(world.canvas, () => go());
+      addEventListener('keydown', (event) => {
+        if (event.repeat) return;
+        if (event.code === 'Space') {
+          event.preventDefault();
+          go();
+        } else if (event.code === 'KeyR') reset();
+      });
+
+      // Behind Hero and above, the loft, the bar or the ladder before it.
+      world.controls.target.set(0, 1.7, -0.6);
+      world.camera.position.set(2.3, 2.7, 4.2);
+      world.controls.minDistance = 1.5;
+      world.controls.maxDistance = 12;
+      world.controls.maxPolarAngle = Math.PI / 2 - 0.05;
+      addEventListener('pagehide', () => world.dispose(), { once: true });
+
+      // Once by itself: it takes hold of the ledge and climbs onto the loft; then it waits for you.
+      play();
+    </script>
+  </body>
+</html>

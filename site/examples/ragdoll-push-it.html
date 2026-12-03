@@ -1,0 +1,180 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Push it</title>
+    <meta name="thumbnail" content="4" />
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #cfd6de;
+      }
+      canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+      }
+      p {
+        position: absolute;
+        bottom: 0;
+        margin: 0.5rem;
+        color: white;
+        font: 12px system-ui;
+      }
+      a {
+        color: inherit;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+    <p>
+      Hero © Alban Pasquelin —
+      <a href="https://polyformproject.org/licenses/noncommercial/1.0.0/">PolyForm Noncommercial 1.0.0</a>.
+    </p>
+    <script type="module">
+      import { animation, createWorld, geometry, light, material, math, object, ragdollBehaviour, texture, wrap } from '../runtime/engine.js';
+      import { controls, onClick, readout, stage, words } from '../runtime/kit.js';
+      const say = words();
+
+      // One idea: a shove, and three ways an active ragdoll answers it. Each is a behaviour of the
+      // engine's catalogue (`RAGDOLL_BEHAVIOURS`, read by `ragdollBehaviour(id)`): stepping to keep
+      // its weight over its feet (`balance`), held at its animation's place in the world, every
+      // reflex off (`stayUpright`), or giving where it is struck, then gathering itself (`stagger`).
+      const ROWS = ['balance', 'stayUpright', 'stagger'].map(ragdollBehaviour);
+
+      const world = createWorld('view', { controls: 'orbit', physics: true });
+      world.exposure = 1;
+      stage(world, { geometry, light, material, math, object, texture, wrap });
+      // A gym: a blue mat flush on the floor, a static body Hero stands on (stone, as the stage's
+      // floor); wall bars on the back wall and a bench at the side, drawn only.
+      const wood = material.meshStandard({ color: '#b08a5a', roughness: 0.7 });
+      const add = (shape, look, x, y, z) => {
+        const mesh = object.mesh(shape, look);
+        mesh.position.set(x, y, z);
+        mesh.castShadow = true;
+        world.scene.add(mesh);
+        return mesh;
+      };
+      add(geometry.box(4, 0.01, 4), material.meshStandard({ color: '#2f6f8f', roughness: 0.75, physics: 'stone' }), 0, 0.005, 0).physics = 'static';
+      for (const x of [-2.4, -1.2, 0, 1.2, 2.4]) add(geometry.box(0.08, 2.6, 0.08), wood, x, 1.3, -4.9);
+      for (let y = 0.3; y < 2.6; y += 0.3) add(geometry.cylinder(0.02, 0.02, 4.8, 8).rotateZ(Math.PI / 2), wood, 0, y, -4.9);
+      add(geometry.box(0.35, 0.06, 1.8), wood, 3.4, 0.45, -1.5);
+      for (const z of [-2.2, -0.8]) add(geometry.box(0.3, 0.42, 0.06), wood, 3.4, 0.21, z);
+
+      // Hero in the middle of the mat, facing the camera: its animation a standing breath, which an
+      // active ragdoll's muscles drive each part toward; its get-up clips, by the side it lies on.
+      const model = await world.scene.load('../assets/examples/hero/cache/native/full/manifest.json');
+      const clip = (name) => model.animations.find((each) => each.name === name);
+      animation.createMixer(model).clipAction(clip('idle')).play();
+      const ragdoll = await model.ragdoll();
+      ragdoll.mode = 'active';
+      ragdoll.getUpClips = { faceUp: clip('getUpFaceUp'), faceDown: clip('getUpFaceDown') };
+      // Its leg (`ragdoll.measures`, metres): the catalogue counts a push as the speed it gives the
+      // whole body, in its legs a second, so that it shows the same on any body.
+      const { leg } = ragdoll.measures;
+
+      // Waits `seconds` of the world's own time (`onFrame`'s `time`), or until `test` holds.
+      const after = (seconds, test = () => false) =>
+        new Promise((done) => {
+          let end;
+          const stop = world.onFrame(({ time }) => {
+            end ??= time + seconds;
+            if (time >= end || test()) {
+              stop();
+              done();
+            }
+          });
+        });
+
+      // The way across the ground nearest `direction` (world), in Hero's own frame as the engine
+      // reads it: its right from its left hip to its right one, its front the world's up across it.
+      function wayOf(direction) {
+        const right = ragdoll.part('thigh', 1).position.clone().sub(ragdoll.part('thigh', -1).position);
+        const ahead = direction.x * right.z - direction.z * right.x,
+          aside = direction.x * right.x + direction.z * right.z;
+        return Math.abs(ahead) > Math.abs(aside) ? (ahead > 0 ? 'front' : 'back') : aside > 0 ? 'right' : 'left';
+      }
+
+      // The shove: its reflexes at their defaults first (`resetReflexes`: a behaviour sets those it
+      // needs, and they stay set after it — `stayUpright` turns them all off), then the behaviour
+      // shown whole (`ragdoll.show`) — the reflexes it sets, its trigger (a reflex's weight, or the
+      // hold), then what is done to the body —, its own push given along the way away from you, at
+      // the panel's speed turned into legs a second. Judged when its time is up (`within`).
+      let turn = 0;
+      async function shove(direction) {
+        const mine = ++turn,
+          row = ROWS.find((each) => each.id === ui.answer);
+        ragdoll.resetReflexes();
+        ragdoll.show(row.id, {}, { ...row.stimulus, toward: wayOf(direction), speed: ui.shove / leg });
+        tell('shoved');
+        await after(row.within);
+        if (mine === turn && ragdoll.mode === 'active' && !ragdoll.fallen) tell('kept');
+      }
+      // Away from the eye, through its chest.
+      const shoveFromEye = () => shove(math.vector3().subVectors(ragdoll.part('chest').position, world.camera.position));
+
+      // Back on its spot: its pose eased from where it lies onto its clip's (`recover`, `'animated'`),
+      // then active again.
+      async function reset() {
+        const mine = ++turn;
+        model.position.set(0, 0, 0);
+        model.rotation.set(0, 0, 0);
+        ragdoll.resetReflexes();
+        ragdoll.recover(0.5);
+        await after(0.5);
+        ragdoll.mode = 'active';
+        if (mine === turn) tell('ready');
+      }
+
+      // The panel: how it answers, and how hard the shove is, in metres a second given to the whole
+      // body — at first the catalogue's own push for that behaviour.
+      const SPEED = Math.round(ROWS[0].stimulus.speed * leg * 10) / 10;
+      const ui = controls({
+        answer: ROWS.map((row) => row.id),
+        shove: [0.2, 3, Math.min(3, Math.max(0.2, SPEED)), 0.1],
+        push: () => shoveFromEye(),
+        reset: () => reset(),
+      });
+      const line = readout('now');
+      const tell = (key) => line(say(key));
+
+      // What it does, told as it does it (`ragdoll.on`). It gets up by itself only while its get-up
+      // reflex is on (`stayUpright` turns it off).
+      ragdoll.on('stumbled', () => tell('stepping'));
+      ragdoll.on('lostBalance', () => tell('lost'));
+      ragdoll.on('fallen', () => tell(ragdoll.reflexes.getUp > 0 ? 'fellUp' : 'fellDown'));
+      ragdoll.on('gotUp', () => tell('up'));
+
+      // A click on Hero shoves it away from you: the physics answers the ray on its capsules
+      // (`channels: ['prop']`), the bodies its model owns.
+      onClick(world.canvas, async (event) => {
+        const hit = await world.raycast({ x: event.offsetX, y: event.offsetY }, { exact: true, channels: ['prop'] });
+        if (hit?.object === model) shove(math.vector3().subVectors(hit.point, world.camera.position));
+      });
+      // The keys the banner names: Space shoves, R resets.
+      addEventListener('keydown', (event) => {
+        if (event.repeat) return;
+        if (event.code === 'Space') {
+          event.preventDefault();
+          shoveFromEye();
+        } else if (event.code === 'KeyR') reset();
+      });
+
+      // The figure framed whole, a little from its side.
+      world.camera.position.set(1.7, 1.35, 3.3);
+      world.controls.target.set(0, 0.9, 0);
+      world.controls.minDistance = 1.5;
+      world.controls.maxDistance = 9;
+      world.controls.maxPolarAngle = Math.PI / 2 - 0.05;
+      addEventListener('pagehide', () => world.dispose(), { once: true });
+
+      // Once by itself, a moment after it stands; then it waits for you.
+      tell('ready');
+      await after(1.5);
+      if (turn === 0) shoveFromEye();
+    </script>
+  </body>
+</html>

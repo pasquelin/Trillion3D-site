@@ -3,7 +3,7 @@
   <head>
     <meta charset="utf-8" />
     <title>Snow of sprites</title>
-    <meta name="thumbnail" content="5" />
+    <meta name="thumbnail" content="6" />
     <style>
       html,
       body {
@@ -21,61 +21,29 @@
   <body>
     <canvas id="view"></canvas>
     <script type="module">
-      import { createWorld, geometry, material, object, light, texture, math, buffer } from '../runtime/engine.js';
-      import { controls, readout, seeded, opening, ease, mix } from '../runtime/kit.js';
+      import { createWorld, geometry, material, object, light, math, buffer } from '../runtime/engine.js';
+      import { controls, readout, seeded, opening, ease, mix, language, valueNoise } from '../runtime/kit.js';
 
-      const next = seeded(12);
+      const next = seeded(12),
+        noise = valueNoise({ math });
 
       const world = createWorld('view', { controls: 'orbit' });
+      world.exposure = 1;
       world.scene.background = math.color('#0e1626');
       world.camera.far = 400;
 
-      // Three flake pictures drawn on a canvas, white on a see-through ground: a six-armed
-      // crystal, a soft round flake and a small bright grain.
-      function flake(draw) {
-        const size = 64, canvas = document.createElement('canvas');
-        canvas.width = canvas.height = size;
-        const context = canvas.getContext('2d');
-        context.translate(size / 2, size / 2);
-        draw(context, size / 2);
-        return texture.canvas(canvas);
-      }
-      const soft = (context, radius, core) => {
-        const glow = context.createRadialGradient(0, 0, 0, 0, 0, radius);
-        glow.addColorStop(0, `rgba(255,255,255,${core})`);
-        glow.addColorStop(1, 'rgba(255,255,255,0)');
-        context.fillStyle = glow;
-        context.fillRect(-radius, -radius, radius * 2, radius * 2);
-      };
-      const PICTURES = [
-        flake((context, radius) => {
-          soft(context, radius * 0.7, 0.35);
-          context.strokeStyle = '#ffffff';
-          context.lineCap = 'round';
-          context.lineWidth = 3;
-          for (let arm = 0; arm < 6; arm++) {
-            context.rotate(Math.PI / 3);
-            context.beginPath();
-            context.moveTo(0, 0);
-            context.lineTo(0, -radius * 0.88);
-            for (const at of [0.4, 0.62])
-              for (const side of [-1, 1]) {
-                context.moveTo(0, -radius * at);
-                context.lineTo(side * radius * 0.22, -radius * (at + 0.2));
-              }
-            context.stroke();
-          }
-        }),
-        flake((context, radius) => soft(context, radius, 1)),
-        flake((context, radius) => soft(context, radius * 0.55, 1)),
-      ];
-      // One sprite material per picture, faint to bright: the flakes blend by plain opacity.
-      const FLAKES = PICTURES.map((map, k) => material.sprite({ map, transparent: true, opacity: [0.95, 0.8, 0.9][k], depthWrite: false }));
+      // Where the camera lands, and how far from the cabin it may go: the clearing inside that
+      // distance is open ground, the pines stand beyond it (below), so no turn of the orbit ever
+      // puts the camera among them.
+      const HOME = [8, 3.6, 11.5],
+        ORBIT = 15.5;
 
-      // The village: a snowed field, drifts, a cabin with lit windows, a lamp post, a snowman and
-      // a ring of pines with snow on every tier, under the moon.
+      // The clearing: a snowed field, a cabin with lit windows, a lamp post beside it, a snowman,
+      // a few bushes under snow, and a ring of pines with snow on every tier, under the moon.
       const paint = (color, extra = {}) => material.meshStandard({ color, roughness: 0.85, ...extra });
-      const snow = paint('#eef3fb', { roughness: 0.95 }), wood = paint('#7a4f36'), dark = paint('#4a3020');
+      const snow = paint('#eef3fb', { roughness: 0.95 }),
+        wood = paint('#7a4f36'),
+        dark = paint('#4a3020');
       const add = (shape, matter, [x, y, z], turn = [0, 0, 0], scale = [1, 1, 1]) => {
         const mesh = object.mesh(shape, matter);
         mesh.position.set(x, y, z);
@@ -85,9 +53,11 @@
         return mesh;
       };
       add(geometry.circle(42, 96), snow, [0, 0, 0], [-Math.PI / 2, 0, 0]);
+      // Drifts beyond the pines.
       const mound = geometry.sphere(1, 32, 16);
       for (let k = 0; k < 9; k++) {
-        const angle = (k / 9) * Math.PI * 2 + next(), reach = 20 + next() * 10;
+        const angle = (k / 9) * Math.PI * 2 + next(),
+          reach = 29 + next() * 6;
         add(mound, snow, [Math.cos(angle) * reach, -0.4, Math.sin(angle) * reach], [0, 0, 0], [4 + next() * 4, 1.2 + next() * 1.6, 4 + next() * 4]);
       }
       // The cabin: walls, a pitched roof under a blanket of snow, a chimney, a door, two windows.
@@ -101,23 +71,49 @@
       add(geometry.box(0.8, 1.6, 0.08), dark, [-1.1, 0.8, 1.52]);
       const lit = paint('#ffd08a', { emissive: '#ffb45a', emissiveIntensity: 2.2 });
       for (const x of [0.4, 1.3]) add(geometry.box(0.6, 0.6, 0.06), lit, [x, 1.5, 1.52]);
-      // The lamp post by the path, and the snowman who guards it.
+      // The lamp post a couple of metres right of the cabin, clear of its front as the camera
+      // lands, and the snowman on its left.
+      const LAMP = [4.2, 1.8],
+        SNOWMAN = [-3.2, 3.4];
       const iron = paint('#2c2f38', { roughness: 0.5, metalness: 0.4 });
-      add(geometry.cylinder(0.07, 0.1, 3, 12), iron, [3.6, 1.5, 3.2]);
-      add(geometry.sphere(0.24, 24, 16), paint('#ffe6b0', { emissive: '#ffd08a', emissiveIntensity: 3 }), [3.6, 3.15, 3.2]);
+      add(geometry.cylinder(0.07, 0.1, 3, 12), iron, [LAMP[0], 1.5, LAMP[1]]);
+      add(geometry.sphere(0.24, 24, 16), paint('#ffe6b0', { emissive: '#ffd08a', emissiveIntensity: 3 }), [LAMP[0], 3.15, LAMP[1]]).castShadow = false;
       const ball = geometry.sphere(1, 32, 16);
-      [[0.62, 0.6], [0.44, 1.5], [0.3, 2.14]].forEach(([r, y]) => add(ball, snow, [-3.2, y, 3.4], [0, 0, 0], [r, r, r]));
-      add(geometry.cone(0.06, 0.34, 12), paint('#ff7a1c'), [-3.2, 2.14, 3.85], [Math.PI / 2, 0, 0]);
-      for (const x of [-0.1, 0.1]) add(geometry.sphere(0.04, 12, 8), paint('#2a2a30'), [-3.2 + x, 2.24, 3.66]);
-      // Pines on a ring round the clearing, each three tiers of green, each tier tipped with snow.
-      const needles = [paint('#1f4d3c'), paint('#245842')], trunk = geometry.cylinder(0.14, 0.2, 1, 10), tier = geometry.cone(1, 1, 16);
-      for (let k = 0; k < 36; k++) {
-        const angle = next() * Math.PI * 2, reach = 7 + next() * 11, size = 0.8 + next() * 0.7;
+      [[0.62, 0.6], [0.44, 1.5], [0.3, 2.14]].forEach(([r, y]) => add(ball, snow, [SNOWMAN[0], y, SNOWMAN[1]], [0, 0, 0], [r, r, r]));
+      add(geometry.cone(0.06, 0.34, 12), paint('#ff7a1c'), [SNOWMAN[0], 2.14, SNOWMAN[1] + 0.45], [Math.PI / 2, 0, 0]);
+      for (const x of [-0.1, 0.1]) add(geometry.sphere(0.04, 12, 8), paint('#2a2a30'), [SNOWMAN[0] + x, 2.24, SNOWMAN[1] + 0.26]);
+      // Bushes in the clearing, under a cap of snow and under a metre high: the camera never comes
+      // within 1.9 m of the ground (its lowest angle, `maxPolarAngle`, at its nearest, below), so
+      // it always passes over them; none in the way from where the camera lands to the cabin.
+      const needles = [paint('#1f4d3c'), paint('#245842')];
+      const inTheWay = (x, z) => {
+        const t = Math.max(0, Math.min(1, (x * HOME[0] + z * HOME[2]) / (HOME[0] ** 2 + HOME[2] ** 2)));
+        return Math.hypot(x - HOME[0] * t, z - HOME[2] * t) < 2.5;
+      };
+      const crowded = (x, z) => [LAMP, SNOWMAN].some(([px, pz]) => Math.hypot(x - px, z - pz) < 2);
+      for (let k = 0; k < 12; k++) {
+        const angle = next() * Math.PI * 2,
+          reach = 6.5 + next() * 6,
+          size = 0.5 + next() * 0.4;
         const [x, z] = [Math.cos(angle) * reach, Math.sin(angle) * reach];
-        if (z > 3 && Math.abs(x) < 5) continue;
+        if (inTheWay(x, z) || crowded(x, z)) continue;
+        add(ball, needles[k % 2], [x, 0, z], [0, next() * 3, 0], [size * 1.3, size * 0.9, size * 1.1]);
+        add(ball, snow, [x, size * 0.25, z], [0, 0, 0], [size * 1.15, size * 0.7, size * 0.95]);
+      }
+      // Pines on a ring round the clearing, each three tiers of green, each tier tipped with snow:
+      // their widest tier stops short of the farthest the camera goes (`ORBIT`).
+      const trunk = geometry.cylinder(0.14, 0.2, 1, 10),
+        tier = geometry.cone(1, 1, 16);
+      for (let k = 0; k < 46; k++) {
+        const angle = next() * Math.PI * 2,
+          reach = 19 + next() * 8,
+          size = 1 + next() * 0.9;
+        const [x, z] = [Math.cos(angle) * reach, Math.sin(angle) * reach];
         add(trunk, dark, [x, 0.5 * size, z], [0, 0, 0], [size, size, size]);
         for (let level = 0; level < 3; level++) {
-          const r = (1.5 - level * 0.4) * size, h = 1.6 * size, y = (1 + level * 1.05) * size + h / 2;
+          const r = (1.5 - level * 0.4) * size,
+            h = 1.6 * size,
+            y = (1 + level * 1.05) * size + h / 2;
           add(tier, needles[k % 2], [x, y, z], [0, next() * 3, 0], [r, h, r]);
           add(tier, snow, [x, y + h * 0.3, z], [0, 0, 0], [r * 0.45, h * 0.42, r * 0.45]);
         }
@@ -126,7 +122,10 @@
       add(geometry.sphere(5, 48, 24), material.meshBasic({ color: '#f3efdc' }), [-70, 55, -90]);
       const stars = [];
       for (let k = 0; k < 1600; k++) {
-        const y = 0.08 + next() * 0.92, around = next() * Math.PI * 2, ring = Math.sqrt(1 - y * y), r = 150 + next() * 30;
+        const y = 0.08 + next() * 0.92,
+          around = next() * Math.PI * 2,
+          ring = Math.sqrt(1 - y * y),
+          r = 150 + next() * 30;
         stars.push(ring * Math.cos(around) * r, y * r, ring * Math.sin(around) * r);
       }
       world.scene.add(object.points(geometry.createBuffer({ position: buffer.float32(new Float32Array(stars), 3) }), material.points({ color: '#dfe6ff', size: 0.4 })));
@@ -136,79 +135,249 @@
       world.scene.add(
         light.hemisphere({ color: '#9fb4e8', groundColor: '#454b66', intensity: 1.1 }),
         light.directional({ color: '#c9d8ff', intensity: 1.6, position: [-16, 16, 6], castShadow: true }),
-        light.point({ color: '#ffb060', intensity: 25, distance: 12, position: [0.8, 1.6, 2.6] }),
-        light.point({ color: '#ffcf8a', intensity: 30, distance: 14, position: [3.6, 2.9, 3.2] }),
+        light.point({ color: '#ffb060', intensity: 25, intensityUnits: 'candelas', distance: 12, position: [0.8, 1.6, 2.6], castShadow: false }),
+        light.point({ color: '#ffcf8a', intensity: 30, intensityUnits: 'candelas', distance: 14, position: [LAMP[0], 2.9, LAMP[1]], castShadow: false }),
       );
 
-      // The snow: a pool of sprites, all in the scene from the start, falling through a box round
-      // the clearing and coming back in at its top. Each drifts on its own sway; a sprite always
-      // faces the camera, whichever way it looks.
-      const BOX = 16, TOP = 16, POOL = 1500;
-      const flakes = Array.from({ length: POOL }, (_, k) => {
-        const sprite = object.sprite(FLAKES[k % 3]);
-        const size = [0.22, 0.16, 0.08][k % 3] * (0.7 + next() * 0.6);
-        sprite.scale.set(size, size, size);
-        sprite.visible = false;
-        world.scene.add(sprite);
-        return { sprite, x: (next() * 2 - 1) * BOX, y: next() * TOP, z: (next() * 2 - 1) * BOX, fall: 0.6 + next() * 0.8, sway: 0.2 + next() * 0.5, rate: 0.6 + next() * 1.2, phase: next() * 6.3 };
+      // The flakes' picture, painted here: a sheet of 8 × 4 frames, white on a see-through ground.
+      // Each row is one crystal — a fern-like dendrite, a star of broad arms, a hexagonal plate, a
+      // soft clump —, and along the row it turns over: edge-on in the first frame, face-on in the
+      // fifth, squeezed by the sine of its turn, as a flat crystal shows itself to the eye while it
+      // tumbles. The clump, round, looks the same from every side. The sprite renderer reads the
+      // sheet as a flipbook: the picture's colour multiplies the flake's, its
+      // opacity is the flake's outline in place of the plain round disc.
+      const COLUMNS = 8,
+        ROWS = 4,
+        FRAME = 96;
+      const sheet = document.createElement('canvas');
+      sheet.width = FRAME * COLUMNS;
+      sheet.height = FRAME * ROWS;
+      const pen = sheet.getContext('2d');
+      // A soft glow at the crystal's heart; the pen's white back after it, for the arms and plates.
+      const halo = (radius, core) => {
+        const glow = pen.createRadialGradient(0, 0, 0, 0, 0, radius);
+        glow.addColorStop(0, `rgba(255,255,255,${core})`);
+        glow.addColorStop(1, 'rgba(255,255,255,0)');
+        pen.fillStyle = glow;
+        pen.fillRect(-radius, -radius, radius * 2, radius * 2);
+        pen.fillStyle = '#ffffff';
+      };
+      const sixfold = (arm) => {
+        for (let k = 0; k < 6; k++) {
+          pen.rotate(Math.PI / 3);
+          arm();
+        }
+      };
+      const R = FRAME / 2 - 5;
+      const hexagon = (radius) => {
+        pen.beginPath();
+        for (let k = 0; k <= 6; k++) pen.lineTo(Math.sin((k * Math.PI) / 3) * radius, -Math.cos((k * Math.PI) / 3) * radius);
+      };
+      const CRYSTALS = [
+        () => {
+          halo(R * 0.55, 0.3);
+          pen.lineWidth = 3;
+          sixfold(() => {
+            pen.beginPath();
+            pen.moveTo(0, 0);
+            pen.lineTo(0, -R * 0.95);
+            for (const [at, reach] of [[0.32, 0.18], [0.52, 0.24], [0.72, 0.18], [0.86, 0.1]])
+              for (const side of [-1, 1]) {
+                pen.moveTo(0, -R * at);
+                pen.lineTo(side * R * reach, -R * (at + reach * 0.9));
+              }
+            pen.stroke();
+          });
+        },
+        () => {
+          halo(R * 0.6, 0.35);
+          pen.lineWidth = 4;
+          sixfold(() => {
+            pen.beginPath();
+            pen.moveTo(0, 0);
+            pen.lineTo(0, -R * 0.6);
+            pen.stroke();
+            pen.beginPath();
+            pen.moveTo(0, -R * 0.55);
+            pen.lineTo(R * 0.2, -R * 0.78);
+            pen.lineTo(0, -R * 0.98);
+            pen.lineTo(-R * 0.2, -R * 0.78);
+            pen.closePath();
+            pen.fill();
+          });
+        },
+        () => {
+          halo(R * 0.8, 0.25);
+          pen.lineWidth = 2.5;
+          for (const scale of [0.82, 0.5]) {
+            hexagon(R * scale);
+            pen.stroke();
+          }
+          pen.globalAlpha = 0.35;
+          hexagon(R * 0.82);
+          pen.fill();
+          pen.globalAlpha = 1;
+          sixfold(() => {
+            pen.beginPath();
+            pen.moveTo(0, -R * 0.12);
+            pen.lineTo(0, -R * 0.5);
+            pen.stroke();
+          });
+        },
+        () => halo(R, 1),
+      ];
+      CRYSTALS.forEach((draw, row) => {
+        for (let column = 0; column < COLUMNS; column++) {
+          pen.save();
+          pen.translate(column * FRAME + FRAME / 2, row * FRAME + FRAME / 2);
+          // Squeezed across its turn — never below a sliver, the glint of a crystal seen edge-on —
+          // but the clump, which has no edge.
+          if (row < ROWS - 1) pen.scale(1, Math.max(0.18, Math.sin((column * Math.PI) / COLUMNS)));
+          pen.strokeStyle = pen.fillStyle = '#ffffff';
+          pen.lineCap = 'round';
+          draw();
+          pen.restore();
+        }
       });
+      const crystals = await createImageBitmap(sheet, { premultiplyAlpha: 'none', colorSpaceConversion: 'none' });
 
-      world.camera.position.set(11, 4.2, 15);
+      // What each flake shows, the panel's choice: the same sheet read three ways (`flipbook`,
+      // every field of it changeable while the snow falls).
+      const SHEET = { image: crystals, grid: [COLUMNS, ROWS] };
+      const PICTURES = {
+        // One frame drawn for each flake at its birth (`mode: 'random'`): every crystal, at every tilt, held as it falls.
+        crystal: { ...SHEET, mode: 'random' },
+        // The frames played round and round, `rate` a second (`mode: 'rate'`), each flake from a frame drawn at its birth (`startFrame`, a range), each frame blended into the next (`blend`): every flake turns over
+        // at its own phase, a flat sprite that seems to tumble in depth. The rows follow one
+        // another round the sheet, so a crystal becomes the next row's while it is edge-on.
+        tumbling: { ...SHEET, mode: 'rate', rate: 10, startFrame: [0, COLUMNS * ROWS], blend: true },
+        // No picture: the sprite's own round disc, soft at its edge.
+        disc: undefined,
+      };
+
+      // How hard it snows: the flakes born a second, how fast they fall, how the wind pushes them
+      // and how wild the eddies are. A flake is pulled down at `PULL` m/s² and held by the air at
+      // `AIR` a second (the wind's `resistance`): it falls at their ratio, a metre a second, times
+      // the weather's `fall`, and drifts at the wind's speed.
+      const WEATHER = { 'steady snow': { rate: 3000, fall: 1, gusts: 1, eddies: 0.7 }, 'light flurry': { rate: 1000, fall: 0.7, gusts: 0.6, eddies: 0.5 }, blizzard: { rate: 10000, fall: 2.2, gusts: 2.8, eddies: 1.6 } };
+      const WIND = [-3, 3, 0.6, 0.1];
+      const AREA = 48,
+        HIGH = 18,
+        LIFE = [14, 20],
+        PULL = 1.2,
+        AIR = 1.2,
+        EDDY_FREQUENCY = 0.35,
+        LENS = 0.8;
+      // The box the flakes are born in reaches upwind by the way the wind takes a flake in its
+      // fall, its rate grown with it, so the clearing stays as full in a gale.
+      const reachOf = (weather, wind) => Math.abs(wind * weather.gusts) * (HIGH / weather.fall) * 0.6;
+      const rateOf = (weather, wind) => weather.rate * ((AREA + reachOf(weather, wind)) / AREA);
+      // What the panel sets: a new rate takes the flakes born from then on; the forces move every
+      // flake at once, and a new picture redraws every flake.
+      const weatherOf = (values) => {
+        const weather = WEATHER[values.weather],
+          reach = reachOf(weather, values.wind);
+        return {
+          rate: rateOf(weather, values.wind),
+          acceleration: [0, -PULL * weather.fall, 0],
+          curlNoise: { strength: weather.eddies, frequency: EDDY_FREQUENCY },
+          shape: { kind: 'box', size: [AREA + reach, HIGH, AREA], offset: [(-Math.sign(values.wind) * reach) / 2, HIGH / 2, 0] },
+          flipbook: PICTURES[values.flipbook],
+        };
+      };
+      const ui = controls(
+        {
+          weather: Object.keys(WEATHER),
+          wind: WIND,
+          flipbook: Object.keys(PICTURES),
+        },
+        (values, key) => {
+          // The first call, before the snow is made, gives its first weather (below).
+          if (key === undefined) return;
+          flakes.update(weatherOf(values));
+          world.invalidate();
+        },
+      );
+      // The sphere about the eye the flakes die in (`killVolume`, below), `LENS` metres round.
+      const lens = (center) => ({ kind: 'sphere', center, radius: LENS });
+
+      // The snow: one emitter of the GPU's own particles (`world.particles`), each flake a sprite
+      // — a quad that always faces the camera (`align: 'camera'`) — with its frame of the sheet,
+      // its size drawn from a range, its own turn on the screen (`rotation`) and the spin it keeps
+      // turning by (`spin`). Born anywhere in a box over the clearing, each fades in, falls through
+      // a curl noise's eddies, and stops where it meets a surface the view sees (`collision`):
+      // the cabin's roof, the bushes, the pines' tiers, the snowman's head. The pool holds the most
+      // flakes the panel can keep alive at once — the heaviest weather's rate in the strongest
+      // wind, times the longest life —, so a flake lying on a roof lives its whole life, never
+      // taken back early for a newborn.
+      const flakes = world.particles.add({
+        capacity: Math.ceil(Math.max(...Object.values(WEATHER).map((weather) => rateOf(weather, WIND[1]))) * LIFE[1]),
+        lifetime: LIFE,
+        speed: [0.3, 0.8],
+        direction: [0, -1, 0],
+        spread: 0.4,
+        ...weatherOf(ui),
+        wind: { velocity: [0, 0, 0], resistance: AIR },
+        blend: 'premultiplied',
+        size: [0.028, 0.065],
+        rotation: [0, Math.PI * 2],
+        spin: [-1.2, 1.2],
+        color: [0.9, 0.93, 1, 1],
+        colorOverLife: [{ at: 0, color: [1, 1, 1, 0] }, { at: 0.04, color: [1, 1, 1, 1] }, { at: 0.85, color: [1, 1, 1, 1] }, { at: 1, color: [1, 1, 1, 0] }],
+        collision: { response: 'stop', depthBounds: 0.5 },
+        killVolume: lens([0, -100, 0]),
+        // Drawn over the image once the temporal anti-aliasing and the motion blur have read it
+        // (`translucencyPass: 'afterMotionBlur'`): the
+        // TAA blends each pixel with where it lay in the images before, by the motion the scene
+        // writes, and a flake writes none — in a blizzard every flake would leave a hatching of
+        // its last places across the sky. Laid over after it, each crystal stays as sharp as it
+        // was drawn; the bloom and the tone curve still take it.
+        translucencyPass: 'afterMotionBlur',
+        // The first image shows it long falling, flakes already lying: ten seconds of the effect
+        // stepped at once (`warmup`).
+        warmup: 10,
+        seed: 12,
+      });
+      // How many flakes the GPU counted alive, a few images late: falling or lying, for the engine
+      // counts a pool's live particles, not which of them stand still.
+      const counter = readout('flakesAlive');
+
+      world.camera.position.set(...HOME);
       world.camera.lookAt(0, 1.6, 0);
       world.controls.target.set(0, 1.6, 0);
-      world.controls.minDistance = 4;
-      world.controls.maxDistance = 38;
+      world.controls.minDistance = 6;
+      world.controls.maxDistance = ORBIT;
       world.controls.maxPolarAngle = Math.PI / 2 - 0.05;
 
-      // How hard it snows: how many flakes, how fast they fall and how much the wind pushes them.
-      // A heavier fall lets new flakes in at the top of the box, so they arrive falling.
-      const WEATHER = { 'steady snow': [900, 1, 1], 'light flurry': [350, 0.7, 0.6], blizzard: [1500, 2.2, 2.8] };
-      let falling = 0, pace = 1, gusts = 1, counter = null;
-      const ui = controls({
-        weather: Object.keys(WEATHER),
-        wind: [-3, 3, 0.6],
-      }, (values) => {
-        const [count] = WEATHER[values.weather];
-        for (let k = falling; k < count; k++) {
-          flakes[k].y = TOP + next() * TOP;
-          flakes[k].sprite.visible = true;
-        }
-        for (let k = count; k < falling; k++) flakes[k].sprite.visible = false;
-        falling = count;
-        counter?.(String(count));
-        world.invalidate();
-      }, world);
-      counter = readout('flakesFalling');
-      counter(String(falling));
-      // The first flakes are already on their way when the page opens.
-      for (let k = 0; k < falling; k++) flakes[k].y = next() * TOP;
-
-      // The opening: the camera comes down through the falling snow to the cabin.
-      const from = [0, 22, 4], to = [11, 4.2, 15];
+      // The opening: the camera comes down through the falling snow to the cabin, from above it
+      // and within the orbit's reach.
+      const from = [0, 15, 3];
       opening(world, (time) => {
         const e = ease.out(time / 4);
-        world.camera.position.set(...mix({ math }, from, to, e));
+        world.camera.position.set(...mix({ math }, from, HOME, e));
         return time < 4;
       });
+      // The wind at every frame, in gusts: only the air's velocity changes, which the GPU reads at
+      // every step, no pool's words written again.
+      // No flake within `LENS` of the eye either, where one would cross the picture as a blot: the
+      // page's own stand-in for a fade near the camera, which the engine's particles lack (their
+      // culling, `cull`, takes a whole emitter). The sphere they die in is a field of the pool's
+      // words on the GPU: it is written again only once the eye has gone a quarter of its radius.
+      const eye = math.vector3(0, -100, 0);
       let time = 0;
-      const wrap = (value) => ((((value + BOX) % (2 * BOX)) + 2 * BOX) % (2 * BOX)) - BOX;
-      world.onFrame(({ delta }) => {
-        const step = Math.min(delta, 0.05);
-        time += step;
-        const [, fallTo, gustTo] = WEATHER[ui.weather], settle = 1 - Math.exp(-step * 1.5);
-        pace = math.lerp(pace, fallTo, settle);
-        gusts = math.lerp(gusts, gustTo, settle);
-        const push = ui.wind * gusts * (1 + 0.35 * Math.sin(time * 0.7));
-        for (let k = 0; k < falling; k++) {
-          const f = flakes[k];
-          f.y -= f.fall * pace * step;
-          f.x = wrap(f.x + push * (0.6 + 0.4 * f.fall) * step);
-          f.z = wrap(f.z + push * 0.3 * step);
-          if (f.y < 0) f.y += TOP;
-          f.sprite.position.set(f.x + Math.sin(time * f.rate + f.phase) * f.sway, f.y, f.z + Math.cos(time * f.rate * 0.8 + f.phase) * f.sway * 0.6);
+      world.beforeFrame(({ delta }) => {
+        time += Math.min(delta, 0.05);
+        const weather = WEATHER[ui.weather];
+        const push = ui.wind * weather.gusts * (1 + 0.35 * noise(time * 0.4, 0, 3));
+        flakes.update({ wind: { velocity: [push, 0, 0.3 * push * noise(time * 0.25, 0, 5)], resistance: AIR } });
+        if (world.camera.position.distanceTo(eye) > LENS / 4) {
+          eye.copy(world.camera.position);
+          flakes.update({ killVolume: lens(eye.toArray()) });
         }
         world.invalidate();
       });
+      world.onFrame(() => counter(flakes.alive.toLocaleString(language())));
+      addEventListener('pagehide', () => world.dispose(), { once: true });
     </script>
   </body>
 </html>

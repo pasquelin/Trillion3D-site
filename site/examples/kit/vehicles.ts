@@ -3,7 +3,10 @@ import { vehicleParts, type Hulled } from './vehicleParts.ts'
 import { HALF_PI } from '#engine/packages/math/src/constants.ts'
 import { decayFactor } from '#engine/packages/math/src/scalar/reals.ts'
 
-type World = Pick<Engine.World, 'camera' | 'raycast'>
+type World = Pick<Engine.World, 'camera' | 'raycast' | 'onFrame' | 'invalidate'>
+
+/** A car's own engine, gearbox and steering: `vehicle.car`'s options but its wheels. */
+type CarOptions = Omit<NonNullable<Parameters<Families<'vehicle'>['vehicle']['car']>[1]>, 'wheels'>
 
 /** A vehicle built: its body and collision shape, mass, wheels and their radius, where the
  *  camera chases it from (`eye`, in the body's frame) and how high above its centre it looks
@@ -17,11 +20,14 @@ interface BuiltVehicle extends Hulled {
   driver: Engine.Vehicle
 }
 
-/** How long a vehicle waits for the ground below it to stream into the physics, in ms, trying
- *  again every `GROUND_RETRY` ms: long past what a page's terrain takes, short of a page that
- *  seems to hang. */
-const GROUND_WAIT = 30_000,
-  GROUND_RETRY = 100
+/** How long a vehicle waits for the ground below it to stream into the physics, in seconds of
+ *  the world's frames, trying again every `GROUND_RETRY` of them. The ground streams in as the
+ *  world runs, so the wait counts the real time its frames ran (`realDelta`), not the clock's: the
+ *  same on any display's rate, running on while a menu pauses the clock, a hidden tab's stall
+ *  counted as one frame's interval. Half a minute: long past what a page's terrain takes, short of
+ *  a page that seems to hang. */
+export const GROUND_WAIT = 30
+const GROUND_RETRY = 0.1
 
 /**
  * Vehicles on Jolt's own vehicle constraint: `car`, `motorcycle` and `tracked` build a sports
@@ -39,8 +45,9 @@ export function vehicles(
   const { math, vehicle } = engine
   const { chassis, block, solid, wheel, paint, glow, tyre } = vehicleParts(engine)
 
-  // The sports car, 1,470 kg: the C5 Corvette the engine's car is drawn from.
-  const car = (): BuiltVehicle => {
+  // The sports car, 1,470 kg: the C5 Corvette the engine's car is drawn from; `options` change its
+  // engine, gearbox or steering (`vehicle.car`'s), the wheels the kit's.
+  const car = (options: CarOptions = {}): BuiltVehicle => {
     const built = chassis([1.86, 0.45, 4.5], '#c8102e'),
       radius = 0.33
     block(
@@ -57,7 +64,7 @@ export function vehicles(
     const wheels = [-1.35, 1.35].flatMap((z) =>
       [-0.8, 0.8].map((x) => wheel(built, [x, -0.2, z], radius, 0.26)),
     )
-    const driver = vehicle.car(built.body, { wheels })
+    const driver = vehicle.car(built.body, { ...options, wheels })
     return { ...built, mass: 1470, radius, wheels, eye: [0, 2.4, 7.5], aim: 0.8, driver }
   }
 
@@ -98,22 +105,41 @@ export function vehicles(
   // The ground below `[x, z]`, once the physics has streamed it in, through `ignore` if given.
   const groundAt = async (x: number, z: number, ignore?: Mesh) => {
     const down = math.ray(math.vector3(x, above, z), math.vector3(0, -1, 0))
-    // A deadline, not a count of tries: each raycast's own round trip counts against the wait.
-    for (const deadline = Date.now() + GROUND_WAIT; ;) {
-      const hit = await world.raycast(down, { exact: true, ignore })
-      if (hit) return hit.point.y
-      if (Date.now() >= deadline)
-        throw new Error(
-          `No ground below [${x}, ${z}] from ${above} m after ${GROUND_WAIT / 1000} s`,
-        )
-      await new Promise((wait) => setTimeout(wait, GROUND_RETRY))
+    // The real time the world's frames ran since the wait began, each raycast's own round trip
+    // counted in it; the next try is woken once it reaches `next`. The world's loop asks its next
+    // frame after each one; a world that draws nothing yet is opened by the one ask below.
+    let ran = 0,
+      next = Infinity,
+      wake = () => {}
+    const unhook = world.onFrame(({ realDelta }) => {
+      ran += realDelta
+      if (ran < next) return
+      next = Infinity
+      wake()
+    })
+    world.invalidate()
+    try {
+      for (;;) {
+        const hit = await world.raycast(down, { exact: true, ignore })
+        if (hit) return hit.point.y
+        if (ran >= GROUND_WAIT)
+          throw new Error(`No ground below [${x}, ${z}] from ${above} m after ${GROUND_WAIT} s`)
+        await new Promise<void>((done) => {
+          next = ran + GROUND_RETRY
+          wake = done
+        })
+      }
+    } finally {
+      unhook()
     }
   }
-  // Parked at `[x, z]`: set a little above what the ray meets there, level, facing `yaw`, and
-  // simulated anew (setting `physics` again makes the body, and the vehicle with it, afresh).
-  const park = async (built: BuiltVehicle, [x, z]: [number, number], yaw = 0) => {
+  // Parked at `[x, z]`: set a little above what the ray meets there — or above `ground`, the
+  // height a page that keeps its own heights gives —, level, facing `yaw`, and simulated anew
+  // (setting `physics` again makes the body, and the vehicle with it, afresh).
+  const park = async (built: BuiltVehicle, [x, z]: [number, number], yaw = 0, ground?: number) => {
     const { body, hull, mass, radius, wheels } = built
-    body.position.set(x, (await groundAt(x, z, body)) + radius - wheels[0].position.y + 0.3, z)
+    const below = ground ?? (await groundAt(x, z, body))
+    body.position.set(x, below + radius - wheels[0].position.y + 0.3, z)
     body.quaternion.set(0, Math.sin(yaw / 2), 0, Math.cos(yaw / 2))
     body.physics = { mass, shape: { type: 'compound', parts: hull } }
   }

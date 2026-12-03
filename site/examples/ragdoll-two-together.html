@@ -1,0 +1,198 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Two together</title>
+    <meta name="thumbnail" content="5" />
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #cfd6de;
+      }
+      canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+      }
+      p {
+        position: absolute;
+        bottom: 0;
+        margin: 0.5rem;
+        color: white;
+        font: 12px system-ui;
+      }
+      a {
+        color: inherit;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+    <p>
+      Hero © Alban Pasquelin —
+      <a href="https://polyformproject.org/licenses/noncommercial/1.0.0/">PolyForm Noncommercial 1.0.0</a>.
+    </p>
+    <script type="module">
+      import { animation, createWorld, geometry, light, material, math, object, ragdollBehaviour, texture, wrap } from '../runtime/engine.js';
+      import { controls, language, onClick, readout, stage, words } from '../runtime/kit.js';
+      const say = words();
+      const metres = (value) => value.toLocaleString(language(), { minimumFractionDigits: 1, maximumFractionDigits: 1 });
+
+      // One idea: a ragdoll with another body. Three behaviours of the engine's catalogue
+      // (`ragdollBehaviour(id)`), each staged and played by `ragdoll.show(id, params, stimulus,
+      // world, options)`: 'holdHands' takes the hand of another standing at its side and keeps hold,
+      // both feeling the pull through the joined hands; 'carryBody' takes another lying before it by
+      // the wrists and drags it, walking backwards; 'carried' is borne lying on a platform that sets
+      // off — awake, it holds its head and draws its knees up; limp, its head and limbs swing.
+      const ROWS = Object.fromEntries(['holdHands', 'carryBody', 'carried'].map((id) => [id, ragdollBehaviour(id)]));
+
+      const world = createWorld('view', { controls: 'orbit', physics: true });
+      world.exposure = 1;
+      stage(world, { geometry, light, material, math, object, texture, wrap }, { width: 16, depth: 12 });
+
+      // Each Hero a placement of its model playing its idle clip (`figure`): Hero, with its get-up
+      // clips.
+      const HERO = '../assets/examples/hero/cache/native/full/manifest.json';
+      const clipOf = (model, name) => model.animations.find((each) => each.name === name);
+      async function figure() {
+        const model = await world.scene.load(HERO);
+        animation.createMixer(model).clipAction(clipOf(model, 'idle')).play();
+        return model;
+      }
+      const model = await figure();
+      const ragdoll = await model.ragdoll();
+      ragdoll.getUpClips = { faceUp: clipOf(model, 'getUpFaceUp'), faceDown: clipOf(model, 'getUpFaceDown') };
+      const { leg } = ragdoll.measures;
+
+      // The other body a row asks (`another`): a second figure, loaded once and taken out of the
+      // scene, which the staging places where the row says, turns, makes a ragdoll of — standing,
+      // or let fall and at rest — and takes away with the scene (`staged.dispose()`).
+      const spare = await figure();
+      spare.removeFromParent();
+      const another = () => spare;
+      // The platform the 'carried' row lays under Hero (`mover`), drawn as the page's.
+      const look = { mover: material.meshStandard({ color: '#6d7680', roughness: 0.6, metalness: 0.4 }) };
+
+      // Hero's mark: in the middle facing +z, the other placed by the row about it; carried, at the
+      // left facing +x, the platform running across the view. The staging under way stopped, the
+      // last one taken away (`staged.dispose()`: the other with it); a new signal for what follows.
+      let staged = null,
+        stop = null,
+        phase = 'ready';
+      function home(id) {
+        stop?.abort();
+        staged?.dispose();
+        staged = null;
+        ragdoll.act('carried', null);
+        ragdoll.release();
+        ragdoll.resetReflexes();
+        ragdoll.mode = 'animated';
+        model.position.set(id === 'carried' ? -4.4 : 0, 0, 0);
+        model.rotation.set(0, id === 'carried' ? Math.PI / 2 : 0, 0);
+        return (stop = new AbortController()).signal;
+      }
+
+      // Waits `seconds` of the world's own time (`onFrame`'s `time`).
+      const after = (seconds) =>
+        new Promise((done) => {
+          let end;
+          const stop = world.onFrame(({ time }) => {
+            end ??= time + seconds;
+            if (time >= end) done(stop());
+          });
+        });
+
+      // THE ROW, staged and played whole: the engine builds its scene and reaches its start — the
+      // other standing at Hero's side, the other lying before it, or Hero lying on the platform —,
+      // then asks the act about the other's part (`staged.about`) or as awake as the panel says.
+      const start = math.vector3();
+      async function play() {
+        const id = ui.together,
+          signal = home(id);
+        phase = id === 'holdHands' ? 'reaching' : 'lying';
+        const params = id === 'carried' ? { awake: ui.awake / 100 } : id === 'carryBody' ? { speed: ui.pace / leg } : {};
+        try {
+          staged = await ragdoll.show(id, params, undefined, world, { another, look, signal });
+        } catch (error) {
+          if (signal.aborted) return;
+          console.warn(error);
+          phase = 'missed';
+          return;
+        }
+        if (staged.others[0]) start.copy(staged.others[0].parts[0].position);
+        phase = { holdHands: 'reaching', carryBody: 'walking', carried: 'setOff' }[id];
+      }
+      // Both scenes taken away, Hero back on its mark, standing.
+      async function reset() {
+        const signal = home(ui.together);
+        phase = 'ready';
+        await after(0.3);
+        if (!signal.aborted) ragdoll.mode = 'active';
+      }
+
+      // The panel: what they do; how fast Hero drags (the row's own speed first, from Hero's legs a
+      // second to metres a second); how awake Hero is when carried (the row's own first).
+      const DRAG = ROWS.carryBody.params.speed,
+        AWAKE = ROWS.carried.params.awake;
+      const ui = controls(
+        {
+          together: Object.keys(ROWS),
+          pace: [0, Math.floor(DRAG.maximum * leg * 10) / 10, Math.round(DRAG.default * leg * 10) / 10, 0.1],
+          awake: [0, 100, Math.round(AWAKE.default * 100), 10],
+          play: () => play(),
+          reset: () => reset(),
+        },
+        (values, key) => key === 'together' && play(),
+      );
+
+      // Hero's grip taken (`'grabbed'`): on the wrists, the drag begins. Hand in hand, the other then
+      // leans away from Hero (`act('lean')`, held): its weight pulls through the joined hands, and
+      // Hero's arm gives as its balance leans against it.
+      ragdoll.on('grabbed', async () => {
+        if (phase === 'walking') phase = 'dragging';
+        if (phase !== 'reaching') return;
+        phase = 'holding';
+        const { signal } = stop;
+        await after(0.6);
+        const other = staged?.others[0];
+        if (signal.aborted || !other) return;
+        const away = math.vector3().subVectors(other.parts[0].position, ragdoll.parts[0].position);
+        away.y = 0;
+        other.act('lean', { toward: away });
+      });
+
+      // One line each frame: how far the other is dragged; carried while the platform bears Hero
+      // fast enough (`is('carried')`), set down once it stops.
+      const line = readout('now');
+      world.onFrame(() => {
+        if (phase === 'setOff' && ragdoll.is('carried')) phase = ui.awake >= 50 ? 'carriedAwake' : 'carriedLimp';
+        else if (phase.startsWith('carried') && !ragdoll.is('carried')) phase = 'setDown';
+        const hips = staged?.others[0]?.parts[0].position ?? start;
+        line(say(phase, { far: metres(Math.hypot(hips.x - start.x, hips.z - start.z)) }));
+      });
+
+      // A click anywhere, or Space, plays the row chosen; R resets.
+      onClick(world.canvas, () => play());
+      addEventListener('keydown', (event) => {
+        if (event.repeat) return;
+        if (event.code === 'Space') {
+          event.preventDefault();
+          play();
+        } else if (event.code === 'KeyR') reset();
+      });
+
+      // From the front right: the pair in the middle, the platform's run across the view.
+      world.camera.position.set(3.8, 2.8, 6.2);
+      world.controls.target.set(-0.8, 0.6, 0);
+      world.controls.minDistance = 2;
+      world.controls.maxDistance = 16;
+      world.controls.maxPolarAngle = Math.PI / 2 - 0.05;
+      addEventListener('pagehide', () => world.dispose(), { once: true });
+
+      // Once by itself, as soon as Hero stands: hand in hand; then it waits for you.
+      play();
+    </script>
+  </body>
+</html>

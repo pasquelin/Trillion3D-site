@@ -1,0 +1,503 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>An atmospheric sky</title>
+    <meta name="thumbnail" content="6" />
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #6a5a58;
+      }
+      canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+    <script type="module">
+      import { buffer, createWorld, geometry, light, material, math, object, texture } from '../runtime/engine.js';
+      import { controls, ease, opening, readout, seeded, srgbByte, valueNoise } from '../runtime/kit.js';
+
+      // THE AIR, AS THE ENGINE TAKES IT. The sky here is no picture and no page code: it is the
+      // engine's atmosphere (`world.scene.sky = { atmosphere: { … } }`),
+      // computed from what the air is made of. The page only says how much of each gas there is,
+      // per kilometre, and how fast it thins with height:
+      // - `rayleighScattering`, `rayleighScaleHeight`: the molecules, at the ground, which scatter
+      //   blue far more than red (∝ 1/λ⁴) — the blue of the day, the red of the low sun whose blue
+      //   was scattered away on its long path;
+      // - `mieScattering`, `mieAbsorption`, `mieScaleHeight`: the haze of larger particles, at the
+      //   ground, which scatters every colour alike — the milky horizon —, and `mieAnisotropy`, how
+      //   much of it goes forward, the white glow round the sun; dust that absorbs blue tints the
+      //   whole sky;
+      // - `ozoneAbsorption`: ozone, at the peak of its layer some 25 km up (`ozoneLayer`), which
+      //   absorbs and does not scatter — it is what keeps the sky blue at dusk, when the sunlight
+      //   crosses it edgewise;
+      // - `multiScatteringFactor`: the light scattered more than once, which fills the shadowed side
+      //   of the sky; `groundAlbedo`: the planet's ground below the horizon.
+      // When the air changes, the engine builds again its tables that depend on the air alone: the
+      // transmittance and the multiple scattering. The rest it computes each image from the eye and
+      // the sun — the sky seen round the eye, the haze laid over the distance in the view's volume —
+      // and draws the sky, the sun's disc, the aerial perspective on every surface, and the sun's own
+      // light, tinted by the air it crosses.
+      const AIRS = {
+        earth: {
+          rayleighScattering: [0.005802, 0.013558, 0.0331], rayleighScaleHeight: 8,
+          mieScattering: [0.003996, 0.003996, 0.003996], mieAbsorption: [0.000444, 0.000444, 0.000444], mieScaleHeight: 1.2,
+          ozoneAbsorption: [0.00065, 0.001881, 0.000085],
+        },
+        // Washed by rain: the same molecules, a seventh of the haze.
+        afterRain: {
+          rayleighScattering: [0.005802, 0.013558, 0.0331], rayleighScaleHeight: 8,
+          mieScattering: [0.0006, 0.0006, 0.0006], mieAbsorption: [0.00006, 0.00006, 0.00006], mieScaleHeight: 1.2,
+          ozoneAbsorption: [0.00065, 0.001881, 0.000085],
+        },
+        // A city's smog: some eight times the haze, kept low, browner (it absorbs blue a little more).
+        smog: {
+          rayleighScattering: [0.005802, 0.013558, 0.0331], rayleighScaleHeight: 8,
+          mieScattering: [0.03, 0.028, 0.026], mieAbsorption: [0.004, 0.005, 0.0065], mieScaleHeight: 0.8,
+          ozoneAbsorption: [0.00065, 0.001881, 0.000085],
+        },
+        // Earth with its ozone taken away: the day changes little; dusk loses its blue.
+        noOzone: {
+          rayleighScattering: [0.005802, 0.013558, 0.0331], rayleighScaleHeight: 8,
+          mieScattering: [0.003996, 0.003996, 0.003996], mieAbsorption: [0.000444, 0.000444, 0.000444], mieScaleHeight: 1.2,
+          ozoneAbsorption: [0, 0, 0],
+        },
+        // A dusty world: thin air, and dust lifted kilometres high that absorbs blue — a
+        // butterscotch sky, a pale sun.
+        dustWorld: {
+          rayleighScattering: [0.0004, 0.0007, 0.0014], rayleighScaleHeight: 11,
+          mieScattering: [0.01, 0.0055, 0.0025], mieAbsorption: [0.001, 0.003, 0.007], mieScaleHeight: 9,
+          ozoneAbsorption: [0, 0, 0],
+        },
+      };
+      // The moor's mean colour, which the planet's ground below the horizon takes too
+      // (`groundAlbedo`, linear), so the land runs on past the last ridge.
+      const GROUND = [0.06, 0.06, 0.03];
+
+      const world = createWorld('view', { controls: 'orbit' });
+      world.camera.near = 0.5;
+      world.camera.far = 60000;
+      // The automatic exposure brings each image's mean to middle grey; `exposureMinBrightness`
+      // (EV100, −10 by default) is the darkest mean it follows. At −8 the day and
+      // the sunset are exposed as before, but once the sun is down the image is shown darker
+      // instead of lifted toward a grey day: dusk reads as dusk.
+      world.exposureSettings = { exposureMinBrightness: -8 };
+      const scaled = (rgb, k) => rgb.map((v) => v * k);
+      // The air the panel describes: the chosen one, its molecules, haze and ozone each times its
+      // slider. No clouds, no fog: the sky seen is the air's alone. The sky light captures it and
+      // lights the stones from every direction.
+      const airOf = (values) => {
+        const air = AIRS[values.air];
+        return {
+          atmosphere: {
+            ...air,
+            rayleighScattering: scaled(air.rayleighScattering, values.molecules),
+            mieScattering: scaled(air.mieScattering, values.haze),
+            mieAbsorption: scaled(air.mieAbsorption, values.haze),
+            mieAnisotropy: values.forward,
+            ozoneAbsorption: scaled(air.ozoneAbsorption, values.ozone),
+            multiScatteringFactor: values.multiple,
+            groundAlbedo: GROUND,
+          },
+          sun: false,
+          skyLight: true,
+          heightFog: false,
+          clouds: false,
+        };
+      };
+
+      // THE PLACE: a moor 32 km a side rising in ridge after ridge toward the horizon — each farther
+      // one seen through more air —, and on a knoll in its middle a ring of standing stones, with a
+      // white ball on the altar to show the colour of the light. The knoll's top is the world's
+      // ground, `y = 0`, nearly level for 25 m round the stones; past them it falls away, 5 m down
+      // at 60 m, 75 m at 300 m. Hummocks a few metres across roughen it near the ring.
+      const noise = valueNoise({ math });
+      const smooth = (a, b, x) => ease.smooth((x - a) / (b - a));
+      const rolling = (x, z) => {
+        const far = Math.hypot(x, z);
+        let rolls = 0, ridges = 0;
+        for (let octave = 0, size = 2400, weight = 1; octave < 6; octave++, size /= 2.05, weight /= 2.1) rolls += weight * noise(x / size, z / size, 0, octave + 60);
+        for (let octave = 0, size = 3600, weight = 1; octave < 6; octave++, size /= 2.1, weight /= 2) ridges += weight * (1 - Math.abs(noise(x / size, z / size, 0, octave + 70)));
+        return 120 * rolls * smooth(150, 1500, far) + smooth(900, 9000, far) * 1100 * (ridges / 1.9) ** 1.8 + 95 * Math.exp(-((far / 260) ** 2)) + 150 * Math.exp(-((far / 1400) ** 2));
+      };
+      const KNOLL = rolling(0, 0);
+      const ground = (x, z) => rolling(x, z) - KNOLL + (0.22 * noise(x / 4.5, z / 4.5, 0, 90) + 0.08 * noise(x / 1.8, z / 1.8, 0, 91)) * (1 - smooth(200, 400, Math.hypot(x, z)));
+      // One height field for the whole moor, its samples 1.5 m apart at the stones, each step out
+      // 4 % farther apart up to 62.5 m, then evenly so to the edge: fine where the eye stands, cheap
+      // where the air hides the detail. Its slope at each sample, across its two neighbours, gives
+      // the normals and the steepness the colours read.
+      const AXIS = (() => {
+        const half = [];
+        for (let at = 1.5, step = 1.5; at <= 16000; step = Math.min(step * 1.04, 62.5), at += step) half.push(at);
+        return [...half.map((at) => -at).reverse(), 0, ...half];
+      })();
+      const N = AXIS.length, HALF = AXIS[N - 1], SIZE = 2 * HALF;
+      const heights = new Float32Array(N * N), slopes = new Float32Array(N * N * 2);
+      for (let j = 0; j < N; j++) for (let i = 0; i < N; i++) heights[j * N + i] = ground(AXIS[i], AXIS[j]);
+      for (let j = 0; j < N; j++)
+        for (let i = 0; i < N; i++) {
+          const w = Math.max(i - 1, 0), e = Math.min(i + 1, N - 1), s = Math.max(j - 1, 0), n = Math.min(j + 1, N - 1);
+          slopes[(j * N + i) * 2] = (heights[j * N + e] - heights[j * N + w]) / (AXIS[e] - AXIS[w]);
+          slopes[(j * N + i) * 2 + 1] = (heights[n * N + i] - heights[s * N + i]) / (AXIS[n] - AXIS[s]);
+        }
+      // Where a coordinate falls among the samples: the sample before it and how far past it.
+      const between = (at) => {
+        let low = 0, high = N - 1;
+        while (high - low > 1) {
+          const middle = (low + high) >> 1;
+          if (AXIS[middle] <= at) low = middle;
+          else high = middle;
+        }
+        return [low, math.clamp((at - AXIS[low]) / (AXIS[high] - AXIS[low]), 0, 1)];
+      };
+
+      // Its colours, painted once into a 2048-texel map from where each texel stands, its height
+      // and its steepness: moor grass, olive to dark, heather in dull purple-brown patches, peat
+      // in the hollows, bleached grass on the knoll, rock where it is steep. Linear values, as the
+      // engine lights them.
+      const mixInto = (out, a, b, t) => out.forEach((_, c) => (out[c] = a[c] + (b[c] - a[c]) * t));
+      const PAINT = 2048, texels = new Uint8Array(PAINT * PAINT * 4), colour = [0, 0, 0];
+      const cells = Array.from({ length: PAINT }, (_, i) => between(((i + 0.5) / PAINT) * SIZE - HALF));
+      for (let j = 0; j < PAINT; j++)
+        for (let i = 0; i < PAINT; i++) {
+          const x = ((i + 0.5) / PAINT) * SIZE - HALF, z = ((j + 0.5) / PAINT) * SIZE - HALF, [ci, cu] = cells[i], [cj, cv] = cells[j];
+          const read = (field, size, offset) => {
+            const at = (k, l) => field[((cj + l) * N + ci + k) * size + offset];
+            return math.lerp(math.lerp(at(0, 0), at(1, 0), cu), math.lerp(at(0, 1), at(1, 1), cu), cv);
+          };
+          const h = read(heights, 1, 0), steep = Math.hypot(read(slopes, 2, 0), read(slopes, 2, 1));
+          const grain = noise(x / 30, z / 30, 0, 80), fine = noise(x / 110, z / 110, 0, 81), broad = noise(x / 700, z / 700, 0, 82), hollow = noise(x / 260, z / 260, 0, 83);
+          mixInto(colour, [0.03, 0.04, 0.014], [0.085, 0.085, 0.03], 0.5 + 0.3 * broad + 0.15 * fine + 0.1 * grain);
+          mixInto(colour, colour, [0.05, 0.03, 0.03], smooth(0.1, 0.5, broad + 0.45 * fine) * 0.85);
+          mixInto(colour, colour, [0.028, 0.02, 0.014], smooth(0.35, 0.7, hollow + 0.3 * grain) * 0.7);
+          mixInto(colour, colour, [0.1, 0.085, 0.045], smooth(-90, 0, h + 30 * fine) * 0.35);
+          const grey = 0.85 + 0.2 * fine + 0.15 * grain;
+          mixInto(colour, colour, [0.12 * grey, 0.115 * grey, 0.105 * grey], smooth(0.45, 0.75, steep + 0.12 * fine));
+          const at = (j * PAINT + i) * 4;
+          texels[at] = srgbByte(colour[0]);
+          texels[at + 1] = srgbByte(colour[1]);
+          texels[at + 2] = srgbByte(colour[2]);
+          texels[at + 3] = 255;
+        }
+      const painted = texture.data(texels, PAINT, PAINT, 'rgba');
+      painted.colorSpace = 'srgb';
+      // A material graph adds what 15 m texels cannot hold near the eye. Each noise below is a
+      // noise of the world position; `filterWidth`, wired to a fraction of the distance from the
+      // eye, fades its levels before they grow finer than a pixel, so the far moor keeps its map's
+      // colour and nothing shimmers:
+      // - patches some 4 m across, from bleached grass to heather, a factor on the map's colour
+      //   whose two ends average 1;
+      // - a mottle a metre across and a grain of a few centimetres, each a factor round 1;
+      // - a `normal` in tangent space (the frame the engine rebuilds from the texture coordinate)
+      //   bent by two noises a quarter of a metre across: the tussocky ground the low sun grazes.
+      const g = material.graph('surface');
+      const footprint = g.multiply(g.length(g.worldPosition(true)), 0.0025);
+      const mapped = g.channel(g.textureSample(painted, { uv: g.texCoord(0) }), 'rgb');
+      const patch = g.saturate(g.contrast(g.noise({ scale: 0.22, levels: 3, outputMin: 0, outputMax: 1, turbulence: false, filterWidth: footprint }), 2.5));
+      const tinted = g.multiply(mapped, g.lerp(g.constant(1.35, 1.2, 0.85), g.constant(0.65, 0.8, 1.15), patch));
+      const mottle = g.noise({ scale: 1.1, levels: 3, outputMin: 0.8, outputMax: 1.2, turbulence: false, filterWidth: footprint });
+      const grain = g.noise({ scale: 7, levels: 3, outputMin: 0.8, outputMax: 1.2, turbulence: false, filterWidth: footprint });
+      g.output('baseColor', g.multiply(tinted, g.multiply(mottle, grain)));
+      const bendX = g.noise({ scale: 3.5, levels: 3, outputMin: -1, outputMax: 1, turbulence: false, filterWidth: footprint });
+      const bendY = g.noise({ position: g.add(g.worldPosition(), g.constant(41.7, 3.1, -17.9)), scale: 3.5, levels: 3, outputMin: -1, outputMax: 1, turbulence: false, filterWidth: footprint });
+      g.output('normal', g.normalize(g.appendVector(g.multiply(g.appendVector(bendX, bendY), 0.35), g.constant(1))));
+      g.output('roughness', g.noise({ scale: 0.9, levels: 2, outputMin: 0.86, outputMax: 1, turbulence: false, filterWidth: footprint }));
+      const moor = material.meshStandard({ graph: g });
+      // The height field cut into tiles of at most 128 × 128 cells, each its own mesh written vertex
+      // by vertex (`geometry.createBuffer`); two tiles that meet share the very numbers of their
+      // edge, so no crack and no seam.
+      const CUTS = [...Array.from({ length: Math.ceil((N - 1) / 128) }, (_, k) => k * 128), N - 1];
+      for (let tj = 0; tj + 1 < CUTS.length; tj++)
+        for (let ti = 0; ti + 1 < CUTS.length; ti++) {
+          const i0 = CUTS[ti], j0 = CUTS[tj], wide = CUTS[ti + 1] - i0 + 1, deep = CUTS[tj + 1] - j0 + 1;
+          const position = new Float32Array(wide * deep * 3), normal = new Float32Array(wide * deep * 3), uv = new Float32Array(wide * deep * 2);
+          for (let j = 0; j < deep; j++)
+            for (let i = 0; i < wide; i++) {
+              const k = j * wide + i, at = (j0 + j) * N + i0 + i, x = AXIS[i0 + i], z = AXIS[j0 + j], dx = slopes[at * 2], dz = slopes[at * 2 + 1], length = Math.hypot(dx, 1, dz);
+              position.set([x, heights[at], z], k * 3);
+              normal.set([-dx / length, 1 / length, -dz / length], k * 3);
+              uv.set([(x + HALF) / SIZE, (z + HALF) / SIZE], k * 2);
+            }
+          // Two triangles a cell, turned so their front faces the sky.
+          const index = new Uint32Array((wide - 1) * (deep - 1) * 6);
+          for (let j = 0, at = 0; j < deep - 1; j++)
+            for (let i = 0; i < wide - 1; i++, at += 6) {
+              const a = j * wide + i, b = a + 1, c = a + wide, d = c + 1;
+              index.set([a, c, b, b, c, d], at);
+            }
+          const tile = geometry.createBuffer({ position: buffer.float32(position, 3), normal: buffer.float32(normal, 3), uv: buffer.float32(uv, 2), index: buffer.uint32(index, 1) });
+          world.scene.add(object.mesh(tile, moor));
+        }
+
+      // THE STONES. Each is hewn from a box of cells some 10 cm across: its edges rounded off, its
+      // faces pushed in and out by two noises of where they are — a broad swell and a finer
+      // pitting —, its edges chipped where a third noise says, its top a little narrower than its
+      // foot. Every displacement is a function of the corner's place, so the corners the box's
+      // faces share move together and the block stays closed; the normals are then summed over
+      // every face round a place, so the rounded edges shade smoothly.
+      function hewn(width, tall, depth, seed) {
+        const cells = (size) => Math.max(2, Math.round(size / 0.1));
+        const block = geometry.box(width, tall, depth, cells(width), cells(tall), cells(depth));
+        const points = block.getAttribute('position').array, extent = [width / 2, tall / 2, depth / 2], ROUND = 0.12;
+        for (let k = 0; k < points.length; k += 3) {
+          const p = [points[k], points[k + 1], points[k + 2]];
+          // The point nearest it on a box shrunk by the rounding, and the way out from there.
+          const core = p.map((v, axis) => math.clamp(v, -extent[axis] + ROUND, extent[axis] - ROUND));
+          const out = p.map((v, axis) => v - core[axis]), length = Math.hypot(...out) || 1;
+          const edge = out.filter((v) => Math.abs(v) > 1e-6).length > 1;
+          const swell = 0.07 * noise(p[0] * 1.1, p[1] * 1.1 + seed, p[2] * 1.1, seed) + 0.025 * noise(p[0] * 4, p[1] * 4, p[2] * 4 + seed, seed + 1);
+          const chip = edge ? 0.09 * Math.max(0, noise(p[0] * 2.2, p[1] * 2.2, p[2] * 2.2, seed + 2) - 0.1) : 0;
+          const reach = ROUND + swell - chip, narrow = 1 - 0.12 * (p[1] / tall + 0.5);
+          points[k] = (core[0] + (out[0] / length) * reach) * narrow;
+          points[k + 1] = core[1] + (out[1] / length) * reach;
+          points[k + 2] = (core[2] + (out[2] / length) * reach) * narrow;
+        }
+        // Normals summed by place: each face adds its normal, weighted by its area, to its three
+        // corners' places, and every corner takes its place's sum.
+        const index = block.index.array, sums = new Map(), keyOf = (v) => `${points[v * 3].toFixed(4)},${points[v * 3 + 1].toFixed(4)},${points[v * 3 + 2].toFixed(4)}`;
+        for (let f = 0; f < index.length; f += 3) {
+          const [a, b, c] = [index[f], index[f + 1], index[f + 2]];
+          const e1 = [0, 1, 2].map((axis) => points[b * 3 + axis] - points[a * 3 + axis]), e2 = [0, 1, 2].map((axis) => points[c * 3 + axis] - points[a * 3 + axis]);
+          const face = [e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2], e1[0] * e2[1] - e1[1] * e2[0]];
+          for (const v of [a, b, c]) {
+            const key = keyOf(v), sum = sums.get(key) ?? [0, 0, 0];
+            sums.set(key, sum.map((s, axis) => s + face[axis]));
+          }
+        }
+        const normals = block.getAttribute('normal').array;
+        for (let v = 0; v < normals.length / 3; v++) {
+          const sum = sums.get(keyOf(v)), length = Math.hypot(...sum) || 1;
+          normals.set(sum.map((s) => s / length), v * 3);
+        }
+        block.getAttribute('position').needsUpdate = block.getAttribute('normal').needsUpdate = true;
+        return block;
+      }
+      // The stone's surface, a material graph of where each point stands: a sarsen's grey-brown,
+      // mottled and streaked down its faces by the rain (a noise of the position stretched along
+      // the height); grey-green lichen in patches on the tops and on the faces the south-west
+      // weather beats on (the vertex normal, up, and its share toward the south-west, −x +z);
+      // yellow lichen in small crusts; a roughness that wanders between 0.84 and 0.96; and a
+      // `normal` bent by two fine noises, the pitted grain the low sun picks out. The noises fade
+      // with the distance (`filterWidth`), as the ground's.
+      const s = material.graph('surface');
+      const reach = s.multiply(s.length(s.worldPosition(true)), 0.002);
+      const facing = s.vertexNormal(), up = s.saturate(s.componentMask(facing, 'g')), weather = s.saturate(s.dot(facing, s.constant(-0.7071, 0, 0.7071)));
+      const mottled = s.noise({ scale: 1.4, levels: 4, outputMin: 0.72, outputMax: 1.2, turbulence: false, filterWidth: reach });
+      const streaks = s.noise({ position: s.multiply(s.worldPosition(), s.constant(3.2, 0.35, 3.2)), levels: 3, outputMin: 0.78, outputMax: 1.08, turbulence: false, filterWidth: s.multiply(reach, 3.2) });
+      const bare = s.multiply(s.constant(0.3, 0.28, 0.25), s.multiply(mottled, streaks));
+      const lichenSpread = s.noise({ scale: 2.4, levels: 4, outputMin: 0, outputMax: 1, turbulence: false, filterWidth: reach });
+      const lichen = s.multiply(s.saturate(s.multiply(s.subtract(lichenSpread, s.subtract(0.62, s.multiply(s.add(up, weather), 0.18))), 7)), 0.85);
+      const crusts = s.saturate(s.multiply(s.subtract(s.noise({ scale: 9, levels: 2, outputMin: 0, outputMax: 1, turbulence: false, filterWidth: reach }), 0.68), 9));
+      const lichened = s.lerp(bare, s.constant(0.2, 0.23, 0.16), lichen);
+      s.output('baseColor', s.lerp(lichened, s.constant(0.42, 0.33, 0.08), s.multiply(crusts, s.add(0.25, s.multiply(up, 0.6)))));
+      s.output('roughness', s.noise({ scale: 2, levels: 2, outputMin: 0.84, outputMax: 0.96, turbulence: false, filterWidth: reach }));
+      const pitX = s.noise({ scale: 11, levels: 3, outputMin: -1, outputMax: 1, turbulence: false, filterWidth: reach });
+      const pitY = s.noise({ position: s.add(s.worldPosition(), s.constant(13.1, -7.3, 29.9)), scale: 11, levels: 3, outputMin: -1, outputMax: 1, turbulence: false, filterWidth: reach });
+      s.output('normal', s.normalize(s.appendVector(s.multiply(s.appendVector(pitX, pitY), 0.3), s.constant(1))));
+      const stone = material.meshStandard({ graph: s });
+
+      // Fourteen uprights on a circle 20 m across, their broad faces turned to its middle, each
+      // pair of six capped by a lintel (trilithons); one leans, one has fallen outward. Each stands
+      // sunk 35 cm into the ground where it stands, tipped a little, and the two of a pair reach
+      // the same height, whatever the ground under each, so their lintel lies on both.
+      const ring = seeded(4), footprints = [];
+      const place = (mesh, x, y, z) => {
+        mesh.position.set(x, y, z);
+        world.scene.add(mesh);
+        return mesh;
+      };
+      const STONES = 14;
+      for (let k = 0; k < STONES; k += 2) {
+        const pair = [k, k + 1].map((m) => {
+          const angle = (m / STONES) * Math.PI * 2, x = Math.cos(angle) * 10, z = Math.sin(angle) * 10;
+          return { m, angle, x, z, foot: ground(x, z) - 0.35 };
+        });
+        const top = Math.max(...pair.map(({ foot }) => foot)) + 3.95 + ring() * 1.2;
+        for (const { m, angle, x, z, foot } of pair) {
+          const depth = 0.8 + ring() * 0.25, high = top - foot;
+          footprints.push([x, z, 1.1]);
+          if (m === 7) {
+            // Fallen outward, lying on its broad face: its height laid along the way out.
+            const out = 10.4 + high / 2, lying = place(object.mesh(hewn(1.3, high, depth, m * 3), stone), Math.cos(angle) * out, ground(Math.cos(angle) * out, Math.sin(angle) * out) + depth / 2 - 0.22, Math.sin(angle) * out);
+            lying.rotation.order = 'YXZ';
+            lying.rotation.set(Math.PI / 2, Math.PI / 2 - angle, 0.08);
+            footprints.push([lying.position.x, lying.position.z, high / 2 + 0.4]);
+            continue;
+          }
+          const upright = place(object.mesh(hewn(1.3, high, depth, m * 3), stone), x, foot + high / 2, z);
+          upright.rotation.set((ring() - 0.5) * 0.05 + (m === 6 ? 0.2 : 0), -angle + Math.PI / 2 + (ring() - 0.5) * 0.12, (ring() - 0.5) * 0.04);
+        }
+        if (k !== 6) {
+          const mid = ((k + 0.5) / STONES) * Math.PI * 2;
+          const lintel = place(object.mesh(hewn(5.4, 0.7, 0.9, 100 + k), stone), Math.cos(mid) * 10.05, top + 0.3, Math.sin(mid) * 10.05);
+          lintel.rotation.set(0, -mid + Math.PI / 2, (ring() - 0.5) * 0.03);
+        }
+      }
+      place(object.mesh(hewn(2.6, 1, 1.4, 200), stone), 0, ground(0, 0) + 0.4, 0);
+      footprints.push([0, 0, 1.8]);
+      place(object.mesh(geometry.sphere(0.6, 64, 32), material.meshStandard({ color: '#f4f2ee', roughness: 0.6 })), 0, ground(0, 0) + 1.5, 0);
+
+      // THE MOOR'S TUFTS: grass, bleached grass and heather round the ring, each kind one object
+      // of thousands of placements (`object.instanced`), turned and sized by its matrix. A tuft is
+      // blades from one root, each a narrow strip bending out, written twice — one face each way —
+      // so either side is lit as a surface of its own, its normal leaning up as grass cards' do; its
+      // colour runs from the root to the tip (`vertexColors`, linear).
+      function tuft({ blades, tall, spread, width, root, tip, seed }) {
+        const random = seeded(seed), positions = [], normals = [], colours = [], indices = [];
+        const vertex = (p, n, c) => (positions.push(...p), normals.push(...n), colours.push(...c), positions.length / 3 - 1);
+        const triangle = (a, b, c, wanted) => {
+          const at = (v) => positions.slice(v * 3, v * 3 + 3), [pa, pb, pc] = [at(a), at(b), at(c)];
+          const e1 = pb.map((v, axis) => v - pa[axis]), e2 = pc.map((v, axis) => v - pa[axis]);
+          const face = [e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2], e1[0] * e2[1] - e1[1] * e2[0]];
+          indices.push(...(face[0] * wanted[0] + face[1] * wanted[1] + face[2] * wanted[2] >= 0 ? [a, b, c] : [a, c, b]));
+        };
+        for (let blade = 0; blade < blades; blade++) {
+          const turn = random() * Math.PI * 2, out = spread * (0.4 + 0.6 * random()), high = tall * (0.6 + 0.4 * random()), broad = width * (0.7 + 0.6 * random());
+          const way = [Math.cos(turn), Math.sin(turn)], across = [-way[1], 0, way[0]], from = [(random() - 0.5) * 0.08, (random() - 0.5) * 0.08];
+          const spine = (t) => [from[0] + way[0] * out * t * t, high * t, from[1] + way[1] * out * t * t];
+          // The strip's own normal, across × along, and each face's leaning up, never so far that it
+          // turns away from its face.
+          const along = [way[0] * out, high, way[1] * out], crossed = [across[1] * along[2] - across[2] * along[1], across[2] * along[0] - across[0] * along[2], across[0] * along[1] - across[1] * along[0]];
+          const own = crossed.map((v) => v / Math.hypot(...crossed));
+          for (const sign of [1, -1]) {
+            const lean = own.map((v, axis) => sign * v + (axis === 1 ? 0.9 : 0)), length = Math.hypot(...lean), n = lean.map((v) => v / length);
+            const rows = [0, 1 / 3, 2 / 3].map((t) => {
+              const c = spine(t), half = (broad * (1 - t)) / 2, tint = root.map((v, channel) => math.lerp(v, tip[channel], t));
+              return [vertex([c[0] - across[0] * half, c[1], c[2] - across[2] * half], n, tint), vertex([c[0] + across[0] * half, c[1], c[2] + across[2] * half], n, tint)];
+            });
+            const end = vertex(spine(1), n, tip), facingWay = own.map((v) => sign * v);
+            for (let r = 0; r < 2; r++) {
+              triangle(rows[r][0], rows[r][1], rows[r + 1][0], facingWay);
+              triangle(rows[r][1], rows[r + 1][1], rows[r + 1][0], facingWay);
+            }
+            triangle(rows[2][0], rows[2][1], end, facingWay);
+          }
+        }
+        return geometry.createBuffer({
+          position: buffer.float32(new Float32Array(positions), 3),
+          normal: buffer.float32(new Float32Array(normals), 3),
+          color: buffer.float32(new Float32Array(colours), 3),
+          index: buffer.uint32(new Uint32Array(indices), 1),
+        });
+      }
+      const KINDS = {
+        grass: tuft({ blades: 14, tall: 0.42, spread: 0.16, width: 0.04, root: [0.025, 0.03, 0.01], tip: [0.15, 0.16, 0.055], seed: 11 }),
+        bleached: tuft({ blades: 12, tall: 0.5, spread: 0.22, width: 0.032, root: [0.05, 0.042, 0.022], tip: [0.3, 0.25, 0.12], seed: 12 }),
+        heather: tuft({ blades: 18, tall: 0.24, spread: 0.14, width: 0.055, root: [0.025, 0.018, 0.012], tip: [0.1, 0.055, 0.065], seed: 13 }),
+      };
+      // Some three thousand spots on the knoll, from 3 m to 35 m out, fewer inside the ring where
+      // feet have worn the turf, none under a stone; heather where a broad noise is high, bleached
+      // grass where it is low, grass between.
+      const spots = { grass: [], bleached: [], heather: [] }, scatter = seeded(29);
+      for (let tries = 0; tries < 8000 && spots.grass.length + spots.bleached.length + spots.heather.length < 3200; tries++) {
+        const r = Math.sqrt(9 + scatter() * (35 * 35 - 9)), turn = scatter() * Math.PI * 2, x = Math.cos(turn) * r, z = Math.sin(turn) * r;
+        if (r < 9 && scatter() > 0.35) continue;
+        if (footprints.some(([fx, fz, clear]) => Math.hypot(x - fx, z - fz) < clear)) continue;
+        const patch = noise(x / 6, z / 6, 0, 95) + 0.3 * noise(x / 2, z / 2, 0, 96);
+        spots[patch > 0.3 ? 'heather' : patch < -0.35 ? 'bleached' : 'grass'].push([x, ground(x, z) - 0.04, z, scatter() * Math.PI * 2, 0.7 + scatter() * 0.6]);
+      }
+      const matrix = math.matrix4(), turned = math.quaternion(), upward = math.vector3(0, 1, 0);
+      for (const [kind, list] of Object.entries(spots)) {
+        if (!list.length) continue;
+        const many = object.instanced(KINDS[kind], material.meshStandard({ vertexColors: true, roughness: 0.8 }), list.length);
+        list.forEach(([x, y, z, turn, size], k) => {
+          matrix.compose(math.vector3(x, y, z), turned.setFromAxisAngle(upward, turn), math.vector3(size, size * (0.8 + 0.4 * ((k * 0.618) % 1)), size));
+          many.setMatrixAt(k, matrix);
+        });
+        many.instanceMatrix.needsUpdate = true;
+        world.scene.add(many);
+      }
+
+      // The sun: a directional light the air takes as its own (`atmosphereSun`, on by default). The
+      // engine tints it by the air between it and the ground and draws its disc in the sky; here it
+      // follows a summer day at 45° north, its height and bearing (from north, clockwise) from the
+      // hour. North is −z, east +x.
+      const sun = light.directional({ intensity: 10, mobility: 'movable', castShadow: true });
+      world.scene.add(sun);
+      const LATITUDE = math.degToRad(45), DECLINATION = math.degToRad(20);
+      function sunAt(hour) {
+        const angle = ((hour - 12) / 12) * Math.PI;
+        const up = Math.asin(Math.sin(LATITUDE) * Math.sin(DECLINATION) + Math.cos(LATITUDE) * Math.cos(DECLINATION) * Math.cos(angle));
+        const bearing = Math.atan2(-Math.sin(angle), Math.tan(DECLINATION) * Math.cos(LATITUDE) - Math.sin(LATITUDE) * Math.cos(angle));
+        return { up, bearing, toward: [Math.cos(up) * Math.sin(bearing), Math.sin(up), -Math.cos(up) * Math.cos(bearing)] };
+      }
+      let hour = 18.75, sky = null;
+      const placeSun = () => {
+        const { toward } = sunAt(hour);
+        sun.position.set(toward[0] * 100, toward[1] * 100, toward[2] * 100);
+      };
+
+      // The camera turns round the ring, from inside it to 80 m out, never under the horizon, and
+      // the point it turns round stays on the altar (`enablePan`).
+      world.controls.target.set(0, 3.5, 0);
+      world.camera.fov = 60;
+      world.controls.enablePan = false;
+      world.controls.minDistance = 6;
+      world.controls.maxDistance = 80;
+      world.controls.maxPolarAngle = Math.PI / 2 - 0.03;
+
+      // The hour slider sets the hour; letting the day run plays it on from there, and stopping
+      // the day brings it back to the slider's hour.
+      const ui = controls(
+        {
+          air: ['earth', 'afterRain', 'smog', 'noOzone', 'dustWorld'],
+          hour: [4, 21, hour, 0.05],
+          runDay: false,
+          molecules: [0, 4, 1, 0.05],
+          haze: [0, 10, 1, 0.1],
+          forward: [0, 0.95, 0.8, 0.01],
+          ozone: [0, 4, 1, 0.05],
+          multiple: [0, 3, 1, 0.05],
+        },
+        (values, key) => {
+          if (key === undefined || key === 'hour' || (key === 'runDay' && !values.runDay)) hour = values.hour;
+          // A change of the air is a new atmosphere, written whole; the engine builds its
+          // transmittance and multiple-scattering tables again from it. The hour moves the sun alone.
+          if (key !== 'hour' && key !== 'runDay') world.scene.sky = sky = airOf(values);
+          placeSun();
+          world.invalidate();
+        },
+      );
+      const clock = readout('clock'), sunUp = readout('sunHeight'), rayleigh = readout('rayleigh'), mie = readout('mie'), ozone = readout('ozone');
+      // What the engine is given, red · green · blue: the molecules and the haze at the ground, the
+      // ozone at its layer's peak, each per kilometre, shown per megametre (Mm⁻¹, a thousand times
+      // larger), the unit air quality is measured in.
+      const perMm = (rgb) => rgb.map((v) => (v * 1000).toFixed(v * 1000 < 1 ? 2 : 1)).join(' · ');
+
+      // The opening: from far and low, the camera drifts in toward the ring, the low sun a little
+      // to the left of it, just over the ridges.
+      const facingSun = sunAt(hour).bearing;
+      opening(world, (time) => {
+        const settle = ease.out(time / 6), turn = facingSun + Math.PI + 0.32 - 0.12 * settle, reach = 48 - 16 * settle, rise = 0.02 + 0.03 * settle, { target } = world.controls;
+        world.camera.position.set(target.x + Math.sin(turn) * Math.cos(rise) * reach, target.y + Math.sin(rise) * reach, target.z - Math.cos(turn) * Math.cos(rise) * reach);
+        return time < 6;
+      });
+      // The day runs at an hour every eight seconds while `runDay` is on, from dawn to dusk: the
+      // sun moves ahead of each image (`beforeFrame`), and the running day asks for the next one.
+      world.beforeFrame(({ delta }) => {
+        if (!ui.runDay) return;
+        hour += Math.min(delta, 0.05) * 0.12;
+        if (hour > 21) hour = 4;
+        placeSun();
+        world.invalidate();
+      });
+      world.onFrame(() => {
+        const minutes = Math.round(hour * 60);
+        clock(`${Math.floor(minutes / 60)}:${String(minutes % 60).padStart(2, '0')}`);
+        sunUp(`${math.radToDeg(sunAt(hour).up).toFixed(1)}°`);
+        const { atmosphere } = sky;
+        rayleigh(perMm(atmosphere.rayleighScattering));
+        mie(perMm(atmosphere.mieScattering));
+        ozone(perMm(atmosphere.ozoneAbsorption));
+      });
+      addEventListener('pagehide', () => world.dispose(), { once: true });
+    </script>
+  </body>
+</html>

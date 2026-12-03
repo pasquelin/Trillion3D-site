@@ -1,0 +1,249 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Collision channels</title>
+    <meta name="thumbnail" content="3.3" />
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #cfd6de;
+      }
+      canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+    <script type="module">
+      import { COLLISION_CHANNELS, COLLISION_PROFILES, channelsMeet, createWorld, defaultProfile, geometry, light, material, math, object, resolveCollision, texture, wrap } from '../runtime/engine.js';
+      import { controls, onClick, readout, stage, words } from '../runtime/kit.js';
+      const say = words();
+
+      // COLLISION CHANNELS, RESPONSES AND PROFILES. Every body
+      // is on one channel among 64 (`COLLISION_CHANNELS`: the engine's eight, six
+      // reserved, fifty of the game's own), and answers each channel `stop`, `sense` or
+      // `ignore`. Two bodies meet by the lesser of what each answers the other's channel: both
+      // `stop`, they collide; a `sense`, they pass through each other and both hear it; an
+      // `ignore`, they never know each other. A named profile sets it all in one word
+      // (`COLLISION_PROFILES`), with `enabled`: whether the body takes part in the simulation, in
+      // the queries and overlaps, in both or in neither — a `stop` needs both bodies simulated,
+      // a `sense` both queried. Three kinds here, each given its own as its body is made
+      // (`mesh.physics = { collision }`):
+      //  · a glass shelf, static, of the profile the panel names, or of a custom one;
+      //  · crates, `prop` (what a dynamic body is when it names none), `enabled` chosen;
+      //  · balls, `prop` moved to a channel of the game's own, `custom1`, answering the
+      //    crates' channel (`prop`) as the panel says.
+      const world = createWorld('view', { controls: 'orbit', physics: true });
+      world.exposure = 1;
+      stage(world, { geometry, light, material, math, object, texture, wrap }, { width: 12, depth: 8 });
+      world.camera.position.set(1.2, 2.9, 5.8);
+      world.controls.target.set(0, 1.3, 0);
+      world.controls.minDistance = 2.5;
+      world.controls.maxDistance = 14;
+      world.controls.maxPolarAngle = Math.PI / 2 - 0.05;
+
+      // The shelf's four legs, drawn only: no body, nothing falls on them.
+      const SHELF_Y = 1.2;
+      const steel = material.meshStandard({ color: '#59616d', roughness: 0.35, metalness: 0.7 });
+      for (const x of [-1.85, 1.85])
+        for (const z of [-0.62, 0.62]) {
+          const leg = object.mesh(geometry.cylinder(0.03, 0.03, SHELF_Y - 0.04, 12), steel);
+          leg.position.set(x, (SHELF_Y - 0.04) / 2, z);
+          world.scene.add(leg);
+        }
+
+      // The three kinds: how each moves, its shape, its look, and the shell that glows round it
+      // while it overlaps something. The shelf and the crates are seen through, so that what
+      // passes inside them shows.
+      const glow = material.meshBasic({ color: '#4dffb8', transparent: true, opacity: 0.45 });
+      const KINDS = {
+        shelf: { motion: 'static', shape: geometry.box(3.8, 0.08, 1.4), halo: geometry.box(3.86, 0.14, 1.46), look: material.meshStandard({ color: '#a8dcef', roughness: 0.08, transparent: true, opacity: 0.35, physics: 'glass' }) },
+        crate: { motion: 'dynamic', shape: geometry.box(0.5, 0.5, 0.5), halo: geometry.box(0.56, 0.56, 0.56), look: material.meshStandard({ color: '#e29a46', roughness: 0.55, transparent: true, opacity: 0.6, physics: 'wood' }) },
+        ball: { motion: 'dynamic', shape: geometry.sphere(0.13, 32, 16), halo: geometry.sphere(0.18, 24, 12), look: material.meshStandard({ color: '#2e6bd9', roughness: 0.3 }) },
+      };
+      // The pairs the panel reads out.
+      const PAIRS = { crateShelf: ['crate', 'shelf'], ballCrate: ['ball', 'crate'], ballShelf: ['ball', 'shelf'] };
+
+      // What each kind is to the others, from the panel's values (`chosen`). The custom shelf is
+      // `solid` with `responses` over it: the fifty channels of the game's own answered
+      // `sense` — it stops the engine's bodies and lets the game's through.
+      let chosen = null;
+      const GAME_CHANNELS = COLLISION_CHANNELS.filter((name) => name.startsWith('custom'));
+      const collisionOf = {
+        shelf: () => (chosen.shelf === 'custom' ? { profile: 'solid', responses: Object.fromEntries(GAME_CHANNELS.map((name) => [name, 'sense'])) } : { profile: chosen.shelf }),
+        crate: () => ({ profile: 'prop', enabled: chosen.crates }),
+        ball: () => ({ profile: 'prop', channel: 'custom1', responses: { prop: chosen.balls } }),
+      };
+
+      // Each kind's collision settled as the engine settles it (`resolveCollision`, over the
+      // profile its motion takes when it names none, `defaultProfile`), and how two kinds meet:
+      // what `channelsMeet` answers, kept as the simulation keeps it — a `stop` where both are
+      // simulated, a `sense` where both are queried, nothing otherwise.
+      let settled = {};
+      const settle = () => (settled = Object.fromEntries(Object.entries(KINDS).map(([kind, { motion }]) => [kind, resolveCollision(collisionOf[kind](), defaultProfile(motion))])));
+      function meeting(a, b) {
+        const one = settled[a],
+          other = settled[b],
+          met = channelsMeet(one, other);
+        if (met === 'stop') return one.physics && other.physics ? 'stop' : 'ignore';
+        return met === 'sense' && one.query && other.query ? 'sense' : 'ignore';
+      }
+
+      // ---- The bodies, by mesh: their kind, the drop they came with, their shell. `open` holds
+      // the overlaps each is in now, `flash` until when it glows.
+      const bodies = new Map(),
+        open = new Map(),
+        flash = new Map();
+      let now = 0,
+        reported = 0,
+        lastPair = '';
+      const ofKind = (kind) => [...bodies].filter(([, body]) => body.kind === kind).map(([mesh]) => mesh);
+      const forget = (mesh) => {
+        for (const other of open.get(mesh) ?? []) open.get(other)?.delete(mesh);
+        open.delete(mesh);
+      };
+      // The body made, or made again where it stands, with its kind's collision of the moment.
+      function make(mesh) {
+        const { kind } = bodies.get(mesh);
+        forget(mesh);
+        mesh.physics = { type: KINDS[kind].motion, collision: collisionOf[kind]() };
+        if (kind !== 'shelf') listen(mesh, kind);
+      }
+      function add(kind, batch, [x, y, z], turn = 0) {
+        const { shape, look, halo } = KINDS[kind];
+        const mesh = object.mesh(shape, look);
+        mesh.position.set(x, y, z);
+        mesh.rotation.y = turn;
+        mesh.castShadow = true;
+        const shell = object.mesh(halo, glow);
+        shell.visible = shell.castShadow = false;
+        mesh.add(shell);
+        bodies.set(mesh, { kind, batch, halo: shell });
+        make(mesh);
+        world.scene.add(mesh);
+        return mesh;
+      }
+      function remove(mesh) {
+        forget(mesh);
+        bodies.delete(mesh);
+        flash.delete(mesh);
+        world.scene.remove(mesh);
+      }
+
+      // What a crate or a ball hears of its pairs (`physics.on`): one begins (`enter`), one ends
+      // (`leave`), the shelf's and the floor's too. A pair whose kinds overlap is an overlap
+      // reported: both glow while it lasts, and a second at least. A body asleep reports nothing —
+      // Jolt ends its pairs as it falls asleep —, so a ball at rest inside a crate stops glowing.
+      function listen(mesh, kind) {
+        mesh.physics.on('enter', ({ other }) => {
+          const theirs = bodies.get(other)?.kind;
+          if (!theirs || meeting(kind, theirs) !== 'sense') return;
+          for (const [a, b] of [[mesh, other], [other, mesh]]) {
+            open.set(a, (open.get(a) ?? new Set()).add(b));
+            flash.set(a, now + 1.2);
+          }
+          // A ball and a crate both hear it: counted once, on the side whose kind comes first.
+          const pair = [kind, theirs].sort();
+          if (pair[0] === kind) (reported++, (lastPair = pair.join('-')));
+        });
+        mesh.physics.on('leave', ({ other }) => {
+          open.get(mesh)?.delete(other);
+          open.get(other)?.delete(mesh);
+        });
+      }
+
+      // ---- A drop: three crates over the shelf, then a ball over each once they have landed.
+      // Four drops at most: the oldest leaves.
+      let batch = 0;
+      const queue = [];
+      const later = (seconds, act) => (queue.push([now + seconds, act]), queue.sort((a, b) => a[0] - b[0]));
+      const ballOver = (crate) => add('ball', bodies.get(crate).batch, [crate.position.x + 0.05, 3.8, crate.position.z - 0.03]);
+      function drop() {
+        const k = ++batch;
+        const crates = [-1, 0, 1].map((i) => add('crate', k, [i * 1.05 + Math.sin(k * 2.3 + i) * 0.15, 2.4 + 0.2 * ((k + i) % 3), Math.cos(k * 1.7 + i) * 0.2], Math.sin(k + i * 2) * 0.6));
+        later(0.7, () => crates.filter((crate) => bodies.has(crate)).forEach(ballOver));
+        for (const [mesh, body] of bodies) if (body.batch && body.batch <= k - 4) remove(mesh);
+      }
+      // New balls for a new answer, one over each crate: a ball made again inside a crate it now
+      // blocks would be thrust out of it.
+      function freshBalls() {
+        ofKind('ball').forEach(remove);
+        ofKind('crate').forEach(ballOver);
+      }
+      function reset() {
+        [...ofKind('crate'), ...ofKind('ball')].forEach(remove);
+        queue.length = 0;
+        reported = 0;
+        lastPair = '';
+        drop();
+      }
+
+      // ---- The panel: the shelf's profile — the custom one, then every profile the engine names —,
+      // what the crates take part in, what the balls answer the crates. The shelf and the crates
+      // are made again where they are (`mesh.physics` set anew): what rested on them wakes, and
+      // meets them by the new rule.
+      let shelf = null,
+        lines = null;
+      controls(
+        {
+          shelf: ['custom', ...Object.keys(COLLISION_PROFILES)],
+          crates: ['both', 'simulation', 'queries', 'off'],
+          balls: ['sense', 'stop', 'ignore'],
+          drop: () => drop(),
+          reset: () => reset(),
+        },
+        (values, key) => {
+          chosen = values;
+          settle();
+          if (!shelf) shelf = add('shelf', 0, [0, SHELF_Y, 0]);
+          else if (key === 'shelf') make(shelf);
+          if (key === 'crates') ofKind('crate').forEach(make);
+          if (key === 'balls') freshBalls();
+          if (lines) showMeetings();
+        },
+      );
+      lines = Object.fromEntries(Object.keys(PAIRS).map((key) => [key, readout(key)]));
+      const overlapsLine = readout('overlaps');
+      function showMeetings() {
+        for (const [key, [a, b]] of Object.entries(PAIRS)) lines[key](say(meeting(a, b)));
+      }
+      showMeetings();
+
+      // A click, or Space, drops more; R starts again.
+      onClick(world.canvas, () => drop());
+      addEventListener('keydown', (event) => {
+        if (event.repeat) return;
+        if (event.code === 'Space') {
+          event.preventDefault();
+          drop();
+        } else if (event.code === 'KeyR') reset();
+      });
+
+      // Each frame: what is due, each shell lit while its body overlaps, and what fell through the
+      // floor too — a crate simulated no more — taken away under it. Two drops of its own once the
+      // first image is drawn.
+      let opened = false;
+      world.onFrame(({ time, metrics }) => {
+        now = time;
+        if (!opened && metrics.frameVerdict === 'drawn') {
+          opened = true;
+          later(0.8, drop);
+          later(2, drop);
+        }
+        while (queue.length && queue[0][0] <= time) queue.shift()[1]();
+        for (const [mesh, { kind, halo }] of bodies) {
+          if (kind !== 'shelf' && mesh.position.y < -4) remove(mesh);
+          else halo.visible = open.get(mesh)?.size > 0 || flash.get(mesh) > time;
+        }
+        overlapsLine(reported ? say('count', { n: reported, pair: say(lastPair) }) : say('none'));
+      });
+      addEventListener('pagehide', () => world.dispose(), { once: true });
+    </script>
+  </body>
+</html>

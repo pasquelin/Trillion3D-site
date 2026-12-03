@@ -72,3 +72,29 @@ export const keepsScroll = (key: string, target: EventTarget | null) =>
   SCROLL_KEYS.has(key) &&
   !takesKeys(target) &&
   !/^(BUTTON|A|SUMMARY)$/.test((target as { tagName?: string } | null)?.tagName ?? '')
+
+/** What a wheel reads of a node on its way up: an element's box, or anything else (a shadow root,
+ * the document, the window). */
+interface PathNode {
+  nodeType?: number
+  scrollHeight?: number
+  clientHeight?: number
+}
+
+/**
+ * Whether a wheel scrolls something of the demo's own, a panel or a list: an element on the
+ * event's `path` holds more than it shows and scrolls it (`overflowY` gives its computed
+ * `overflow-y`). `path` is the event's composed path, never its `target` walked up: for a listener
+ * on the frame's window the target of an event born in a shadow tree is the tree's host, and the
+ * example kit's panels — the engine's stats and its details among them — live in one.
+ */
+export const scrollsInside = <N extends PathNode>(
+  path: readonly N[],
+  overflowY: (element: N) => string,
+) =>
+  path.some(
+    (node) =>
+      node.nodeType === 1 &&
+      (node.scrollHeight ?? 0) > (node.clientHeight ?? 0) &&
+      /auto|scroll/.test(overflowY(node)),
+  )

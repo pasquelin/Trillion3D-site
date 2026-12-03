@@ -1,0 +1,224 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Dragged and lifted</title>
+    <meta name="thumbnail" content="7" />
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #cfd6de;
+      }
+      canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+      }
+      p {
+        position: absolute;
+        bottom: 0;
+        margin: 0.5rem;
+        color: white;
+        font: 12px system-ui;
+      }
+      a {
+        color: inherit;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+    <p>
+      Hero © Alban Pasquelin —
+      <a href="https://polyformproject.org/licenses/noncommercial/1.0.0/">PolyForm Noncommercial 1.0.0</a>.
+    </p>
+    <script type="module">
+      import { animation, createWorld, geometry, light, material, math, object, ragdollBehaviour, texture, wrap } from '../runtime/engine.js';
+      import { controls, language, onClick, readout, stage, words } from '../runtime/kit.js';
+      const say = words();
+      const metres = (value) => value.toLocaleString(language(), { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+
+      // One idea: a body moved by a rope that a machine reels in, as the engine's catalogue
+      // (`RAGDOLL_BEHAVIOURS`) holds it in two rows. 'dragged': lying on the floor, drawn along by
+      // its hand (the act 'drag'). 'lifted': standing, lifted off its feet by its chest (the act
+      // 'lift') — it hangs there, neither landed nor braced. Each rope is reeled in at its speed,
+      // never pulling harder than the body's tuning lets it (`tuning.pull.force`); let go of, the
+      // body gets up.
+      const world = createWorld('view', { controls: 'orbit', physics: true });
+      world.exposure = 1;
+      stage(world, { geometry, light, material, math, object, texture, wrap }, { width: 10, depth: 14 });
+      const paint = (color, roughness = 0.8, metalness = 0) => material.meshStandard({ color, roughness, metalness });
+      // A mesh put in the scene; `solid`, a static body of the physics, which Hero meets.
+      const put = (shape, look, x, y, z, solid = false) => {
+        const mesh = object.mesh(shape, look);
+        mesh.position.set(x, y, z);
+        mesh.castShadow = true;
+        if (solid) mesh.physics = 'static';
+        world.scene.add(mesh);
+        return mesh;
+      };
+      // A rope or a cable: a cylinder one metre long, laid from one point to another.
+      const UP = math.vector3(0, 1, 0);
+      const rod = geometry.cylinder(1, 1, 1, 8);
+      const lay = (mesh, from, to, radius) => {
+        const along = math.vector3().subVectors(to, from);
+        const length = Math.max(along.length(), 1e-4);
+        mesh.position.copy(from).addScaledVector(along, 0.5);
+        mesh.quaternion.setFromUnitVectors(UP, along.multiplyScalar(1 / length));
+        mesh.scale.set(radius, length, radius);
+      };
+
+      // A loading bay: a winch bolted to the floor 5 m in front of Hero, its rope leaving through a
+      // fairlead — the point the drag reels toward —, and a crane over Hero's spot.
+      const yellow = paint('#d2a11e', 0.5, 0.35),
+        steel = paint('#5a5f66', 0.4, 0.8),
+        hemp = paint('#b89a68', 0.9);
+      put(geometry.box(0.9, 0.5, 0.6), yellow, 0, 0.25, 5.6, true);
+      put(geometry.cylinder(0.18, 0.18, 0.7, 24), steel, 0, 0.55, 5.6).rotation.z = Math.PI / 2;
+      const FAIRLEAD = math.vector3(0, 0.3, 5.2);
+      put(geometry.torus(0.06, 0.015, 8, 24), steel, FAIRLEAD.x, FAIRLEAD.y, FAIRLEAD.z);
+      put(geometry.box(0.25, 3.4, 0.25), yellow, 1.5, 1.7, -0.8, true);
+      put(geometry.box(1.85, 0.2, 0.2), yellow, 0.675, 3.3, -0.8, true);
+      const JIB = math.vector3(0, 3.2, -0.8);
+      const cable = put(rod, steel, 0, 0, 0),
+        rope = put(rod, hemp, 0, 0, 0);
+
+      // Hero, the robot of Trillion3D: its idle clip drives its active ragdoll, and its get-up
+      // clips raise it from where it lies.
+      const model = await world.scene.load('../assets/examples/hero/cache/native/full/manifest.json');
+      const clip = (name) => model.animations.find((each) => each.name === name);
+      animation.createMixer(model).clipAction(clip('idle')).play();
+      const ragdoll = await model.ragdoll();
+      ragdoll.mode = 'active';
+      ragdoll.getUpClips = { faceUp: clip('getUpFaceUp'), faceDown: clip('getUpFaceDown') };
+      // Its legs' length, metres: a row counts its speeds in its legs a second.
+      const { leg } = ragdoll.measures;
+
+      const DRAGGED = ragdollBehaviour('dragged'),
+        LIFTED = ragdollBehaviour('lifted');
+      const ROWS = { dragged: DRAGGED, lifted: LIFTED };
+      // The part of a role a row's act is on, on its side where the body has two.
+      const partOf = (role, side) => ragdoll.part(role, ragdoll.parts.some((part) => part.role === role && part.side) ? side : undefined);
+      const HAND = partOf(DRAGGED.params.role.default, DRAGGED.params.side.default);
+      const CHEST = partOf(LIFTED.params.role.default, LIFTED.params.side.default);
+      const centreOf = (part) => math.vector3().fromArray(ragdoll.asset.parts[part.index].center).applyQuaternion(part.quaternion).add(part.position);
+
+      // The page's waits, in the world's own seconds: a slow frame never cuts one short.
+      const timers = new Set();
+      const after = (seconds) => new Promise((done) => timers.add({ left: seconds, done }));
+
+      // Both ropes let go of, eased out (`tuning.body.ease`), and its reflexes at their defaults
+      // again (`resetReflexes()`): the drag's row turns its get-up off, so that it stays down.
+      const acting = () => Object.values(ROWS).some((row) => ragdoll.acting(row.trigger.act));
+      let from = null;
+      const letGo = () => {
+        for (const row of Object.values(ROWS)) ragdoll.act(row.trigger.act, null);
+        ragdoll.resetReflexes();
+        from = null;
+      };
+      // Ready for the row chosen: Hero on its spot — its bodies put on the clip's pose
+      // (`'animated'`), driven again (`'active'`) —, then in the state its row starts from
+      // (`from`): standing, or lying — its row's reflexes set (no get-up), let go limp.
+      let turn = 0;
+      async function setUp() {
+        const mine = ++turn;
+        letGo();
+        await after(ragdoll.tuning.body.ease);
+        if (mine !== turn) return;
+        model.position.set(0, 0, 0);
+        model.rotation.set(0, 0, 0);
+        ragdoll.mode = 'animated';
+        await after(0.2);
+        if (mine !== turn) return;
+        ragdoll.mode = 'active';
+        if (ROWS[ui.how].from !== 'lying') return;
+        await after(0.4);
+        if (mine !== turn) return;
+        ragdoll.reflexes = DRAGGED.reflexes;
+        ragdoll.fall();
+      }
+      // Start the machine, or let go: a body let go of is `'active'` again and gets up.
+      function go() {
+        if (acting()) {
+          letGo();
+          ragdoll.mode = 'active';
+        } else if (ui.how === 'dragged') {
+          // The winch: the act 'drag' on its hand — a rope tied at the wrist, drawn toward the
+          // fairlead and reeled in at the panel's speed, in the body's legs a second.
+          from = ragdoll.parts[0].position.clone();
+          ragdoll.reflexes = DRAGGED.reflexes;
+          ragdoll.act(DRAGGED.trigger.act, { part: HAND, at: FAIRLEAD, value: ui.winch / leg });
+        } else {
+          // The crane: the row shown whole (`ragdoll.show`), its rope from the chest straight up.
+          ragdoll.show(LIFTED.id, { speed: ui.crane / leg });
+        }
+      }
+
+      const ui = controls(
+        {
+          how: Object.keys(ROWS),
+          go: () => go(),
+          // The speeds the ropes are reeled in at, m/s: each row's own, in its legs a second, to start.
+          winch: [0.2, 3, Math.round(DRAGGED.params.speed.default * leg * 10) / 10, 0.1],
+          crane: [0.2, 3, Math.round(LIFTED.params.speed.default * leg * 10) / 10, 0.1],
+          reset: () => setUp(),
+        },
+        (values, key) => key === 'how' && setUp(),
+      );
+      // The keys the banner names, and a click anywhere: start, or let go.
+      addEventListener('keydown', (event) => {
+        if (event.repeat) return;
+        if (event.code === 'Space') {
+          event.preventDefault();
+          go();
+        } else if (event.code === 'KeyR') setUp();
+      });
+      onClick(document.getElementById('view'), go);
+
+      // How far the winch has drawn it, or how high the crane holds it: its lowest capsule — each
+      // one's middle less its radius — off the floor.
+      const lowest = () => Math.min(...ragdoll.parts.map((part) => centreOf(part).y - ragdoll.asset.parts[part.index].radius));
+      const status = readout('status');
+      const said = () => {
+        const held = ragdoll.is('pulled');
+        if (held && from) return say('dragging', { metres: metres(ragdoll.parts[0].position.distanceTo(from)) });
+        if (ragdoll.is('hanging')) return say('hanging', { metres: metres(Math.max(0, lowest())) });
+        if (held) return say('lifting');
+        if (ragdoll.mode === 'animated') return say('gettingUp');
+        return say(ragdoll.fallen ? 'lying' : 'standing');
+      };
+      const back = math.vector3();
+      world.onFrame(({ delta }) => {
+        for (const timer of timers)
+          if ((timer.left -= delta) <= 0) {
+            timers.delete(timer);
+            timer.done();
+          }
+        // While the engine says a rope holds (`ragdoll.is('pulled')`): the winch's rope from the
+        // fairlead to the wrist — where the engine ties a rope on a hand —, or the crane's cable
+        // down to a harness on its back.
+        const held = ragdoll.is('pulled');
+        rope.visible = held && ui.how === 'dragged';
+        if (rope.visible) lay(rope, FAIRLEAD, HAND.position, 0.012);
+        cable.visible = held && ui.how === 'lifted';
+        if (cable.visible) lay(cable, JIB, back.copy(centreOf(CHEST)).add(math.vector3(0, 0.05, -0.2)), 0.012);
+        status(said());
+      });
+
+      // From its side: the crane over Hero, the winch before it.
+      world.camera.position.set(5.6, 2.4, 2.8);
+      world.controls.target.set(0, 0.9, 2.2);
+      world.controls.minDistance = 2;
+      world.controls.maxDistance = 14;
+      world.controls.maxPolarAngle = Math.PI / 2 - 0.05;
+      addEventListener('pagehide', () => world.dispose(), { once: true });
+      // It plays once by itself — laid down, then drawn by the winch —, then waits for the reader.
+      after(0.3)
+        .then(setUp)
+        .then(() => after(1.2))
+        .then(() => turn === 1 && go());
+    </script>
+  </body>
+</html>

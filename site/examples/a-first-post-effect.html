@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>A first post effect</title>
+    <meta name="thumbnail" content="2" />
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #1d2430;
+      }
+      canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+    <script type="module">
+      import { createWorld, geometry, light, material, math, object, texture, wrap } from '../runtime/engine.js';
+      import { controls, readout, stage } from '../runtime/kit.js';
+
+      // A post-process material: a graph run once a pixel over the finished image
+      // (`material.graph('postProcess')`), reading the image so far and the scene's depth
+      // (`sceneTexture`), joined to the image with a weight (`world.effects.blendables`). This
+      // one draws a comic book: its colours cut into a few bands, and an ink line wherever the
+      // depth jumps between two pixels — the outline of every shape.
+      const world = createWorld('view', { controls: 'orbit' });
+      world.exposure = 1;
+      stage(world, { geometry, light, material, math, object, texture, wrap }, { width: 12, depth: 8 });
+      const shapes = [
+        [geometry.torusKnot(0.45, 0.15, 128, 16), '#d0453f', [-3, 1, 0]],
+        [geometry.box(1.1, 1.1, 1.1), '#3f7fd0', [-1, 0.55, -0.6]],
+        [geometry.sphere(0.6, 48, 24), '#e0b23a', [1, 0.6, 0.2]],
+        [geometry.cylinder(0.5, 0.5, 1.6, 40), '#4fae5a', [3, 0.8, -0.4]],
+      ];
+      for (const [shape, color, [x, y, z]] of shapes) {
+        const mesh = object.mesh(shape, material.meshStandard({ color, roughness: 0.5 }));
+        mesh.position.set(x, y, z);
+        world.scene.add(mesh);
+      }
+
+      // The graph: the image's colour in `levels` bands, and ink where the depth to the right or
+      // above differs from this pixel's by more than a share of it.
+      const g = material.graph('postProcess');
+      const color = g.channel(g.sceneTexture('postProcessInput0'), 'rgb');
+      const levels = g.scalarParameter('levels', 4);
+      const banded = g.divide(g.floor(g.multiply(color, levels)), levels);
+      const step = g.sceneTextureSize('sceneDepth', true);
+      const depthAt = (dx, dy) => g.channel(g.sceneTexture('sceneDepth', g.add(g.texCoord(0), g.multiply(step, g.constant(dx, dy)))), 'r');
+      const here = depthAt(0, 0);
+      const jump = g.add(g.abs(g.subtract(depthAt(1, 0), here)), g.abs(g.subtract(depthAt(0, 1), here)));
+      const ink = g.multiply(g.saturate(g.multiply(g.divide(jump, here), 20)), g.scalarParameter('ink', 1));
+      g.output('emissive', g.lerp(banded, g.constant(0.05, 0.05, 0.08), ink));
+      const comic = material.postProcess({ graph: g });
+
+      // The panel: the effect's weight, its bands and its ink; the button, and the key E, take it
+      // out of the image and back.
+      let shown = true, weight = 1;
+      const join = () => {
+        world.effects.blendables.remove(comic);
+        if (shown && weight > 0) world.effects.blendables.add(comic, weight);
+        world.invalidate();
+      };
+      const effect = () => {
+        shown = !shown;
+        join();
+      };
+      controls({ weight: [0, 1, 1, 0.01], levels: [2, 12, 4, 1], ink: [0, 1, 1, 0.01], effect }, (values, changed) => {
+        g.set('levels', values.levels);
+        g.set('ink', values.ink);
+        if (changed === 'weight' || !changed) {
+          weight = values.weight;
+          join();
+        }
+        world.invalidate();
+      });
+      addEventListener('keydown', (event) => event.code === 'KeyE' && !event.repeat && effect());
+
+      // The materials the image joins, and the refusals compiling the graph meets: none.
+      const joined = readout('joined'), refusals = readout('refusals');
+      material.check(g).then((found) => refusals(String(found.length)));
+      world.onFrame(() => joined(String(world.effects.blendables.size)));
+
+      world.camera.position.set(0, 3, 7);
+      world.controls.target.set(0, 0.7, 0);
+      world.controls.minDistance = 2;
+      world.controls.maxDistance = 16;
+      world.controls.maxPolarAngle = Math.PI / 2 - 0.05;
+      addEventListener('pagehide', () => world.dispose(), { once: true });
+    </script>
+  </body>
+</html>

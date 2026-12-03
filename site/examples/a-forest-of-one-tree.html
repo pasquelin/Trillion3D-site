@@ -1,0 +1,354 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>A forest of one tree</title>
+    <meta name="thumbnail" content="10" />
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #a9c6e2;
+      }
+      canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+      }
+      p {
+        position: absolute;
+        top: 0;
+        margin: 0.5rem;
+        color: #1f2d3a;
+        font: 12px system-ui;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+    <p data-words="credit"></p>
+    <script type="module">
+      import { createWorld, buffer, geometry, light, material, math, object } from '../runtime/engine.js';
+      import { controls, ease, language, mix, onClick, opening, readout, seeded, words } from '../runtime/kit.js';
+      const say = words();
+
+      const world = createWorld('view', { controls: 'orbit' });
+      world.exposure = 1.35;
+      // A clear morning, in the engine's sky: the air scattering the light of the page's sun (the
+      // directional light below, the air's first sun: `atmosphereSunIndex`), the light the sky
+      // sheds on the land (`skyLight`), and a haze that thins with the height and takes the sky's
+      // colour, so the far trees pale into it. The sun stands low, twenty degrees up, and the
+      // trees' shadows lie long across the clearing.
+      world.scene.sky = { atmosphere: true, sun: false, skyLight: true, clouds: false, heightFog: { baseDensity: 0.005, falloff: 0.03 } };
+      world.scene.add(light.directional({ color: '#ffe0b8', intensity: 7, position: [-150, 62, 108], castShadow: true, atmosphereSunIndex: 0 }));
+
+      // The forest stands on a square 640 m wide; the land runs on to 3 km every way, so its edge
+      // lies deep in the haze. One mesh, on a grid whose lines stand 4 m apart under the forest and
+      // then each 8 % further apart than the last: under every copy the drawn land lies within a
+      // few millimetres of `groundAt`, by which every copy stands.
+      const FOREST = 640, LAND = 3000;
+      const groundAt = (x, z) => 2.6 * Math.sin(x / 61) * Math.cos(z / 47) + 1.4 * Math.sin((x + 2 * z) / 89);
+      {
+        const lines = [];
+        for (let at = 0; at <= FOREST / 2 + 12; at += 4) lines.push(at);
+        for (let at = lines.at(-1), step = 4; at < LAND; ) lines.push((at = Math.min(LAND, at + (step = Math.min(100, step * 1.08)))));
+        const axis = [...lines.slice(1).reverse().map((at) => -at), ...lines], n = axis.length;
+        const position = new Float32Array(n * n * 3), index = [];
+        for (let j = 0; j < n; j++)
+          for (let i = 0; i < n; i++) position.set([axis[i], groundAt(axis[i], axis[j]), axis[j]], (j * n + i) * 3);
+        for (let j = 0; j < n - 1; j++)
+          for (let i = 0; i < n - 1; i++) {
+            const a = j * n + i, b = a + 1, c = a + n, d = c + 1;
+            index.push(a, c, b, b, c, d);
+          }
+        const land = geometry.createBuffer({ position: buffer.float32(position, 3), index: buffer.uint32(index, 1) });
+        land.computeVertexNormals();
+        // The ground's colour, from smooth noises of the world position (`noise` with nothing
+        // wired, `turbulence` off): in the clearing a meadow of greener and paler patches; under
+        // the trees, past 30 m from its middle, moss and shed needles in patches some eighty metres
+        // across; a fine noise over all.
+        const g = material.graph('surface');
+        const fromMiddle = g.length(g.componentMask(g.worldPosition(), 'rb'));
+        const patches = g.noise({ scale: 0.08, levels: 4, turbulence: false, outputMin: 0, outputMax: 1 });
+        const broad = g.noise({ scale: 0.012, levels: 3, turbulence: false, outputMin: 0, outputMax: 1 });
+        const fine = g.noise({ scale: 0.8, levels: 2, turbulence: false, outputMin: 0.82, outputMax: 1.12 });
+        const meadow = g.lerp(g.constant(0.045, 0.09, 0.018), g.constant(0.08, 0.13, 0.028), patches);
+        const floor = g.lerp(g.constant(0.04, 0.046, 0.02), g.constant(0.075, 0.058, 0.032), broad);
+        const open = g.saturate(g.multiply(g.subtract(30, fromMiddle), 0.125));
+        g.output('baseColor', g.multiply(g.lerp(floor, meadow, open), fine));
+        g.output('roughness', g.constant(1));
+        g.output('specular', g.constant(0.15));
+        const ground = object.mesh(land, material.meshStandard({ graph: g }));
+        ground.castShadow = false;
+        world.scene.add(ground);
+      }
+
+      // One compiled model, a spruce of two meshes (bark and needles) 9.7 m tall, loaded once and
+      // never drawn itself: every tree of the forest is a copy of it.
+      const spruce = await world.scene.load('../assets/examples/a-forest-of-one-tree/cache/native/full/manifest.json');
+      spruce.visible = false;
+
+      // THE WIND, IN THE MATERIAL. A copy is a matrix and nothing else: what sways it is the
+      // material its copies wear, whose `worldPositionOffset` output moves every vertex in the
+      // vertex stage, for all 96,000 copies at once, with no
+      // matrix written. The page holds two numbers in a parameter collection (a material
+      // parameter collection), where the wind blows to and how hard, and writes them only when
+      // they are changed: a write reaches every copy that wears the material, and the gusts run
+      // on the material's own clock (`time()`), so nothing is written per frame.
+      const wind = material.parameterCollection('Wind', { toward: [1, 0, 0], strength: 1 });
+
+      // The sway, written once as a material part that both the
+      // bark and the needles call. Each copy bends from its foot: `objectPosition()` is the
+      // origin of the copy the vertex belongs to, so a vertex's height above it is
+      // `worldPosition().y − objectPosition().y`, and it moves along the wind by the square of
+      // that height (10 m moves by `lean`), its tip sinking as it leans so the tree keeps its
+      // length. `lean` is the wind's strength times a steady push, a sway at the copy's own pace
+      // (its phase from where it stands) and the gusts: crests 90 m apart that roll across the
+      // land the way the wind blows, at 6 m/s.
+      const sway = material.function('SpruceSway');
+      {
+        const f = sway;
+        const toward = f.collectionParameter(wind, 'toward'), strength = f.collectionParameter(wind, 'strength');
+        const foot = f.objectPosition(), from = f.subtract(f.worldPosition(), foot);
+        const height = f.max(f.componentMask(from, 'g'), 0);
+        const bend = f.multiply(f.multiply(height, height), 0.01);
+        const phase = f.add(f.multiply(f.componentMask(foot, 'r'), 0.9), f.multiply(f.componentMask(foot, 'b'), 1.3));
+        const own = f.sine(f.add(f.multiply(f.time(), 1.4), phase), 0);
+        const crest = f.sine(f.multiply(f.subtract(f.dot(foot, toward), f.multiply(f.time(), 6)), 0.07), 0);
+        const gust = f.multiply(f.saturate(crest), f.saturate(crest));
+        const lean = f.multiply(strength, f.add(f.add(0.12, f.multiply(own, 0.06)), f.multiply(gust, 0.3)));
+        const along = f.multiply(bend, lean);
+        const sink = f.divide(f.multiply(along, along), f.add(f.multiply(height, 2), 0.1));
+        f.output('offset', f.add(f.multiply(toward, along), f.multiply(f.constant(0, -1, 0), sink)));
+      }
+      // The two surfaces of the spruce, in the colours its file gives them, each moved by the
+      // function. `maxWorldPositionOffset` holds the offset to 2 m on each axis and grows each
+      // copy's cluster bounds by as much, so the culling never cuts a top the wind leant out of
+      // them: the tallest copy, 14 m, leans its top 1.9 m at the strongest wind's gusts.
+      const swaying = (color, roughness, needles) => {
+        const g = material.graph('surface');
+        g.output('baseColor', g.constant(...color));
+        g.output('roughness', g.constant(roughness));
+        let offset = g.call(sway, {}).offset;
+        // The needles shiver too, a few centimetres across the wind, seven radians a second. The
+        // shiver reads the vertex's position alone: two vertices at one place — a seam of the
+        // tier, the edge between two clusters — move as one, and the surface never cracks open.
+        if (needles) {
+          const at = g.worldPosition(), toward = g.collectionParameter(wind, 'toward');
+          const shiver = g.sine(g.add(g.multiply(g.time(), 7), g.add(g.multiply(g.componentMask(at, 'r'), 3), g.multiply(g.componentMask(at, 'b'), 2.3))), 0);
+          const across = g.cross(toward, g.constant(0, 1, 0));
+          offset = g.add(offset, g.multiply(across, g.multiply(shiver, g.multiply(g.collectionParameter(wind, 'strength'), 0.025))));
+        }
+        g.output('worldPositionOffset', offset);
+        return { graph: g, wears: material.meshStandard({ graph: g, roughness, maxWorldPositionOffset: 2 }) };
+      };
+      const bark = swaying([0.09, 0.06, 0.04], 0.95, false), needles = swaying([0.035, 0.085, 0.04], 0.85, true);
+
+      // Two batches of the one model, as two instanced static mesh components: grown trees, which
+      // cast their shadows, and saplings a quarter their size, which cast none. A copy is a matrix,
+      // sixteen numbers; nothing else is made for it. Each batch holds its copies in 16 layers of
+      // one size, every layer an even scatter over the whole forest: the first `count` copies are
+      // whole layers, so the density changes everywhere at once.
+      const LAYERS = 16, CLEARING = 24, TREES = 64000, SAPLINGS = 32000;
+      function scatter(capacity, seed, [small, large], castShadow) {
+        const random = seeded(seed);
+        const stand = new Float32Array(capacity * 16);
+        for (let rank = 0; rank < capacity; ) {
+          const x = (random() - 0.5) * FOREST, z = (random() - 0.5) * FOREST;
+          if (Math.hypot(x, z) < CLEARING) continue;
+          const turn = random() * Math.PI * 2, size = small + (large - small) * random(), tall = 0.85 + 0.3 * random();
+          // One draw more, which nothing reads now: the forest stands where it always stood.
+          random();
+          const [c, s] = [Math.cos(turn), Math.sin(turn)];
+          stand.set([c * size, 0, -s * size, 0, 0, size * tall, 0, 0, s * size, 0, c * size, 0, x, groundAt(x, z) - 0.1 * size, z, 1], rank++ * 16);
+        }
+        const copies = object.instances(spruce, { capacity });
+        copies.setMatrices(stand);
+        copies.castShadow = castShadow;
+        // The swaying surfaces, worn by every copy of the batch: a material set in a slot of the
+        // instances is one for all of them.
+        copies.setMaterial('bark', bark.wears).setMaterial('needles', needles.wears);
+        world.scene.add(copies);
+        // `rest`: each copy as it stands — felled or hidden once picked.
+        return { copies, stand, rest: stand.slice(), still: new Uint8Array(capacity) };
+      }
+      const trees = scatter(TREES, 7, [0.6, 1.25], true);
+      const saplings = scatter(SAPLINGS, 11, [0.16, 0.32], false);
+      const batches = [trees, saplings];
+
+      // `m`'s three columns at `o` turned by `angle` about the level unit axis (`ux`, 0, `uz`)
+      // through the copy's foot, the Rodrigues rotation; its foot stays where it stands.
+      function tilt(m, o, ux, uz, angle) {
+        const c = Math.cos(angle), s = Math.sin(angle), k = 1 - c;
+        for (let col = o; col < o + 12; col += 4) {
+          const [x, y, z] = [m[col], m[col + 1], m[col + 2]];
+          m[col] = (c + k * ux * ux) * x - s * uz * y + k * ux * uz * z;
+          m[col + 1] = s * uz * x + c * y - s * ux * z;
+          m[col + 2] = k * ux * uz * x + s * ux * y + (c + k * uz * uz) * z;
+        }
+      }
+
+      // A copy picked: hidden — shrunk to a thousandth and sunk two metres under the land, as
+      // the engine draws every copy below the count —, or felled, falling about its foot away
+      // from the eye. Only its own matrix is written; the wind goes on bending the others, and
+      // the felled one too, which lies too low for it to lift.
+      const falling = [];
+      function pickCopy(batch, rank, how, eye) {
+        const o = rank * 16;
+        if (batch.still[rank]) return;
+        batch.still[rank] = 1;
+        if (how === 'hide') {
+          for (let k = o; k < o + 12; k++) batch.rest[k] *= 0.001;
+          batch.rest[o + 13] -= 2;
+          batch.copies.setMatrices(batch.rest.subarray(o, o + 16), rank);
+        } else {
+          const away = [batch.rest[o + 12] - eye.x, batch.rest[o + 14] - eye.z], length = Math.hypot(...away) || 1;
+          falling.push({ batch, rank, from: batch.rest.slice(o, o + 16), ux: away[1] / length, uz: -away[0] / length, born: null });
+        }
+        world.invalidate();
+      }
+      const FALL = 1.6, fallen = new Float32Array(16);
+      function fall(now) {
+        for (let k = falling.length - 1; k >= 0; k--) {
+          const one = falling[k];
+          one.born ??= now;
+          const { batch, rank, from, ux, uz, born } = one, t = Math.min(1, (now - born) / FALL);
+          fallen.set(from);
+          tilt(fallen, 0, ux, uz, (Math.PI / 2 - 0.05) * t * t);
+          batch.copies.setMatrices(fallen, rank);
+          if (t < 1) continue;
+          batch.rest.set(fallen, rank * 16);
+          falling.splice(k, 1);
+        }
+      }
+
+      let shown = null, reach = null;
+      const ui = controls(
+        {
+          trees: [TREES / LAYERS, TREES, 24000, TREES / LAYERS],
+          distance: [80, 640, 420, 10],
+          wind: [0, 2, 1, 0.05],
+          windFrom: [0, 360, 240, 1],
+          swayDistance: [40, 640, 160, 10],
+          swayShadows: false,
+          treeShadows: true,
+          saplingShadows: false,
+          click: ['fell', 'hide'],
+          standUp: () => {
+            falling.length = 0;
+            for (const batch of batches) {
+              batch.rest.set(batch.stand);
+              batch.still.fill(0);
+              batch.copies.setMatrices(batch.rest);
+            }
+            picked('—');
+            world.invalidate();
+          },
+        },
+        (values) => {
+          // Whole layers of each batch: the saplings half the trees.
+          trees.copies.count = values.trees;
+          saplings.copies.count = (values.trees * SAPLINGS) / TREES;
+          // Tested per copy, at its centre: past it a copy is not drawn; the saplings, smaller,
+          // go at half the trees' distance.
+          trees.copies.maxDrawDistance = values.distance;
+          saplings.copies.maxDrawDistance = values.distance / 2;
+          trees.copies.castShadow = values.treeShadows;
+          saplings.copies.castShadow = values.saplingShadows;
+          // The wind blows from `windFrom` (a compass bearing: 0 from the north, -z; 90 from the
+          // east, +x), so toward the opposite bearing.
+          const from = math.degToRad(values.windFrom);
+          wind.set('toward', [-Math.sin(from), 0, Math.cos(from)]);
+          wind.set('strength', values.wind);
+          for (const batch of batches) {
+            // The offset's disable distance, per copy: past this many metres
+            // from the camera to the centre of a copy's bounds, its offset is not evaluated and it
+            // stands still — no motion anyone would see costs nothing. In a directional light's
+            // shadow maps, the clipmap levels too coarse to show the motion draw the copies at rest.
+            batch.copies.worldPositionOffsetDisableDistance = values.swayDistance;
+            // How the shadow maps keep the copies' shadows (`shadowCacheInvalidation`). `'auto'`: an offset evaluated stales, every
+            // image, every cached shadow page it moves vertices in, which is drawn again — the
+            // shadows sway, at the price of thousands of trees drawn into the maps each image.
+            // `'rigid'`, as foliage that sways a few decimetres is often set: the offset stales no
+            // page, and the shadows keep the trees as their pages last drew them; a copy felled
+            // or hidden still stales its own, as any move does.
+            batch.copies.shadowCacheInvalidation = values.swayShadows ? 'auto' : 'rigid';
+          }
+          shown?.((trees.copies.count + saplings.copies.count).toLocaleString(language()));
+          reach?.(null);
+          world.invalidate();
+        },
+      );
+      shown = readout('copiesPlaced');
+      const swayingShown = readout('copiesSwaying'), picked = readout('picked'), costShown = readout('offsetCost');
+      readout('capacity')((TREES + SAPLINGS).toLocaleString(language()));
+      shown((trees.copies.count + saplings.copies.count).toLocaleString(language()));
+      picked('—');
+      // What the engine compiled of the offset: the instructions of the needles' vertex program
+      // that evaluates it (`material.cost`).
+      material.cost(needles.graph).then(({ vertex }) => costShown(say('instructions', { count: vertex.instructions })));
+
+      // How many copies sway now — within both the sway distance and their batch's draw
+      // distance of the eye, on screen or not —, by the rule the engine applies to both (the
+      // camera to the centre of a copy's bounds, half its 9.7 m up its own axis, the matrix's
+      // second column): the page's own count, made when the eye or the settings move, for the
+      // readout alone; the engine counts none.
+      const CENTRE = 9.7 / 2;
+      let counted = null;
+      reach = (eye) => {
+        if (!eye) return void (counted = null);
+        const key = `${eye.x.toFixed(1)},${eye.y.toFixed(1)},${eye.z.toFixed(1)}`;
+        if (key === counted) return;
+        counted = key;
+        let within = 0;
+        for (const batch of batches) {
+          const limit = Math.min(ui.swayDistance, batch.copies.maxDrawDistance || Infinity) ** 2;
+          for (let rank = 0, m = batch.rest; rank < batch.copies.count; rank++) {
+            const o = rank * 16, dx = m[o + 12] + CENTRE * m[o + 4] - eye.x, dy = m[o + 13] + CENTRE * m[o + 5] - eye.y, dz = m[o + 14] + CENTRE * m[o + 6] - eye.z;
+            if (dx * dx + dy * dy + dz * dz < limit) within++;
+          }
+        }
+        swayingShown(within.toLocaleString(language()));
+      };
+
+      // A click casts one ray at the forest (`world.raycast`): the GPU answers a frame later with
+      // the batch it met as `object` and the copy's rank in it as `instanceId`; a hit on anything
+      // else — the land — is let go. The ray tests the whole scene: at the pinned engine, a ray
+      // whose `objects` names the instances of a model compiled with no partition cell throws.
+      onClick(world.canvas, async (event) => {
+        const eye = world.camera.position.clone();
+        const hit = await world.raycast({ x: event.offsetX, y: event.offsetY });
+        const batch = hit && batches.find((each) => each.copies === hit.object);
+        if (!hit || !batch || hit.instanceId === undefined) return;
+        picked(say(batch === trees ? 'tree' : 'sapling', { rank: hit.instanceId.toLocaleString(language()) }));
+        pickCopy(batch, hit.instanceId, ui.click, eye);
+      });
+
+      // Each frame the page moves the trees that are falling; the material does the rest. A graph
+      // that reads the time keeps the world drawing every image by itself.
+      world.beforeFrame(({ time }) => {
+        fall(time);
+        reach(world.camera.position);
+      });
+
+      world.camera.near = 0.2;
+      world.camera.far = 4500;
+      world.controls.minDistance = 4;
+      world.controls.maxDistance = 520;
+      world.controls.maxPolarAngle = Math.PI / 2 - 0.04;
+      // The opening: from high over the clearing, looking across the treetops, down to the foot of
+      // its far edge, where the forest stands as a wall over a strip of meadow and the sun from
+      // the left lays the trees' shadows across it. The glide keeps over the clearing all the way.
+      const HIGH = { eye: [16, 24, 14], look: [-12, 6, -18] };
+      const LOW = { eye: [-4, 1.6, -7], look: [-12, 3, -18] };
+      opening(world, (time) => {
+        const t = ease.inOut((time - 0.5) / 6.5);
+        world.camera.position.fromArray(mix({ math }, HIGH.eye, LOW.eye, t));
+        world.controls.target.fromArray(mix({ math }, HIGH.look, LOW.look, t));
+        return t < 1;
+      });
+      addEventListener('pagehide', () => world.dispose(), { once: true });
+    </script>
+  </body>
+</html>

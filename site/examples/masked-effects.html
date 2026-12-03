@@ -1,0 +1,424 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Masked effects</title>
+    <meta name="thumbnail" content="3" />
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #2a2622;
+      }
+      canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+    <script type="module">
+      import { createWorld, effect, geometry, light, material, math, object, texture, wrap } from '../runtime/engine.js';
+      import { controls, readout } from '../runtime/kit.js';
+
+      // Post effects that each draw only where a mask lets them, by a stencil test: an object asks to be drawn into the marked depth
+      // (`renderMarkedDepth`) with a number of its own in the custom stencil beside it
+      // (`markedDepthStencilValue`), and a post-process material that turns its stencil test on
+      // (`enableStencilTest`) is drawn only on the pixels whose stencil passes its comparison
+      // (`stencilCompare` against `stencilRefValue`); the others keep the image as it was. Here
+      // the stencil's 0 — every pixel no toy marked — is the shop, turned grey; 1 keeps its
+      // colours; 2 is drawn as a hologram, 3 seen by a thermal camera.
+      const world = createWorld('view', { controls: 'orbit' });
+      world.exposure = 1;
+      // The marked depth in the mode that keeps a stencil beside it (3): the one the test reads.
+      world.markedDepth = { markedDepth: 3 };
+      world.effects.add(effect.bloom({ intensity: 0.35 }));
+      world.scene.background = math.color('#2a2622');
+      world.scene.sky = { atmosphere: false, sun: false, skyLight: false, clouds: false };
+
+      const paint = (color, roughness = 0.55, metalness = 0) => material.meshStandard({ color, roughness, metalness });
+      const place = (parent, shape, look, [x, y, z], [rx, ry, rz] = [0, 0, 0]) => {
+        const mesh = object.mesh(shape, look);
+        mesh.position.set(x, y, z);
+        mesh.rotation.set(rx, ry, rz);
+        parent.add(mesh);
+        return mesh;
+      };
+      // `hash`: a number from 0 to 1 that looks random but is the same at every visit.
+      const hash = (a, b) => {
+        const s = Math.sin(a * 127.1 + b * 311.7) * 43758.5453;
+        return s - Math.floor(s);
+      };
+
+      // THE SHOP: a room 13 m wide under a ceiling at 4.2 m, its floor of oak planks, its walls
+      // painted mint and butter over a cream panelling, shelves of small toys along the back wall
+      // and bunting above them — strong colours everywhere, so that a shop turned grey is plain
+      // to see. The room's shell casts no shadow: the light comes in as through a skylight.
+      const ROOM = { width: 13, back: -3.5, front: 7, height: 4.2 };
+      const deep = ROOM.front - ROOM.back, middle = (ROOM.front + ROOM.back) / 2;
+      const shell = object.group();
+      world.scene.add(shell);
+      // The planks, painted once: 2 m of floor in 512 pixels, ten planks across, each a metre
+      // long, their ends staggered, each its own shade of oak, a fine grain along it and a dark
+      // seam round it. Two planks a row each repeat, so the picture tiles without a seam.
+      const SIZE = 512, ROWS = 10;
+      const oak = new Uint8Array(SIZE * SIZE * 4);
+      for (let y = 0; y < SIZE; y++)
+        for (let x = 0; x < SIZE; x++) {
+          const row = Math.floor((y / SIZE) * ROWS), across = ((y / SIZE) * ROWS) % 1;
+          const along = (x / SIZE) * 2 + hash(row, 7);
+          const plank = Math.floor(along) % 2, within = along % 1;
+          const seam = within < 0.006 || across < 0.03;
+          const tone = 0.82 + 0.3 * hash(row, plank + 3);
+          const grain = 0.93 + 0.07 * Math.sin(y * 1.7 + Math.sin(x * 0.031 + row * 5) * 2.4);
+          const [r, g, b] = seam ? [70, 48, 30] : [196 * tone * grain, 140 * tone * grain, 86 * tone * grain];
+          oak.set([r, g, b, 255], (y * SIZE + x) * 4);
+        }
+      const planks = texture.data(oak, SIZE, SIZE, 'rgba');
+      planks.colorSpace = 'srgb';
+      planks.wrap = wrap.repeat;
+      planks.repeat.set(ROOM.width / 2, deep / 2);
+      place(shell, geometry.box(ROOM.width, 0.2, deep), material.meshStandard({ map: planks, roughness: 0.6 }), [0, -0.1, middle]);
+      const mint = paint('#7fb8ae', 0.9), butter = paint('#efc77f', 0.9), cream = paint('#f3e8d2', 0.8), trim = paint('#8a5a3a', 0.6);
+      place(shell, geometry.box(ROOM.width, ROOM.height, 0.2), mint, [0, ROOM.height / 2, ROOM.back - 0.1]);
+      for (const side of [-1, 1]) {
+        const x = side * (ROOM.width / 2 + 0.1);
+        place(shell, geometry.box(0.2, ROOM.height, deep), butter, [x, ROOM.height / 2, middle]);
+        place(shell, geometry.box(0.04, 1.1, deep), cream, [x - side * 0.12, 0.55, middle]);
+        place(shell, geometry.box(0.06, 0.06, deep), trim, [x - side * 0.15, 1.12, middle]);
+      }
+      place(shell, geometry.box(ROOM.width, 1.1, 0.04), cream, [0, 0.55, ROOM.back + 0.02]);
+      place(shell, geometry.box(ROOM.width, 0.06, 0.06), trim, [0, 1.12, ROOM.back + 0.03]);
+      place(shell, geometry.box(ROOM.width, 0.12, 0.05), trim, [0, 0.06, ROOM.back + 0.045]);
+      place(shell, geometry.box(ROOM.width + 0.4, 0.2, deep), paint('#efe7da', 0.95), [0, ROOM.height + 0.1, middle]);
+      shell.traverse((node) => (node.castShadow = false));
+
+      // The shelves on the back wall, two runs of two, each holding a row of small toys: cubes,
+      // balls, cars and stacking rings, in the shop's colours. They belong to the shop, and are
+      // never marked.
+      const PALETTE = ['#d8322b', '#2f8fa6', '#e3b23c', '#7a4fb3', '#4fae5a', '#ee7d3a', '#3b5ba5', '#e45f98'];
+      const SHELF_DEPTH = 0.36, shelfZ = ROOM.back + SHELF_DEPTH / 2;
+      const shelfToy = (kind, colour, [x, y]) => {
+        const at = object.group();
+        at.position.set(x, y, shelfZ + 0.02);
+        at.rotation.y = (hash(x, y) - 0.5) * 0.8;
+        shell.add(at);
+        if (kind === 0) place(at, geometry.box(0.2, 0.2, 0.2), paint(colour, 0.7), [0, 0.1, 0]);
+        else if (kind === 1) place(at, geometry.sphere(0.11, 24, 16), paint(colour, 0.25), [0, 0.11, 0]);
+        else if (kind === 2) {
+          place(at, geometry.box(0.34, 0.1, 0.16), paint(colour, 0.35), [0, 0.09, 0]);
+          place(at, geometry.box(0.16, 0.08, 0.14), paint('#f2efe8', 0.3), [-0.03, 0.18, 0]);
+          for (const [wx, wz] of [[-0.11, -0.085], [0.11, -0.085], [-0.11, 0.085], [0.11, 0.085]])
+            place(at, geometry.cylinder(0.045, 0.045, 0.03, 16), paint('#1f1f24', 0.6), [wx, 0.045, wz], [Math.PI / 2, 0, 0]);
+        } else {
+          place(at, geometry.cylinder(0.016, 0.016, 0.34, 8), paint('#c9a46c', 0.6), [0, 0.17, 0]);
+          [0.1, 0.085, 0.07, 0.055].forEach((radius, k) =>
+            place(at, geometry.torus(radius, 0.028, 12, 28), paint(PALETTE[(k * 3 + Math.round(x * 7)) & 7], 0.4), [0, 0.03 + k * 0.058, 0], [Math.PI / 2, 0, 0]),
+          );
+        }
+      };
+      let count = 0;
+      for (const [from, to] of [[-6.2, -1.9], [1.3, 6.2]])
+        for (const height of [1.45, 2.25]) {
+          const length = to - from, centre = (from + to) / 2;
+          place(shell, geometry.box(length, 0.04, SHELF_DEPTH), trim, [centre, height - 0.02, shelfZ]);
+          for (const end of [from + 0.15, to - 0.15]) place(shell, geometry.box(0.04, 0.2, 0.3), trim, [end, height - 0.14, shelfZ - 0.02]);
+          for (let x = from + 0.32; x < to - 0.2; x += 0.5, count++) shelfToy(count % 4, PALETTE[(count * 5) & 7], [x, height]);
+        }
+      // The bunting over the shelves: a cord sagging from wall to wall and a flag every 55 cm.
+      const cordAt = (x) => 3.35 - 0.32 * (1 - (x / 6.2) ** 2);
+      const cord = paint('#f3e8d2', 0.7);
+      const flag = math.shape([[-0.13, 0], [0.13, 0], [0, -0.26]]);
+      for (let x = -6.2, k = 0; x < 6.2; x += 0.55, k++) {
+        const next = Math.min(x + 0.55, 6.2), dx = next - x, dy = cordAt(next) - cordAt(x);
+        place(shell, geometry.cylinder(0.006, 0.006, Math.hypot(dx, dy), 6), cord, [(x + next) / 2, (cordAt(x) + cordAt(next)) / 2, ROOM.back + 0.06], [0, 0, Math.atan2(dy, dx) - Math.PI / 2]);
+        if (k > 0) place(shell, geometry.extrude(flag, { depth: 0.008, bevelEnabled: false }), paint(PALETTE[k & 7], 0.8), [x, cordAt(x), ROOM.back + 0.05]);
+      }
+
+      // The rug, a round one with a red border, under the toys.
+      place(shell, geometry.cylinder(1.6, 1.6, 0.02, 64), paint('#c8462f', 0.95), [-0.6, 0.01, 0]);
+      place(shell, geometry.cylinder(1.4, 1.4, 0.02, 64), paint('#3b5ba5', 0.95), [-0.6, 0.015, 0]);
+
+      // The light: a key from high at the front right, a warm bounce from the floor, two pendant
+      // lamps over the toys and the floor lamp beside the rocket.
+      world.scene.add(
+        light.directional({ color: '#fff1dc', intensity: 2.4, castShadow: true, position: [3, 8, 6] }),
+        light.hemisphere({ color: '#f6efe2', groundColor: '#6e5842', intensity: 0.9 }),
+      );
+      const bulb = material.meshStandard({ color: '#ffd27a', emissive: '#ffb347', emissiveIntensity: 6 });
+      for (const x of [-2.4, 2.4]) {
+        place(shell, geometry.cylinder(0.008, 0.008, 0.9, 6), paint('#2b2b2b', 0.5), [x, ROOM.height - 0.45, 0.6]);
+        // An open shade, drawn on both faces: from below, the eye sees its inside.
+        place(shell, geometry.cone(0.32, 0.3, 32, 1, true), material.meshStandard({ color: '#2f8fa6', roughness: 0.5, side: 'double' }), [x, ROOM.height - 1.0, 0.6]);
+        place(shell, geometry.sphere(0.08, 16, 12), bulb, [x, ROOM.height - 1.1, 0.6]);
+        world.scene.add(light.point({ color: '#ffcf8a', intensity: 7, intensityUnits: 'candelas', distance: 9, position: [x, ROOM.height - 1.15, 0.6] }));
+      }
+
+      // THE TOYS THE PANEL MARKS. Each is a group, built whole and marked before it joins the
+      // scene.
+      const toys = [];
+      const toy = ([x, y, z], turn = 0) => {
+        const group = object.group();
+        group.position.set(x, y, z);
+        group.rotation.y = turn;
+        toys.push(group);
+        return group;
+      };
+
+      // The rocket: a white body, a red nose and three fins, a round blue window; it turns slowly
+      // above its stand.
+      const rocket = toy([0, 0, -0.3]);
+      const red = paint('#d8322b', 0.35), white = paint('#f2efe8', 0.3);
+      place(rocket, geometry.cylinder(0.5, 0.6, 0.18, 48), paint('#2c3340', 0.5, 0.6), [0, 0.09, 0]);
+      const flight = object.group();
+      flight.position.y = 0.35;
+      rocket.add(flight);
+      place(flight, geometry.cylinder(0.3, 0.26, 1.3, 48), white, [0, 0.75, 0]);
+      place(flight, geometry.cone(0.3, 0.6, 48), red, [0, 1.7, 0]);
+      place(flight, geometry.cylinder(0.2, 0.26, 0.16, 48), red, [0, 0.06, 0]);
+      for (let k = 0; k < 3; k++) {
+        const fin = object.group();
+        fin.rotation.y = (k / 3) * Math.PI * 2;
+        place(fin, geometry.box(0.05, 0.5, 0.36), red, [0, 0.32, 0.36], [0.25, 0, 0]);
+        flight.add(fin);
+      }
+      place(flight, geometry.torus(0.12, 0.03, 12, 32), paint('#c9ccd2', 0.25, 1), [0, 1.0, 0.285]);
+      place(flight, geometry.sphere(0.11, 32, 16), paint('#3a7bd5', 0.1), [0, 1.0, 0.25]);
+
+      // The bear: spheres of soft brown fur, a pale snout, black eyes.
+      const bear = toy([-2.2, 0, 0.3], 0.35);
+      const fur = paint('#9c6a3c', 0.95), pale = paint('#d9b48a', 0.95), dark = paint('#1b1612', 0.3);
+      const ball = (radius) => geometry.sphere(radius, 32, 20);
+      place(bear, ball(0.42), fur, [0, 0.48, 0]).scale.set(1, 1.15, 0.9);
+      place(bear, ball(0.3), fur, [0, 1.12, 0.02]);
+      for (const side of [-1, 1]) {
+        place(bear, ball(0.11), fur, [side * 0.22, 1.36, 0]);
+        place(bear, ball(0.14), fur, [side * 0.38, 0.62, 0.1]).scale.set(1, 1.5, 1);
+        place(bear, ball(0.16), fur, [side * 0.24, 0.16, 0.24]).scale.set(1, 0.9, 1.4);
+        place(bear, ball(0.035), dark, [side * 0.1, 1.18, 0.27]);
+      }
+      place(bear, ball(0.13), pale, [0, 1.06, 0.24]).scale.set(1, 0.8, 0.8);
+      place(bear, ball(0.04), dark, [0, 1.09, 0.34]);
+
+      // The blocks: four painted cubes stacked unevenly.
+      const blocks = toy([-3.9, 0, -1.5], 0.3);
+      const cube = geometry.box(0.6, 0.6, 0.6);
+      place(blocks, cube, paint('#2f8fa6', 0.7), [0, 0.3, 0], [0, 0.2, 0]);
+      place(blocks, cube, paint('#e3b23c', 0.7), [0.68, 0.3, 0.1], [0, -0.15, 0]);
+      place(blocks, cube, paint('#7a4fb3', 0.7), [0.32, 0.9, 0.05], [0, 0.55, 0]);
+      place(blocks, geometry.box(0.4, 0.4, 0.4), paint('#4fae5a', 0.7), [0.36, 1.4, 0.05], [0, 0.1, 0]);
+
+      // The ball on its stand, glossy red.
+      const redBall = toy([2.3, 0, 0.1]);
+      place(redBall, geometry.cylinder(0.22, 0.3, 0.5, 40), paint('#f1ece2', 0.4), [0, 0.25, 0]);
+      place(redBall, ball(0.45), paint('#e0262a', 0.15), [0, 0.94, 0]);
+
+      // The tree in its pot.
+      const tree = toy([3.7, 0, -1.7]);
+      place(tree, geometry.cylinder(0.36, 0.28, 0.5, 32), paint('#b5623b', 0.8), [0, 0.25, 0]);
+      place(tree, geometry.cylinder(0.05, 0.07, 1, 12), paint('#5b4331', 0.9), [0, 0.95, 0]);
+      place(tree, ball(0.6), paint('#3f9a45', 0.85), [0, 1.75, 0]);
+      place(tree, ball(0.42), paint('#56b85a', 0.85), [0.36, 1.5, 0.2]);
+
+      // The floor lamp belongs to the shop and is never marked.
+      const lamp = toy([-1.0, 0, -2.6]);
+      place(lamp, geometry.cylinder(0.03, 0.03, 2.2, 12), paint('#3a3f48', 0.4, 1), [0, 1.1, 0]);
+      place(lamp, geometry.sphere(0.2, 32, 16), bulb, [0, 2.32, 0]);
+      world.scene.add(light.point({ color: '#ffb35a', intensity: 5, intensityUnits: 'candelas', distance: 7, position: [-1.0, 2.32, -2.6] }));
+      world.onFrame(({ time }) => {
+        flight.rotation.y = time * 0.5;
+        flight.position.y = 0.35 + Math.sin(time * 1.3) * 0.05;
+      });
+
+      // THE MASKS: each toy asks for the marked depth, its number written in the stencil; one
+      // that asks for none keeps the stencil's 0 there, as every pixel of the bare shop does. The
+      // switch is a mesh's own,: a toy, a group of meshes, sets it
+      // on every node under it.
+      const MASKS = { unmarked: 0, colour: 1, hologram: 2, thermal: 3 };
+      const OBJECTS = { rocket, bear, ball: redBall, blocks, tree };
+      const FIRST = { rocket: 'hologram', bear: 'thermal', ball: 'colour', blocks: 'unmarked', tree: 'unmarked' };
+      const mark = (name, mask) => {
+        const value = MASKS[mask];
+        OBJECTS[name].traverse((node) => {
+          node.renderMarkedDepth = value > 0;
+          node.markedDepthStencilValue = value;
+        });
+      };
+      const marks = { ...FIRST };
+      for (const name of Object.keys(OBJECTS)) mark(name, FIRST[name]);
+      world.scene.add(...toys);
+
+      // Three post-process materials, each drawn where its stencil test passes. They join the
+      // image before the bloom (`blendableLocation: 'sceneColorBeforeBloom'`), on the light the
+      // scene really holds: a stencil test is not run after the tone mapping. Each reads the image
+      // so far (`sceneTexture('postProcessInput0')`) and gives the pixel's new colour
+      // (`emissive`).
+      const masked = (g, ref, compare = 'equal') =>
+        material.postProcess({ graph: g, blendableLocation: 'sceneColorBeforeBloom', enableStencilTest: true, stencilCompare: compare, stencilRefValue: ref });
+      const luma = (g, color) => g.dot(color, g.constant(0.2126, 0.7152, 0.0722));
+      const seen = (g) => g.channel(g.sceneTexture('postProcessInput0'), 'rgb');
+      // The marked depth holds the marked toys whatever stands in front of them, so the stencil
+      // still names a toy hidden behind the blocks or the tree. Each material therefore compares
+      // the two depths, both the distance along the view (`sceneTexture('markedDepth')`,
+      // `sceneTexture('sceneDepth')`): where the marked toy lies further than what the eye sees —
+      // by 3 cm and a hundredth of the distance, the depths' own error —, something unmarked
+      // stands in front, and the pixel is the shop's.
+      const behind = (g) => {
+        const scene = g.channel(g.sceneTexture('sceneDepth'), 'r');
+        const toyDepth = g.channel(g.sceneTexture('markedDepth'), 'r');
+        return g.saturate(g.multiply(g.subtract(toyDepth, g.add(scene, g.add(0.03, g.multiply(scene, 0.01)))), 50));
+      };
+      // The shop's look, which every material draws where its toy is hidden: the colours drained
+      // toward a tint (`tint`), by a share (`drain`).
+      const drainedOf = (g) => {
+        const colour = seen(g);
+        return g.lerp(colour, g.multiply(luma(g, colour), g.vectorParameter('tint', [1, 1, 1])), g.scalarParameter('drain', 0.92));
+      };
+
+      // The shop (stencil 0) and the toys that keep their colour (1): one material whose test
+      // passes where the stencil reference value, 1, is at least the stencil (`greaterEqual`). It drains every
+      // pixel but those of a colour toy in plain sight.
+      const gw = material.graph('postProcess');
+      const heldW = gw.channel(gw.sceneTexture('customStencil'), 'r');
+      const keeps = gw.multiply(gw.saturate(gw.subtract(1, gw.abs(gw.subtract(heldW, 1)))), gw.oneMinus(behind(gw)));
+      gw.output('emissive', gw.lerp(drainedOf(gw), seen(gw), keeps));
+      const worldLook = masked(gw, 1, 'greaterEqual');
+
+      // The hologram (stencil 2): the light of the toy in cyan, cut by scan lines that climb, and
+      // a bright rim where the stencil ends, read two pixels away on four sides.
+      const gh = material.graph('postProcess');
+      const holoIn = luma(gh, seen(gh));
+      const pixel = gh.sceneTextureSize('customStencil', true);
+      const stencilAt = (dx, dy) => gh.channel(gh.sceneTexture('customStencil', gh.add(gh.texCoord(0), gh.multiply(pixel, gh.constant(dx, dy)))), 'r');
+      const away = (dx, dy) => gh.abs(gh.subtract(stencilAt(dx, dy), 2));
+      const rim = gh.saturate(gh.add(gh.add(away(2, 0), away(-2, 0)), gh.add(away(0, 2), away(0, -2))));
+      const rows = gh.multiply(gh.componentMask(gh.texCoord(0), 'g'), gh.componentMask(gh.sceneTextureSize('postProcessInput0'), 'g'));
+      const scan = gh.add(0.55, gh.multiply(0.45, gh.sine(gh.add(gh.multiply(rows, 0.17), gh.multiply(gh.time(), 6)))));
+      const body = gh.multiply(gh.constant(0.2, 0.85, 1.3), gh.multiply(gh.add(0.08, gh.multiply(holoIn, 1.6)), scan));
+      const holo = gh.add(body, gh.multiply(gh.constant(0.6, 2.4, 3.2), gh.multiply(rim, gh.scalarParameter('rim', 1))));
+      gh.output('emissive', gh.lerp(holo, drainedOf(gh), behind(gh)));
+      const hologram = masked(gh, 2);
+
+      // The thermal camera (stencil 3): heat on a ramp from cold blue through purple, red and
+      // orange to white. A body seen by one is warmest at its core and cools toward its outline:
+      // the heat is how deep the pixel lies inside the mask — the share of forty-eight stencil
+      // reads round it that are 3 too, laid on a sunflower's spiral (each a golden angle on from
+      // the last, out to 7.5 % of the image's height) so they cover the disc evenly and the share
+      // changes smoothly —, warmed by the light it holds, which brings out the snout, the eyes and
+      // the ears. The stencil is a whole number a pixel: it is read as it is, never blended.
+      const gt = material.graph('postProcess');
+      const tall = gt.multiply(gt.sceneTextureSize('customStencil', true), gt.componentMask(gt.sceneTextureSize('customStencil'), 'g'));
+      const isThree = (dx, dy) =>
+        gt.saturate(gt.subtract(1, gt.abs(gt.subtract(gt.channel(gt.sceneTexture('customStencil', gt.add(gt.texCoord(0), gt.multiply(tall, gt.constant(dx, dy)))), 'r'), 3))));
+      const TAPS = 48, REACH = 0.075;
+      let inside = gt.constant(0);
+      for (let k = 0; k < TAPS; k++) {
+        const radius = REACH * Math.sqrt((k + 0.5) / TAPS), angle = k * 2.399963;
+        inside = gt.add(inside, isThree(Math.cos(angle) * radius, Math.sin(angle) * radius));
+      }
+      const lightHeld = luma(gt, seen(gt));
+      const warmth = gt.saturate(gt.add(gt.multiply(gt.divide(inside, TAPS), 0.6), gt.subtract(gt.multiply(gt.divide(lightHeld, gt.add(lightHeld, 0.35)), 0.55), 0.08)));
+      const band = (from, to) => gt.saturate(gt.divide(gt.subtract(warmth, from), to - from));
+      let heat = gt.constant(0.02, 0.0, 0.12);
+      for (const [from, to, colour] of [[0.08, 0.3, [0.36, 0.0, 0.5]], [0.3, 0.5, [0.9, 0.12, 0.08]], [0.5, 0.7, [1.0, 0.5, 0.02]], [0.7, 0.86, [1.0, 0.9, 0.3]], [0.86, 1, [1.3, 1.28, 1.18]]])
+        heat = gt.lerp(heat, gt.constant(...colour), band(from, to));
+      gt.output('emissive', gt.lerp(heat, drainedOf(gt), behind(gt)));
+      const thermal = masked(gt, 3);
+
+      // The mask itself, drawn over the image without a test while "Show the mask" is on: each
+      // stencil value in a flat colour, dimmed where its toy is hidden behind something.
+      const gm = material.graph('postProcess');
+      const value = gm.channel(gm.sceneTexture('customStencil'), 'r');
+      const flat = (n, colour) => gm.multiply(gm.constant(...colour), gm.saturate(gm.subtract(1, gm.abs(gm.subtract(value, n)))));
+      const maskColour = gm.add(gm.add(flat(0, [0.05, 0.05, 0.06]), flat(1, [1, 1, 1])), gm.add(flat(2, [0.1, 0.8, 1]), flat(3, [1, 0.45, 0.05])));
+      gm.output('emissive', gm.lerp(seen(gm), gm.multiply(maskColour, gm.subtract(1, gm.multiply(behind(gm), 0.7))), 0.85));
+      const maskView = material.postProcess({ graph: gm, blendableLocation: 'sceneColorBeforeBloom', blendablePriority: 1 });
+
+      const MATERIALS = [worldLook, hologram, thermal];
+      for (const post of MATERIALS) world.effects.blendables.add(post);
+
+      // THE PANEL: what each toy is marked with, the shop's look, the hologram's rim, and the
+      // mask drawn for itself. M shows the mask; T turns the stencil tests off — every material is
+      // then drawn on every pixel, the last one covering the image.
+      const TINTS = { grey: [1, 1, 1], sepia: [1.08, 0.88, 0.62], night: [0.32, 0.42, 0.8] };
+      let showing = false, testing = true;
+      const showMask = () => {
+        showing = !showing;
+        if (showing) world.effects.blendables.add(maskView);
+        else world.effects.blendables.remove(maskView);
+        world.invalidate();
+      };
+      const stencilTest = () => {
+        testing = !testing;
+        for (const post of MATERIALS) post.enableStencilTest = testing;
+        world.invalidate();
+      };
+      const MASK_CHOICES = (first) => [first, ...Object.keys(MASKS).filter((mask) => mask !== first)];
+      controls(
+        {
+          ...Object.fromEntries(Object.keys(OBJECTS).map((name) => [name, MASK_CHOICES(FIRST[name])])),
+          world: ['grey', 'sepia', 'night'],
+          drain: [0, 1, 0.92, 0.01],
+          rim: [0, 2, 1, 0.01],
+          showMask,
+          stencilTest,
+        },
+        (values) => {
+          // A toy is marked again only when its mask changed.
+          for (const name of Object.keys(OBJECTS)) if (values[name] !== marks[name]) mark(name, (marks[name] = values[name]));
+          for (const g of [gw, gh, gt]) {
+            g.set('tint', TINTS[values.world]);
+            g.set('drain', values.drain);
+          }
+          gh.set('rim', values.rim);
+          world.invalidate();
+        },
+      );
+      addEventListener('keydown', (event) => {
+        if (event.repeat) return;
+        if (event.code === 'KeyM') showMask();
+        else if (event.code === 'KeyT') stencilTest();
+      });
+
+      // How many toys the stencil marks, the materials whose test is on, and every half second the
+      // GPU's time on the post-process materials' passes (`Trillion3D post-process material`: each
+      // material's full-screen pass, and the mask's while it shows), from the frame's metrics
+      // (`gpuPassMs`). The device times its passes only for a reader of the frame's time
+      // (`world.diagnostic.time.open`, one image in four here); until it has, and where the browser
+      // times no GPU pass, it reads —.
+      const marked = readout('marked'), tested = readout('tested'), cost = readout('cost');
+      let timer = null, sampled = 0;
+      world.diagnostic.time.open({ every: 4 }).then((opened) => (timer = opened));
+      world.onFrame(({ delta, metrics }) => {
+        marked(String(Object.values(OBJECTS).filter((node) => node.renderMarkedDepth).length));
+        tested(String(MATERIALS.filter((post) => post.enableStencilTest).length));
+        if ((sampled += delta) < 0.5) return;
+        sampled = 0;
+        // A pass the driver skipped, empty, wrote no time: it cost none.
+        const timed = (metrics.gpuPassMs?.passes ?? []).filter((pass) => pass.name.startsWith('Trillion3D post-process material') && pass.gpuMs != null);
+        cost(timed.length ? `${timed.reduce((sum, pass) => sum + pass.gpuMs, 0).toFixed(2)} ms` : '—');
+      });
+
+      // The eye stays in the shop: it turns 43° either way, never higher than the ceiling allows.
+      world.camera.position.set(0.0, 1.55, 5.5);
+      world.controls.target.set(-0.15, 0.82, -0.7);
+      world.controls.minDistance = 3;
+      world.controls.maxDistance = 7.4;
+      world.controls.minAzimuthAngle = -0.75;
+      world.controls.maxAzimuthAngle = 0.75;
+      world.controls.minPolarAngle = 1.15;
+      world.controls.maxPolarAngle = Math.PI / 2 - 0.05;
+      addEventListener(
+        'pagehide',
+        () => {
+          timer?.close();
+          world.dispose();
+        },
+        { once: true },
+      );
+    </script>
+  </body>
+</html>

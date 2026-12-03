@@ -1,0 +1,191 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Between animation and physics</title>
+    <meta name="thumbnail" content="3" />
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #14181d;
+      }
+      canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+      }
+      p {
+        position: absolute;
+        bottom: 0;
+        margin: 0.5rem;
+        color: white;
+        font: 12px system-ui;
+      }
+      a {
+        color: inherit;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+    <p>
+      Hero © Alban Pasquelin —
+      <a href="https://polyformproject.org/licenses/noncommercial/1.0.0/">PolyForm Noncommercial 1.0.0</a>.
+    </p>
+    <script type="module">
+      import { animation, createWorld, geometry, light, material, math, object, ragdollBehaviour } from '../runtime/engine.js';
+      import { controls, onClick, readout, words } from '../runtime/kit.js';
+      const say = words();
+
+      // One idea: where a character stands between its animation and its physics. Each step is a
+      // row of the engine's catalogue: let go, a plain ragdoll ('relax', `ragdoll.fall()`); every
+      // part simulated and driven toward the clip by its muscles ('activePose', `mode = 'active'`);
+      // its legs put exactly on the clip, the rest simulated ('animPose', a part's `blend` at 0);
+      // the clip alone, nothing simulated ('stop', `mode = 'animated'`). And back: the pose it is in
+      // blended into the clip over a time ('recover', `ragdoll.recover(seconds)`).
+      const ROWS = ['relax', 'activePose', 'animPose', 'stop'].map(ragdollBehaviour);
+      const RECOVER = ragdollBehaviour('recover');
+
+      const world = createWorld('view', { controls: 'orbit', physics: true });
+      world.exposure = 1;
+      world.scene.background = math.color('#14181d');
+      world.scene.sky = { atmosphere: false, sun: false, skyLight: false, clouds: false };
+
+      // A MOTION-CAPTURE STAGE: a dark floor with its capture square taped in light, a dark wall with
+      // glowing strips, and six cameras on tripods aimed at the middle. Only the floor is solid.
+      const look = (color, roughness = 0.6, metalness = 0) => material.meshStandard({ color, roughness, metalness });
+      const glow = (color, strength) => material.meshStandard({ color: '#000000', emissive: color, emissiveIntensity: strength });
+      const put = (shape, finish, x, y, z, parent = world.scene) => {
+        const mesh = object.mesh(shape, finish);
+        mesh.position.set(x, y, z);
+        parent.add(mesh);
+        return mesh;
+      };
+      put(geometry.box(14, 0.2, 12), look('#30363e', 0.85), 0, -0.1, 0).physics = 'static';
+      for (const side of [-1, 1]) {
+        put(geometry.box(4.4, 0.004, 0.05), glow('#6fb4ff', 1.5), 0, 0.002, side * 2.2).castShadow = false;
+        put(geometry.box(0.05, 0.004, 4.4), glow('#6fb4ff', 1.5), side * 2.2, 0.002, 0).castShadow = false;
+      }
+      put(geometry.box(14, 5, 0.3), look('#232a32', 0.95), 0, 2.5, -5.6);
+      for (const x of [-4.75, 0, 4.75]) put(geometry.box(0.05, 3.6, 0.03), glow('#6fb4ff', 2.5), x, 2.1, -5.43).castShadow = false;
+      const metal = look('#1b1f24', 0.35, 0.7);
+      for (const [x, z] of [[-3.5, -1.3], [-1.7, -3.4], [1.7, -3.4], [3.5, -1.3], [-3.3, 2.1], [3.7, 1.3]]) {
+        put(geometry.cylinder(0.02, 0.02, 2.3, 12), metal, x, 1.17, z);
+        // Its head, a group of three meshes turned toward the middle (`lookAt` aims its +z there).
+        const head = object.group();
+        head.position.set(x, 2.38, z);
+        put(geometry.box(0.13, 0.11, 0.17), metal, 0, 0, 0, head);
+        put(geometry.torus(0.046, 0.011, 12, 32), glow('#ff3b30', 5), 0, 0, 0.09, head).castShadow = false;
+        world.scene.add(head);
+        head.lookAt(0, 1, 0);
+      }
+      world.scene.add(
+        light.directional({ color: '#ffe9d0', intensity: 2.6, castShadow: true, position: [3, 7, 5] }),
+        light.directional({ color: '#8fb8ff', intensity: 1, position: [-3, 4, -6] }),
+        light.hemisphere({ color: '#a9bcd6', groundColor: '#26221d', intensity: 0.6 }),
+      );
+
+      // HERO in the square, facing the eye (+z), waving its right arm: the clip every row follows, or
+      // leaves. Its ragdoll starts active, its muscles driving each part toward the wave.
+      const model = await world.scene.load('../assets/examples/hero/cache/native/full/manifest.json');
+      const clip = (name) => model.animations.find((each) => each.name === name);
+      animation.createMixer(model).clipAction(clip('wave')).play();
+      const ragdoll = await model.ragdoll();
+      ragdoll.mode = 'active';
+      // A click's blow, as the catalogue counts the row 'activePose''s own: `speed × leg × mass` N·s.
+      const mass = ragdoll.asset.parts.reduce((sum, part) => sum + part.mass, 0);
+      const BLOW = ragdollBehaviour('activePose').stimulus.speed * ragdoll.measures.leg * mass;
+      const centreOf = (part) => math.vector3().fromArray(ragdoll.asset.parts[part.index].center).applyQuaternion(part.quaternion).add(part.position);
+
+      // Waits counted in the world's own seconds (`onFrame`'s `time`); `turn` counts what was asked.
+      let now = 0,
+        turn = 0;
+      const waits = new Set();
+      const after = (seconds) => new Promise((done) => waits.add({ at: now + seconds, done }));
+
+      // BACK ONTO THE CLIP where its model stands, over the panel's seconds: the row 'recover' shown,
+      // `'animated'` from then on — the clip's alone once the blend is done.
+      let driven = null;
+      async function back(mine = ++turn) {
+        driven = null;
+        model.position.set(0, 0, 0);
+        ragdoll.show(RECOVER.id, { seconds: ui.back });
+        await after(ui.back + 0.1);
+        return mine === turn;
+      }
+
+      // THE CHOSEN ROW applied: every part's blend whole again (what 'animPose' lowers), its
+      // reflexes at their defaults (`resetReflexes()`), then the row shown — the reflexes it sets,
+      // then its setting or its call —, with `whole` its own blow too (`stimulus`), else none. A body
+      // down is put back on its feet first for a row that drives it toward its clip; 'animPose'
+      // asks an active body.
+      async function drive(whole) {
+        const mine = ++turn,
+          row = ROWS.find((each) => each.id === ui.hero);
+        if ((row.id === 'activePose' || row.id === 'animPose') && (ragdoll.fallen || ragdoll.mode === 'limp')) if (!(await back(mine))) return;
+        if (row.id === 'animPose') ragdoll.mode = 'active';
+        for (const part of ragdoll.parts) part.blend = 1;
+        ragdoll.resetReflexes();
+        ragdoll.show(row.id, {}, whole ? undefined : { kind: 'none' });
+        driven = row.id;
+      }
+
+      const ui = controls(
+        {
+          hero: ROWS.map((row) => row.id),
+          back: [0, 3, RECOVER.params.seconds.default, 0.1],
+          play: () => drive(true),
+          reset: () => back(),
+        },
+        (values, key) => key === 'hero' && drive(false),
+      );
+      addEventListener('keydown', (event) => {
+        if (event.repeat) return;
+        if (event.code === 'Space') {
+          event.preventDefault();
+          drive(true);
+        } else if (event.code === 'KeyR') back();
+      });
+      // A click on Hero hits the part the ray meets (`hit.part`), away from the eye, under the chosen
+      // row: put in place first if it is not. On the clip alone, the hit moves nothing.
+      onClick(world.canvas, async (event) => {
+        const hit = await world.raycast({ x: event.offsetX, y: event.offsetY }, { exact: true, channels: ['prop'] });
+        if (hit?.object !== model || !hit.part) return;
+        if (driven !== ui.hero) await drive(false);
+        const at = centreOf(hit.part),
+          eye = world.camera.position;
+        ragdoll.hit(at, math.vector3(at.x - eye.x, 0, at.z - eye.z).normalize().multiplyScalar(BLOW), hit.part);
+      });
+
+      // Where it stands between the two, in a line, read from its mode and its legs' blend.
+      const line = readout('hero');
+      world.onFrame(({ time }) => {
+        now = time;
+        for (const wait of waits)
+          if (now >= wait.at) {
+            waits.delete(wait);
+            wait.done();
+          }
+        if (ragdoll.mode === 'animated') line(say(!ragdoll.is('animated') ? 'easing' : driven === 'stop' ? 'animated' : 'backOn'));
+        else if (ragdoll.mode === 'limp') line(say(ragdoll.is('settled') ? 'atRest' : 'limp'));
+        else line(say(ragdoll.part('thigh').blend === 0 ? 'lowerBody' : 'muscles'));
+      });
+
+      // From the front, a little to its left: its whole height and the floor it may fall on.
+      world.camera.position.set(1.8, 1.5, 3.4);
+      world.controls.target.set(0, 0.9, 0);
+      world.controls.minDistance = 1.5;
+      world.controls.maxDistance = 10;
+      world.controls.maxPolarAngle = Math.PI / 2 - 0.05;
+      addEventListener('pagehide', () => world.dispose(), { once: true });
+
+      // Once by itself: let go, it drops; a moment later it is blended back onto its clip.
+      await after(1.5);
+      if (turn === 0) drive(true);
+      await after(2.5);
+      if (turn === 1) back();
+    </script>
+  </body>
+</html>

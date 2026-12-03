@@ -1,0 +1,249 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Things attached</title>
+    <meta name="thumbnail" content="6" />
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #cfd6de;
+      }
+      canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+      }
+      p {
+        position: absolute;
+        bottom: 0;
+        margin: 0.5rem;
+        color: white;
+        font: 12px system-ui;
+      }
+      a {
+        color: inherit;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+    <p>
+      Hero © Alban Pasquelin —
+      <a href="https://polyformproject.org/licenses/noncommercial/1.0.0/">PolyForm Noncommercial 1.0.0</a>.
+    </p>
+    <script type="module">
+      import { animation, createWorld, geometry, joint, light, material, math, object, texture, wrap } from '../runtime/engine.js';
+      import { controls, language, onClick, readout, stage, words } from '../runtime/kit.js';
+      const say = words();
+      const number = (value) => value.toLocaleString(language(), { maximumFractionDigits: 0 });
+
+      // One idea: things held to a ragdoll by joints of the world — the row 'attach' of the engine's
+      // catalogue (`RAGDOLL_BEHAVIOURS`), the one row no ragdoll plays by itself
+      // (`ragdoll.perform('attach')` refuses it): the page joins an object to a part of the body
+      // (`ragdoll.part`) and adds the joint to the physics (`world.physics.add`). A lantern turns
+      // about the hand that holds it (`joint.point`), a hard hat is welded to the head
+      // (`joint.fixed`), a harness's rope ties the back to a hook (`joint.distance`). Shoved, the
+      // body carries what it holds — or what holds it keeps it up.
+      const world = createWorld('view', { controls: 'orbit', physics: true });
+      world.exposure = 1;
+      stage(world, { geometry, light, material, math, object, texture, wrap }, { width: 10, depth: 8 });
+      const paint = (color, roughness = 0.8, metalness = 0) => material.meshStandard({ color, roughness, metalness });
+      // A mesh made at a place, put in `parent` (the scene unless given); `solid`, a static body.
+      const put = (shape, look, x, y, z, { solid = false, parent = world.scene } = {}) => {
+        const mesh = object.mesh(shape, look);
+        mesh.position.set(x, y, z);
+        mesh.castShadow = true;
+        if (solid) mesh.physics = 'static';
+        parent?.add(mesh);
+        return mesh;
+      };
+      const UP = math.vector3(0, 1, 0);
+
+      // A workshop's lifting beam over Hero's spot, on two posts, its hook behind Hero's back.
+      const timber = paint('#7a5a3c'),
+        steel = paint('#9aa0a6', 0.35, 0.9);
+      for (const x of [-1.5, 1.5]) put(geometry.box(0.2, 2.9, 0.2), timber, x, 1.45, -0.5, { solid: true });
+      put(geometry.box(3.2, 0.22, 0.22), timber, 0, 2.9, -0.5, { solid: true });
+      const HOOK = math.vector3(0, 2.6, -0.5);
+      put(geometry.torus(0.05, 0.01, 8, 24, Math.PI * 1.6), steel, HOOK.x, HOOK.y, HOOK.z);
+      put(geometry.cylinder(0.008, 0.008, 0.25, 8), steel, HOOK.x, HOOK.y + 0.15, HOOK.z);
+      const rope = put(geometry.cylinder(0.012, 0.012, 1, 8), paint('#b89a68', 0.9), 0, 0, 0);
+      rope.visible = false;
+
+      // Hero, the robot of Trillion3D: its idle clip drives its active ragdoll, and its get-up
+      // clips raise it from where it lies.
+      const model = await world.scene.load('../assets/examples/hero/cache/native/full/manifest.json');
+      const clip = (name) => model.animations.find((each) => each.name === name);
+      animation.createMixer(model).clipAction(clip('idle')).play();
+      const ragdoll = await model.ragdoll();
+      ragdoll.mode = 'active';
+      ragdoll.getUpClips = { faceUp: clip('getUpFaceUp'), faceDown: clip('getUpFaceDown') };
+      const { height } = ragdoll.measures;
+      const MASS = ragdoll.asset.parts.reduce((sum, part) => sum + part.mass, 0);
+      // A part's capsule middle where it stands now, and a point carried by a part.
+      const centreOf = (part) => math.vector3().fromArray(ragdoll.asset.parts[part.index].center).applyQuaternion(part.quaternion).add(part.position);
+      const carried = (part, point) => ({ part, local: point.clone().sub(part.position).applyQuaternion(math.quaternion().copy(part.quaternion).invert()) });
+      const whereNow = ({ part, local }) => local.clone().applyQuaternion(part.quaternion).add(part.position);
+
+      // The things, each a simulated body: an `object.mesh` whose own shape is its collision shape,
+      // its other pieces its children. A storm lantern with its own light; a hard hat sized to
+      // Hero's head.
+      const brass = paint('#b08a3e', 0.35, 1);
+      const lantern = object.mesh(geometry.cylinder(0.068, 0.068, 0.2, 20), material.meshStandard({ color: '#ffd9a0', emissive: '#ffb45c', emissiveIntensity: 5 }));
+      put(geometry.cylinder(0.02, 0.09, 0.06, 20), brass, 0, 0.13, 0, { parent: lantern });
+      put(geometry.cylinder(0.085, 0.085, 0.025, 20), brass, 0, -0.11, 0, { parent: lantern });
+      put(geometry.torus(0.05, 0.005, 6, 24, Math.PI), brass, 0, 0.16, 0, { parent: lantern });
+      lantern.add(light.point({ color: '#ffb45c', intensity: 4, intensityUnits: 'candelas', distance: 6 }));
+      const head = ragdoll.part('head');
+      const brim = ragdoll.asset.parts[head.index].radius * 1.08;
+      const hat = object.mesh(geometry.sphere(brim, 32, 12, 0, Math.PI * 2, 0, Math.PI / 2), paint('#e8b322', 0.45));
+      put(geometry.torus(brim, 0.016, 8, 48), paint('#e8b322', 0.45), 0, 0.005, 0, { parent: hat }).rotation.x = Math.PI / 2;
+
+      // What is joined now: its joints, and the harness's rope — its end on the back, its length.
+      let joints = [],
+        harness = null;
+      const join = (made) => {
+        world.physics.add(made);
+        joints.push(made);
+      };
+      // A thing put in the scene where the page placed it, a dynamic body of `kilograms`.
+      const carry = (thing, kilograms) => {
+        thing.physics = { type: 'dynamic', mass: kilograms };
+        world.scene.add(thing);
+      };
+      // The joints taken out of the physics, the things out of the scene, the arm let go.
+      function detach() {
+        for (const each of joints) world.physics.remove(each);
+        joints = [];
+        harness = null;
+        world.scene.remove(lantern);
+        world.scene.remove(hat);
+        ragdoll.aim(null);
+      }
+
+      // The page's waits, in the world's own seconds: a slow frame never cuts one short.
+      const timers = new Set();
+      const after = (seconds) => new Promise((done) => timers.add({ left: seconds, done }));
+
+      // Ready: everything taken off, Hero on its spot — its bodies put on the clip's pose
+      // (`'animated'`), driven again (`'active'`) —, then the chosen thing joined where it goes.
+      let turn = 0;
+      async function attach() {
+        const mine = ++turn;
+        detach();
+        model.position.set(0, 0, 0);
+        model.rotation.set(0, 0, 0);
+        ragdoll.mode = 'animated';
+        await after(0.2);
+        if (mine !== turn) return;
+        ragdoll.mode = 'active';
+        if (ui.thing === 'lantern') {
+          // The right arm held out ahead (`ragdoll.aim`), then the lantern hung by its bail from
+          // the hand: a ball joint there (`anchor`, read as it is made), about which it turns
+          // freely; its contacts with the body off (`collide: false`).
+          ragdoll.aim(math.vector3(-0.12 * height, 0.42 * height, 0.55 * height), 1);
+          await after(1);
+          if (mine !== turn) return;
+          const hand = ragdoll.part('hand', 1),
+            grip = centreOf(hand);
+          lantern.position.copy(grip).addScaledVector(UP, -0.21);
+          lantern.quaternion.set(0, 0, 0, 1);
+          carry(lantern, 1.2);
+          join(joint.point(hand, lantern, { anchor: grip, collide: false }));
+        } else if (ui.thing === 'hat') {
+          // The hat on the head where it sits, welded there: it turns and falls with it.
+          hat.position.copy(centreOf(head)).addScaledVector(UP, 0.02);
+          hat.quaternion.set(0, 0, 0, 1);
+          carry(hat, 0.4);
+          join(joint.fixed(head, hat, { collide: false }));
+        } else {
+          // The harness: the upper back held to the hook by a rope a hand longer than the way
+          // between them (`joint.distance`, a part and the world): slack while it stands.
+          const chest = ragdoll.part('chest');
+          const back = centreOf(chest).add(math.vector3(0, 0, -0.15));
+          const length = back.distanceTo(HOOK) + 0.1;
+          join(joint.distance(chest, null, { anchor: back, anchorB: HOOK, limits: { min: 0, max: length } }));
+          harness = { end: carried(chest, back), length };
+        }
+      }
+      // A shove: `ui.push` m/s given to the whole body (`speed × mass` N·s), on the part named at
+      // the point given, level and away from the eye (`ragdoll.hit`).
+      const shove = (part = ragdoll.part('chest'), point = centreOf(part)) => {
+        const way = math.vector3().subVectors(point, world.camera.position);
+        way.y = 0;
+        ragdoll.hit(point, way.normalize().multiplyScalar(ui.push * MASS), part);
+      };
+
+      const ui = controls(
+        {
+          thing: ['lantern', 'hat', 'harness'],
+          shove: () => shove(),
+          // The shove, m/s given to the whole body.
+          push: [0.5, 4, 1.5, 0.1],
+          reset: () => attach(),
+        },
+        (values, key) => key === 'thing' && attach(),
+      );
+      // The keys the banner names. A click on Hero shoves the part it meets, as the physics names
+      // it (`hit.part`), where it meets it.
+      addEventListener('keydown', (event) => {
+        if (event.repeat) return;
+        if (event.code === 'Space') {
+          event.preventDefault();
+          shove();
+        } else if (event.code === 'KeyR') attach();
+      });
+      onClick(document.getElementById('view'), async (event) => {
+        const hit = await world.raycast({ x: event.offsetX, y: event.offsetY }, { exact: true, channels: ['prop'] });
+        if (hit?.object === model && hit.part) shove(hit.part, hit.point);
+      });
+
+      // What holds what, in a line: the lantern's swing, the hat on, the harness's rope.
+      const status = readout('status');
+      const said = () => {
+        if (!joints.length) return say('nothing');
+        const down = !ragdoll.is('standing');
+        if (ui.thing === 'lantern') {
+          const tilt = Math.acos(Math.min(1, math.vector3(0, 1, 0).applyQuaternion(lantern.quaternion).y));
+          return say(down ? 'lanternDown' : 'lantern', { degrees: number((tilt * 180) / Math.PI) });
+        }
+        if (ui.thing === 'hat') return say(down ? 'hatDown' : 'hat');
+        const taut = whereNow(harness.end).distanceTo(HOOK) > harness.length - 0.02;
+        return say(taut ? 'harnessTaut' : 'harnessSlack');
+      };
+      world.onFrame(({ delta }) => {
+        for (const timer of timers)
+          if ((timer.left -= delta) <= 0) {
+            timers.delete(timer);
+            timer.done();
+          }
+        // The harness's rope, from the hook to its end on the back, drawn straight.
+        rope.visible = Boolean(harness);
+        if (harness) {
+          const end = whereNow(harness.end);
+          const along = end.clone().sub(HOOK);
+          rope.position.copy(HOOK).addScaledVector(along, 0.5);
+          rope.quaternion.setFromUnitVectors(UP, along.clone().normalize());
+          rope.scale.set(1, along.length(), 1);
+        }
+        status(said());
+      });
+
+      // From the front and aside: Hero, what it holds, the beam over it.
+      world.camera.position.set(2.6, 1.6, 3.6);
+      world.controls.target.set(0, 1.1, 0);
+      world.controls.minDistance = 1.5;
+      world.controls.maxDistance = 10;
+      world.controls.maxPolarAngle = Math.PI / 2 - 0.05;
+      addEventListener('pagehide', () => world.dispose(), { once: true });
+      // It plays once by itself — the lantern taken, then a shove —, then waits for the reader.
+      after(0.5)
+        .then(attach)
+        .then(() => after(1.2))
+        .then(() => turn === 1 && shove());
+    </script>
+  </body>
+</html>

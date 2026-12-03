@@ -20,14 +20,18 @@ import { parseArgs } from 'node:util'
 import { launchChrome } from './chrome.ts'
 import { drawnShare } from './docs/examples/capture.ts'
 import { currentCompilerExecutable } from '#engine/packages/sdk-node/src/compiler/executable.mts'
-import { createInstalledFixture, packArchive } from '#engine/scripts/installed-package/fixture.ts'
-import { packPlatformPackages } from '#engine/scripts/installed-package/platforms.ts'
+import {
+  createInstalledFixture,
+  packArchive,
+} from '#engine/scripts/release/installed-package/fixture.ts'
+import { packPlatformPackages } from '#engine/scripts/release/installed-package/platforms.ts'
 import { ENGINE, ROOT } from './engine.ts'
 import { codeBlocks, installPageHtml, walkthrough } from './install-page.ts'
-import { listen, staticServer } from './static-server.ts'
+import { listen } from '#engine/scripts/check/static-server.ts'
+import { staticServer } from './static-server.ts'
 
 /** The CDN the page's `importmap` names, and where the fixture server plays it. */
-const CDN = 'https://cdn.jsdelivr.net/npm/trillion3d/'
+const CDN = 'https://unpkg.com/trillion3d@1/'
 const LOCAL_CDN = '/cdn/trillion3d/'
 /** The share of the canvas that must differ from its corner once the model is drawn. */
 const DRAWN = 0.01
