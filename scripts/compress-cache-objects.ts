@@ -3,13 +3,13 @@
  * folder on the Mac after its cook, published with the caches (`publish-site-caches.ts`). In a
  * built site (`site.yml`) it only checks that every cache object came with its copy.
  */
-import { existsSync, readFileSync, statSync } from 'node:fs'
-import { readdir, readFile, rename, unlink, writeFile } from 'node:fs/promises'
+import { createReadStream, createWriteStream, existsSync, readFileSync, statSync } from 'node:fs'
+import { readdir, rename, stat, unlink, utimes, writeFile } from 'node:fs/promises'
 import { availableParallelism } from 'node:os'
 import { relative, resolve } from 'node:path'
+import { pipeline } from 'node:stream/promises'
 import { pathToFileURL } from 'node:url'
-import { promisify } from 'node:util'
-import { brotliCompress, constants } from 'node:zlib'
+import { constants, createBrotliCompress } from 'node:zlib'
 
 /** A content-addressed object of a scene cache, geometry pages among them: binary, yet 11 to 24 %
  *  lighter in brotli. */
@@ -21,24 +21,25 @@ const OBJECT = /[\\/]objects[\\/][^\\/]+\.bin$/
 const WHOLE_SIDECAR =
   /[\\/](?:rayTracing|meshImprints|(?:manifest-page|preview-pixels)-[0-9a-f]{64})\.bin$/
 
+/** The files of a scene cache sent in brotli. */
+const SENT_IN_BROTLI = [OBJECT, WHOLE_SIDECAR]
+
 /** A scene cache's file sent in brotli: an object (`OBJECT`) or a sidecar read whole
  *  (`WHOLE_SIDECAR`). The one rule the docs server (`docs/serve.ts`) and the deploy share. */
-export const isCacheObject = (file: string) => OBJECT.test(file) || WHOLE_SIDECAR.test(file)
+export const isCacheObject = (file: string) => SENT_IN_BROTLI.some((files) => files.test(file))
 
 /** How the brotli copies are written: the quality and the files it applies to. The published
  *  caches' key holds it (`cachesKey`), and each compressed cache folder its stamp: a change of it
  *  compresses and publishes them anew. */
 export const COMPRESSION = {
   quality: constants.BROTLI_MAX_QUALITY,
-  files: [OBJECT.source, WHOLE_SIDECAR.source],
+  files: SENT_IN_BROTLI.map((files) => files.source),
 }
 
 /** The stamp of a compressed cache folder: the `COMPRESSION` its copies were written with. */
 const STAMP = 'compressed-with.json'
 /** The suffix of a copy being written, renamed to `.br` once whole. */
 const PARTIAL = '.br.partial'
-
-const compress = promisify(brotliCompress)
 
 /** Every file under `root`, absolute. */
 const filesUnder = async (root: string) =>
@@ -54,8 +55,9 @@ export async function uncompressed(root: string): Promise<string[]> {
  *  beside every cache object that has none, or one older than itself. A folder whose stamp names
  *  other settings than `COMPRESSION` loses all its copies first, and the copies an interrupted run
  *  left half written go. One file per core at a time on zlib's thread pool, the folders' files in
- *  one queue; each copy is written whole under another name first, so an interrupted run leaves no
- *  short one. Returns how many it wrote and how many it kept. */
+ *  one queue, each streamed (a ray tracing sidecar nears the 2 GiB a file read whole may hold);
+ *  each copy is written whole under another name first, so an interrupted run leaves no short one,
+ *  and takes its object's date. Returns how many it wrote and how many it kept. */
 export async function compressCacheFolders(folders: readonly string[]) {
   const settings = JSON.stringify(COMPRESSION)
   const queue: string[] = []
@@ -73,17 +75,28 @@ export async function compressCacheFolders(folders: readonly string[]) {
     for (const file of files.filter(isCacheObject)) {
       const copy = `${file}.br`
       const fresh =
-        !gone.has(copy) && listed.has(copy) && statSync(copy).mtimeMs >= statSync(file).mtimeMs
+        !gone.has(copy) &&
+        listed.has(copy) &&
+        Math.floor(statSync(copy).mtimeMs) >= Math.floor(statSync(file).mtimeMs)
       if (fresh) kept++
       else queue.push(file)
     }
   }
-  const params = { params: { [constants.BROTLI_PARAM_QUALITY]: COMPRESSION.quality } }
   let next = 0
   const worker = async () => {
     for (let file; (file = queue[next++]) !== undefined;) {
-      await writeFile(`${file}${PARTIAL}`, await compress(await readFile(file), params))
+      const { size, atime, mtime } = await stat(file)
+      const params = {
+        [constants.BROTLI_PARAM_QUALITY]: COMPRESSION.quality,
+        [constants.BROTLI_PARAM_SIZE_HINT]: size,
+      }
+      await pipeline(
+        createReadStream(file),
+        createBrotliCompress({ params }),
+        createWriteStream(`${file}${PARTIAL}`),
+      )
       await rename(`${file}${PARTIAL}`, `${file}.br`)
+      await utimes(`${file}.br`, atime, mtime)
     }
   }
   await Promise.all(Array.from({ length: availableParallelism() }, worker))
@@ -97,10 +110,10 @@ async function checkBuiltSite(root: string) {
   if (missing.length) {
     console.log(
       `::error::${missing.length} scene cache objects came without their brotli copy ` +
-        `(${missing.slice(0, 3).join(', ')}${missing.length > 3 ? ', …' : ''}), which ` +
-        `'pnpm run publish:caches' writes beside them. On a Mac with a GPU, delete the release ` +
-        `('node scripts/publish-site-caches.ts --tag' names it) and run 'pnpm run publish:caches' ` +
-        `on this commit, then run the deploy again.`,
+        `(${missing.slice(0, 3).join(', ')}${missing.length > 3 ? ', …' : ''}). In a downloaded ` +
+        `cache, on a Mac with a GPU, delete the release ('node scripts/publish-site-caches.ts ` +
+        `--tag' names it) and run 'pnpm run publish:caches' on this commit, then run the deploy ` +
+        `again; outside one, the file is no cache object and 'isCacheObject' must not match it.`,
     )
     process.exit(1)
   }
