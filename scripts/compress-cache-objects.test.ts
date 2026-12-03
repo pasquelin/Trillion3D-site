@@ -51,6 +51,11 @@ test('a cache folder is compressed in place once: its objects only, and again on
   write(`${sidecar}.br.partial`, 'cut')
   assert.deepEqual(await compressCacheFolders([cache]), { written: 1, kept: 1 })
   assert.equal(existsSync(join(cache, `${sidecar}.br.partial`)), false)
+  assert.deepEqual(
+    await compressCacheFolders([cache]),
+    { written: 0, kept: 2 },
+    "a copy takes its object's date, even one ahead of the clock",
+  )
 
   // Copies written with other settings than the stamp's all go again.
   write('compressed-with.json', '{"quality":5}')
