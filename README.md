@@ -62,7 +62,7 @@ and eight minutes. Only their caches, 2.6 and 2.9 GB, are published.
 | `pnpm run docs:serve`         | Builds, then serves `dist/site/` cross-origin isolated (`PORT` overrides)      |
 | `pnpm run docs:dev`           | The same, rebuilding and reloading on each change of `site/` or the engine     |
 | `pnpm run docs:gallery`       | Regenerates the gallery's observatory and compiles its cache                   |
-| `pnpm run test:docs`          | Every unit test (`node --test`)                                                |
+| `pnpm run test:docs`          | Every unit test (`node --test`), the caches its page tests load compiled first |
 | `pnpm run validate`           | Every gate the CI runs, in its order                                           |
 | `pnpm run check:site-types`   | Type-checks `site/` against the engine                                         |
 | `pnpm run check:tools-types`  | Type-checks the scripts and tests                                              |
