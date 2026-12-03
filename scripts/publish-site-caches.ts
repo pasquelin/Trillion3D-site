@@ -4,8 +4,7 @@
  * runner has no GPU, and baking the HLOD atlases on its CPU outlasted the job.
  *
  * `pnpm run publish:caches` cooks every stale cache (`compileSiteCaches`), writes the brotli copy
- * of each cache object the deploy serves (`compressCacheFolder`), which the runner took longer than
- * its job to write, packs the cache folders the build reads (`cacheFolders`), copies included,
+ * of each cache object the deploy serves (`compressCacheFolders`), packs the cache folders the build reads (`cacheFolders`), copies included,
  * into one zstd tar cut in parts under GitHub's 2 GiB an asset,
  * uploads them to the release `site-caches-<key>`, and deletes every other one but the release
  * `origin/main` deploys.
@@ -26,7 +25,7 @@ import { resolve } from 'node:path'
 import { runChecked } from '#engine/scripts/check/run.ts'
 import { git } from '#engine/scripts/git/git-paths.ts'
 import { heavyStep } from '#engine/scripts/native/heavy-lock.ts'
-import { COMPRESSION, compressCacheFolder, uncompressed } from './compress-cache-objects.ts'
+import { COMPRESSION, compressCacheFolders } from './compress-cache-objects.ts'
 import { ENGINE, ROOT } from './engine.ts'
 import {
   cacheFolders,
@@ -116,9 +115,9 @@ const deleteRelease = (tag: string, draft: boolean, repo: readonly string[]) =>
   run('gh', ['release', 'delete', tag, '--yes', ...(draft ? [] : ['--cleanup-tag']), ...repo])
 
 /** Cooks the stale caches and writes their objects' brotli copies, then publishes them all under
- *  their key and deletes the other releases but `origin/main`'s (`cleanUp`); a failed cook or an
- *  object without its copy throws before anything is sent. A key already published is left as it
- *  is: its release holds the same caches. */
+ *  their key and deletes the other releases but `origin/main`'s (`cleanUp`); a failed cook or
+ *  compression throws before anything is sent. A key already published is left as it is: its
+ *  release holds the same caches. */
 async function publish(): Promise<void> {
   for (const tool of ['gh', 'zstd', 'bsdtar'])
     if (spawnSync(tool, ['--version'], { stdio: 'ignore' }).status !== 0)
@@ -164,15 +163,10 @@ async function publish(): Promise<void> {
       const stale = scenes.filter((scene) => isStale(scene))
       if (stale.length)
         throw new Error(`Caches still stale after the cook: ${cacheFolders(stale).join(', ')}.`)
-      const folders = cacheFolders(scenes)
-      for (const folder of folders) {
-        const { written, kept } = await compressCacheFolder(resolve(ROOT, folder))
-        console.log(`${folder}: ${written} cache objects compressed, ${kept} already were.`)
-      }
       // The deploy serves each object's copy and writes none of them (`site.yml`).
-      const missing = (await Promise.all(folders.map((f) => uncompressed(resolve(ROOT, f))))).flat()
-      if (missing.length)
-        throw new Error(`Cache objects without their brotli copy: ${missing.join(', ')}.`)
+      const folders = cacheFolders(scenes)
+      const { written, kept } = await compressCacheFolders(folders.map((f) => resolve(ROOT, f)))
+      console.log(`${written} cache objects compressed, ${kept} already were.`)
       return pack(folders, out)
     })
     // The part of them an interrupted upload left is sent again from nothing.
