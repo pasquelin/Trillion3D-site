@@ -16,7 +16,7 @@ import {
   statSync,
   writeFileSync,
 } from 'node:fs'
-import { basename, resolve } from 'node:path'
+import { basename, relative, resolve, sep } from 'node:path'
 import { firstNewer } from '#engine/packages/sdk-node/src/compiler/freshness.mts'
 import { resolveHlod } from '#engine/packages/sdk-core/src/contracts/hlodOptions.ts'
 import { materialJob } from '#engine/packages/sdk-core/src/contracts/materialOptions.ts'
@@ -86,7 +86,7 @@ const example = (name: string): CookedScene => ({
 })
 
 /** An NVIDIA ORCA scene (`CREDITS.md`), from its glTF conversion of the release: millions of
- *  triangles admitted in 8 GB on 4 threads, which the deploy's runner holds. */
+ *  triangles admitted in 8 GB on 4 threads. */
 const orca = (name: string, download: Download): CookedScene => ({
   ...example(name),
   source: `../../../../.scenes/${download.file}`,
@@ -175,6 +175,12 @@ export const COOKED_SCENES: Record<string, CookedScene> = {
   },
 }
 
+/** The folder of every cache of `scenes`, under the root, once each: what the build reads
+ *  (`scripts/docs/site.ts`) and the published caches hold (`publish-site-caches.ts`). */
+export const cacheFolders = (scenes = Object.values(COOKED_SCENES)) => [
+  ...new Set(scenes.map((scene) => `${scene.directory}/${cacheOf(scene)}`)),
+]
+
 /** The source folder of `scene`, absolute. */
 export const sourceOf = ({ directory }: CookedScene, root = ROOT) =>
   resolve(root, directory, 'source')
@@ -182,7 +188,7 @@ export const sourceOf = ({ directory }: CookedScene, root = ROOT) =>
 /** Places in the source folder of `scene` the model library's files it serves (`LIBRARY_FILES`),
  *  listed in the scene's git ignore file: before its stamp, its freshness or its cook reads the
  *  folder. */
-const placeLibrary = (scene: CookedScene) =>
+export const placeLibrary = (scene: CookedScene) =>
   placeLibraryFiles(basename(scene.directory), sourceOf(scene), resolve(ROOT, MODEL_LIBRARY))
 
 /** The cooked scene whose cache holds `manifest`, a path under `site/`; none for another file. */
@@ -232,6 +238,24 @@ const stampOf = (scene: CookedScene, root = ROOT) => {
     ...grids,
     implementation: compilerIdentity(),
   })
+}
+
+/** What the cache of `scene` is compiled from, the same on every machine: its stamp without the
+ *  compiler's hash, each source file named with the sha256 of its bytes, hidden ones (`.DS_Store`)
+ *  left out as the model library leaves them; a downloaded source by its declared sha256. The key
+ *  of the published caches hashes it (`publish-site-caches.ts`). */
+export function sourcePrint(scene: CookedScene, root = ROOT): string {
+  const stamp = JSON.parse(withoutImplementation(stampOf(scene, root))) as Record<string, unknown>
+  if (!scene.download) {
+    const folder = sourceOf(scene, root)
+    stamp.files = readdirSync(folder, { recursive: true, withFileTypes: true })
+      .filter((entry) => entry.isFile())
+      .map((entry) => relative(folder, resolve(entry.parentPath, entry.name)).split(sep).join('/'))
+      .filter((path) => !path.split('/').some((name) => name.startsWith('.')))
+      .sort()
+      .map((path) => `${path} ${sha256Of(resolve(folder, path))}`)
+  }
+  return JSON.stringify(stamp)
 }
 
 /** The sha256 of the file at `path`, read a chunk at a time: a source may pass a gigabyte. */
