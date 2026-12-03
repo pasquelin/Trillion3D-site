@@ -15,7 +15,7 @@ import { resolve } from 'node:path'
 import { runChecked } from '#engine/scripts/check/run.ts'
 import { git } from '#engine/scripts/git/git-paths.ts'
 import { heavyStep } from '#engine/scripts/native/heavy-lock.ts'
-import { ROOT } from './engine.ts'
+import { ENGINE, ROOT } from './engine.ts'
 import {
   cacheFolders,
   COOKED_SCENES,
@@ -85,8 +85,25 @@ function pack(folders: readonly string[], out: string): string[] {
     .map((name) => resolve(out, name))
 }
 
+/** The state of the release `tag` in `repository`: missing, a draft (an upload cut short, which
+ *  has no git tag yet) or published, every part up. */
+function releaseState(tag: string, repo: readonly string[]): 'missing' | 'draft' | 'published' {
+  const view = spawnSync('gh', ['release', 'view', tag, '--json', 'isDraft', ...repo], {
+    encoding: 'utf8',
+  })
+  if (view.status === 0)
+    return (JSON.parse(view.stdout) as { isDraft: boolean }).isDraft ? 'draft' : 'published'
+  if (/release not found/i.test(view.stderr ?? '')) return 'missing'
+  throw new Error(`gh release view ${tag} failed:\n${view.stderr ?? ''}`)
+}
+
+/** Deletes the release `tag`, and its git tag unless it is a draft, which has none. */
+const deleteRelease = (tag: string, draft: boolean, repo: readonly string[]) =>
+  run('gh', ['release', 'delete', tag, '--yes', ...(draft ? [] : ['--cleanup-tag']), ...repo])
+
 /** Cooks the stale caches, then publishes them all under their key and deletes the older
- *  releases but the previous one; a failed cook throws before anything is sent. */
+ *  releases but the previous one; a failed cook throws before anything is sent. A key already
+ *  published is left as it is: its release holds the same caches. */
 function publish(): void {
   for (const tool of ['gh', 'zstd', 'bsdtar'])
     if (spawnSync(tool, ['--version'], { stdio: 'ignore' }).status !== 0)
@@ -94,7 +111,12 @@ function publish(): void {
   // Without the compiler a cache cooked by the engine of another pin looks fresh, its stamp read
   // without the compiler's hash (`isStale`), and would be published under this pin's key.
   requireNativeCompiler()
-  const manifest = manifestOf(ROOT)
+  const manifest = manifestOf(ROOT),
+    commit = manifest.trillion3d.commit
+  // The key names the pin; the cook runs whatever `.engine/` holds, a linked checkout included.
+  const engine = git(ENGINE, 'rev-parse', 'HEAD')
+  if (engine !== commit || git(ENGINE, 'status', '--porcelain', '--untracked-files=no'))
+    throw new Error(`.engine/ is not the pinned engine ${commit} unchanged (it is at ${engine}).`)
   const repository = /github\.com\/([^/]+\/[^/.]+)/.exec(manifest.repository.url)?.[1]
   if (!repository) throw new Error('package.json names no GitHub repository.')
   const scenes = Object.values(COOKED_SCENES)
@@ -107,44 +129,45 @@ function publish(): void {
   )
   if (dirty) throw new Error(`Commit the scene sources and scripts first:\n${dirty}`)
 
+  const key = cachesKey(),
+    tag = releaseTag(key),
+    repo = ['--repo', repository]
+  const state = releaseState(tag, repo)
+  if (state === 'published') {
+    console.log(`${tag} is published already. To publish it again: gh release delete ${tag}`)
+    return
+  }
   const out = resolve(ROOT, '.worktrees/logs', 'site-caches')
   rmSync(out, { recursive: true, force: true })
   mkdirSync(out, { recursive: true })
   try {
     // The cook and the pack are heavy; the upload, network only, leaves the lock to others.
-    const { key, parts } = heavyStep('publish:caches', () => {
+    const parts = heavyStep('publish:caches', () => {
       compileSiteCaches(true)
       const stale = scenes.filter((scene) => isStale(scene))
       if (stale.length)
         throw new Error(`Caches still stale after the cook: ${cacheFolders(stale).join(', ')}.`)
-      return { key: cachesKey(), parts: pack(cacheFolders(scenes), out) }
+      return pack(cacheFolders(scenes), out)
     })
-    upload(repository, manifest.trillion3d.commit, key, parts)
+    // The part of them an interrupted upload left is sent again from nothing.
+    if (state === 'draft') deleteRelease(tag, true, repo)
+    upload(tag, commit, key, parts, repo)
   } finally {
     rmSync(out, { recursive: true, force: true })
   }
 }
 
-/** Publishes `parts` as the release of `key`, cooked by the engine at `commit`, in `repository`,
- *  then deletes every older release of the caches but the previous one, which a deploy of the
- *  commit before still reads. */
-function upload(repository: string, commit: string, key: string, parts: readonly string[]): void {
-  const tag = releaseTag(key),
-    repo = ['--repo', repository]
+/** Publishes `parts` as the release `tag` of `key`, cooked by the engine at `commit`, then deletes
+ *  every older release of the caches but the previous one, which a deploy of the commit before
+ *  still reads, and every draft an interrupted upload left. */
+function upload(
+  tag: string,
+  commit: string,
+  key: string,
+  parts: readonly string[],
+  repo: readonly string[],
+): void {
   console.log(`Scene caches key ${key}, release ${tag}, ${parts.length} parts.`)
-  // Published again from nothing: a release of this key holds the same caches, or, a draft with no
-  // tag yet, the part of them an interrupted upload left.
-  const draft = spawnSync(
-    'gh',
-    ['release', 'view', tag, '--json', 'isDraft', '--jq', '.isDraft', ...repo],
-    { encoding: 'utf8' },
-  )
-  if (draft.status === 0)
-    run('gh', [
-      ...['release', 'delete', tag, '--yes'],
-      ...(draft.stdout.trim() === 'true' ? [] : ['--cleanup-tag']),
-      ...repo,
-    ])
   // A draft until every part is up: the deploy, which sees no draft, never reads half of it.
   const notes =
     `The scene caches of the site for the engine at ${commit}, ` +
@@ -166,14 +189,18 @@ function upload(repository: string, commit: string, key: string, parts: readonly
   run('gh', ['release', 'edit', tag, '--draft=false', ...repo])
 
   const listed = runChecked('gh', [
-    ...['release', 'list', '--limit', '1000', '--json', 'tagName,createdAt'],
+    ...['release', 'list', '--limit', '1000', '--json', 'tagName,createdAt,isDraft'],
     ...repo,
   ])
-  const [previous, ...older] = (JSON.parse(listed) as { tagName: string; createdAt: string }[])
-    .filter(({ tagName }) => tagName.startsWith(RELEASE_PREFIX) && tagName !== tag)
+  const releases = (
+    JSON.parse(listed) as { tagName: string; createdAt: string; isDraft: boolean }[]
+  ).filter(({ tagName }) => tagName.startsWith(RELEASE_PREFIX) && tagName !== tag)
+  const [previous, ...older] = releases
+    .filter(({ isDraft }) => !isDraft)
     .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
-  for (const { tagName } of older)
-    run('gh', ['release', 'delete', tagName, '--yes', '--cleanup-tag', ...repo])
+  for (const { tagName } of older) deleteRelease(tagName, false, repo)
+  for (const { tagName } of releases.filter(({ isDraft }) => isDraft))
+    deleteRelease(tagName, true, repo)
   console.log(`Published ${tag}; kept ${previous ? previous.tagName : 'no other release'}.`)
 }
 

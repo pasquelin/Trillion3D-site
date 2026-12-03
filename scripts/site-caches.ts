@@ -16,7 +16,7 @@ import {
   statSync,
   writeFileSync,
 } from 'node:fs'
-import { basename, resolve } from 'node:path'
+import { basename, resolve, sep } from 'node:path'
 import { firstNewer } from '#engine/packages/sdk-node/src/compiler/freshness.mts'
 import { resolveHlod } from '#engine/packages/sdk-core/src/contracts/hlodOptions.ts'
 import { materialJob } from '#engine/packages/sdk-core/src/contracts/materialOptions.ts'
@@ -236,10 +236,15 @@ const stampFields = (scene: CookedScene, files: readonly string[]) => {
     ...grids,
   }
 }
+/** Hidden files (`.DS_Store`) are left out, as the model library leaves them: a Finder's on the
+ *  cook's Mac would make a downloaded cache stale in the deploy's checkout. */
 const stampOf = (scene: CookedScene, root = ROOT) => {
   const files = scene.download
     ? [scene.download.sha256]
-    : readdirSync(sourceOf(scene, root), { recursive: true }).map(String).sort()
+    : readdirSync(sourceOf(scene, root), { recursive: true })
+        .map(String)
+        .filter((path) => !path.split(sep).some((name) => name.startsWith('.')))
+        .sort()
   return JSON.stringify({ ...stampFields(scene, files), implementation: compilerIdentity() })
 }
 
