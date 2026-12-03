@@ -48,7 +48,7 @@ const PLACED_HEADER = '# Written by `placeLibraryFiles` (`scripts/docs/examples/
 
 /** The files `LIBRARY_FILES` names for `scene`, a library folder expanded to its files, hidden
  *  ones (`.DS_Store`) left out: the path under its `source/` -> the path under `library`. */
-function libraryFilesOf(scene: string, library: string): Record<string, string> {
+export function libraryFilesOf(scene: string, library: string): Record<string, string> {
   const files = LIBRARY_FILES[scene] ?? {}
   if (typeof files !== 'string') return { ...files }
   const folder = resolve(library, files)
