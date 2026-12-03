@@ -3,7 +3,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
-import { cachesKey, releaseTag } from './publish-site-caches.ts'
+import { cachesKey, releasesToDelete, releaseTag } from './publish-site-caches.ts'
 import type { CookedScene } from './site-caches.ts'
 
 const LOGS = resolve(import.meta.dirname, '../.worktrees/logs')
@@ -60,4 +60,27 @@ test('the caches key is stable, and moves with the engine pin and with any scene
     three: { ...scene('three'), download: { ...download, sha256: 'd'.repeat(64) } },
   }
   assert.notEqual(cachesKey(downloaded, root), cachesKey(other, root), 'another downloaded source')
+})
+
+test('the clean-up keeps the release just published and main\'s, and deletes every draft', () => {
+  const published = (tagName: string) => ({ tagName, isDraft: false })
+  const releases = [
+    published('scenes-orca-1'),
+    published('site-caches-new'),
+    published('site-caches-main'),
+    published('site-caches-old'),
+    published('site-caches-branch'),
+    { tagName: 'site-caches-cut', isDraft: true },
+  ]
+  const names = (kept: (string | null)[]) =>
+    releasesToDelete(releases, kept).map(({ tagName }) => tagName)
+  assert.deepEqual(names(['site-caches-new', 'site-caches-main']), [
+    'site-caches-old',
+    'site-caches-branch',
+    'site-caches-cut',
+  ])
+  // Main's key is the one just published, or main publishes none yet.
+  const all = ['site-caches-main', 'site-caches-old', 'site-caches-branch', 'site-caches-cut']
+  assert.deepEqual(names(['site-caches-new', 'site-caches-new']), all)
+  assert.deepEqual(names(['site-caches-new', null]), all)
 })
