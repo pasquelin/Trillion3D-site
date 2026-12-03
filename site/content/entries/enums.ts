@@ -15,24 +15,40 @@ copyMatrix4(nodeTransform, IDENTITY_MATRIX4); // reset, no allocation`,
     id: 'DiagnosticMode',
     valueNames: [
       "'beauty'",
-      "'wireframe'",
+      "'xray'",
+      "'triangles'",
       "'clusters'",
       "'lod'",
+      "'hlod'",
       "'screen-error'",
       "'materials'",
       "'visibility'",
-      "'pages'",
       "'texture-mip'",
       "'overdraw'",
+      "'frame-difference'",
+      "'reflections'",
+      "'shadows'",
+      "'lighting'",
+      "'no-temporal-aa'",
+      "'taa-input'",
+      "'taa-rejection'",
+      "'taa-validity'",
+      "'taa-flicker'",
+      "'taa-shading'",
+      "'taa-reprojection'",
+      "'taa-motion'",
+      "'taa-thin'",
+      "'taa-responsive'",
     ],
     example: `import { DIAGNOSTICS } from 'trillion3d';
 
 world.diagnostic.mode = 'clusters';
+world.diagnostic.mode = 'hlod'; // white near, then blue, yellow, purple, cyan: HLOD 0 to 3
 console.log(DIAGNOSTICS['overdraw']); // { available: false, reason: 'No fragment counter' }`,
   },
   {
     id: 'LodQualityId',
-    valueNames: ["'source'", "'high'", "'balanced'", "'adaptive'"],
+    valueNames: ["'source'", "'high'", "'balanced'"],
     example: `import { LOD_QUALITY, lodQuality } from 'trillion3d';
 
 const { pixelError } = lodQuality('balanced'); // 4; an unknown id throws

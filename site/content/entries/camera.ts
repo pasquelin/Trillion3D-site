@@ -19,8 +19,8 @@ perspectiveProjection(projection, 50, canvas.width / canvas.height, 0.1, 1);`,
     id: 'updateCameraFrame',
     replaces: 'Frustum.setFromProjectionMatrix',
     proof: 'bench Frustum.setFromProjectionMatrix (×1.6 on the side planes)',
-    example: `updateCameraFrame(frame, projection, world, 2000);
-// frame.viewProjection feeds the GPU, frame.planes the culling`,
+    example: `updateCameraFrame(frame, projection, world);
+// frame.viewProjection feeds the GPU, frame.planes the culling: no far plane, distance alone never culls`,
   },
   {
     id: 'worldToRenderOrigin',
@@ -49,8 +49,7 @@ export const HOST_CAMERA: EntryNote[] = [
   },
   {
     id: 'readCameraWorld',
-    proof:
-      'packages/sdk-browser/src/camera/world.test.ts under a hostile rig; tests/integration/engine-without-three.test.ts',
+    proof: 'packages/sdk-browser/src/camera/worldHostileRig.test.ts under a hostile rig',
   },
   {
     id: 'holdCameraWorld',

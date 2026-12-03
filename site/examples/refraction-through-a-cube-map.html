@@ -1,0 +1,277 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Refraction through a cube map</title>
+    <meta name="thumbnail" content="12" />
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #1f2630;
+      }
+      canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+      }
+      p {
+        position: absolute;
+        bottom: 0;
+        right: 0;
+        margin: 0.5rem;
+        color: #fff;
+        font: 12px system-ui;
+        text-shadow: 0 1px 3px #000;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+    <p data-words="credit"></p>
+    <script type="module">
+      import { createWorld, geometry, material, object, math, texture, side, loader } from '../runtime/engine.js';
+      import { controls, panoramaDirection, luminance, srgbByte } from '../runtime/kit.js';
+
+      // GLASS THAT BENDS A PLACE. A ray that enters a glass ball turns at its surface by the index of
+      // refraction, crosses it, turns again on the way out and meets the place far behind it, in a
+      // direction the straight line never looked: the ball shows the place upside down and drawn
+      // in. Two of the engine's images are laid side by side, the path tracer beside
+      // the real-time image (`pathTracingWiperMode`: the path tracer right of the view's middle).
+      //  - Left, the real-time glass (`material.meshPhysical` with `transmission` and `ior`): the
+      //    screen's own image behind it, shifted by its normal and its index — a lens that only
+      //    nudges what lies right behind it, and shows nothing the screen did not draw.
+      //  - Right, the path tracer (`pathTracing`): each ray followed into the glass, through it and
+      //    out (its rough dielectric, `pathTracing/glassWgsl.ts`, reflecting or refracting by the
+      //    Fresnel term), until it leaves the scene and reads the sky light's cube along the
+      //    direction it bent to. A ray refracted into a glass still counts as the camera's, so the
+      //    cube it meets is seen as the camera would see it (`pathTracingVisibleLights` 2: the sky).
+      // It gathers samples while the view stands still, then denoises the last (a small red bar at
+      // the bottom of the view counts them until they are all in); a drag starts it again.
+      const world = createWorld('view', {
+        controls: 'orbit',
+        pathTracing: true,
+        pathTracingWiperMode: true,
+        pathTracingSamplesPerPixel: 256,
+        pathTracingMaxBounces: 12,
+        pathTracingVisibleLights: 2,
+      });
+      world.scene.background = math.color('#000000');
+      world.camera.fov = 40;
+      world.camera.far = 1000;
+
+      // Three photographs of every direction at once, Radiance .hdr files of 1024 × 512 whose pixels
+      // are light itself, the ones `lit-by-an-hdr-image` lights its objects with.
+      const PLACES = ['sunset', 'plains', 'harbour'];
+
+      // THE FILE: a few lines of text, then rows of four bytes a pixel — red, green, blue and a
+      // shared exponent (RGBE), the value the byte times 2^(e − 136) — each row run-length coded
+      // channel by channel: a count over 128 repeats the next byte, under it copies that many.
+      function decodeHdr(buffer) {
+        const bytes = new Uint8Array(buffer);
+        let at = 0;
+        const line = () => {
+          let text = '';
+          while (at < bytes.length && bytes[at] !== 10) text += String.fromCharCode(bytes[at++]);
+          at++;
+          return text;
+        };
+        if (!line().startsWith('#?')) throw new Error('not a Radiance file');
+        while (line() !== '');
+        const [, height, width] = /-Y (\d+) \+X (\d+)/.exec(line()).map(Number);
+        const pixels = new Float32Array(width * height * 3), row = new Uint8Array(width * 4);
+        for (let y = 0; y < height; y++) {
+          if (bytes[at] !== 2 || bytes[at + 1] !== 2) throw new Error('only run-length rows are read here');
+          at += 4;
+          for (let channel = 0; channel < 4; channel++)
+            for (let x = 0; x < width; ) {
+              let count = bytes[at++];
+              if (count > 128) {
+                count -= 128;
+                const value = bytes[at++];
+                while (count--) row[(x++) * 4 + channel] = value;
+              } else while (count--) row[(x++) * 4 + channel] = bytes[at++];
+            }
+          for (let x = 0; x < width; x++) {
+            const e = row[x * 4 + 3], scale = e ? 2 ** (e - 136) : 0, out = (y * width + x) * 3;
+            pixels[out] = row[x * 4] * scale;
+            pixels[out + 1] = row[x * 4 + 1] * scale;
+            pixels[out + 2] = row[x * 4 + 2] * scale;
+          }
+        }
+        return { width, height, pixels };
+      }
+
+      // THE CUBE the sky light holds (`SkyLightCubemap`): six square faces of linear colours,
+      // `+x, −x, +y, −y, +z, −z`, each row by row from its top-left corner, looked up by the scene's
+      // own direction. 256 texels a face, a texel about the size of a pixel of the panorama.
+      const SIDE = 256;
+      const FACES = [
+        (s, t) => [1, -t, -s],
+        (s, t) => [-1, -t, s],
+        (s, t) => [s, 1, t],
+        (s, t) => [s, -1, -t],
+        (s, t) => [s, -t, 1],
+        (s, t) => [-s, -t, -1],
+      ];
+      // The face a direction leaves the cube through (its largest axis), and its (`s`, `t`) there.
+      function onCube(x, y, z) {
+        const ax = Math.abs(x), ay = Math.abs(y), az = Math.abs(z);
+        if (ax >= ay && ax >= az) return x > 0 ? [0, -z / ax, -y / ax] : [1, z / ax, -y / ax];
+        if (ay >= az) return y > 0 ? [2, x / ay, z / ay] : [3, x / ay, -z / ay];
+        return z > 0 ? [4, x / az, -y / az] : [5, -x / az, -y / az];
+      }
+      // The solid angle of each texel of a face, exactly, from its corners on the face one unit away.
+      const corner = (s, t) => Math.atan2(s * t, Math.hypot(s, t, 1));
+      const SOLID = new Float64Array(SIDE * SIDE);
+      for (let row = 0; row < SIDE; row++)
+        for (let column = 0; column < SIDE; column++) {
+          const s0 = (column / SIDE) * 2 - 1, s1 = ((column + 1) / SIDE) * 2 - 1, t0 = (row / SIDE) * 2 - 1, t1 = ((row + 1) / SIDE) * 2 - 1;
+          SOLID[row * SIDE + column] = corner(s1, t1) - corner(s0, t1) - corner(s1, t0) + corner(s0, t0);
+        }
+
+      // A PLACE: its cube and the picture the dome shows. The panorama's pixel at (u, v) looks along
+      // the kit's `panoramaDirection`, as the dome's sphere lays its picture. Each texel reads the
+      // panorama bilinearly at its own direction, the brightest pixels — a sun's disc, a lamp —
+      // cut down to a threshold first; what they held above it is then added whole to the texel
+      // their direction falls in, over the solid angle it covers, so that a sun of a few pixels is
+      // neither caught twice nor missed by the texels' centres.
+      function study({ width, height, pixels }) {
+        const area = (y) => Math.sin(((y + 0.5) / height) * Math.PI) * (Math.PI / height) * ((2 * Math.PI) / width);
+        const sorted = [];
+        let brightest = 0;
+        for (let i = 0; i < pixels.length; i += 3) {
+          const l = luminance(pixels, i);
+          brightest = Math.max(brightest, l);
+          if ((i / 3) % 7 === 0) sorted.push(l);
+        }
+        sorted.sort((a, b) => a - b);
+        const typical = sorted[Math.floor(sorted.length * 0.5)], high = sorted[Math.floor(sorted.length * 0.995)];
+        const threshold = Math.max(high * 8, brightest * 0.05), cut = new Float32Array(pixels), bright = [];
+        for (let y = 0; y < height; y++)
+          for (let x = 0; x < width; x++) {
+            const i = (y * width + x) * 3, l = luminance(pixels, i);
+            if (l < threshold) continue;
+            const above = 1 - threshold / l;
+            bright.push(...panoramaDirection((x + 0.5) / width, (y + 0.5) / height));
+            for (let c = 0; c < 3; c++) {
+              cut[i + c] = pixels[i + c] * (1 - above);
+              bright.push(pixels[i + c] * above * area(y));
+            }
+          }
+        const texels = new Float32Array(6 * SIDE * SIDE * 3);
+        let at = 0;
+        for (const face of FACES)
+          for (let row = 0; row < SIDE; row++)
+            for (let column = 0; column < SIDE; column++) {
+              const [x, y, z] = face(((column + 0.5) / SIDE) * 2 - 1, ((row + 0.5) / SIDE) * 2 - 1), length = Math.hypot(x, y, z);
+              let u = Math.atan2(z, x) / (2 * Math.PI);
+              u -= Math.floor(u);
+              const v = Math.acos(y / length) / Math.PI;
+              const fx = u * width - 0.5, fy = Math.min(Math.max(v * height - 0.5, 0), height - 1);
+              const x0 = Math.floor(fx), y0 = Math.floor(fy), ax = fx - x0, ay = fy - y0;
+              const xa = (x0 + width) % width, xb = (x0 + 1) % width, ya = y0, yb = Math.min(y0 + 1, height - 1);
+              for (let c = 0; c < 3; c++)
+                texels[at++] =
+                  (cut[(ya * width + xa) * 3 + c] * (1 - ax) + cut[(ya * width + xb) * 3 + c] * ax) * (1 - ay) +
+                  (cut[(yb * width + xa) * 3 + c] * (1 - ax) + cut[(yb * width + xb) * 3 + c] * ax) * ay;
+            }
+        for (let k = 0; k < bright.length; k += 6) {
+          const [face, across, down] = onCube(bright[k], bright[k + 1], bright[k + 2]);
+          const column = Math.min(Math.floor(((across + 1) / 2) * SIDE), SIDE - 1), row = Math.min(Math.floor(((down + 1) / 2) * SIDE), SIDE - 1);
+          const texel = row * SIDE + column, base = (face * SIDE * SIDE + texel) * 3;
+          for (let c = 0; c < 3; c++) texels[base + c] += bright[k + 3 + c] / SOLID[texel];
+        }
+        // The picture the dome shows: divided by a bright level and stored in 8-bit sRGB, the dome
+        // multiplying it back by its `emissiveIntensity`, radiance again on screen.
+        const canvas = document.createElement('canvas');
+        canvas.width = width;
+        canvas.height = height;
+        const brush = canvas.getContext('2d'), image = brush.createImageData(width, height), level = high * 1.5;
+        for (let k = 0, n = width * height; k < n; k++) {
+          for (let c = 0; c < 3; c++) image.data[k * 4 + c] = srgbByte(pixels[k * 3 + c] / level);
+          image.data[k * 4 + 3] = 255;
+        }
+        brush.putImageData(image, 0, 0);
+        return { cube: { size: SIDE, texels }, map: texture.canvas(canvas), level, typical };
+      }
+
+      // THE DOME: the same picture on a great sphere seen from inside, for the real-time image,
+      // which draws no sky light: a sky light lights, it is not seen. It is left out of every
+      // traced ray (`visibleInRayTracing` false), so that the path tracer, past the glass and past
+      // the dome alike, reads the sky light's cube itself.
+      const dome = object.mesh(geometry.sphere(400, 128, 64), material.meshLambert({ color: '#000000', emissive: '#ffffff', side: side.back }));
+      dome.castShadow = false;
+      dome.visibleInRayTracing = false;
+      world.scene.add(dome);
+
+      // THE GLASS: three solid pieces of one clear glass (`transmission` 1, `ior`, and a
+      // `thickness` above zero: a solid the path tracer crosses, not a pane with no inside), a
+      // ball in the middle, astride the line between the two images, a knot on either side — one
+      // drawn in real time, its twin by the path tracer.
+      const glass = material.meshPhysical({ color: '#ffffff', metalness: 0, roughness: 0, transmission: 1, ior: 1.5, thickness: 1 });
+      const ball = object.mesh(geometry.sphere(0.6, 128, 64), glass);
+      world.scene.add(ball);
+      for (const x of [-1.75, 1.75]) {
+        const knot = object.mesh(geometry.torusKnot(0.38, 0.13, 256, 32), glass);
+        knot.position.set(x, 0, 0);
+        knot.rotation.set(0.35, x > 0 ? -0.5 : 0.5, 0);
+        world.scene.add(knot);
+      }
+
+      world.camera.position.set(0, 0.55, 4.9);
+      world.controls.target.set(0, 0, 0);
+      world.controls.minDistance = 2.4;
+      world.controls.maxDistance = 9;
+
+      const studied = {};
+      // A picture asked for twice loads once; a failed load is forgotten.
+      const read = (name) =>
+        (studied[name] ??= loader
+          .file(`../assets/examples/lit-by-an-hdr-image/${name}.hdr`, 'arraybuffer')
+          .then((bytes) => study(decodeHdr(bytes)))
+          .catch((error) => {
+            delete studied[name];
+            throw error;
+          }));
+
+      // THE SKY LIGHT (`world.scene.sky`, its `skyLight` part): no capture of the scene (`realTimeCapture` false) but the cube the page gives
+      // (`sourceType` 'specifiedCubemap', `cubemap`), held at 256 texels a face
+      // (`cubemapResolution`). It lights the real-time image — the glass's reflections, read along
+      // their direction — and it is the path tracer's sky, resampled into its table of directions.
+      // Nothing else of the sky module is on: no air, no sun, no cloud, no fog.
+      let shown = null;
+      controls(
+        { place: PLACES, ior: [1, 2.4, 1.5, 0.01], roughness: [0, 0.4, 0, 0.01], exposure: [-3, 3, 0, 0.1] },
+        async (values, key) => {
+          if (key === undefined || key === 'place') {
+            const name = values.place, place = await read(name);
+            // A later choice wins over a slower load that ends after it.
+            if (name !== values.place) return;
+            world.scene.sky = {
+              atmosphere: false,
+              sun: false,
+              clouds: false,
+              heightFog: false,
+              skyLight: { realTimeCapture: false, sourceType: 'specifiedCubemap', cubemap: place.cube, cubemapResolution: SIDE },
+            };
+            dome.material.emissiveMap = place.map;
+            dome.material.emissiveIntensity = place.level;
+            shown = place;
+          }
+          // `ior`: how sharply the light turns at the glass — 1 not at all (the glass only
+          // reflects), 1.33 water, 1.5 window glass, 2.4 diamond. `roughness`: frosted glass, the
+          // path tracer's rays spread round the bent direction. Each change starts the path
+          // tracer's samples again.
+          glass.ior = values.ior;
+          glass.roughness = values.roughness;
+          // The exposure from the picture's middle grey, as a camera metering the place.
+          if (shown) world.exposure = (0.18 / shown.typical) * 2 ** values.exposure;
+          world.invalidate();
+        },
+      );
+      addEventListener('pagehide', () => world.dispose(), { once: true });
+    </script>
+  </body>
+</html>

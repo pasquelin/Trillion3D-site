@@ -1,0 +1,219 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Culling boxes in a batch</title>
+    <meta name="thumbnail" content="4" />
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #141821;
+      }
+      canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+    <script type="module">
+      import { batch, camera, createWorld, geometry, helper, light, material, math, object } from '../runtime/engine.js';
+      import { controls, language, onClick, pointerOnPlane, readout, seeded, words } from '../runtime/kit.js';
+      const say = words();
+
+      // One idea: thousands of boxes judged at once. Three calls of the engine's `batch` family work
+      // on flat arrays of numbers instead of a loop over objects: every placement composed in one
+      // call (`batch.composeMatrix4`), every centre carried into the world by one matrix
+      // (`batch.transformPoints`), every box tested against a camera's six planes
+      // (`batch.frustumKeepsBox`). The engine culls what it draws by itself; this is for what the
+      // page decides — here, which boxes a lookout on its mast can see. Those are lit.
+      const MOST = 10000, FIELD = 24, NEAR = 3;
+
+      const world = createWorld('view', { controls: 'orbit' });
+      world.exposure = 1;
+      world.scene.background = math.color('#141821');
+      world.scene.add(
+        light.hemisphere({ color: '#c9d6ff', groundColor: '#2a2622', intensity: 1.1 }),
+        light.directional({ color: '#fff1dc', intensity: 2.6, position: [-12, 20, 9], castShadow: true }),
+      );
+
+      // The field: a dark disc that turns slowly, the boxes standing on it. The mast in its middle
+      // does not turn.
+      const field = object.group();
+      const disc = object.mesh(geometry.cylinder(FIELD + 1, FIELD + 1, 0.2, 96), material.meshStandard({ color: '#262b36', roughness: 0.9 }));
+      disc.position.y = -0.1;
+      field.add(disc);
+      const steel = material.meshStandard({ color: '#9aa3b2', roughness: 0.4, metalness: 0.6 });
+      const mast = object.mesh(geometry.cylinder(0.12, 0.2, 3, 12), steel);
+      mast.position.y = 1.5;
+      const head = object.mesh(geometry.box(0.5, 0.32, 0.6), steel);
+      head.position.y = 3.1;
+      world.scene.add(field, mast, head);
+
+      // Ten thousand boxes, the same on every run (`seeded`), spread evenly over the ring from 3 m
+      // to the edge: a position, a turn about the vertical and three sizes each, in flat arrays.
+      const random = seeded(11);
+      const places = new Float32Array(MOST * 3), turns = new Float32Array(MOST * 4), sizes = new Float32Array(MOST * 3);
+      // How far a box reaches across the ground from its centre, whatever it is turned to: half its
+      // diagonal. With its half-height, its bounds once it stands in the world.
+      const across = new Float32Array(MOST);
+      for (let i = 0; i < MOST; i++) {
+        const out = Math.sqrt(NEAR * NEAR + random() * (FIELD * FIELD - NEAR * NEAR)), way = random() * Math.PI * 2, yaw = random() * Math.PI;
+        const wide = 0.25 + random() * 0.45, high = 0.25 + random() * 1.6, deep = 0.25 + random() * 0.45;
+        places.set([Math.cos(way) * out, high / 2, Math.sin(way) * out], i * 3);
+        turns.set([0, Math.sin(yaw / 2), 0, Math.cos(yaw / 2)], i * 4);
+        sizes.set([wide, high, deep], i * 3);
+        across[i] = Math.hypot(wide, deep) / 2;
+      }
+
+      // Two instanced meshes on the field: every box in grey, and the kept ones over them, a touch
+      // larger and lit. The grey placements are composed once, straight into the mesh's matrices
+      // (`instanceMatrix.array`, sixteen numbers a placement): T · R · S for all ten thousand.
+      const grey = object.instanced(geometry.box(1, 1, 1), material.meshStandard({ color: '#59606e', roughness: 0.8 }), MOST);
+      const lit = object.instanced(geometry.box(1.08, 1.08, 1.08), material.meshStandard({ color: '#ffb547', emissive: '#ff9d2e', emissiveIntensity: 1.2, roughness: 0.5 }), MOST);
+      batch.composeMatrix4(grey.instanceMatrix.array, places, turns, sizes, MOST);
+      grey.instanceMatrix.needsUpdate = true;
+      lit.count = 0;
+      field.add(grey, lit);
+
+      // The lookout: a camera of its own on the mast, its view drawn as a guide (`helper.camera`).
+      const lookout = camera.perspective({ fov: 55, near: 0.5, far: 20, aspect: 16 / 9 });
+      lookout.position.set(0, 3.1, 0);
+      let outline = null;
+      function outlineLookout() {
+        lookout.fov = ui.fov;
+        lookout.far = ui.range;
+        outline?.remove();
+        outline = world.guides.add(helper.camera(lookout), { width: 2 });
+      }
+
+      // Its six planes, from its view and projection (`math.frustum`). The engine's projection has
+      // no far plane — a point at any distance ahead is in view —, so the page writes the lookout's
+      // range in the far plane's slot itself (`planes`, four numbers a plane, slot 4): kept where
+      // `a·x + b·y + c·z + d ≥ 0`, its normal pointing back along the lookout's +z.
+      const frustum = math.frustum(), viewProjection = math.matrix4();
+      function planes() {
+        lookout.rotation.set(-0.14, yaw, 0, 'YXZ');
+        head.rotation.set(0, yaw, 0);
+        lookout.updateMatrixWorld();
+        frustum.setFromProjectionMatrix(viewProjection.multiplyMatrices(lookout.projectionMatrix, lookout.matrixWorldInverse));
+        const e = lookout.matrixWorld.elements, p = frustum.planes;
+        p.set([e[8], e[9], e[10], ui.range - (e[8] * e[12] + e[9] * e[13] + e[10] * e[14])], 16);
+      }
+
+      // Each frame: the field's matrix carries every centre into the world in one call; each box's
+      // bounds are its centre give or take its reach (six numbers: the lowest corner, the highest);
+      // one call marks each box kept (1) or dropped (0). The kept placements are copied to the
+      // front of the lit mesh, and only that run is told written (`addUpdateRange(start, count)`,
+      // counted in numbers), not its ten thousand places.
+      const centres = new Float32Array(MOST * 3), boxes = new Float32Array(MOST * 6), kept = new Uint8Array(MOST);
+      let spent = 0;
+      function cull() {
+        const count = ui.boxes;
+        field.updateMatrixWorld();
+        batch.transformPoints(centres, places, field.matrixWorld, count);
+        for (let i = 0; i < count; i++) {
+          const c = i * 3, b = i * 6, reach = across[i], half = sizes[c + 1] / 2;
+          boxes[b] = centres[c] - reach;
+          boxes[b + 1] = centres[c + 1] - half;
+          boxes[b + 2] = centres[c + 2] - reach;
+          boxes[b + 3] = centres[c] + reach;
+          boxes[b + 4] = centres[c + 1] + half;
+          boxes[b + 5] = centres[c + 2] + reach;
+        }
+        planes();
+        const start = performance.now();
+        batch.frustumKeepsBox(kept, frustum, boxes, count);
+        spent += (performance.now() - start - spent) * 0.1;
+        const from = grey.instanceMatrix.array, to = lit.instanceMatrix.array;
+        let shown = 0;
+        for (let i = 0; i < count; i++) {
+          if (!kept[i]) continue;
+          for (let k = 0; k < 16; k++) to[shown * 16 + k] = from[i * 16 + k];
+          shown++;
+        }
+        lit.count = shown;
+        if (shown) {
+          lit.instanceMatrix.addUpdateRange(0, shown * 16);
+          lit.instanceMatrix.needsUpdate = true;
+        }
+        line(say('kept', { kept: number.format(shown), all: number.format(count), ms: thousandths.format(spent) }));
+        world.invalidate();
+      }
+
+      const ui = controls({
+        boxes: [1000, MOST, 4000, 500],
+        fov: [20, 110, 55, 1],
+        range: [5, 40, 20, 1],
+        moving: true,
+        reset: () => reset(),
+      }, (values, key) => {
+        grey.count = values.boxes;
+        if (key === 'fov' || key === 'range') outlineLookout();
+        if (key) cull();
+      });
+      const line = readout('kept');
+      // Numbers in the reader's language; the test's time smoothed over the last frames.
+      const number = new Intl.NumberFormat(language()), thousandths = new Intl.NumberFormat(language(), { minimumFractionDigits: 3, maximumFractionDigits: 3 });
+
+      // Where it looks: a sweep about the way it was aimed, while the field turns under it. Its
+      // turn about the vertical faces it toward a point (x, z) of the ground at atan2(−x, −z): a
+      // camera looks down its −z. At first, toward the right of the view.
+      const AIM = Math.atan2(-14, -6);
+      let aim = AIM, sweep = 0, turn = 0, yaw = AIM;
+      outlineLookout();
+      cull();
+      // Turning or still, the panel's switch set to match (the kit's open shadow layer).
+      function move(on) {
+        ui.moving = on;
+        const toggle = document.querySelector('[data-example-overlay]')?.shadowRoot?.querySelector('[data-rows] input[type=checkbox]');
+        if (toggle) toggle.checked = on;
+      }
+      function reset() {
+        aim = yaw = AIM;
+        sweep = turn = 0;
+        field.rotation.y = 0;
+        move(true);
+        cull();
+      }
+
+      // A click on the ground aims the lookout there and holds it; Space turns or stops; R resets.
+      onClick(world.canvas, (event) => {
+        const spot = pointerOnPlane(world, event);
+        if (!spot) return;
+        aim = yaw = Math.atan2(-spot[0], -spot[1]);
+        sweep = 0;
+        move(false);
+        cull();
+      });
+      addEventListener('keydown', (event) => {
+        if (event.repeat) return;
+        if (event.code === 'Space') {
+          event.preventDefault();
+          move(!ui.moving);
+        } else if (event.code === 'KeyR') reset();
+      });
+
+      world.camera.position.set(-4, 24, 30);
+      world.controls.target.set(0, 0, -2);
+      world.controls.minDistance = 8;
+      world.controls.maxDistance = 70;
+      world.controls.maxPolarAngle = Math.PI / 2 - 0.08;
+      addEventListener('pagehide', () => world.dispose(), { once: true });
+
+      // From the first frame the field turns and the lookout sweeps: the lit wedge follows its view.
+      world.onFrame(({ delta }) => {
+        if (!ui.moving) return;
+        sweep += delta * 0.5;
+        turn += delta * 0.05;
+        yaw = aim + Math.sin(sweep) * 0.8;
+        field.rotation.y = turn;
+        cull();
+      });
+    </script>
+  </body>
+</html>

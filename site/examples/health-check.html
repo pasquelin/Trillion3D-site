@@ -23,23 +23,40 @@
         color: #1f2a37;
         font: 12px system-ui;
       }
+      p.hero {
+        bottom: 1.25rem;
+      }
+      a {
+        color: inherit;
+      }
     </style>
   </head>
   <body>
     <canvas id="view"></canvas>
     <p data-words="credit"></p>
+    <p class="hero">
+      Hero © Alban Pasquelin —
+      <a href="https://polyformproject.org/licenses/noncommercial/1.0.0/">PolyForm Noncommercial 1.0.0</a>.
+    </p>
     <script type="module">
       import { createWorld, geometry, material, object, light, math, texture, filter, side } from '../runtime/engine.js';
       import { animation, vehicle, capability, diagnostic } from '../runtime/engine.js';
       import { announce, controls, leafTexture, matcapBall, physicsReadouts, readout, seeded } from '../runtime/kit.js';
-      import { vehicles, walkingRobot, words } from '../runtime/kit.js';
+      import { vehicles, words } from '../runtime/kit.js';
       import { tour, healthCheck, showVerdict } from '../runtime/kit.js';
 
       // Every feature of the engine in one scene, each built by the kit or the engine as its own
       // example builds it: a compiled valley, the streamed observatory past its far edge and its
-      // sun, a car to drive, a walking robot, a tree of alpha-cut leaves, see-through panes, balls
+      // sun, a car to drive, Hero walking, a tree of alpha-cut leaves, see-through panes, balls
       // in each material, a point light with its shadows, and crates and balls that fall and roll.
       const world = createWorld('view', { controls: 'orbit', physics: true });
+      // What this machine's WebGPU grants, asked of the browser at once, while the models load
+      // (`capability.detect()`): its answer fills four rows of the panel below.
+      const granted = capability.detect();
+      // The scene's own sun lights it with 2400 lux: an incident meter reading E asks for
+      // EV100 = log2(E × 100 / 250), the exposure fixed for it, as `light-in-real-units` reads its sun.
+      const ev100 = Math.log2((2400 * 100) / 250);
+      world.exposure = 1 / (1.2 * 2 ** ev100);
       const say = words();
       // Every frame the camera's tour draws counts toward the verdict of the part it is in; what
       // a backend refuses is said with its reason: a red line, but a limit the backend documents.
@@ -47,12 +64,20 @@
       const check = healthCheck(world, () => flown?.part ?? null);
       const refuse = (reason, documented) => (announce(say('refused'), reason), check.refuse(reason, documented));
       diagnostic.createChannel().observe(({ kind, message }) => kind.includes('refused') && refuse(message));
+      // The background is a luminance like every light here: this blue as the eye sees it under the
+      // exposure the sun asks for.
       world.scene.background = math.color('#bcd3e6');
+      world.scene.background.setRGB(
+        world.scene.background.r / world.exposure,
+        world.scene.background.g / world.exposure,
+        world.scene.background.b / world.exposure,
+      );
       world.camera.far = 600;
-      const [valley, sky, observatory] = await Promise.all([
+      const [valley, sky, observatory, robot] = await Promise.all([
         world.scene.load('../assets/examples/terrain/cache/native/full/manifest.json'),
         fetch('../assets/gallery/signature-architecture/source/sky.json').then((response) => response.json()),
         world.scene.load('../assets/gallery/signature-architecture/cache/native/full/manifest.json'),
+        world.scene.load('../assets/examples/hero/cache/native/full/manifest.json'),
       ]);
 
       // The car of `drive-a-car`, parked on the valley once the physics has streamed it in; the
@@ -97,11 +122,17 @@
       const stage = object.group();
       stage.position.set(x, top, z);
       world.scene.add(plinth, stage);
-      stage.add(light.point({ color: '#ffd9a8', intensity: 60, distance: 14, castShadow: true, position: [0, 5, 0] }));
+      stage.add(light.point({ color: '#ffd9a8', intensity: 60, intensityUnits: 'candelas', distance: 14, castShadow: true, position: [0, 5, 0] }));
 
-      // The robot walks and waves round the middle, its clips blended on one mixer.
-      const { robot, actions, walkRound } = walkingRobot({ geometry, material, object, animation });
-      actions.dance.weight = 0;
+      // Hero, the robot of Trillion3D, walks round the middle and waves: its walk held where the
+      // page walks it (its root motion taken out), its wave in a layer over its right arm and head.
+      const clips = Object.fromEntries(robot.animations.map((clip) => [clip.name, clip]));
+      if (!clips.walk || !clips.wave) throw new Error('Hero must keep its walk and its wave');
+      const mixer = animation.createMixer(robot);
+      mixer.rootBone = 'Root';
+      mixer.clipAction(clips.walk).rootMotion = true;
+      mixer.play(clips.walk);
+      Object.assign(mixer.play(clips.wave), { layer: 1, bones: ['RightShoulder', 'Neck'] });
       stage.add(robot);
 
       // A tree: a trunk and a crown of leaves, each one rectangle cut to its outline by `alphaTest`.
@@ -165,9 +196,30 @@
       const ui = controls({ drive: false, drop, reset: () => park(driven, start) }, ({ drive }) => {
         world.controls.kind = drive ? 'vehicle' : 'orbit';
         if (drive) flown?.stop();
-      }, world);
+      });
       physicsReadouts(world, ['bodies', 'step']);
-      const drawn = readout('renderer');
+      // WHAT THIS MACHINE GRANTS, as `capability.detect()` read it from a WebGPU adapter of its own,
+      // apart from the world's device. Its tier: `'full'`, an adapter with GPU timestamps
+      // (`timestamp-query`) — the GPU times this check and every stats panel read —, or
+      // `'degraded'`, one without them, which draws the same images untimed. Then three of the
+      // features it offers (`features`), which the engine asks its device for when the adapter has
+      // them: `subgroups` and `shader-f16`, which its kernels use where they can (a subgroup vote, a
+      // 16-bit float), each written a second way without them for the same result; and
+      // `texture-compression-bc`, without which the compiled models' textures, cooked as BC7 or BC5
+      // blocks, are decoded to RGBA8 in a page worker and take four times the memory. A machine that
+      // grants no WebGPU (`'unavailable'`) never reaches these rows: no world opens there, and the
+      // page shows the engine's refusal (`WEBGPU_UNAVAILABLE`) in place of an image.
+      const tier = readout('webgpu'),
+        subgroups = readout('subgroups'),
+        halfFloats = readout('halfFloats'),
+        blocks = readout('bcTextures');
+      granted.then(({ tier: reached, features }) => {
+        const has = (name) => say(features.includes(name) ? 'yes' : 'no');
+        tier(say(reached));
+        subgroups(has('subgroups'));
+        halfFloats(has('shader-f16'));
+        blocks(say(features.includes('texture-compression-bc') ? 'bcSampled' : 'bcDecoded'));
+      });
       world.camera.position.set(70, 45, 70);
       world.controls.target.set(0, 0, -20);
 
@@ -192,13 +244,15 @@
         if (reason) refuse(reason, true);
         showVerdict(check.verdict(), say);
       });
-      // The path drawing the world, known once its first frame is drawn.
-      const shown = world.onFrame(() => (shown(), drawn(world.renderer)));
 
+      // Round a circle of 2.4 m at its walk's pace (0.8 m/s), facing along it. All three angles at
+      // once: the engine may hand back an equivalent (π, y, π) form past ±90°.
+      const RADIUS = 2.4;
       let heading = 0;
       world.beforeFrame(({ delta }) => {
-        heading = (heading + delta * 0.35) % (Math.PI * 2);
-        walkRound(heading, 2.4);
+        heading = (heading + (delta * 0.8) / RADIUS) % (Math.PI * 2);
+        robot.position.set(Math.sin(heading) * RADIUS, 0, Math.cos(heading) * RADIUS);
+        robot.rotation.set(0, heading + Math.PI / 2, 0);
         if (ui.drive) chase(driven, delta);
       });
     </script>

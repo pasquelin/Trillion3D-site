@@ -31,12 +31,8 @@
   <body>
     <canvas id="view"></canvas>
     <p>
-      CesiumMan © 2017 Cesium —
-      <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>.
-      <a
-        href="https://github.com/KhronosGroup/glTF-Sample-Assets/blob/main/LICENSES/LicenseRef-LegalMark-Cesium.txt"
-        >Cesium logo notice</a
-      >.
+      Hero © Alban Pasquelin —
+      <a href="https://polyformproject.org/licenses/noncommercial/1.0.0/">PolyForm Noncommercial 1.0.0</a>.
     </p>
     <script type="module">
       import {
@@ -52,10 +48,11 @@
       import { controls } from '../runtime/kit.js';
 
       const world = createWorld('view', { controls: 'orbit' });
+      world.exposure = 1;
       const sky = math.color('#8fb4d8');
       world.scene.background = sky;
       // A stage that takes his shadow, its rim lost in a fog of the sky's colour.
-      world.scene.fog = { color: sky, near: 6, far: 13 };
+      world.scene.sky = { atmosphere: false, sun: false, skyLight: false, clouds: false, heightFog: { color: sky.toArray(), near: 6, far: 13 } };
       world.effects.add(effect.bloom({ intensity: 0.06 }));
       const stage = object.mesh(
         geometry.cylinder(8, 8, 0.1, 96),
@@ -73,29 +70,31 @@
         light.hemisphere({ intensity: 1.1, color: '#cfe4ff', groundColor: '#6b4c34' }),
       );
 
-      // The base: the file's walk, played as it is.
-      const model = await world.scene.load(
-        '../assets/examples/cesium-man/cache/native/full/manifest.json',
-      );
-      const walk = model.animations[0];
-      if (!walk) throw new Error('The compiled sample must retain its animation');
+      // The base: the file's walk, played as it is, on the spot: its root motion, carried at its
+      // feet (`Root`), taken out of the pose.
+      const model = await world.scene.load('../assets/examples/hero/cache/native/full/manifest.json');
+      const walk = model.animations.find(({ name }) => name === 'walk');
+      if (!walk) throw new Error('Hero must keep its walk');
       const mixer = animation.createMixer(model);
-      const base = mixer.clipAction(walk).play();
+      mixer.rootBone = 'Root';
+      const base = mixer.clipAction(walk);
+      base.rootMotion = true;
+      base.play();
 
       // The layer: a clip of the spine and the neck alone, keyed by hand. An additive action adds
       // how far each key turns from its first one on top of the walk: a slouch and a sway from
-      // side to side the walk never had. Both bones turn about their own axes, `y` across the
+      // side to side the walk never had. Both bones turn about their own axes, `x` across the
       // body (a lean forward), `z` along the way it faces (a roll to the side).
-      const turn = (lean, roll) => math.quaternion().setFromEuler(math.euler(0, lean, roll)).toArray();
+      const turn = (lean, roll) => math.quaternion().setFromEuler(math.euler(lean, 0, roll)).toArray();
       const track = ([bone, lean, roll]) => {
         if (!model.getObjectByName(bone)) throw new Error(`The sample must keep the bone ${bone}`);
         const poses = [turn(0, 0), turn(lean, roll), turn(lean, 0), turn(lean, -roll), turn(0, 0)];
         return animation.quaternionTrack(`${bone}.quaternion`, [0, 1, 2, 3, 4], poses.flat());
       };
       const sway = animation.clip('sway', 4, [
-        ['Skeleton_torso_joint_2', 0.3, 0.22],
+        ['Chest', 0.3, 0.22],
         // The head comes back up a little, so the gaze stays ahead.
-        ['Skeleton_neck_joint_1', -0.15, -0.1],
+        ['Neck', -0.15, -0.1],
       ].map(track));
       const layer = mixer.clipAction(sway);
       layer.blendMode = 'additive';
@@ -128,7 +127,6 @@
           [base.time, layer.time] = times;
           pose();
         },
-        world,
       );
       globalThis.deformationCase = {
         world,

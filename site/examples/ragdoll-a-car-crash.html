@@ -1,0 +1,193 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>A car crash</title>
+    <meta name="thumbnail" content="10" />
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #cfd6de;
+      }
+      canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+      }
+      p {
+        position: absolute;
+        bottom: 0;
+        margin: 0.5rem;
+        color: white;
+        font: 12px system-ui;
+      }
+      a {
+        color: inherit;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+    <p>
+      Hero © Alban Pasquelin —
+      <a href="https://polyformproject.org/licenses/noncommercial/1.0.0/">PolyForm Noncommercial 1.0.0</a>.
+    </p>
+    <script type="module">
+      import { animation, createWorld, geometry, light, material, math, object, ragdollBehaviour, texture, wrap } from '../runtime/engine.js';
+      import { controls, language, onClick, readout, stage, words } from '../runtime/kit.js';
+      const say = words();
+      const number = (value, digits = 1) => value.toLocaleString(language(), { minimumFractionDigits: digits, maximumFractionDigits: digits });
+
+      // One idea: a car crash, belted or not. Hero rides seated in a car (`act('ride')`) driven into
+      // a wall. Strapped in by a lap and a shoulder belt (`act('belt')`: the row `seatBelt`), its
+      // straps hold its hips and chest in the seat while its head and arms whip forward; unstrapped
+      // (the row `ejected`), it goes on as it moved and is thrown out over the front. Both rows
+      // start seated (`from: 'riding'`) and ask the same car and wall (`needs`).
+      const BELTED = ragdollBehaviour('seatBelt'),
+        UNBELTED = ragdollBehaviour('ejected');
+
+      const world = createWorld('view', { controls: 'orbit', physics: true });
+      world.exposure = 1;
+      stage(world, { geometry, light, material, math, object, texture, wrap }, { width: 16, depth: 60 });
+
+      // HERO on its idle clip, facing down the road (−z): the catalogue counts the car's speed and
+      // the wall's distance in its legs (`ragdoll.measures`), and the engine sizes them so.
+      const START = 22;
+      const model = await world.scene.load('../assets/examples/hero/cache/native/full/manifest.json');
+      const clip = (name) => model.animations.find((each) => each.name === name);
+      animation.createMixer(model).clipAction(clip('idle')).play();
+      model.position.set(0, 0, START);
+      model.rotation.y = Math.PI;
+      const ragdoll = await model.ragdoll();
+      ragdoll.getUpClips = { faceUp: clip('getUpFaceUp'), faceDown: clip('getUpFaceDown') };
+      const HEAD = ragdoll.part('head');
+      // What the engine builds for a need is drawn in one look (`look`): the road, the wall and the
+      // car alike, in concrete grey.
+      const concrete = material.meshStandard({ color: '#9a9890', roughness: 0.9 });
+
+      // Waits `seconds` of the world's own time (`onFrame`'s `time`).
+      const after = (seconds) =>
+        new Promise((done) => {
+          let end;
+          const stop = world.onFrame(({ time }) => {
+            if (time >= (end ??= time + seconds)) {
+              stop();
+              done();
+            }
+          });
+        });
+
+      // Back on its mark, nothing built, the view with it: what the engine built taken away
+      // (`staged.dispose()`: the car and what drove it, the road, the wall; Hero's ride and belt let
+      // go of), a staging still going on stopped (`signal`).
+      let staged = null,
+        stop = null,
+        phase = 'ready',
+        top,
+        crashed,
+        carAt;
+      function clear() {
+        stop?.abort();
+        staged?.dispose();
+        staged = null;
+        [top, crashed, carAt] = [0, false, null];
+        model.position.set(0, 0, START);
+        model.rotation.set(0, Math.PI, 0);
+        world.camera.position.set(6.5, 2.6, START + 3.5);
+        world.controls.target.set(0, 0.8, START - 3);
+        return (stop = new AbortController()).signal;
+      }
+      async function reset() {
+        const signal = clear();
+        phase = 'ready';
+        ragdoll.mode = 'animated';
+        await after(0.3);
+        if (!signal.aborted) ragdoll.mode = 'active';
+      }
+
+      // A RUN, staged by the engine (`ragdoll.show` given the world): THE CAR (`vehicle.car`) on its
+      // road, as the rows ask it and sized by Hero's legs — an open cabin about its seat's point, a
+      // thigh behind where Hero stands: a floor, a cushion, a seat back, a dashboard before its
+      // knees, a bonnet, sills —, THE WALL across the road `need.ahead` of its legs before the car;
+      // Hero stood on the car's floor and asked to ride (`act('ride', { object })`): it lets itself
+      // down into the seat (`'seated'`). Then the row the belt asks for shown whole on the car —
+      // belted, its straps buckled where it sits; unbelted, its ride as relaxed as the row's, no
+      // get-up after — and THE DRIVER, the engine's: full throttle to the rows' speed, held there,
+      // and once struck, the brakes.
+      async function drive() {
+        const signal = clear();
+        phase = 'sitting';
+        // Stopped by R or another run (`signal`): nothing shown. Refused — not seated in time —: it
+        // missed its seat, told, and the refusal warned of.
+        const done = await ragdoll.show((ui.belt ? BELTED : UNBELTED).id, {}, undefined, world, { look: { vehicle: concrete }, signal }).catch((error) => {
+          if (signal.aborted) return;
+          console.warn(error);
+          phase = 'missed';
+        });
+        if (signal.aborted) return done?.dispose();
+        if ((staged = done)) phase = 'driving';
+      }
+
+      // The panel: the belt, a run, back on the mark.
+      const ui = controls(
+        {
+          belt: false,
+          drive: () => drive(),
+          reset: () => reset(),
+        },
+        (values, key) => key === 'belt' && drive(),
+      );
+      onClick(world.canvas, () => drive());
+      addEventListener('keydown', (event) => {
+        if (event.repeat) return;
+        if (event.code === 'Space') {
+          event.preventDefault();
+          drive();
+        } else if (event.code === 'KeyR') reset();
+      });
+
+      // Each frame: the view rides along with the car (`staged.object`), its speed read from its body
+      // (`physics.velocity`, m/s); one line of what happens — its speed, then, struck (its speed gone
+      // under half of the most it had), how far its head whipped forward in its belt, the speed it
+      // struck at (that most, `top`), or how far from its seat it was thrown.
+      const status = readout('status');
+      const centre = (part) => math.vector3().fromArray(ragdoll.asset.parts[part.index].center).applyQuaternion(part.quaternion).add(part.position);
+      let headAt = 0,
+        whip = 0;
+      world.onFrame(() => {
+        const car = staged?.object;
+        if (phase !== 'driving' || !car) return status(say(phase));
+        const dz = car.position.z - (carAt ?? car.position.z);
+        carAt = car.position.z;
+        if (dz) {
+          world.camera.position.z += dz;
+          world.controls.target.z += dz;
+        }
+        const speed = car.physics.velocity.length();
+        top = Math.max(top, speed);
+        crashed ||= top > 2 && speed < top / 2;
+        // How far ahead of the seat (along −z) its head stands.
+        const head = car.position.z - centre(HEAD).z;
+        if (!crashed) {
+          [headAt, whip] = [head, 0];
+          return status(say('driving', { kmh: number(speed * 3.6, 0) }));
+        }
+        const hips = ragdoll.parts[0].position;
+        if (!ragdoll.is('seated')) return status(say('thrown', { m: number(Math.hypot(hips.x - car.position.x, hips.z - car.position.z)) }));
+        whip = Math.max(whip, head - headAt);
+        status(say(ui.belt ? 'held' : 'impact', { m: number(whip), kmh: number(top * 3.6, 0) }));
+      });
+      world.controls.minDistance = 2;
+      world.controls.maxDistance = 30;
+      world.controls.maxPolarAngle = Math.PI / 2 - 0.05;
+      addEventListener('pagehide', () => world.dispose(), { once: true });
+
+      // Once by itself, a moment in: unbelted, into the wall.
+      const signal = clear();
+      await after(1.5);
+      if (!signal.aborted) drive();
+    </script>
+  </body>
+</html>

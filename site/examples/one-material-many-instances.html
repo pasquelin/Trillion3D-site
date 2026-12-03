@@ -1,0 +1,152 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>One material, many instances</title>
+    <meta name="thumbnail" content="2" />
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #1d2430;
+      }
+      canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+    <script type="module">
+      import { createWorld, geometry, light, material, math, object, texture, wrap } from '../runtime/engine.js';
+      import { controls, readout, stage, words } from '../runtime/kit.js';
+      const say = words();
+
+      // One parent material and its instances: the parent is a graph
+      // with named parameters, compiled once; each instance (`material.instance(parent, values)`)
+      // writes values of its own over some of them and reads the parent's for the rest, drawn by
+      // the parent's program — nothing compiles for it. A compiled model's placement wears one in
+      // its stead (`model.setMaterial(slot, material)`).
+      const world = createWorld('view', { controls: 'orbit' });
+      world.exposure = 1;
+      stage(world, { geometry, light, material, math, object, texture, wrap }, { width: 12, depth: 8 });
+
+      // The parent: a colour, bands of a second colour round the ball (`stripes` of them, none
+      // at 0), a roughness and a metalness, each a named parameter.
+      const g = material.graph('surface');
+      const tint = g.channel(g.vectorParameter('tint', [0.75, 0.75, 0.72, 1]), 'rgb');
+      const band = g.channel(g.vectorParameter('stripeColor', [0.05, 0.05, 0.06, 1]), 'rgb');
+      const along = g.frac(g.multiply(g.componentMask(g.texCoord(0), 'g'), g.scalarParameter('stripes', 6)));
+      g.output('baseColor', g.if(along, 0.5, band, band, tint));
+      g.output('roughness', g.scalarParameter('roughness', 0.5));
+      g.output('metallic', g.scalarParameter('metallic', 0));
+      const parent = material.meshStandard({ graph: g });
+      // Its roughness written as a value, which the instances read when they write none.
+      g.set('roughness', 0.5);
+
+      // Four instances, each with the values it writes of its own; the rest are the parent's. The
+      // page names them in its own list: an instance takes no write but its parameters'.
+      const named = new Map([[parent, 'parent']]);
+      const instance = (name, values) => {
+        const made = material.instance(parent, values);
+        named.set(made, name);
+        return made;
+      };
+      const instances = [
+        instance('clay', { tint: [0.62, 0.25, 0.13, 1], roughness: 0.85 }),
+        instance('gold', { tint: [1, 0.72, 0.29, 1], metallic: 1, roughness: 0.25, stripes: 0 }),
+        instance('navy', { tint: [0.05, 0.09, 0.3, 1], stripeColor: [0.85, 0.85, 0.8, 1] }),
+        instance('mint', { tint: [0.35, 0.75, 0.55, 1], roughness: 0.35 }),
+      ];
+      const [clay, gold, navy] = instances;
+
+      // A row of shader balls on plinths in front, the parent first; three busts behind on their
+      // pedestals, the same compiled model placed three times.
+      const stone = material.meshStandard({ color: '#8f8b84', roughness: 0.9 });
+      const ballShape = geometry.sphere(0.42, 64, 32);
+      [parent, ...instances].forEach((worn, rank) => {
+        const x = (rank - 2) * 2;
+        const plinth = object.mesh(geometry.box(0.7, 0.5, 0.7), stone);
+        plinth.position.set(x, 0.25, 1.2);
+        const ball = object.mesh(ballShape, worn);
+        ball.name = named.get(worn);
+        ball.position.set(x, 0.92, 1.2);
+        world.scene.add(plinth, ball);
+      });
+      const busts = [];
+      for (const x of [-3, 0, 3]) {
+        const bust = await world.scene.load('../assets/examples/bust/cache/native/full/manifest.json');
+        const { min, max } = bust.bounds;
+        const scale = 0.9 / (max.y - min.y);
+        bust.scale.setScalar(scale);
+        bust.position.set(x - ((min.x + max.x) / 2) * scale, 1 - min.y * scale, -1.6 - ((min.z + max.z) / 2) * scale);
+        const pedestal = object.mesh(geometry.box(0.8, 1, 0.8), stone);
+        pedestal.position.set(x, 0.5, -1.6);
+        world.scene.add(pedestal, bust);
+        busts.push(bust);
+      }
+      // The left bust wears its file's material; the right one clay in its first slot.
+      busts[2].setMaterial(0, clay);
+
+      // The panel writes the parent's stripes and their colour, which every instance that writes
+      // none of its own follows, and gold's own roughness. Its buttons, and their keys: B dresses
+      // the middle bust in the next instance (its file's material after the last), G lets gold
+      // write its own roughness or read the parent's.
+      const BUST = [null, ...instances];
+      let dressed = 0,
+        goldOwns = true;
+      const goldRoughness = () =>
+        goldOwns ? gold.graph.set('roughness', ui.goldRoughness) : gold.graph.unset('roughness');
+      const dress = () => {
+        dressed = (dressed + 1) % BUST.length;
+        busts[1].setMaterial(0, BUST[dressed]);
+      };
+      const ownRoughness = () => {
+        goldOwns = !goldOwns;
+        goldRoughness();
+      };
+      const ui = controls(
+        { stripes: [0, 12, 6, 1], stripeColour: '#0d0d10', goldRoughness: [0, 1, 0.25, 0.01], dress, ownRoughness },
+        (values, changed) => {
+          parent.graph.set('stripes', values.stripes);
+          const colour = math.color(values.stripeColour);
+          parent.graph.set('stripeColor', [colour.r, colour.g, colour.b, 1]);
+          if (changed === 'goldRoughness') goldRoughness();
+          world.invalidate();
+        },
+      );
+      addEventListener('keydown', (event) => {
+        if (event.repeat) return;
+        if (event.code === 'KeyB') dress();
+        else if (event.code === 'KeyG') ownRoughness();
+      });
+
+      const following = readout('following'),
+        navyStripes = readout('navyStripes'),
+        goldOwn = readout('goldOwn'),
+        goldRead = readout('goldRoughness'),
+        slots = readout('slots'),
+        middle = readout('middle');
+      world.onFrame(() => {
+        const own = instances.filter((each) => each.graph.overrides.has('stripes')).length;
+        following(`${instances.length - own} / ${instances.length}`);
+        navyStripes(String(navy.graph.values.get('stripes')));
+        goldOwn([...gold.graph.overrides.keys()].join(', '));
+        goldRead(Number(gold.graph.values.get('roughness')).toFixed(2));
+        const [slot] = busts[1].materials;
+        slots(String(busts[1].materials.length));
+        middle(slot.material ? say(named.get(slot.material)) : say('fromFile', { name: slot.name }));
+      });
+
+      world.camera.position.set(0, 3, 7.5);
+      world.controls.target.set(0, 0.9, 0);
+      world.controls.minDistance = 2;
+      world.controls.maxDistance = 18;
+      world.controls.maxPolarAngle = Math.PI / 2 - 0.05;
+      addEventListener('pagehide', () => world.dispose(), { once: true });
+    </script>
+  </body>
+</html>

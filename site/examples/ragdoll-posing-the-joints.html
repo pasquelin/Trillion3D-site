@@ -1,0 +1,185 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Posing the joints</title>
+    <meta name="thumbnail" content="3" />
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #cfd6de;
+      }
+      canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+      }
+      p {
+        position: absolute;
+        bottom: 0;
+        margin: 0.5rem;
+        color: white;
+        font: 12px system-ui;
+      }
+      a {
+        color: inherit;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+    <p>
+      Hero © Alban Pasquelin —
+      <a href="https://polyformproject.org/licenses/noncommercial/1.0.0/">PolyForm Noncommercial 1.0.0</a>.
+    </p>
+    <script type="module">
+      import { animation, createWorld, geometry, light, material, math, object, ragdollBehaviour, texture, wrap } from '../runtime/engine.js';
+      import { controls, onClick, readout, stage, words } from '../runtime/kit.js';
+      const say = words();
+
+      // One idea: a joint turned by hand over what drives it. The catalogue's row `jointPose` turns
+      // one part about its own joint — an elbow bent, a head turned aside — on top of its
+      // animation, every part hanging from it carried along: its bend (about the joint's plane
+      // axis, the way the part flexes), its swing aside, its twist along the part. It turns there
+      // no faster than a limb does, no further than the joint goes, and the body stays on its feet.
+      const POSE = ragdollBehaviour('jointPose');
+      const DEG = Math.PI / 180;
+
+      const world = createWorld('view', { controls: 'orbit', physics: true });
+      world.exposure = 1;
+      stage(world, { geometry, light, material, math, object, texture, wrap }, { width: 12, depth: 9 });
+      // An artist's studio: a round model's stand flush on the floor, an easel with its canvas
+      // turned to Hero, a stool, a tall window on the back wall. The stand is a static body Hero
+      // stands on (stone, as the stage's floor); the rest is drawn only.
+      const wood = material.meshStandard({ color: '#9a6a3c', roughness: 0.7 });
+      const add = (shape, look, x, y, z) => {
+        const mesh = object.mesh(shape, look);
+        mesh.position.set(x, y, z);
+        mesh.castShadow = true;
+        world.scene.add(mesh);
+        return mesh;
+      };
+      add(geometry.cylinder(0.75, 0.75, 0.01, 48), material.meshStandard({ color: '#6b2f3a', roughness: 0.9, physics: 'stone' }), 0, 0.005, 0).physics = 'static';
+      for (const [x, z, tilt] of [[-1.9, 0.9, 0.12], [-2.3, 0.9, -0.12]]) add(geometry.box(0.05, 1.9, 0.05), wood, x, 0.95, z).rotation.z = tilt;
+      add(geometry.box(0.05, 1.8, 0.05), wood, -2.1, 0.9, 1.15).rotation.x = -0.2;
+      add(geometry.box(0.8, 0.6, 0.03), material.meshStandard({ color: '#f1ece2', roughness: 0.95 }), -2.1, 1.3, 0.86).rotation.y = Math.PI / 2.4;
+      add(geometry.cylinder(0.2, 0.2, 0.05, 24), wood, 1.8, 0.62, -1);
+      for (const [x, z] of [[1.68, -1.12], [1.92, -1.12], [1.8, -0.86]]) add(geometry.cylinder(0.02, 0.02, 0.6, 6), wood, x, 0.3, z);
+      add(geometry.box(1.6, 2.4, 0.02), material.meshStandard({ color: '#000000', emissive: '#eaf2ff', emissiveIntensity: 1.2 }), 2.4, 1.9, -4.48);
+
+      // Hero on the stand, facing the eye, breathing in its idle clip.
+      const model = await world.scene.load('../assets/examples/hero/cache/native/full/manifest.json');
+      const clip = (name) => model.animations.find((each) => each.name === name);
+      animation.createMixer(model).clipAction(clip('idle')).play();
+      const ragdoll = await model.ragdoll();
+      ragdoll.mode = 'active';
+      ragdoll.getUpClips = { faceUp: clip('getUpFaceUp'), faceDown: clip('getUpFaceDown') };
+      const SPEC = ragdoll.asset.parts;
+
+      // Waits `seconds` of the world's own time (`onFrame`'s `time`).
+      const after = (seconds) =>
+        new Promise((done) => {
+          let end;
+          const stop = world.onFrame(({ time }) => {
+            if (time >= (end ??= time + seconds)) {
+              stop();
+              done();
+            }
+          });
+        });
+
+      // The joint you chose: at first the row's own, its right elbow (the part `role` on `side`),
+      // marked by a glow where its joint stands (`joint.position`, in its part's frame).
+      let chosen = ragdoll.part(POSE.params.role.default, POSE.params.side.default);
+      const mark = add(geometry.sphere(0.045, 16, 12), material.meshBasic({ color: '#ffd166', transparent: true, opacity: 0.9, blending: 'additive', depthWrite: false }), 0, -1, 0);
+      mark.castShadow = false;
+      // A joint named by the part below it — a forearm's is the elbow —, with its side.
+      const jointName = (part) => say(part.side < 0 ? 'left' : part.side > 0 ? 'right' : 'middle', { joint: say(part.role) });
+
+      // THE POSE, the row's trigger (`ragdoll.perform('jointPose', params)`): the chosen part's
+      // role and side, and its three turns, from the panel's degrees to radians, within the row's
+      // bounds. Asked again as a slider moves, the joint turns on to the new pose.
+      const turn = (degrees) => math.clamp(degrees * DEG, POSE.params.plane.minimum, POSE.params.plane.maximum);
+      function pose() {
+        ragdoll.perform(POSE.id, { role: chosen.role, side: chosen.side || 1, plane: turn(ui.bend), normal: turn(ui.aside), twist: turn(ui.twist) });
+        tell('posed', { joint: jointName(chosen), bend: ui.bend, aside: ui.aside, twist: ui.twist });
+      }
+      // Let go: its own pose given back (`part.pose = null`), the animation's alone again.
+      function letGo() {
+        chosen.pose = null;
+        tell('free', { joint: jointName(chosen) });
+      }
+
+      // THE PANEL, each at the row's own default: the bend (57°, its 1 radian), the swing aside and
+      // the twist, in degrees.
+      let played = false;
+      const ui = controls(
+        {
+          bend: [-180, 180, Math.round(POSE.params.plane.default / DEG), 1],
+          aside: [-180, 180, Math.round(POSE.params.normal.default / DEG), 1],
+          twist: [-180, 180, Math.round(POSE.params.twist.default / DEG), 1],
+          free: () => letGo(),
+          reset: () => reset(),
+        },
+        (values, key) => key && ((played = true), pose()),
+      );
+      const line = readout('now');
+      const tell = (key, values) => line(say(key, values));
+
+      // Every joint given back (the root has none), and Hero up on its spot if a pose brought it
+      // down: its pose eased onto its clip (`recover`, `'animated'`), then active.
+      let resets = 0;
+      async function reset() {
+        const mine = ++resets;
+        for (const part of ragdoll.parts.slice(1)) part.pose = null;
+        model.position.set(0, 0, 0);
+        model.rotation.set(0, 0, 0);
+        ragdoll.recover(0.5);
+        tell('ready');
+        await after(0.5);
+        if (mine === resets) ragdoll.mode = 'active';
+      }
+
+      // A CLICK ON HERO chooses the joint of the part the ray meets (`hit.part`, named by the
+      // physics on its capsules) — the first of its role on its side, as the row finds it — and
+      // poses it with the panel's turns. The hips hold the body up: no joint holds them.
+      onClick(world.canvas, async (event) => {
+        const hit = await world.raycast({ x: event.offsetX, y: event.offsetY }, { exact: true, channels: ['prop'] });
+        if (hit?.object !== model || !hit.part) return;
+        played = true;
+        if (hit.part.index === 0) return tell('root');
+        chosen = ragdoll.part(hit.part.role, hit.part.side);
+        pose();
+      });
+      // The keys the banner names: Space lets the chosen joint go, R gives every joint back.
+      addEventListener('keydown', (event) => {
+        if (event.repeat) return;
+        if (event.code === 'Space') {
+          event.preventDefault();
+          played = true;
+          chosen.pose ? letGo() : pose();
+        } else if (event.code === 'KeyR') reset();
+      });
+
+      // The glow follows the chosen joint where its part stands now.
+      world.onFrame(() => {
+        mark.position.fromArray(SPEC[chosen.index].joint.position).applyQuaternion(chosen.quaternion).add(chosen.position);
+      });
+
+      // Before the stand, a little from its right: both arms seen.
+      world.camera.position.set(1.4, 1.45, 2.9);
+      world.controls.target.set(0, 1.05, 0);
+      world.controls.minDistance = 1.2;
+      world.controls.maxDistance = 9;
+      world.controls.maxPolarAngle = Math.PI / 2 - 0.05;
+      addEventListener('pagehide', () => world.dispose(), { once: true });
+
+      // Once by itself, a moment in: the row's own pose, its right elbow bent. Then it waits.
+      tell('ready');
+      await after(1.5);
+      if (!played) pose();
+    </script>
+  </body>
+</html>

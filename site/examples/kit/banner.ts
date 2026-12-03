@@ -5,7 +5,8 @@ import { exampleId, exampleWord, kitWord } from './words.ts'
 
 /**
  * The banner over the example, drawn by the example itself at the top of its frame: at start,
- * its line of what to do, `<id>.banner` in its words; then what it announces — a checkpoint, a
+ * the example's title, `<id>.title` in its words, over its line of what to do, `<id>.banner` —
+ * a Content Examples stand's sign; then what it announces — a checkpoint, a
  * time, the microphone it listens to. Emptied out (`announce('')`), it falls back to that line
  * of what to do rather than vanishing. The reader may close it with its ×; from there, a return
  * to the line of what to do leaves it closed, but a real announcement (a title, or a line) opens
@@ -55,25 +56,26 @@ function banner(): HTMLElement {
   return card
 }
 
-/** Shows `title`, large, over `line` in the banner; both empty, the example's own line of what
- *  to do takes their place, without a title. A repeat of what it already shows changes nothing.
+/** Shows `title`, large, over `line` in the banner; both empty, the example's own title and
+ *  line of what to do take their place. A repeat of what it already shows changes nothing.
  *  The reader's × closes the banner; a further return to the line of what to do leaves it closed,
  *  but a title or a line reopens it. */
 export function announce(title: string, line = '') {
   const backToWhatToDo = !title && !line
+  const shownTitle = backToWhatToDo ? exampleWord('', 'title') : title
   const shownLine = backToWhatToDo ? exampleWord('', 'banner') : line
   if (!globalThis.document || isCapture(document)) return
   if (backToWhatToDo && closed) return
   const shown = banner()
-  const key = `${title}\n${shownLine}`
+  const key = `${shownTitle}\n${shownLine}`
   if (key === said) return
   said = key
   if (!backToWhatToDo) closed = false
-  heading.textContent = title
-  heading.hidden = !title
+  heading.textContent = shownTitle
+  heading.hidden = !shownTitle
   text.textContent = shownLine
   overlay().append(shown)
 }
 
-/** Shows the example's line of what to do, once its words are read. */
-export const announceWhatToDo = () => announce('', exampleWord('', 'banner'))
+/** Shows the example's title and line of what to do, once its words are read. */
+export const announceWhatToDo = () => announce('')

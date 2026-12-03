@@ -1,0 +1,178 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>On a beam</title>
+    <meta name="thumbnail" content="7" />
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #cfd6de;
+      }
+      canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+      }
+      p {
+        position: absolute;
+        bottom: 0;
+        margin: 0.5rem;
+        color: white;
+        font: 12px system-ui;
+      }
+      a {
+        color: inherit;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+    <p>
+      Hero © Alban Pasquelin —
+      <a href="https://polyformproject.org/licenses/noncommercial/1.0.0/">PolyForm Noncommercial 1.0.0</a>.
+    </p>
+    <script type="module">
+      import { animation, createWorld, geometry, light, material, math, object, ragdollBehaviour, texture, wrap } from '../runtime/engine.js';
+      import { controls, onClick, readout, stage, words } from '../runtime/kit.js';
+      const say = words();
+
+      // One idea: an active ragdoll on a narrow beam. Asked to balance there (`act('beam')`, the
+      // catalogue's row `beam`), it brings its feet in line, heel to toe, spreads its arms near
+      // level, and takes as its support only what stands under its soles: a light shove across is
+      // taken on the beam, a harder one takes it over the side.
+      const ROW = ragdollBehaviour('beam');
+      const ACT = ROW.trigger.act;
+
+      const world = createWorld('view', { controls: 'orbit', physics: true });
+      world.exposure = 1;
+      stage(world, { geometry, light, material, math, object, texture, wrap });
+      // A gym: a mat either side of where the beam stands, static bodies (stone, as the stage's
+      // floor). The beam is the engine's (below).
+      for (const x of [-1.3, 1.3]) {
+        const mat = object.mesh(geometry.box(2, 0.04, 5), material.meshStandard({ color: '#2f6f8f', roughness: 0.75, physics: 'stone' }));
+        mat.position.set(x, 0.02, 0);
+        mat.physics = 'static';
+        world.scene.add(mat);
+      }
+
+      // Hero, its idle clip and its get-up clips. Its measures (`ragdoll.measures`, metres): the
+      // catalogue counts a shove in its legs a second, and the beam's top in its heights — where
+      // the view looks, before the engine builds it.
+      const model = await world.scene.load('../assets/examples/hero/cache/native/full/manifest.json');
+      const clip = (name) => model.animations.find((each) => each.name === name);
+      animation.createMixer(model).clipAction(clip('idle')).play();
+      const ragdoll = await model.ragdoll();
+      ragdoll.getUpClips = { faceUp: clip('getUpFaceUp'), faceDown: clip('getUpFaceDown') };
+      const { leg, height } = ragdoll.measures;
+      const TOP = ROW.needs.find((need) => need.kind === 'beam').height * height;
+
+      // Up on the beam, staged by the engine (`ragdoll.show` given the world): it builds the beam
+      // the row asks for (`needs`) under Hero's spot along its front, drawn with the page's wood
+      // (`look`), stands Hero on it, active and still a moment, then asks the act; the box of the
+      // beam it built (`math.box3().setFromObject`), read once: its sides and its top. R takes it
+      // all away first (`staged.dispose()`) and stops a staging still going on (`signal`).
+      const look = { beam: material.meshStandard({ color: '#c9a77c', roughness: 0.75 }) };
+      let staged = null,
+        stop = null,
+        beam = null,
+        shoved = 0;
+      function clear() {
+        stop?.abort();
+        staged?.dispose();
+        staged = beam = null;
+        shoved = 0;
+        ragdoll.act(ACT, null);
+        model.position.set(0, 0, 0);
+        model.rotation.set(0, 0, 0);
+        return (stop = new AbortController()).signal;
+      }
+      async function reset() {
+        const signal = clear();
+        const done = await ragdoll.show(ROW.id, {}, undefined, world, { look, signal }).catch((error) => {
+          // Stopped by another reset meanwhile (`signal`): its own. Any other refusal — the body
+          // not at its start in time, a `RangeError` — is warned of, and Hero left on its spot, on
+          // its clip (`'animated'`), no beam built: staged again at once, it would be refused again.
+          if (signal.aborted) return;
+          console.warn(error);
+          clear();
+          ragdoll.mode = 'animated';
+        });
+        if (signal.aborted) done?.dispose();
+        else if ((staged = done)) beam = math.box3().setFromObject(staged.nodes.get('beam')[0]);
+      }
+
+      // A shove across the beam, through its trunk: the row shown again with a push in place of its
+      // own (none) — the act, held, is left as it stands —, toward its right or its left as the
+      // push goes, the panel's metres a second turned into its legs a second.
+      function shove(direction) {
+        if (!staged) return;
+        const right = ragdoll.part('thigh', 1).position.clone().sub(ragdoll.part('thigh', -1).position);
+        const toward = direction.x * right.x + direction.z * right.z > 0 ? 'right' : 'left';
+        ragdoll.show(ROW.id, {}, { kind: 'shove', toward, speed: ui.shove / leg });
+        shoved = now;
+        tell('shoved');
+      }
+      const shoveFromEye = () => shove(math.vector3().subVectors(ragdoll.part('chest').position, world.camera.position));
+
+      const ui = controls({
+        shove: [0.05, 1.5, 0.3, 0.05],
+        push: () => shoveFromEye(),
+        reset: () => reset(),
+      });
+
+      // One line: what it tells as it does it (`ragdoll.on`) for a moment, else where it stands —
+      // its feet in line or not yet, a shove taken on the beam, or off it.
+      const SOLE = ragdoll.parts.some((part) => part.role === 'foot') ? 'foot' : 'calf';
+      const line = readout('now');
+      let note = '',
+        until = 0,
+        now = 0;
+      const tell = (key) => ((note = key), (until = now + 1.5));
+      ragdoll.on('stumbled', () => tell('stepped'));
+      ragdoll.on('lostBalance', () => tell('lost'));
+      ragdoll.on('gotUp', () => tell('up'));
+      world.onFrame(({ time }) => {
+        now = time;
+        if (time < until) return line(say(note));
+        if (!beam) return line(say('standing'));
+        const pelvis = ragdoll.parts[0].position;
+        const onBeam = pelvis.x > beam.min.x && pelvis.x < beam.max.x && pelvis.y > beam.max.y;
+        if (ragdoll.is('fallen')) return line(say(onBeam ? 'down' : 'off'));
+        if (!onBeam) return line(say('beside'));
+        if (!ragdoll.acting(ACT)) return line(say('standing'));
+        if (shoved && time > shoved + 3) return line(say('held'));
+        const apart = Math.abs(ragdoll.part(SOLE, 1).position.x - ragdoll.part(SOLE, -1).position.x);
+        line(say(apart < 0.07 ? 'inLine' : 'lining'));
+      });
+
+      // A click on Hero shoves it across, away from you: the physics answers the ray on its
+      // capsules (`channels: ['prop']`), the bodies its model owns.
+      onClick(world.canvas, async (event) => {
+        const hit = await world.raycast({ x: event.offsetX, y: event.offsetY }, { exact: true, channels: ['prop'] });
+        if (hit?.object === model) shove(math.vector3().subVectors(hit.point, world.camera.position));
+      });
+      // The keys the banner names: Space shoves, R resets.
+      addEventListener('keydown', (event) => {
+        if (event.repeat) return;
+        if (event.code === 'Space') {
+          event.preventDefault();
+          shoveFromEye();
+        } else if (event.code === 'KeyR') reset();
+      });
+
+      // From in front and a little to the side: along the beam, Hero facing you, the mats below.
+      world.camera.position.set(2.6, TOP + 1.3, 3.6);
+      world.controls.target.set(0, TOP + 0.8, 0);
+      world.controls.minDistance = 1.5;
+      world.controls.maxDistance = 10;
+      world.controls.maxPolarAngle = Math.PI / 2 - 0.05;
+      addEventListener('pagehide', () => world.dispose(), { once: true });
+
+      // Once by itself: up on the beam, then asked to balance; then it waits for you.
+      reset();
+    </script>
+  </body>
+</html>

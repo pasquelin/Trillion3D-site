@@ -3,34 +3,27 @@
   <head>
     <meta charset="utf-8" />
     <title>Side-by-side stereo</title>
-    <meta name="thumbnail" content="4" />
+    <meta name="thumbnail" content="7" />
     <style>
       html,
       body {
         margin: 0;
         height: 100%;
         overflow: hidden;
-        background: #0c0e17;
+        background: #050608;
       }
       canvas {
-        position: absolute;
-        top: 0;
         display: block;
-        width: 50%;
+        width: 100%;
         height: 100%;
+        touch-action: none;
       }
-      #view {
-        left: 0;
-      }
-      #right {
-        left: 50%;
-      }
-      /* One fixation mark over each half: cross the eyes (or relax them) until the two marks
-         become one, and the orrery stands out of the screen. */
+      /* One fixation mark over each picture, placed by the page's layout: cross the eyes (or relax
+         them) until the two marks become three, and look at the middle one: the orrery stands on
+         the desk in depth. */
       .eye {
         position: absolute;
-        top: 10px;
-        width: 50%;
+        transform: translateX(-50%);
         color: #f4e6cc;
         font: 600 12px system-ui;
         text-align: center;
@@ -44,155 +37,248 @@
         border-radius: 50%;
         background: #ffcf7a;
       }
-      #seam {
-        position: absolute;
-        top: 0;
-        bottom: 0;
-        left: 50%;
-        width: 2px;
-        margin-left: -1px;
-        background: #000;
-      }
     </style>
   </head>
   <body>
     <canvas id="view"></canvas>
-    <canvas id="right"></canvas>
-    <div id="seam"></div>
-    <div class="eye" style="left: 0"><b></b><span id="leftEye"></span></div>
-    <div class="eye" style="left: 50%"><b></b><span id="rightEye"></span></div>
+    <div class="eye" id="leftMark" data-example-overlay><b></b><span></span></div>
+    <div class="eye" id="rightMark" data-example-overlay><b></b><span></span></div>
     <script type="module">
-      import { createWorld, geometry, material, object, light, math, buffer, effect } from '../runtime/engine.js';
-      import { controls, words, opening } from '../runtime/kit.js';
+      import { createWorld, camera, geometry, material, object, light, math, effect, texture } from '../runtime/engine.js';
+      import { controls, ease, mix, opening, readout, seeded, words } from '../runtime/kit.js';
       const say = words();
 
-      // Two worlds, one per eye, each drawing its own copy of the same orrery. The left half takes
-      // the mouse; the right half's camera is the left one moved sideways by the eye separation
-      // and turned back onto the same point, so both eyes converge on the orrery's centre.
+      // A brass orrery on a desk, at its real size — sixty centimetres across —, seen through a
+      // person's two eyes. `camera.stereo()` makes the pair the engine knows: two perspective
+      // cameras 64 mm apart (`eyeSep`, a human interocular distance) on the x axis, looking the same
+      // way. `camera.array` holds them under one node — a head, as a headset's two eye views hang
+      // on the player's head —, and that node rides on the world's camera, the
+      // one the orbit turns, so both eyes follow every drag, scroll and pan at once.
       const PLANETS = [
-        { radius: 2.2, size: 0.22, color: '#b7a58f', height: 2.6, period: 5 },
-        { radius: 3.2, size: 0.36, color: '#e8c27a', height: 2.2, period: 8 },
-        { radius: 4.3, size: 0.4, color: '#3f7fd0', height: 1.9, period: 12, moon: true },
-        { radius: 5.3, size: 0.3, color: '#c8553a', height: 1.6, period: 17 },
-        { radius: 6.6, size: 0.75, color: '#d9a066', height: 3.4, period: 26, moon: true },
-        { radius: 7.9, size: 0.62, color: '#e6d3a1', height: 2.9, period: 34, rings: true },
+        { radius: 0.11, size: 0.016, color: '#b7a58f', height: 0.13, period: 5 },
+        { radius: 0.16, size: 0.026, color: '#e8c27a', height: 0.11, period: 8 },
+        { radius: 0.215, size: 0.028, color: '#3f7fd0', height: 0.095, period: 12, moon: true },
+        { radius: 0.265, size: 0.022, color: '#c8553a', height: 0.08, period: 17 },
+        { radius: 0.33, size: 0.05, color: '#d9a066', height: 0.18, period: 26, moon: true },
+        { radius: 0.395, size: 0.042, color: '#e6d3a1', height: 0.15, period: 34, rings: true },
       ];
 
-      function orrery(world) {
-        world.scene.background = math.color('#0c0e17');
-        const brass = material.meshStandard({ color: '#c89b4a', roughness: 0.3, metalness: 1 });
-        const walnut = material.meshStandard({ color: '#4a2c1c', roughness: 0.55 });
+      // A star chart for the wall: a dark sky, the ecliptic, and stars by their seeded places.
+      function chart() {
+        const card = document.createElement('canvas');
+        [card.width, card.height] = [768, 512];
+        const paint = card.getContext('2d'), random = seeded(11);
+        paint.fillStyle = '#0d1a33';
+        paint.fillRect(0, 0, 768, 512);
+        paint.strokeStyle = '#c9a85a';
+        paint.lineWidth = 3;
+        paint.strokeRect(24, 24, 720, 464);
+        paint.lineWidth = 1.5;
+        paint.beginPath();
+        paint.ellipse(384, 256, 300, 160, -0.18, 0, Math.PI * 2);
+        paint.stroke();
+        for (let k = 0; k < 260; k++) {
+          paint.fillStyle = `rgba(240, 232, 210, ${0.35 + random() * 0.65})`;
+          paint.beginPath();
+          paint.arc(36 + random() * 696, 36 + random() * 440, 0.6 + random() ** 4 * 3.4, 0, Math.PI * 2);
+          paint.fill();
+        }
+        return texture.canvas(card);
+      }
+
+      function study(world) {
+        world.scene.background = math.color('#050608');
+        const brass = material.meshStandard({ color: '#c89b4a', roughness: 0.28, metalness: 1 });
+        const walnut = material.meshStandard({ color: '#4a2c1c', roughness: 0.5 });
         const add = (shape, paint, at, parent = world.scene) => {
           const mesh = object.mesh(shape, paint);
           mesh.position.set(...at);
           parent.add(mesh);
           return mesh;
         };
-        // A walnut table on a dark floor, a brass rim, the sun on its column.
-        add(geometry.box(60, 0.2, 60), material.meshStandard({ color: '#1b1716', roughness: 0.9 }), [0, -0.1, 0]);
-        add(geometry.cylinder(8.8, 8.4, 0.5, 96), walnut, [0, 0.25, 0]);
-        add(geometry.torus(8.8, 0.09, 10, 128), brass, [0, 0.5, 0]).rotation.set(-Math.PI / 2, 0, 0);
-        add(geometry.cylinder(0.25, 0.45, 3, 24), brass, [0, 1.5, 0]);
-        add(geometry.sphere(1, 48, 32), material.meshStandard({ color: '#000000', emissive: '#ffb347', emissiveIntensity: 5 }), [0, 3.9, 0]);
-        // The sun's own light, and no shadow from it; a still warm key casts the shadows.
-        world.scene.add(
-          light.point({ color: '#ffc27a', intensity: 90, distance: 24, position: [0, 3.9, 0] }),
-          light.directional({ color: '#ffd6a8', intensity: 1.6, position: [-9, 14, 7], castShadow: true }),
-          light.hemisphere({ color: '#7f9cff', groundColor: '#3a2a20', intensity: 0.6 }),
-        );
-        // Each planet on its arm: a group turned round the column carries the arm, the rod and
-        // the ball; a moon rides a smaller group on the planet, a ring sits tilted round another.
-        const arms = PLANETS.map((planet) => {
+        // The desk, a leather blotter, a panelled wall a metre and a half behind with a star chart
+        // on it: things at every depth, so the two eyes have something to tell apart.
+        // The desk's top is waxed, not lacquered: rough enough that the lamp leaves a soft sheen on
+        // it, never a mirror image of its bulb.
+        add(geometry.box(2.8, 0.05, 2.2), material.meshStandard({ color: '#3a2214', roughness: 0.62 }), [0, -0.025, 0.1]);
+        add(geometry.box(1.1, 0.004, 0.76), material.meshStandard({ color: '#1f3a2c', roughness: 0.7 }), [0, 0.002, 0.02]);
+        add(geometry.box(5, 2.6, 0.05), material.meshStandard({ color: '#2a3442', roughness: 0.8 }), [0, 1, -1.4]);
+        for (let k = -4; k <= 4; k++) add(geometry.box(0.03, 2.6, 0.03), material.meshStandard({ color: '#1a222e', roughness: 0.7 }), [k * 0.55, 1, -1.36]);
+        add(geometry.box(0.78, 0.53, 0.02), material.meshStandard({ color: '#2a1810', roughness: 0.5 }), [0.12, 0.55, -1.35]);
+        add(geometry.plane(0.72, 0.48), material.meshStandard({ map: chart(), roughness: 0.6 }), [0.12, 0.55, -1.338]);
+        // The orrery: a walnut drum, a brass rim, the sun on its column.
+        add(geometry.cylinder(0.44, 0.42, 0.026, 96), walnut, [0, 0.017, 0]);
+        add(geometry.torus(0.44, 0.0045, 10, 128), brass, [0, 0.03, 0]).rotation.set(-Math.PI / 2, 0, 0);
+        add(geometry.cylinder(0.012, 0.022, 0.16, 24), brass, [0, 0.11, 0]);
+        add(geometry.sphere(0.045, 48, 32), material.meshStandard({ color: '#000000', emissive: '#ffb347', emissiveIntensity: 6 }), [0, 0.215, 0]);
+        // Each planet on its arm: a group turned round the column carries the arm, the rod and the
+        // ball; a moon rides a smaller group on the planet, a ring sits tilted round another.
+        const arms = PLANETS.map((planet, k) => {
           const arm = object.group();
-          arm.position.y = planet.height > 3 ? 3.2 : 1 + planet.height * 0.3;
-          add(geometry.box(planet.radius, 0.06, 0.06), brass, [planet.radius / 2, 0, 0], arm);
+          arm.position.y = 0.04 + k * 0.008;
+          add(geometry.box(planet.radius, 0.004, 0.004), brass, [planet.radius / 2, 0, 0], arm);
           const rod = planet.height - arm.position.y;
-          add(geometry.cylinder(0.03, 0.03, Math.abs(rod), 8), brass, [planet.radius, rod / 2, 0], arm);
-          const ball = add(geometry.sphere(planet.size, 40, 24), material.meshStandard({ color: planet.color, roughness: 0.6 }), [planet.radius, rod, 0], arm);
+          add(geometry.cylinder(0.0018, 0.0018, rod, 8), brass, [planet.radius, rod / 2, 0], arm);
+          add(geometry.sphere(planet.size, 40, 24), material.meshStandard({ color: planet.color, roughness: 0.55 }), [planet.radius, rod, 0], arm);
           let moon = null;
           if (planet.moon) {
             moon = object.group();
             moon.position.set(planet.radius, rod, 0);
-            add(geometry.sphere(planet.size * 0.3, 20, 12), material.meshStandard({ color: '#d6d9e0', roughness: 0.8 }), [planet.size * 2, 0, 0], moon);
+            add(geometry.sphere(planet.size * 0.3, 20, 12), material.meshStandard({ color: '#d6d9e0', roughness: 0.8 }), [planet.size * 1.9, 0, 0], moon);
             arm.add(moon);
           }
           if (planet.rings) {
-            const band = add(geometry.ring(planet.size * 1.4, planet.size * 2.3, 96), material.meshStandard({ color: '#cdb487', roughness: 0.7, side: 'double' }), [planet.radius, rod, 0], arm);
+            const band = add(geometry.ring(planet.size * 1.4, planet.size * 2.2, 96), material.meshStandard({ color: '#cdb487', roughness: 0.7, side: 'double' }), [planet.radius, rod, 0], arm);
             band.rotation.set(-Math.PI / 2 + 0.45, 0, 0);
           }
           world.scene.add(arm);
-          return { arm, ball, moon, planet };
+          return { arm, moon, planet };
         });
-        // Far stars, for depth: small glowing points on a wide shell above the horizon, all of them
-        // the vertices of one geometry drawn as dots.
-        const stars = new Float32Array(160 * 3);
-        for (let k = 0; k < 160; k++) {
-          const a = k * 2.39996, up = 0.08 + ((k * 0.618) % 1) * 0.9, reach = 38 + ((k * 7.31) % 1) * 10;
-          stars.set([Math.cos(a) * Math.cos(up) * reach, Math.sin(up) * reach, Math.sin(a) * Math.cos(up) * reach], k * 3);
-        }
-        const glow = material.meshStandard({ color: '#000000', emissive: '#dfe8ff', emissiveIntensity: 3, size: 0.24 });
-        world.scene.add(object.points(geometry.createBuffer({ position: buffer.float32(stars, 3) }), glow));
-        // A soft glow round the sun and the stars.
+        // A banker's lamp behind on the left, a stack of books behind on the right, an inkwell and
+        // a magnifying glass in front: the near ones stand out of the screen, the far ones sink in.
+        add(geometry.cylinder(0.065, 0.08, 0.025, 32), brass, [-0.52, 0.0125, -0.5]);
+        add(geometry.cylinder(0.007, 0.007, 0.5, 12), brass, [-0.52, 0.26, -0.5]);
+        const shade = add(geometry.cylinder(0.035, 0.1, 0.08, 40, 1, true), material.meshStandard({ color: '#1d5a3a', roughness: 0.25, metalness: 0.2, side: 'double' }), [-0.5, 0.5, -0.48]);
+        shade.rotation.set(-0.45, 0, 0.45);
+        add(geometry.sphere(0.022, 20, 12), material.meshStandard({ color: '#000000', emissive: '#ffd9a0', emissiveIntensity: 4 }), [-0.5, 0.5, -0.485]);
+        ['#5b1f1f', '#23384f', '#4f4423', '#2f2a3a'].forEach((color, k) => {
+          const book = add(geometry.box(0.27, 0.045, 0.2), material.meshStandard({ color, roughness: 0.6 }), [0.72, 0.0225 + k * 0.045, -0.45]);
+          book.rotation.set(0, 0.25 - k * 0.17, 0);
+        });
+        add(geometry.cylinder(0.035, 0.045, 0.06, 32), material.meshStandard({ color: '#14161c', roughness: 0.08, metalness: 0.3 }), [-0.3, 0.03, 0.52]);
+        const lens = object.group();
+        lens.position.set(0.24, 0.012, 0.58);
+        lens.rotation.set(0, -0.6, 0);
+        add(geometry.torus(0.05, 0.006, 12, 64), brass, [0, 0, 0], lens).rotation.set(-Math.PI / 2, 0, 0);
+        add(geometry.cylinder(0.008, 0.01, 0.12, 16).rotateZ(Math.PI / 2), walnut, [0.11, 0, 0], lens);
+        world.scene.add(lens);
+        // The sun's own small light, which casts no shadow; the lamp casts them, a cool fill keeps
+        // the shade from going black. The lamp is a spot whose cone is given by its half-angles, in
+        // radians (`outerConeAngle`, `innerConeAngle`, as a glTF spot's): 0.5 is a beam of about
+        // 57° in all, a pool of light about as wide as the orrery, 80 cm away, and little of the
+        // desk round it, so the orrery is what the light picks out.
+        world.scene.add(
+          light.point({ color: '#ffc27a', intensity: 0.3, intensityUnits: 'candelas', distance: 1.5, position: [0, 0.215, 0], castShadow: false }),
+          light.spot({ color: '#ffd9a8', intensity: 4, intensityUnits: 'candelas', distance: 4, outerConeAngle: 0.5, innerConeAngle: 0.3, position: [-0.5, 0.47, -0.47], target: [0, 0.05, 0], castShadow: true }),
+          light.hemisphere({ color: '#8fa6ff', groundColor: '#4a3426', intensity: 0.9 }),
+        );
+        // A soft glow round the sun and the lamp.
         world.effects.add(effect.bloom({ intensity: 0.08 }));
         return (time) => {
-          for (const { arm, ball, moon, planet } of arms) {
+          for (const { arm, moon, planet } of arms) {
             arm.rotation.set(0, (time / planet.period) * Math.PI * 2, 0);
-            ball.rotation.set(0, time * 1.5, 0);
             moon?.rotation.set(0, time * 3, 0);
           }
         };
       }
 
       const world = createWorld('view', { controls: 'orbit' });
-      const other = createWorld('right');
-      const turnLeft = orrery(world), turnRight = orrery(other);
-      const target = [0, 2.4, 0];
-      world.camera.position.set(0, 12, 30);
-      world.camera.lookAt(...target);
-      world.controls.target.set(...target);
-      world.controls.minDistance = 8;
-      world.controls.maxDistance = 40;
-      world.controls.maxPolarAngle = Math.PI / 2 - 0.05;
+      world.exposure = 1;
+      const turn = study(world);
 
+      // The head: the world's own camera, which the orbit moves. The eyes hang on it, held by one
+      // node; `eyes.scale` widens or narrows them together — at 1 they are a person's, at 4 a
+      // giant's, who sees the desk as a model.
+      const head = world.camera;
+      const { left, right, eyeSep } = camera.stereo();
+      const eyes = camera.array([left, right]);
+      head.add(eyes);
+      for (const eye of [head, left, right]) Object.assign(eye, { fov: 44, near: 0.02 });
+
+      // The world draws its own camera, always: here its picture is the left eye's. The pair is
+      // hung half its separation to the right, so its left eye stands exactly where the head
+      // stands and sees what the head sees; a second view of the same world draws the right eye
+      // (`world.addView`), sharing the scene, the shadows and the frame. Each picture takes its own
+      // part of the canvas, set by `layout` below (`world.viewport` for the head's, `viewport` for
+      // the view's); the head's view clears the rest of the canvas to black.
+      const other = world.addView({ viewport: { x: 0, y: 0, width: 1, height: 1 }, camera: right });
+      const target = [0, 0.12, 0], start = [1.1, 1.3, 3], landed = [0.1, 0.55, 1.45];
+      head.position.set(...start);
+      head.lookAt(...target);
+      world.controls.target.set(...target);
+      world.controls.minDistance = 0.45;
+      world.controls.maxDistance = 2.6;
+      world.controls.maxPolarAngle = Math.PI / 2 - 0.08;
+
+      // The two marks over the pictures, laid out by `layout()`, which the panel calls at once.
+      const marks = ['leftMark', 'rightMark'].map((id) => document.getElementById(id));
       const ui = controls({
         viewing: ['cross-eyed', 'parallel'],
-        separation: [0, 1.5, 0.5, 0.01],
+        eyesApart: [0, 4, 1, 0.05],
+        turnIn: true,
+        screenPlane: [0.6, 1.6, 1, 0.02],
         speed: [0, 3, 1],
       }, (values) => {
-        // Cross-eyed: the left picture is for the right eye, so the other eye stands to its left.
-        const crossed = values.viewing === 'cross-eyed';
-        document.getElementById('leftEye').textContent = say(crossed ? 'rightEye' : 'leftEye');
-        document.getElementById('rightEye').textContent = say(crossed ? 'leftEye' : 'rightEye');
+        layout(values);
         world.invalidate();
       });
+      const apart = readout('eyesApart'), plane = readout('screenPlane'), angle = readout('turnedIn');
 
-      // The opening: the planets start lined up and set off at their own speeds while the camera
-      // glides in from afar; the first press or wheel on the picture hands it to the viewer.
-      let last = 0;
-      opening(world, (glide) => {
-        const step = glide - last, { position } = world.camera, { target: aim } = world.controls;
-        last = glide;
-        const x = position.x - aim.x, y = position.y - aim.y, z = position.z - aim.z, reach = Math.hypot(x, y, z);
-        const closer = Math.max(15, reach - step * Math.max(0.6, (reach - 15) * 0.9)) / reach, turn = step * 0.1;
-        position.set(aim.x + (x * Math.cos(turn) - z * Math.sin(turn)) * closer, aim.y + y * closer, aim.z + (z * Math.cos(turn) + x * Math.sin(turn)) * closer);
+      // Cross-eyed, each eye looks at the picture across from it: the left eye's picture goes on
+      // the right half, the right eye's on the left, and each picture can be as wide as half the
+      // screen. Parallel, each eye sees its own side, and the eyes cannot look further apart than
+      // they stand: two pictures whose middles are about 6 cm apart (230 CSS pixels at the CSS
+      // inch of 96), side by side in the middle of the black.
+      function layout(values = ui) {
+        const { clientWidth: width, clientHeight: height } = world.canvas, seam = 2;
+        const crossed = values.viewing === 'cross-eyed';
+        const side = Math.min(226, width / 2 - seam, height - 80), top = (height - side) / 2;
+        const [leftSide, rightSide] = crossed
+          ? [{ x: 0, y: 0, width: width / 2 - seam, height }, { x: width / 2 + seam, y: 0, width: width / 2 - seam, height }]
+          : [{ x: width / 2 - seam - side, y: top, width: side, height: side }, { x: width / 2 + seam, y: top, width: side, height: side }];
+        world.viewport = crossed ? rightSide : leftSide;
+        other.viewport = crossed ? leftSide : rightSide;
+        // Each fixation mark over its picture: at the top of each half, or just over each square.
+        [leftSide, rightSide].forEach((box, k) => {
+          Object.assign(marks[k].style, { left: `${box.x + box.width / 2}px`, top: `${crossed ? 12 : box.y - 34}px` });
+          marks[k].querySelector('span').textContent = say((k === 0) === crossed ? 'rightEye' : 'leftEye');
+        });
+      }
+      new ResizeObserver(() => layout()).observe(world.canvas);
+
+      // The opening: the planets set off while the head glides in from across the room and comes
+      // to rest a little over a metre from the orrery, at a seated reader's height; the first
+      // press or wheel on the picture hands it to the reader.
+      opening(world, (time) => {
+        head.position.set(...mix({ math }, start, landed, ease.inOut(time / 4.5)));
+        head.lookAt(...target);
+        return time < 4.5;
       });
-      let time = 0;
-      const side = math.vector3();
-      world.onFrame(({ delta }) => {
+
+      // Ahead of each frame, after the orbit has moved the head (`world.beforeFrame`): the
+      // planets, and the eyes posed for the head where it is now, so both pictures of a frame show
+      // this frame's eyes, never the last one's.
+      let time = 0, reach = 0;
+      world.beforeFrame(({ delta }) => {
         time += Math.min(delta, 0.1) * ui.speed;
-        turnLeft(time);
-        // The other eye: the same camera, moved along its own right-hand axis and aimed back.
-        const sign = ui.viewing === 'cross-eyed' ? -1 : 1;
-        side.set(1, 0, 0).applyQuaternion(world.camera.quaternion);
-        other.camera.position.copy(world.camera.position).addScaledVector(side, sign * ui.separation);
-        other.camera.lookAt(world.controls.target);
-        // The other eye draws one frame for each of this one's, which asks for more only while
-        // the planets turn: a still orrery is drawn again only when the viewer moves the camera.
-        turnRight(time);
-        other.invalidate();
+        turn(time);
+        // The eyes' spread: the pair scaled about its middle, and moved so its left eye stays on
+        // the head. Turned in, the right eye aims at the point of the head's line of sight where
+        // the pictures are to coincide — the screen plane, a share of the way to the orbit's
+        // target —; nearer things then stand out of the screen, farther ones sink into it. Not
+        // turned in, the two eyes look the same way, as `camera.stereo()` makes them, and the
+        // screen plane is at infinity: the whole desk stands out.
+        const spread = Math.max(ui.eyesApart, 1e-3);
+        reach = head.position.distanceTo(world.controls.target) * ui.screenPlane;
+        const inward = ui.turnIn ? Math.atan2(spread * eyeSep, reach) : 0;
+        // Written only when they change: a write of a pose asks the world for a frame.
+        if (eyes.scale.x !== spread) {
+          eyes.scale.setScalar(spread);
+          eyes.position.x = (spread * eyeSep) / 2;
+        }
+        if (Math.abs(right.rotation.y - inward) > 1e-7) right.rotation.set(0, inward, 0);
+        // Both eyes are drawn in each frame of the world, which asks for more only while the
+        // planets turn: a still orrery is drawn again only when the reader moves the head.
         if (ui.speed) world.invalidate();
       });
+      // After each frame: what it drew with.
+      world.onFrame(() => {
+        apart(`${Math.round(ui.eyesApart * eyeSep * 1000)} mm`);
+        plane(ui.turnIn ? `${reach.toFixed(2)} m` : '∞');
+        angle(`${math.radToDeg(right.rotation.y).toFixed(2)}°`);
+      });
       world.invalidate();
+      addEventListener('pagehide', () => world.dispose(), { once: true });
     </script>
   </body>
 </html>

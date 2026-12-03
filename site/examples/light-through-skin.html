@@ -1,0 +1,459 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Light through skin</title>
+    <meta name="thumbnail" content="4" />
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #0b090c;
+      }
+      canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+    <script type="module">
+      import { buffer, createWorld, geometry, light, material, math, object, texture } from '../runtime/engine.js';
+      import { controls, readout, words } from '../runtime/kit.js';
+
+      // Skin, as the engine lights it: a hand in the dark, a bare bulb swinging behind it, and the
+      // four shading models that let light travel under a surface — the thin subsurface, whose
+      // light crosses the fingers; the subsurface profile; the preintegrated skin; and an
+      // ordinary surface to compare.
+      const world = createWorld('view', { controls: 'orbit' });
+      world.exposure = 1;
+      world.scene.background = math.color('#0b090c');
+
+      // ---- sculpting helpers ----
+      // The hand is sculpted in the page as a signed distance function — rounded cones and
+      // ellipsoids blended by a smooth minimum — and closed into a mesh by surface nets
+      // (`polygonize`): a vertex in each cell of a grid the surface crosses, pulled onto the
+      // surface along the function's gradient, which is also its normal; a quad across each edge
+      // of the grid the surface cuts. The grid is sampled finely only near the surface a coarse
+      // pass finds. At a 1.6 mm step the hand is some 50 000 triangles, and the work holds the
+      // page for under half a second before the first image. Each vertex also takes texture
+      // coordinates (`uvOf`), for the thickness map below. The mesh is handed to the engine as
+      // any page geometry (`geometry.createBuffer`).
+      const smin = (a, b, k) => {
+        const h = Math.max(k - Math.abs(a - b), 0) / k;
+        return Math.min(a, b) - h * h * k * 0.25;
+      };
+      const smax = (a, b, k) => -smin(-a, -b, k);
+      function roundCone([ax, ay, az], [bx, by, bz], ra, rb) {
+        const bax = bx - ax, bay = by - ay, baz = bz - az;
+        const l2 = bax * bax + bay * bay + baz * baz;
+        return (x, y, z) => {
+          const pax = x - ax, pay = y - ay, paz = z - az;
+          let h = l2 > 0 ? (pax * bax + pay * bay + paz * baz) / l2 : 0;
+          h = h < 0 ? 0 : h > 1 ? 1 : h;
+          const dx = pax - bax * h, dy = pay - bay * h, dz = paz - baz * h;
+          return Math.sqrt(dx * dx + dy * dy + dz * dz) - (ra + (rb - ra) * h);
+        };
+      }
+      function ellipsoid([cx, cy, cz], [rx, ry, rz]) {
+        return (x, y, z) => {
+          const u = (x - cx) / rx, v = (y - cy) / ry, w = (z - cz) / rz;
+          const k0 = Math.sqrt(u * u + v * v + w * w);
+          const k1 = Math.sqrt((u / rx) ** 2 + (v / ry) ** 2 + (w / rz) ** 2);
+          return k1 > 0 ? (k0 * (k0 - 1)) / k1 : -Math.min(rx, ry, rz);
+        };
+      }
+      function roundBox([cx, cy, cz], [hx, hy, hz], r) {
+        return (x, y, z) => {
+          const qx = Math.abs(x - cx) - hx + r, qy = Math.abs(y - cy) - hy + r, qz = Math.abs(z - cz) - hz + r;
+          const ox = qx > 0 ? qx : 0, oy = qy > 0 ? qy : 0, oz = qz > 0 ? qz : 0;
+          return Math.sqrt(ox * ox + oy * oy + oz * oz) + Math.min(Math.max(qx, qy, qz), 0) - r;
+        };
+      }
+      function polygonize(sdf, min, max, step, uvOf) {
+        const n = [0, 1, 2].map((a) => Math.ceil((max[a] - min[a]) / step) + 1);
+        const [nx, ny, nz] = n;
+        const C = 4, coarse = step * C;
+        const cn = n.map((v) => Math.ceil((v - 1) / C) + 1);
+        const cfield = new Float32Array(cn[0] * cn[1] * cn[2]);
+        for (let k = 0, at = 0; k < cn[2]; k++)
+          for (let j = 0; j < cn[1]; j++)
+            for (let i = 0; i < cn[0]; i++, at++) cfield[at] = sdf(min[0] + i * coarse, min[1] + j * coarse, min[2] + k * coarse);
+        // A cell the surface crosses has every corner within a cell's diagonal of it, and the
+        // nearest coarse sample is within half a coarse diagonal of a fine one: farther, the
+        // coarse value stands in.
+        const band = (step + coarse / 2) * Math.sqrt(3) * 1.1;
+        const field = new Float32Array(nx * ny * nz);
+        for (let k = 0, at = 0; k < nz; k++)
+          for (let j = 0; j < ny; j++)
+            for (let i = 0; i < nx; i++, at++) {
+              const near = cfield[Math.round(i / C) + cn[0] * (Math.round(j / C) + cn[1] * Math.round(k / C))];
+              field[at] = Math.abs(near) > band ? near : sdf(min[0] + i * step, min[1] + j * step, min[2] + k * step);
+            }
+        const id = (i, j, k) => i + nx * (j + ny * k);
+        const cells = new Int32Array(nx * ny * nz).fill(-1);
+        const position = [];
+        const corners = [[0, 0, 0], [1, 0, 0], [0, 1, 0], [1, 1, 0], [0, 0, 1], [1, 0, 1], [0, 1, 1], [1, 1, 1]];
+        const edges = [[0, 1], [2, 3], [4, 5], [6, 7], [0, 2], [1, 3], [4, 6], [5, 7], [0, 4], [1, 5], [2, 6], [3, 7]];
+        const value = new Float32Array(8);
+        for (let k = 0; k < nz - 1; k++)
+          for (let j = 0; j < ny - 1; j++)
+            for (let i = 0; i < nx - 1; i++) {
+              let inside = 0;
+              for (let c = 0; c < 8; c++) {
+                value[c] = field[id(i + corners[c][0], j + corners[c][1], k + corners[c][2])];
+                if (value[c] < 0) inside++;
+              }
+              if (inside === 0 || inside === 8) continue;
+              let sx = 0, sy = 0, sz = 0, count = 0;
+              for (const [a, b] of edges) {
+                if (value[a] < 0 === value[b] < 0) continue;
+                const t = value[a] / (value[a] - value[b]);
+                sx += corners[a][0] + (corners[b][0] - corners[a][0]) * t;
+                sy += corners[a][1] + (corners[b][1] - corners[a][1]) * t;
+                sz += corners[a][2] + (corners[b][2] - corners[a][2]) * t;
+                count++;
+              }
+              cells[id(i, j, k)] = position.length / 3;
+              position.push(min[0] + (i + sx / count) * step, min[1] + (j + sy / count) * step, min[2] + (k + sz / count) * step);
+            }
+        const index = [];
+        const quad = (a, b, c, d, flip) => {
+          if (a < 0 || b < 0 || c < 0 || d < 0) return;
+          if (flip) index.push(a, c, b, a, d, c);
+          else index.push(a, b, c, a, c, d);
+        };
+        for (let k = 1; k < nz - 1; k++)
+          for (let j = 1; j < ny - 1; j++)
+            for (let i = 1; i < nx - 1; i++) {
+              const here = field[id(i, j, k)] < 0;
+              if (here !== field[id(i + 1, j, k)] < 0) quad(cells[id(i, j - 1, k - 1)], cells[id(i, j, k - 1)], cells[id(i, j, k)], cells[id(i, j - 1, k)], !here);
+              if (here !== field[id(i, j + 1, k)] < 0) quad(cells[id(i - 1, j, k - 1)], cells[id(i - 1, j, k)], cells[id(i, j, k)], cells[id(i, j, k - 1)], !here);
+              if (here !== field[id(i, j, k + 1)] < 0) quad(cells[id(i - 1, j - 1, k)], cells[id(i, j - 1, k)], cells[id(i, j, k)], cells[id(i - 1, j, k)], !here);
+            }
+        const normal = new Float32Array(position.length);
+        const uv = new Float32Array((position.length / 3) * 2);
+        const e = step * 0.25;
+        for (let v = 0; v < position.length; v += 3) {
+          const x = position[v], y = position[v + 1], z = position[v + 2];
+          const d = sdf(x, y, z);
+          const gx = sdf(x + e, y, z) - d, gy = sdf(x, y + e, z) - d, gz = sdf(x, y, z + e) - d;
+          const len = Math.sqrt(gx * gx + gy * gy + gz * gz) || 1;
+          position[v] -= (gx / len) * d;
+          position[v + 1] -= (gy / len) * d;
+          position[v + 2] -= (gz / len) * d;
+          normal[v] = gx / len;
+          normal[v + 1] = gy / len;
+          normal[v + 2] = gz / len;
+          uv.set(uvOf(position[v], position[v + 1]), (v / 3) * 2);
+        }
+        return geometry.createBuffer({
+          position: buffer.float32(position, 3),
+          normal: buffer.float32(normal, 3),
+          uv: buffer.float32(uv, 2),
+          index: buffer.uint32(index, 1),
+        });
+      }
+
+      // ---- the hand ----
+      // A right hand raised, its palm to the camera, 19 cm from wrist to fingertip: a palm a
+      // little cupped between its two mounds, four fingers of three bones each, spread and curled
+      // a little, the knuckles raised on the back; a thumb set 40° out from the index and turned
+      // forward, thick at its root where it sinks into the mound below it, joined to the index by
+      // its web of skin; the wrist flattened, cut flat as a cast is.
+      function finger(base, length, spread, curl, r0) {
+        const bones = [];
+        let at = base, pitch = 0;
+        const s = math.degToRad(spread);
+        [0.46, 0.3, 0.24].forEach((share, k) => {
+          pitch += math.degToRad(curl) * (k === 0 ? 0.6 : 1);
+          const l = length * share;
+          const end = [at[0] + Math.sin(s) * Math.cos(pitch) * l, at[1] + Math.cos(s) * Math.cos(pitch) * l, at[2] + Math.sin(pitch) * l];
+          bones.push([at, end, r0 * [1, 0.9, 0.8][k], r0 * [0.9, 0.8, 0.68][k]]);
+          at = end;
+        });
+        return bones;
+      }
+      // A finger, the thumb or the knuckles blend in only near them: each group is skipped where
+      // the sphere round it is farther than the blend can reach (`bounded`), which keeps the
+      // sculpting quick.
+      function bounded(bones, k) {
+        const ends = bones.flatMap(([a, b]) => [a, b]);
+        const c = [0, 1, 2].map((i) => ends.reduce((sum, end) => sum + end[i], 0) / ends.length);
+        const reach = Math.max(...ends.map((end) => Math.hypot(end[0] - c[0], end[1] - c[1], end[2] - c[2]))) + Math.max(...bones.map(([, , ra, rb]) => Math.max(ra, rb)));
+        const parts = bones.map(([a, b, ra, rb]) => roundCone(a, b, ra, rb));
+        return (d, x, y, z) => {
+          const dx = x - c[0], dy = y - c[1], dz = z - c[2];
+          if (Math.sqrt(dx * dx + dy * dy + dz * dz) - reach >= d + k) return d;
+          for (const part of parts) d = smin(d, part(x, y, z), k);
+          return d;
+        };
+      }
+      const RING_FINGER = [[-0.0105, 0.094, 0], 0.077, -5, 9, 0.0091];
+      const fingers = [
+        finger([0.029, 0.093, 0.001], 0.074, 7, 9, 0.0092),
+        finger([0.0095, 0.097, 0], 0.082, 1.5, 8, 0.0096),
+        finger(...RING_FINGER),
+        finger([-0.029, 0.086, 0.001], 0.06, -13, 11, 0.0079),
+      ].map((bones) => bounded(bones, 0.0015));
+      const thumb = bounded(
+        [
+          [[0.017, 0.014, 0.003], [0.041, 0.043, 0.011], 0.0128, 0.0108],
+          [[0.041, 0.043, 0.011], [0.055, 0.066, 0.017], 0.0098, 0.0089],
+          [[0.055, 0.066, 0.017], [0.061, 0.087, 0.02], 0.0087, 0.0074],
+        ],
+        0.008,
+      );
+      const web = bounded([[[0.027, 0.074, 0.002], [0.043, 0.048, 0.009], 0.0036, 0.0052]], 0.007);
+      // The knuckles: a bump on the back of the hand at the root of each finger.
+      const knuckles = bounded([[0.029, 0.09], [0.0095, 0.094], [-0.0105, 0.091], [-0.029, 0.083]].map(([x, y]) => [[x, y, -0.007], [x, y, -0.007], 0.0075, 0.0075]), 0.006);
+      const palm = roundBox([0, 0.052, 0], [0.04, 0.046, 0.012], 0.0095);
+      const cup = ellipsoid([0.002, 0.056, 0.0285], [0.024, 0.028, 0.019]);
+      const thenar = ellipsoid([0.02, 0.03, 0.008], [0.021, 0.03, 0.013]);
+      const hypothenar = ellipsoid([-0.022, 0.032, 0.005], [0.019, 0.032, 0.011]);
+      const knuckleBar = roundCone([-0.03, 0.092, 0], [0.03, 0.094, 0], 0.0115, 0.0115);
+      const forearm = ellipsoid([0, -0.035, -0.002], [0.029, 0.075, 0.021]);
+      const handShape = (x, y, z) => {
+        let d = palm(x, y, z);
+        d = smax(d, -cup(x, y, z), 0.008);
+        d = smin(d, thenar(x, y, z), 0.012);
+        d = smin(d, hypothenar(x, y, z), 0.01);
+        d = smin(d, knuckleBar(x, y, z), 0.012);
+        d = knuckles(d, x, y, z);
+        d = smin(d, forearm(x, y, z), 0.016);
+        for (const one of fingers) d = one(d, x, y, z);
+        d = thumb(d, x, y, z);
+        d = web(d, x, y, z);
+        return smax(d, -(y + 0.06), 0.003);
+      };
+      const LOW = [-0.06, -0.065, -0.035], HIGH = [0.1, 0.19, 0.05];
+      const uvOf = (x, y) => [(x - LOW[0]) / (HIGH[0] - LOW[0]), (HIGH[1] - y) / (HIGH[1] - LOW[1])];
+      const handGeometry = polygonize(handShape, LOW, HIGH, 0.0016, uvOf);
+
+      // ---- the thickness map ----
+      // How thick the hand is, seen from the front: for each texel, the length of the line along z
+      // that lies inside the sculpture — from where a march from the front enters it to where one
+      // from the back does —, turned into the share of the light the material lets through: 1 for
+      // 1.2 cm of skin or less, e^(−1.2 per cm) beyond. It is the material's
+      // `subsurfaceMap`, which multiplies its `subsurfaceColor`: the map an artist paints or
+      // bakes into the subsurface colour, so the fingers and the thumb's web
+      // glow and the palm and the wrist hold the light back. It is read as plain numbers
+      // (`texture.data`, linear, its first row the top of the hand) at the coordinates
+      // `polygonize` gave each vertex.
+      const MAP = [64, 104];
+      const thick = new Uint8Array(MAP[0] * MAP[1]).fill(255);
+      const enter = (x, y, from, toward) => {
+        for (let z = from, k = 0; k < 48; k++) {
+          const d = handShape(x, y, z);
+          if (d < 0.0002) return z;
+          z += toward * d;
+          if (z < LOW[2] || z > HIGH[2]) return null;
+        }
+        return null;
+      };
+      for (let row = 0; row < MAP[1]; row++)
+        for (let column = 0; column < MAP[0]; column++) {
+          const x = LOW[0] + ((column + 0.5) / MAP[0]) * (HIGH[0] - LOW[0]);
+          const y = HIGH[1] - ((row + 0.5) / MAP[1]) * (HIGH[1] - LOW[1]);
+          const front = enter(x, y, HIGH[2], -1), back = front === null ? null : enter(x, y, LOW[2], 1);
+          if (back === null) continue;
+          thick[row * MAP[0] + column] = Math.round(255 * Math.min(1, Math.exp(-1.2 * ((front - back) * 100 - 1.2))));
+        }
+      const thickness = texture.data(thick, MAP[0], MAP[1], 'r');
+
+      // ---- the skin ----
+      // One material whose shading model the panel writes in place (`material.shadingModel`):
+      // - The thin subsurface (`'subsurface'`), the one whose light
+      //   crosses the fingers: the light's shadow lets through what travels the distance its rays
+      //   were stopped at inside the skin, e^(−distance × density), the density of the
+      //   `subsurfaceOpacity`: −0.05 × ln(1 − opacity) per centimetre, the opacity held to 0.99,
+      //   which is 0.23 per centimetre at the densest; the engine then squares that share, so a
+      //   finger of 1.6 cm passes about half and a palm of 3 cm still a quarter. What crosses is
+      //   tinted by the `subsurfaceColor`, times the thickness map, which keeps the palm darker.
+      // - The subsurface profile (`'subsurfaceProfile'`): the diffuse
+      //   light of each pixel is kept apart from its highlight and spread over its neighbours by a
+      //   screen-space pass over every pixel of a profile (`world.subsurfaceScattering`), then
+      //   tinted by the skin's colour: the shadow's edge goes soft and red, a lit rim glows
+      //   across. The profile (`SubsurfaceProfileInput`: the fields it leaves out are the engine's
+      //   default skin's, `SubsurfaceProfile`) is written in one of two ways. In the older terms
+      //   (`burley: false`, the default), how far the light goes (`scatterRadius`, in
+      //   centimetres) and the colour it takes (`falloffColor`). In Burley's normalised terms
+      //   (`burley: true`), the surface's own colour (`surfaceAlbedo`, linear) and how far the
+      //   light travels in each channel (`meanFreePathColor`) times a distance
+      //   (`meanFreePathDistance`, in centimetres), read as a true mean free path
+      //   (`meanFreePath: true`; false, the default skin's, reads it as a diffuse mean free path,
+      //   which reaches several times less far). The engine turns the older terms into Burley's
+      //   as it builds its table. Here `subsurfaceOpacity` is the share of that reach a pixel
+      //   scatters over, and at 0.1 or under the pixel is lit as the plain model. Two more
+      //   fields: how much light a pixel takes from a neighbour of another profile, per channel
+      //   (`boundaryColorBleed`: white lets it in whole, black keeps it out and darkens the seam
+      //   — the jade ring below), and how the profile is scattered (`implementation`:
+      //   `'importanceSampling'`, a few samples a pixel drawn from the profile itself, or
+      //   `'separable'`, two passes along the axes, quicker and coarser).
+      // - The preintegrated skin (`'preintegratedSkin'`): no screen
+      //   pass; the light's cosine (N·L / 2 + 1/2) and 1 − `subsurfaceOpacity` read a table the
+      //   engine precomputes, times the `subsurfaceColor`: the light wraps red past the shadow's
+      //   edge on the lit side.
+      // Each falloff colour gives the profile its `falloffColor` (in Burley's terms its
+      // `meanFreePathColor`, the albedo the skin's own colour) and the two others their
+      // `subsurfaceColor` (`through`).
+      const FALLOFFS = {
+        skin: { falloff: [1, 0.37, 0.3], through: '#c84228' },
+        deep: { falloff: [1, 0.18, 0.08], through: '#a81c0c' },
+        amber: { falloff: [1, 0.62, 0.25], through: '#c87028' },
+        pale: { falloff: [0.95, 0.72, 0.62], through: '#c89a84' },
+      };
+      const skin = material.meshStandard({ color: '#e0a488', roughness: 0.46 });
+      const albedo = math.color('#e0a488');
+      const hand = object.mesh(handGeometry, skin);
+      hand.position.set(0, 0.07, 0);
+      world.scene.add(hand);
+      // A jade ring on the ring finger, past the middle of its first bone: always of the
+      // subsurface-profile model, a green profile of its own, so that where its pixels meet the
+      // skin's each takes the other's scattered light through its `boundaryColorBleed`.
+      const [[root, joint, r0, r1]] = finger(...RING_FINGER);
+      const seat = 0.55, tube = 0.0022;
+      const ring = object.mesh(geometry.torus(r0 + (r1 - r0) * seat + tube - 0.0004, tube, 16, 64), material.meshStandard({ color: '#6fae86', roughness: 0.22, shadingModel: 'subsurfaceProfile' }));
+      ring.position.set(...root.map((v, i) => v + (joint[i] - v) * seat));
+      ring.quaternion.setFromUnitVectors(math.vector3(0, 0, 1), math.vector3(...joint.map((v, i) => v - root[i])).normalize());
+      hand.add(ring);
+      // Each distinct profile takes a row of the engine's profile table for the page's life, and
+      // past 255 a new one is refused: the page stops at 250, keeps what it wears and says so.
+      const rows = new Set();
+      const wear = (surface, profile) => {
+        const key = JSON.stringify(profile);
+        if (!rows.has(key) && rows.size >= 250) return false;
+        rows.add(key);
+        surface.subsurfaceProfile = profile;
+        return true;
+      };
+      // Under the lower quality levels the engine scatters every profile in two passes
+      // (`subsurfaceHalfResolutionSeparable`): off, each profile's own `implementation` stands.
+      world.subsurfaceScattering = { subsurfaceHalfResolutionSeparable: false };
+
+      // The hand stands on a turned plinth of dark walnut, on a dark column.
+      const walnut = material.meshStandard({ color: '#1a120d', roughness: 0.62 });
+      const plinth = object.mesh(geometry.cylinder(0.042, 0.05, 0.012, 64), walnut);
+      plinth.position.y = 0.006;
+      const column = object.mesh(geometry.cylinder(0.06, 0.06, 1, 64), material.meshStandard({ color: '#121012', roughness: 0.7 }));
+      column.position.y = -0.5;
+      world.scene.add(plinth, column);
+
+      // ---- the lamp ----
+      // A frosted bulb 4 cm across on a circle round the hand, at the height of the fingers, and a
+      // glowing ball where it is: a point light of that radius (`radius`, the source its soft
+      // shadow is traced toward), which casts a shadow and is asked to shine through the
+      // subsurface-profile skin it shadows (`transmission: true`).
+      // The engine does that only for a light that moves (`mobility: 'movable'`; a light held
+      // still keeps its shadow in lightmaps, which carry no thickness), and this one swings. The
+      // profile's transmission reads the skin's depth from the shadow itself, (1 − shadow) × 5 cm,
+      // and is weighed by that shadow: it reddens the soft edge of a shadow, where the shadow is
+      // partial, but adds nothing where a finger is wholly in its own shadow — the thin model is
+      // the one whose light crosses the fingers.
+      const lamp = light.point({ color: '#ffc98a', intensity: 4, intensityUnits: 'candelas', distance: 3, radius: 0.02, castShadow: true, transmission: true, mobility: 'movable' });
+      const bulb = object.mesh(geometry.sphere(0.02, 32, 16), material.meshStandard({ color: '#000000', emissive: '#ffc98a', emissiveIntensity: 30 }));
+      bulb.castShadow = false;
+      world.scene.add(lamp, bulb, light.hemisphere({ color: '#6a6f90', groundColor: '#1a1210', intensity: 0.2 }));
+      // A light that moves takes its shadow pages a level coarser by default
+      // (`shadowResolutionLodBiasLocalMoving`):
+      // at the scale of a hand that shows as steps along the shadow's edges, so the swinging lamp
+      // keeps a finer level than the default at rest. One more pass of the shadow denoise
+      // (`shadowDenoiseIterations`) smooths the grain of the rays the thin skin's light is
+      // measured along.
+      world.shadows = { shadowResolutionLodBiasLocal: -1.5, shadowResolutionLodBiasLocalMoving: -1.5, shadowDenoiseIterations: 3 };
+      const RING = 0.24;
+      const placeLamp = (degrees) => {
+        // 0° is in front of the palm, 180° right behind the hand.
+        const turn = math.degToRad(degrees);
+        lamp.position.set(Math.sin(turn) * RING, 0.19, Math.cos(turn) * RING);
+        bulb.position.copy(lamp.position);
+      };
+
+      world.camera.position.set(0.03, 0.19, 0.42);
+      world.controls.target.set(0.01, 0.15, 0);
+      Object.assign(world.controls, { minDistance: 0.18, maxDistance: 1.2, maxPolarAngle: 1.65 });
+
+      // ---- the panel ----
+      const say = words();
+      const SWING = 70;
+      let centre = 180, angle = 110, swinging = true, phase = -Math.PI / 2, redraw = 0, full = false;
+      placeLamp(angle);
+      const ui = controls(
+        {
+          model: ['subsurface', 'subsurfaceProfile', 'preintegratedSkin', 'defaultLit'],
+          terms: ['radius', 'meanFreePath'],
+          scatterRadius: [0.2, 3, 1.2, 0.1],
+          meanFreePath: [0.3, 4.5, 1.8, 0.3],
+          falloff: Object.keys(FALLOFFS),
+          opacity: [0.3, 0.99, 0.99, 0.01],
+          bleed: true,
+          implementation: ['importanceSampling', 'separable'],
+          thicknessMap: true,
+          lamp: [0, 360, 180, 1],
+          swing: true,
+        },
+        (values, changed) => {
+          const { falloff, through } = FALLOFFS[values.falloff];
+          skin.shadingModel = values.model;
+          // The skin's profile in the terms chosen, and the ring's, green, in the older ones; both
+          // take the bleed and the scattering the panel asks for.
+          const shared = { boundaryColorBleed: values.bleed ? [1, 1, 1] : [0, 0, 0], implementation: values.implementation };
+          const profile =
+            values.terms === 'radius'
+              ? { scatterRadius: Math.round(values.scatterRadius * 10) / 10, falloffColor: falloff, ...shared }
+              : { burley: true, meanFreePath: true, surfaceAlbedo: [albedo.r, albedo.g, albedo.b], meanFreePathColor: falloff, meanFreePathDistance: Math.round(values.meanFreePath * 10) / 100, ...shared };
+          full = !(wear(skin, profile) && wear(ring, { scatterRadius: 0.5, falloffColor: [0.35, 1, 0.55], ...shared }));
+          skin.subsurfaceColor = through;
+          skin.subsurfaceOpacity = values.opacity;
+          skin.subsurfaceMap = values.thicknessMap ? thickness : null;
+          // The slider is the middle of the swing; held still, the lamp goes to it. The swing
+          // resumes from where the lamp stands.
+          centre = values.lamp;
+          if (changed === 'swing' && values.swing) phase = Math.asin(Math.max(-1, Math.min(1, (angle - centre) / SWING)));
+          swinging = values.swing;
+          redraw = 30;
+          world.invalidate();
+        },
+      );
+      const lampReadout = readout('lamp'), underReadout = readout('under');
+
+      // What the engine does under the skin in the model shown, from the same numbers it reads.
+      const underTheSkin = () => {
+        if (ui.model === 'subsurface') {
+          const density = -0.05 * Math.log(1 - Math.min(ui.opacity, 0.99));
+          const share = (cm) => (100 * Math.exp(-cm * density) ** 2).toFixed(0);
+          return say('throughThin', { finger: share(1.6), palm: share(3) });
+        }
+        if (ui.model === 'subsurfaceProfile') {
+          if (full) return say('tableFull');
+          if (ui.opacity <= 0.1) return say('plain');
+          // The opacity scales Burley's distance as it does the radius.
+          return ui.terms === 'radius' ? say('profileReach', { mm: (Math.round(ui.scatterRadius * 10) * ui.opacity).toFixed(1) }) : say('freePath', { mm: (ui.meanFreePath * ui.opacity).toFixed(1) });
+        }
+        return say(ui.model === 'preintegratedSkin' ? 'skinWrap' : 'plain');
+      };
+
+      // The lamp swings 70° each side of the slider's angle while asked, eased toward where it is
+      // going so that a move of the slider glides; a material changed while it stands still takes
+      // a few images to be drawn in its new model.
+      world.onFrame(({ delta }) => {
+        // A frame after the world stood idle may come long after the last: the step is held short.
+        const step = Math.min(delta, 0.1);
+        if (swinging) phase += step * 0.35;
+        const goal = swinging ? centre + SWING * Math.sin(phase) : centre;
+        angle += (goal - angle) * (1 - Math.exp(-6 * step));
+        if (Math.abs(goal - angle) > 0.01 || (redraw > 0 && redraw--)) {
+          placeLamp(angle);
+          world.invalidate();
+        }
+        const facing = ((angle % 360) + 360) % 360, off = Math.abs(180 - facing);
+        lampReadout(say('lampAt', { angle: facing.toFixed(0), side: say(off < 50 ? 'behind' : off < 120 ? 'beside' : 'front') }));
+        underReadout(underTheSkin());
+      });
+      addEventListener('pagehide', () => world.dispose(), { once: true });
+    </script>
+  </body>
+</html>

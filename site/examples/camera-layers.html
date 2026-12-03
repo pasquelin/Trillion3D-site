@@ -1,0 +1,295 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Camera layers</title>
+    <meta name="thumbnail" content="5" />
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #1b1f27;
+      }
+      canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+      }
+      .tag {
+        position: absolute;
+        font: 600 11px/1.3 system-ui, sans-serif;
+        letter-spacing: 0.06em;
+        text-transform: uppercase;
+        color: #e9eef7;
+        text-shadow: 0 1px 2px #000;
+        pointer-events: none;
+      }
+      /* Each inset's frame, part of the picture: a light border and a shadow that set it apart
+         from the big view under it. */
+      .frame {
+        position: absolute;
+        border: 2px solid rgb(244 246 250 / 0.9);
+        border-radius: 3px;
+        box-shadow: 0 2px 12px rgb(0 0 0 / 0.45);
+        transform: translate(-2px, -2px);
+        pointer-events: none;
+      }
+      body > p {
+        position: absolute;
+        bottom: 0;
+        left: 0;
+        margin: 0.5rem;
+        color: white;
+        font: 12px system-ui;
+      }
+      a {
+        color: inherit;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+    <div class="frame" id="mapFrame"></div>
+    <div class="frame" id="eyesFrame"></div>
+    <span class="tag" id="mapTag" data-words="map" data-example-overlay></span>
+    <span class="tag" id="eyesTag" data-words="eyes" data-example-overlay></span>
+    <p>
+      Hero © Alban Pasquelin —
+      <a href="https://polyformproject.org/licenses/noncommercial/1.0.0/">PolyForm Noncommercial 1.0.0</a>.
+    </p>
+    <script type="module">
+      import { animation, camera, createWorld, geometry, light, material, object, texture, wrap } from '../runtime/engine.js';
+      import { controls, readout, words } from '../runtime/kit.js';
+      const say = words();
+
+      // One scene, three views, and each view draws its own part of it, and the views
+      // filter their primitives (hidden objects, shown-only objects, owner no see, only owner see): a
+      // camera names the objects its view does not draw (`camera.hidden`), or the only ones it
+      // draws (`camera.showOnly`), each with everything under it; and a camera that names an owner
+      // (`camera.owner`, a node of the scene) makes its view the owner's — an object under the
+      // owner that sets `onlyOwnerSee` is drawn in that view alone. The objects are never copied:
+      // the three views read the one scene, and differ by these lists alone.
+      const world = createWorld('view', { controls: 'orbit' });
+      world.exposure = 1.25;
+      world.camera.position.set(-3.4, 5.6, 9.8);
+      world.controls.target.set(0.6, 0.6, -0.4);
+      world.controls.minDistance = 4;
+      world.controls.maxDistance = 22;
+      world.controls.maxPolarAngle = Math.PI / 2 - 0.05;
+      // Noon in the engine's sky: the air scattering the light of the page's sun (the directional
+      // light, the air's first sun: `atmosphereSunIndex`), the sky's own light on the stone
+      // (`skyLight`), a haze that takes the sky's colour. The sun stands 70° high, so the shadows lie
+      // short and the plan reads as a plan from above.
+      world.scene.sky = { atmosphere: true, sun: false, skyLight: true, clouds: false, heightFog: { baseDensity: 0.004, falloff: 0.03 } };
+      world.scene.add(light.directional({ color: '#fff1dc', intensity: 6, castShadow: true, position: [-3, 14, 4], atmosphereSunIndex: 0 }));
+
+      // A courtyard 22 m by 14 m, paved with sandstone, closed by a plastered wall at the back and
+      // on the right; past it the land runs on to the horizon.
+      const paint = (color, roughness = 0.7, metalness = 0) => material.meshStandard({ color, roughness, metalness });
+      const add = (parent, shape, look, [x, y, z]) => {
+        const mesh = object.mesh(shape, look);
+        mesh.position.set(x, y, z);
+        parent.add(mesh);
+        return mesh;
+      };
+      // `hash`: a number from 0 to 1 that looks random but is the same at every visit.
+      const hash = (a, b) => {
+        const s = Math.sin(a * 127.1 + b * 311.7) * 43758.5453;
+        return s - Math.floor(s);
+      };
+      // The paving, painted once: 2.4 m of courtyard in 512 pixels, flagstones of 60 by 40 cm laid
+      // in courses, every second course shifted by half a stone, each its own shade of sandstone,
+      // a mortar joint round each. Four stones a course and six courses a picture: it tiles
+      // without a seam.
+      const SIZE = 512, TILE = 2.4;
+      const stones = new Uint8Array(SIZE * SIZE * 4);
+      for (let y = 0; y < SIZE; y++)
+        for (let x = 0; x < SIZE; x++) {
+          const across = (x / SIZE) * TILE, down = (y / SIZE) * TILE;
+          const course = Math.floor(down / 0.4), along = (across + (course % 2 ? 0.3 : 0)) / 0.6;
+          const stone = Math.floor(along) % 4, inX = along % 1, inY = (down / 0.4) % 1;
+          const joint = Math.min(inX, 1 - inX) * 0.6 < 0.012 || Math.min(inY, 1 - inY) * 0.4 < 0.012;
+          const tone = (0.84 + 0.26 * hash(course, stone)) * (0.95 + 0.05 * hash(x, y));
+          stones.set(joint ? [118, 110, 98, 255] : [206 * tone, 188 * tone, 156 * tone, 255], (y * SIZE + x) * 4);
+        }
+      const paving = texture.data(stones, SIZE, SIZE, 'rgba');
+      paving.colorSpace = 'srgb';
+      paving.wrap = wrap.repeat;
+      paving.repeat.set(22 / TILE, 14 / TILE);
+      const floor = add(world.scene, geometry.box(22, 0.2, 14), material.meshStandard({ map: paving, roughness: 0.85 }), [0, -0.1, 0]);
+      const beyond = add(world.scene, geometry.cylinder(1500, 1500, 0.2, 64), paint('#8c9466', 0.95), [0, -0.22, 0]);
+      for (const mesh of [floor, beyond]) mesh.castShadow = false;
+      const plaster = paint('#e2cfae', 0.9), course = paint('#b5a68c', 0.85);
+      add(world.scene, geometry.box(22.4, 5, 0.3), plaster, [0, 2.5, -7.15]);
+      add(world.scene, geometry.box(22.4, 0.6, 0.36), course, [0, 0.3, -7.12]);
+      add(world.scene, geometry.box(0.3, 5, 14), plaster, [11.15, 2.5, 0]);
+      add(world.scene, geometry.box(0.36, 0.6, 14), course, [11.12, 0.3, 0]);
+
+      // A ring of ten pillars, each on its plinth, a round base, a tapering shaft and a capital;
+      // four painted crates, each bound by two dark bands; a lamp post at each corner. Hero walks a
+      // ring among them.
+      const pillars = object.group(), crates = object.group(), lamps = object.group();
+      world.scene.add(pillars, crates, lamps);
+      const stone = paint('#cdbfa4', 0.8), darker = paint('#b3a78f', 0.85);
+      const plinth = geometry.box(0.9, 0.2, 0.9), foot = geometry.cylinder(0.42, 0.46, 0.15, 32), shaft = geometry.cylinder(0.3, 0.34, 2.3, 32);
+      const echinus = geometry.cylinder(0.46, 0.32, 0.15, 32), abacus = geometry.box(0.95, 0.14, 0.95);
+      for (let k = 0; k < 10; k++) {
+        const a = (k / 10) * Math.PI * 2, x = Math.cos(a) * 4.6, z = Math.sin(a) * 4.6;
+        add(pillars, plinth, darker, [x, 0.1, z]);
+        add(pillars, foot, stone, [x, 0.275, z]);
+        add(pillars, shaft, stone, [x, 1.5, z]);
+        add(pillars, echinus, stone, [x, 2.725, z]);
+        add(pillars, abacus, darker, [x, 2.87, z]);
+      }
+      const CRATES = [[-1.4, -1.1, '#c8462f'], [1.6, 0.9, '#2f8fa6'], [0.3, 1.9, '#e3b23c'], [-0.6, 0.6, '#7a4fb3']];
+      const band = paint('#3b3128', 0.7);
+      for (const [x, z, colour] of CRATES) {
+        const crate = object.group();
+        crate.position.set(x, 0, z);
+        crate.rotation.y = x * 1.7;
+        crates.add(crate);
+        add(crate, geometry.box(0.7, 0.7, 0.7), paint(colour, 0.7), [0, 0.35, 0]);
+        for (const y of [0.16, 0.54]) add(crate, geometry.box(0.72, 0.06, 0.72), band, [0, y, 0]);
+      }
+      const LAMPS = [[-6.4, -3.4], [6.4, -3.4], [-6.4, 3.4], [6.4, 3.4]];
+      for (const [x, z] of LAMPS) {
+        add(lamps, geometry.cylinder(0.05, 0.06, 2.6, 12), paint('#3a3f48', 0.4, 1), [x, 1.3, z]);
+        add(lamps, geometry.sphere(0.18, 24, 12), material.meshStandard({ color: '#ffe0a0', emissive: '#ffc864', emissiveIntensity: 5 }), [x, 2.7, z]);
+      }
+
+      // Hero walks a ring of 3 m round the middle at its walk's pace, its walk on the spot.
+      const hero = await world.scene.load('../assets/examples/hero/cache/native/full/manifest.json');
+      const clips = Object.fromEntries(hero.animations.map((clip) => [clip.name, clip]));
+      if (!clips.walk) throw new Error('Hero must keep its walk');
+      const mixer = animation.createMixer(hero);
+      mixer.rootBone = 'Root';
+      mixer.play(clips.walk).rootMotion = true;
+
+      // THE MAP'S MARKS: a bright arrow over Hero, a disc over each crate and lamp, above the
+      // pillars. They belong to the map alone — the camera that names the marks' group its owner
+      // owns them, and each sets `onlyOwnerSee`. They are signs, not things of the courtyard, and
+      // cast no shadow (`castShadow`): the shadow maps are every view's, and a mark the big view
+      // does not draw would still darken its floor.
+      const marks = object.group();
+      world.scene.add(marks);
+      const mark = (colour, shape) => {
+        const mesh = object.mesh(shape, material.meshStandard({ color: '#000000', emissive: colour, emissiveIntensity: 2.2 }));
+        mesh.castShadow = false;
+        marks.add(mesh);
+        return mesh;
+      };
+      const arrow = mark('#35e0ff', geometry.cone(0.42, 0.9, 3).rotateX(-Math.PI / 2));
+      arrow.position.y = 3.4;
+      for (const [x, z] of CRATES) mark('#ffd23f', geometry.cylinder(0.3, 0.3, 0.05, 24)).position.set(x, 3.4, z);
+      for (const [x, z] of LAMPS) mark('#ff6a3d', geometry.cylinder(0.3, 0.3, 0.05, 24)).position.set(x, 3.4, z);
+
+      // THE MAP: an orthographic camera high above, looking straight down, whose view draws only
+      // the plan — the floor, the pillars, the crates, the lamps — and its marks.
+      const map = camera.orthographic({ near: 1, far: 30, top: 7, bottom: -7, fitAspect: true });
+      map.position.set(0, 20, 0);
+      map.rotation.set(-Math.PI / 2, 0, 0);
+      map.owner = marks;
+      const PLAN = [floor, pillars, crates, lamps, marks];
+      map.showOnly = PLAN;
+
+      // HERO'S EYES: a camera carried in Hero's head, and a sight before it — a ring and a cross.
+      // The rig that carries Hero, the camera and the sight is the camera's owner, as an avatar owns
+      // its first-person camera: the sight sets `onlyOwnerSee`, so no other camera sees it, and
+      // casts no shadow, as the marks. Hero's own body is in the camera's hidden list, so the
+      // camera in the head does not see the inside of it.
+      const rig = object.group();
+      world.scene.add(rig);
+      rig.add(hero);
+      const eyes = camera.perspective({ fov: 70, near: 0.05 });
+      eyes.position.set(0, 1.6, 0.1);
+      eyes.rotation.set(0.15, Math.PI, 0);
+      rig.add(eyes);
+      eyes.owner = rig;
+      const sight = object.group();
+      sight.position.set(0, 0, -0.6);
+      eyes.add(sight);
+      const glow = material.meshStandard({ color: '#000000', emissive: '#7dffb0', emissiveIntensity: 2.5 });
+      const ring = object.mesh(geometry.torus(0.05, 0.003, 8, 48), glow);
+      const bar = (w, h, x, y) => {
+        const piece = object.mesh(geometry.box(w, h, 0.002), glow);
+        piece.position.set(x, y, 0);
+        return piece;
+      };
+      sight.add(ring, bar(0.03, 0.003, -0.07, 0), bar(0.03, 0.003, 0.07, 0), bar(0.003, 0.03, 0, -0.07), bar(0.003, 0.03, 0, 0.07));
+      sight.traverse((node) => {
+        node.onlyOwnerSee = true;
+        node.castShadow = false;
+      });
+
+      // The world's own view draws everything it may: the marks and the sight, which it does not
+      // own, it does not. Two views over corners of the world's canvas (`world.addView({ viewport
+      // })`): the map and Hero's eyes. The map is drawn without temporal antialiasing
+      // (`temporalAntialiasing: false`): a small plan whose camera never moves needs no history
+      // images, and its marks, which follow Hero, are drawn sharp in every image instead of
+      // settling over several.
+      const mapView = world.addView({ viewport: { x: 0, y: 0, width: 1, height: 1 }, camera: map, temporalAntialiasing: false });
+      const eyesView = world.addView({ viewport: { x: 0, y: 0, width: 1, height: 1 }, camera: eyes });
+      const place = (id, rect) => Object.assign(document.getElementById(id).style, { left: `${rect.x}px`, top: `${rect.y}px`, width: `${rect.width}px`, height: `${rect.height}px` });
+      const layout = () => {
+        const margin = 12, gap = 8;
+        const eyesWidth = Math.round(Math.min(380, innerWidth * 0.3)), eyesHeight = Math.round((eyesWidth * 9) / 16);
+        const side = eyesHeight;
+        const bottom = innerHeight - margin;
+        const mapRect = { x: innerWidth - margin - side, y: bottom - side, width: side, height: side };
+        const eyesRect = { x: mapRect.x - gap - eyesWidth, y: bottom - eyesHeight, width: eyesWidth, height: eyesHeight };
+        mapView.viewport = mapRect;
+        eyesView.viewport = eyesRect;
+        place('mapFrame', mapRect);
+        place('eyesFrame', eyesRect);
+        Object.assign(document.getElementById('mapTag').style, { left: `${mapRect.x + 6}px`, top: `${mapRect.y + 4}px` });
+        Object.assign(document.getElementById('eyesTag').style, { left: `${eyesRect.x + 6}px`, top: `${eyesRect.y + 4}px` });
+      };
+      layout();
+      addEventListener('resize', layout);
+
+      // THE PANEL: what each view draws. The marks for the map alone, or for every view. The map
+      // drawn whole, or its plan alone. The sight for its owner alone, or for every view — it then
+      // floats before Hero's face. X-ray eyes: the pillars in the eyes' hidden list — Hero sees
+      // through them, the other views do not.
+      let shownLists = () => {};
+      controls(
+        {
+          marksForMapOnly: true,
+          wholeMap: false,
+          sightForOwnerOnly: true,
+          xrayEyes: false,
+        },
+        (values) => {
+          marks.traverse((node) => (node.onlyOwnerSee = values.marksForMapOnly));
+          map.showOnly = values.wholeMap ? null : PLAN;
+          sight.traverse((node) => (node.onlyOwnerSee = values.sightForOwnerOnly));
+          eyes.hidden = values.xrayEyes ? [hero, pillars] : [hero];
+          shownLists();
+          world.invalidate();
+        },
+      );
+      // What each camera's lists hold now.
+      const eyesList = readout('eyesHides'), mapList = readout('mapShows');
+      shownLists = () => {
+        eyesList(String(eyes.hidden.length));
+        mapList(map.showOnly === null ? say('everything') : String(map.showOnly.length));
+      };
+      shownLists();
+
+      // The rig, and Hero in it, round the ring, facing the way it walks; the map's arrow over it,
+      // turned the same way.
+      const RING = 3, PACE = 0.8;
+      let turn = 0;
+      world.onFrame(({ delta }) => {
+        turn += (PACE / RING) * delta;
+        const x = Math.cos(turn) * RING, z = -Math.sin(turn) * RING, facing = Math.PI + turn;
+        rig.position.set(x, 0, z);
+        rig.rotation.y = facing;
+        arrow.position.set(x, 3.4, z);
+        arrow.rotation.y = facing;
+      });
+      addEventListener('pagehide', () => world.dispose(), { once: true });
+    </script>
+  </body>
+</html>

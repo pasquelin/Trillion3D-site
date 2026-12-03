@@ -1,0 +1,209 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Wounded</title>
+    <meta name="thumbnail" content="4" />
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #1d2533;
+      }
+      canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+      }
+      p {
+        position: absolute;
+        bottom: 0;
+        margin: 0.5rem;
+        color: white;
+        font: 12px system-ui;
+      }
+      a {
+        color: inherit;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+    <p>
+      Hero © Alban Pasquelin —
+      <a href="https://polyformproject.org/licenses/noncommercial/1.0.0/">PolyForm Noncommercial 1.0.0</a>.
+    </p>
+    <script type="module">
+      import { RAGDOLL_BEHAVIOURS, animation, createWorld, geometry, light, material, math, object } from '../runtime/engine.js';
+      import { controls, onClick, readout, words } from '../runtime/kit.js';
+      const say = words();
+
+      // One idea: a wounded body holds its wound. The engine's act `clutch` brings the ragdoll's free
+      // hands to the front of a part of its body and holds them there, on its feet (the catalogue's
+      // row `clutch`) or lying where it fell (`injuredOnGround`). A click names the part that hurts.
+      const row = (id) => RAGDOLL_BEHAVIOURS.find((each) => each.id === id);
+      const ROWS = { standing: row('clutch'), lying: row('injuredOnGround') };
+
+      const world = createWorld('view', { controls: 'orbit', physics: true });
+      world.exposure = 1;
+      world.scene.background = math.color('#1d2533');
+      world.scene.sky = { atmosphere: false, sun: false, skyLight: false, clouds: false };
+
+      // A BACK ALLEY AT DUSK: wet asphalt, a brick wall with a steel door under a lamp, a dumpster,
+      // two crates and a drainpipe. The floor and the larger props are solid (`physics = 'static'`).
+      const look = (color, roughness = 0.85, metalness = 0) => material.meshStandard({ color, roughness, metalness });
+      const put = (mesh, x, y, z) => (mesh.position.set(x, y, z), world.scene.add(mesh), mesh);
+      const block = (w, h, d, finish, x, y, z, solid = true) => {
+        const mesh = put(object.mesh(geometry.box(w, h, d), finish), x, y, z);
+        if (solid) mesh.physics = 'static';
+        return mesh;
+      };
+      block(12, 0.2, 10, look('#2a2c30', 0.45), 0, -0.1, 0);
+      block(12, 5, 0.3, look('#74392c', 0.92), 0, 2.5, -2.65);
+      for (let y = 0.25; y < 5; y += 0.25) block(12, 0.015, 0.02, look('#4a2a22'), 0, y, -2.49, false);
+      block(1.0, 2.1, 0.06, look('#334038', 0.55, 0.5), -1.8, 1.05, -2.47, false);
+      block(1.6, 1.1, 0.9, look('#2e5a39', 0.6, 0.3), 2.7, 0.55, -1.95);
+      block(1.7, 0.08, 1.0, look('#244a2d', 0.6, 0.3), 2.7, 1.14, -1.95, false);
+      block(0.55, 0.55, 0.55, look('#8a6a44'), -3.0, 0.275, -1.9);
+      block(0.4, 0.4, 0.4, look('#9c7b4f'), -2.95, 0.75, -1.85);
+      put(object.mesh(geometry.cylinder(0.05, 0.05, 5, 12), look('#4b5056', 0.5, 0.6)), -0.8, 2.5, -2.42);
+      put(object.mesh(geometry.circle(0.9, 40), look('#101318', 0.05, 0.3)), 1.2, 0.002, 1.0).rotation.x = -Math.PI / 2;
+      // The lamp over the door, warm, and the dusk, cold.
+      const bulb = put(object.mesh(geometry.sphere(0.07, 16, 12), material.meshStandard({ color: '#000000', emissive: '#ffd59a', emissiveIntensity: 6 })), -1.8, 2.45, -2.3);
+      bulb.castShadow = false;
+      world.scene.add(
+        light.spot({ color: '#ffcf8f', intensity: 60, intensityUnits: 'candelas', distance: 12, outerConeAngle: 0.85, innerConeAngle: 0.4, castShadow: true, position: [-1.8, 2.4, -2.2], target: [0, 0.6, 0.4] }),
+        light.directional({ color: '#9db2e0', intensity: 0.9, castShadow: true, position: [4, 7, 6] }),
+        light.hemisphere({ color: '#7f95c6', groundColor: '#2b2622', intensity: 0.7 }),
+      );
+
+      // HERO, breathing in its idle clip, facing the eye (+z); its ragdoll the one the compiler
+      // fitted to its skin, active: its muscles drive each part toward the clip.
+      const model = await world.scene.load('../assets/examples/hero/cache/native/full/manifest.json');
+      const clip = (name) => model.animations.find((each) => each.name === name);
+      animation.createMixer(model).clipAction(clip('idle')).play();
+      const ragdoll = await model.ragdoll();
+      ragdoll.mode = 'active';
+      ragdoll.getUpClips = { faceUp: clip('getUpFaceUp'), faceDown: clip('getUpFaceDown') };
+      // A push as the catalogue counts it, in the body's legs a second: `speed × leg × mass` N·s.
+      const mass = ragdoll.asset.parts.reduce((sum, part) => sum + part.mass, 0);
+      const pushOf = (speed) => speed * ragdoll.measures.leg * mass;
+      // A part's capsule centre in the world, now (its asset's `center`, in the part's frame).
+      const centreOf = (part) => math.vector3().fromArray(ragdoll.asset.parts[part.index].center).applyQuaternion(part.quaternion).add(part.position);
+
+      // A clock of the frames to wait on: `await after(s)` says whether the turn is still the latest.
+      let clock = 0,
+        turn = 0;
+      const waits = [];
+      const after = (seconds, mine = turn) => new Promise((done) => waits.push({ at: clock + seconds, done: () => done(mine === turn) }));
+
+      // WHERE IT HURTS: a part — the row's own by default, its chest — and a red mark on it, kept in
+      // the part's frame so that it moves with it.
+      let wound = ragdoll.part(ROWS.standing.params.role.default);
+      const mark = object.mesh(geometry.sphere(0.035, 16, 12), material.meshStandard({ color: '#5a0808', emissive: '#c01818', emissiveIntensity: 1.2, roughness: 0.4 }));
+      mark.castShadow = false;
+      mark.visible = false;
+      world.scene.add(mark);
+      const onPart = math.vector3();
+      function hurt(part, point) {
+        wound = part;
+        onPart.subVectors(point, part.position).applyQuaternion(math.quaternion().copy(part.quaternion).invert());
+        mark.visible = true;
+      }
+      // The row's params for that part: its role, and its side (a part of the middle takes either).
+      const asked = () => ({ role: wound.role, side: wound.side || 1 });
+
+      // UP AGAIN on its spot: the clutch let go of, its reflexes back (`resetReflexes`), the pose it
+      // lies in eased onto the clip over `RISE` s (`ragdoll.recover`), then active again.
+      const RISE = 0.5,
+        LAY = 0.5;
+      let now = null,
+        staging = false;
+      async function standUp(mine) {
+        now = 'gettingUp';
+        if (ragdoll.acting('clutch')) ragdoll.act('clutch', null);
+        ragdoll.resetReflexes();
+        model.position.set(0, 0, 0);
+        model.quaternion.identity();
+        ragdoll.recover(RISE);
+        if (!(await after(RISE + 0.05, mine))) return false;
+        ragdoll.mode = 'active';
+        return after(0.6, mine);
+      }
+
+      // PLAY the chosen row on the part that hurts: `ragdoll.show(id, { role, side })` sets the
+      // reflexes its row asks, then its act, `clutch`, held on that part until let go of. The lying
+      // row starts lying (`from: 'lying'`), staged as the engine stages it — its get-up off, let go
+      // (`ragdoll.fall()`), left to rest —, its trunk nudged back too: it lies on its back.
+      async function play() {
+        const mine = ++turn,
+          row = ROWS[ui.pose];
+        now = null;
+        staging = true;
+        if (ragdoll.mode !== 'active' || !ragdoll.is('standing')) if (!(await standUp(mine))) return;
+        if (!mark.visible) hurt(wound, centreOf(wound).add(math.vector3(0, 0, ragdoll.asset.parts[wound.index].radius)));
+        if (row.from === 'lying') {
+          now = 'lyingDown';
+          ragdoll.reflexes = { getUp: 0 };
+          ragdoll.fall();
+          const trunk = ragdoll.parts.filter((part) => ['pelvis', 'spine', 'chest'].includes(part.role));
+          for (const part of trunk) ragdoll.hit(centreOf(part), math.vector3(0, 0, -pushOf(LAY) / trunk.length), part);
+          for (let waited = 0; waited < 10 && !ragdoll.is('settled'); waited += 0.1) if (!(await after(0.1, mine))) return;
+        }
+        ragdoll.show(row.id, asked());
+        now = ui.pose;
+        staging = false;
+      }
+      function reset() {
+        staging = false;
+        mark.visible = false;
+        wound = ragdoll.part(ROWS.standing.params.role.default);
+        standUp(++turn).then((stood) => stood && (now = null));
+      }
+
+      const ui = controls({ pose: ['standing', 'lying'], reset: () => reset() }, (values, key) => key === 'pose' && play());
+      addEventListener('keydown', (event) => {
+        if (!event.repeat && event.code === 'KeyR') reset();
+      });
+
+      // A CLICK on Hero names the part that hurts, where the ray meets it: the physics answers the
+      // ray on the ragdoll's capsules and names the part (`hit.part`). Once the row is shown, its
+      // act is asked again on that part (`ragdoll.perform(id, { role, side })`): the hands move
+      // there. While the row is still being staged, it is shown on that part.
+      onClick(document.getElementById('view'), async (event) => {
+        const hit = await world.raycast({ x: event.offsetX, y: event.offsetY }, { exact: true, channels: ['prop'] });
+        if (hit?.object !== model || !hit.part) return;
+        hurt(hit.part, hit.point);
+        if (now === ui.pose) ragdoll.perform(ROWS[ui.pose].id, asked());
+        else if (!staging) play();
+      });
+
+      // What it does, in a line.
+      const status = readout('status');
+      const partName = (part) => say(part.side < 0 ? 'left' : part.side > 0 ? 'right' : 'middle', { part: say(part.role) });
+      world.onFrame(({ delta }) => {
+        clock += delta;
+        for (let k = waits.length - 1; k >= 0; k--) if (waits[k].at <= clock) waits.splice(k, 1)[0].done();
+        if (mark.visible) mark.position.copy(onPart).applyQuaternion(wound.quaternion).add(wound.position);
+        const part = partName(wound);
+        if (now === 'standing') status(say(ragdoll.is('standing') ? 'holdingStanding' : 'fell', { part }));
+        else if (now === 'lying') status(say('holdingLying', { part }));
+        else if (now) status(say(now));
+        else status(say(ragdoll.is('standing') ? 'ready' : 'fell'));
+      });
+
+      // From the alley's mouth, a little to Hero's left: its hands and the wall behind it.
+      world.camera.position.set(1.5, 1.4, 2.9);
+      world.controls.target.set(0, 0.8, -0.2);
+      world.controls.minDistance = 1.2;
+      world.controls.maxDistance = 8;
+      world.controls.maxPolarAngle = Math.PI / 2 - 0.05;
+      addEventListener('pagehide', () => world.dispose(), { once: true });
+
+      // Once by itself, a moment in: it holds its chest.
+      await after(1.5);
+      if (turn === 0) play();
+    </script>
+  </body>
+</html>

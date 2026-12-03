@@ -1,0 +1,289 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>A toon profile</title>
+    <meta name="thumbnail" content="5" />
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #a8d8f0;
+      }
+      canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+      }
+      #ramp {
+        position: absolute;
+        left: 50%;
+        bottom: 2.25rem;
+        width: min(420px, calc(100vw - 2rem));
+        height: 36px;
+        transform: translateX(-50%);
+        border-radius: 6px;
+        box-shadow: 0 2px 10px rgb(0 0 0 / 0.35);
+        cursor: ew-resize;
+        touch-action: none;
+      }
+      p {
+        position: absolute;
+        bottom: 0;
+        margin: 0.5rem;
+        color: white;
+        font: 12px system-ui;
+      }
+      a {
+        color: inherit;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+    <canvas id="ramp"></canvas>
+    <p>
+      Hero © Alban Pasquelin —
+      <a href="https://polyformproject.org/licenses/noncommercial/1.0.0/">PolyForm Noncommercial 1.0.0</a>.
+    </p>
+    <script type="module">
+      import { animation, createWorld, geometry, light, material, math, object, texture } from '../runtime/engine.js';
+      import { controls, readout, words } from '../runtime/kit.js';
+      const say = words();
+
+      // A TOON PROFILE (`MaterialParameters.toonProfile`, a `ToonProfileInput`): what a toon surface
+      // (`material.meshToon`) turns its light into. Its diffuse ramp is read at the cosine of the
+      // surface with the light, from 0 (facing away) to 1 (facing it), and gives the share of the
+      // paint shown there; its specular ramp is read at the highlight's lobe, 0 at its rim, 1 at its
+      // peak. Each key of a ramp is a `ToonColourKey`, `[time, value]`, the value a grey or three
+      // linear numbers; between two keys the ramp is a straight line, so two keys close together
+      // make a hard edge.
+      const world = createWorld('view', { controls: 'orbit' });
+      world.exposure = 1;
+      world.scene.background = math.color('#a8d8f0');
+      world.scene.sky = { atmosphere: false, sun: false, skyLight: false, clouds: false };
+
+      // The diffuse ramps, as bands: a value each, an edge between two, and how soft the edges are
+      // (`blur`, either side of an edge). `four` is the engine's default profile's ramp.
+      const BANDS = {
+        tinted: { edges: [0.47, 0.8], values: [[0.22, 0.2, 0.45], [0.75, 0.68, 0.62], [1.1, 1, 0.86]], blur: 0.005 },
+        four: { edges: [0.255, 0.505, 0.755, 0.995], values: [0, 0.25, 0.5, 0.75, 1], blur: 0.005 },
+        three: { edges: [0.45, 0.75], values: [0.12, 0.45, 1], blur: 0.005 },
+        two: { edges: [0.55], values: [0.18, 1], blur: 0.005 },
+        smooth: { edges: [0.6], values: [0.08, 1], blur: 0.3 },
+      };
+      const keysOf = ({ values, blur }, edges) => [
+        [0, values[0]],
+        ...edges.flatMap((edge, i) => [[edge - blur, values[i]], [edge + blur, values[i + 1]]]),
+        [1, values.at(-1)],
+      ];
+      // The specular ramps. The highlight is the ramp's value times the paint's reflectance, 4% for
+      // a painted surface: 8 makes the spot as bright as the lit paint.
+      const HIGHLIGHTS = {
+        spot: [[0, 0], [0.6, 0], [0.61, 8], [1, 8]],
+        ringed: [[0, 0], [0.3, 0], [0.31, 3], [0.7, 3], [0.71, 9], [1, 9]],
+        soft: [[0, 0], [1, 8]],
+        none: [[0, 0]],
+      };
+
+      // The images the profile reads beside its ramps, made from numbers (64 texels a side, tiling).
+      // Strokes: a wavy field whose grey, from -1 to 1, moves each ramp's input along the surface —
+      // its red the diffuse ramp's, its green the specular's — so that an edge runs ragged, as if
+      // brushed. Hatching: four sets of ink lines, sparse in red to dense in alpha, the shadow drawn
+      // with the red next to the light and the alpha deepest in.
+      const N = 64, TURN = 2 * Math.PI;
+      const strokeTexels = new Uint8Array(N * N * 4), hatchTexels = new Uint8Array(N * N * 4);
+      for (let y = 0; y < N; y++)
+        for (let x = 0; x < N; x++) {
+          const u = x / N, v = y / N, at = (y * N + x) * 4;
+          const red = 0.5 + 0.38 * Math.sin(TURN * (3 * v + 0.15 * Math.sin(TURN * 2 * u))) + 0.12 * Math.sin(TURN * (7 * u + 5 * v));
+          const green = 0.5 + 0.45 * Math.sin(TURN * (4 * u + 0.2 * Math.sin(TURN * 3 * v)));
+          strokeTexels.set([red, green, 0.5, 1].map((c) => Math.round(255 * Math.min(1, Math.max(0, c)))), at);
+          const along = (x + y) % N, across = (x - y + N) % N;
+          const inked = (period, d) => d % period < 2;
+          hatchTexels.set([inked(16, along), inked(8, along), inked(8, along) || inked(8, across), inked(4, along) || inked(8, across)].map((ink) => (ink ? 0 : 255)), at);
+        }
+      const strokes = texture.data(strokeTexels, N, N, 'rgba');
+      const hatching = texture.data(hatchTexels, N, N, 'rgba');
+
+      // The panel: the diffuse and specular ramps, how far the strokes move the ramps, how strongly
+      // the shadow is hatched; the reset gives the chosen ramp its own edges back.
+      let edges = [], dirty = true, touched = false;
+      const ui = controls({
+        bands: Object.keys(BANDS),
+        highlight: Object.keys(HIGHLIGHTS),
+        strokes: [0, 0.3, 0.12, 0.01],
+        hatching: [0, 1, 1, 0.05],
+        reset: () => resetRamp(),
+      }, (values, key) => {
+        // A choice made while the edge glides by itself stops it, the ramp given its own edges.
+        if (key === undefined || key === 'bands' || !touched) edges = [...BANDS[values.bands].edges];
+        if (key !== undefined) touched = true;
+        dirty = true;
+      });
+      const line = readout('edges');
+
+      // The profile, every field named; those left out would be the default profile's. A ramp is
+      // drawn as a table of `toonProfileResolution` texels (64 by default). The world tells two
+      // profiles apart by their numbers alone — its material key leaves a profile's ramps out — so
+      // `edit`, a number the profile itself never reads, makes each ramp written a new one.
+      let edit = 0;
+      function profiles() {
+        const hero = {
+          diffuseRamp: keysOf(BANDS[ui.bands], edges),
+          specularRamp: HIGHLIGHTS[ui.highlight],
+          diffuseRampOffsetTexture: strokes,
+          diffuseRampOffsetStrength: ui.strokes,
+          diffuseRampOffsetSize: 1,
+          specularRampOffsetTexture: strokes,
+          specularRampOffsetStrength: ui.strokes,
+          specularRampOffsetSize: 1,
+          shadowHatchingPatternTexture: hatching,
+          shadowHatchingPatternStrength: ui.hatching,
+          shadowHatchingPatternSize: 1,
+          // A curve (`ToonCurveKey`s) from the shadow (0: none of the light gets through) to the
+          // hatching's channel: the deepest shadow drawn with the crossed lines, never solid ink.
+          shadowHatchingPatternDistributionRamp: [[0, 0.3], [1, 1]],
+          diffuseRampIncludesShadow: false,
+          // Half the sky's light kept, and no reflections: flat paint.
+          diffuseIndirectScale: 0.5,
+          specularIndirectScale: 0,
+          edit: ++edit,
+        };
+        // The plinth has no highlight: its specular ramp is 0 all along.
+        return { hero, ground: { ...hero, specularRamp: [[0, 0]] } };
+      }
+
+      // Hero's paints, each a toon material, and the ball's and the plinth's. The roughness sets how
+      // wide the highlight is. Every paint differs, so that each is its own material in the world.
+      const { hero, ground } = profiles();
+      const toon = (color, roughness) => material.meshToon({ color, roughness, toonProfile: hero });
+      const shell = toon('#f4f1ea', 0.35), trim = toon('#336ef2', 0.4), visor = toon('#151a24', 0.15), eyes = toon('#b8b6f0', 0.3);
+      const orange = toon('#ff8a3d', 0.4);
+      const stone = material.meshToon({ color: '#8fd1b0', roughness: 0.9, toonProfile: ground });
+      const PAINTS = [shell, trim, visor, eyes, orange];
+
+      // A round plinth, and a ball beside Hero: its sphere shows a ramp whole, edge after edge.
+      const plinth = object.mesh(geometry.cylinder(2.2, 2.4, 0.3, 64), stone);
+      plinth.position.y = 0.15;
+      const ball = object.mesh(geometry.sphere(0.4, 64, 32), orange);
+      ball.position.set(0.95, 0.7, 0.35);
+      world.scene.add(plinth, ball);
+
+      // Hero, its standing breath playing; each of its file's materials worn as a toon paint in its
+      // slot (`model.setMaterial`), its chest logo left as it is. Its white shell holds no texture
+      // coordinates, so the strokes and the hatching show on its blue parts, the ball and the plinth.
+      const model = await world.scene.load('../assets/examples/hero/cache/native/full/manifest.json');
+      model.position.set(-0.3, 0.3, 0);
+      animation.createMixer(model).clipAction(model.animations.find((each) => each.name === 'idle')).play();
+      const DRESS = { White: shell, Black: trim, AI_Desktop_Studio_Joints_Blue_55: trim, Glass: visor, Eyes: eyes };
+      for (const { index, name } of model.materials) if (DRESS[name]) model.setMaterial(index, DRESS[name]);
+
+      // A low sun that swings to and fro, so the bands slide over Hero, and the sky's cool fill.
+      const sun = light.directional({ color: '#fff4e2', intensity: 3, castShadow: true, position: [-3.5, 7, 5] });
+      world.scene.add(sun, light.hemisphere({ color: '#cfe6ff', groundColor: '#7a6a5a', intensity: 0.6 }));
+
+      // The diffuse ramp at the foot of the frame, from facing away (left) to facing the light
+      // (right), the dashed line where a surface turns side-on (90°). Drag an edge to move it.
+      const strip = document.getElementById('ramp');
+      strip.title = say('strip');
+      const pen = strip.getContext('2d');
+      const rgb = (value) => (typeof value === 'number' ? [value, value, value] : value);
+      const shown = (value) => Math.round(255 * Math.min(1, Math.max(0, value)) ** (1 / 2.2));
+      function rampAt(keys, t) {
+        const next = keys.findIndex(([time]) => time >= t);
+        if (next <= 0) return rgb(keys.at(next)[1]);
+        const [t0, v0] = keys[next - 1], [t1, v1] = keys[next], k = t1 > t0 ? (t - t0) / (t1 - t0) : 1;
+        return rgb(v0).map((c, i) => c + (rgb(v1)[i] - c) * k);
+      }
+      function drawStrip() {
+        const ratio = devicePixelRatio || 1, w = (strip.width = Math.round(strip.clientWidth * ratio)), h = (strip.height = Math.round(strip.clientHeight * ratio));
+        const keys = keysOf(BANDS[ui.bands], edges);
+        for (let x = 0; x < w; x++) {
+          pen.fillStyle = `rgb(${rampAt(keys, (x + 0.5) / w).map(shown).join(',')})`;
+          pen.fillRect(x, 0, 1, h);
+        }
+        pen.setLineDash([3 * ratio, 3 * ratio]);
+        pen.strokeStyle = 'rgba(255,255,255,0.7)';
+        pen.beginPath();
+        pen.moveTo(w / 2, 0);
+        pen.lineTo(w / 2, h);
+        pen.stroke();
+        pen.setLineDash([]);
+        pen.strokeStyle = '#1b1b24';
+        pen.fillStyle = '#ffffff';
+        for (const edge of edges) {
+          pen.fillRect(edge * w - 2 * ratio, 0, 4 * ratio, h);
+          pen.strokeRect(edge * w - 2 * ratio, 0, 4 * ratio, h);
+        }
+      }
+      addEventListener('resize', drawStrip);
+
+      // The edge nearest the press follows the pointer, held between its neighbours.
+      let held = -1;
+      function move(event) {
+        const { blur } = BANDS[ui.bands], i = held, n = edges.length;
+        const low = i ? edges[i - 1] + 2 * blur + 0.01 : blur, high = i < n - 1 ? edges[i + 1] - 2 * blur - 0.01 : 1 - blur;
+        edges[i] = Math.min(high, Math.max(low, event.offsetX / strip.clientWidth));
+        dirty = true;
+      }
+      strip.addEventListener('pointerdown', (event) => {
+        const t = event.offsetX / strip.clientWidth;
+        held = edges.reduce((best, edge, i) => (Math.abs(edge - t) < Math.abs(edges[best] - t) ? i : best), 0);
+        touched = true;
+        strip.setPointerCapture(event.pointerId);
+        move(event);
+      });
+      strip.addEventListener('pointermove', (event) => held >= 0 && move(event));
+      for (const end of ['pointerup', 'pointercancel']) strip.addEventListener(end, () => (held = -1));
+
+      function resetRamp() {
+        edges = [...BANDS[ui.bands].edges];
+        touched = true;
+        dirty = true;
+      }
+      addEventListener('keydown', (event) => {
+        if (event.code === 'KeyR' && !event.repeat) resetRamp();
+      });
+
+      // Each change is written once a frame: a new profile for every paint (`material.toonProfile`),
+      // the strip drawn again, and the edges told in degrees from the light.
+      const degrees = (t) => Math.round((Math.acos(2 * t - 1) * 180) / Math.PI);
+      function apply() {
+        const { hero, ground } = profiles();
+        for (const paint of PAINTS) paint.toonProfile = hero;
+        stone.toonProfile = ground;
+        drawStrip();
+        line(edges.map(degrees).reverse().map((angle) => `${angle}°`).join(' · '));
+      }
+
+      world.camera.position.set(1.6, 1.6, 3.9);
+      world.controls.target.set(0.3, 1, 0);
+      world.controls.minDistance = 2;
+      world.controls.maxDistance = 9;
+      world.controls.maxPolarAngle = Math.PI / 2 - 0.05;
+      addEventListener('pagehide', () => world.dispose(), { once: true });
+
+      // By itself, a moment after it stands: the brightest band's edge glides out over Hero and
+      // back, as a drag would move it — unless you got there first.
+      let demo;
+      world.onFrame(({ time }) => {
+        const swing = -0.55 + 0.6 * Math.sin(time * 0.35);
+        sun.position.set(Math.sin(swing) * 6, 7, Math.cos(swing) * 6);
+        if (!touched) {
+          demo ??= time + 1.5;
+          const s = Math.min(1, Math.max(0, (time - demo) / 3)), last = edges.length - 1;
+          edges[last] = BANDS[ui.bands].edges[last] - (s < 1 ? 0.18 * Math.sin(Math.PI * s) : 0);
+          if (s > 0) dirty = true;
+          if (s === 1) touched = true;
+        }
+        if (dirty) {
+          dirty = false;
+          apply();
+        }
+        world.invalidate();
+      });
+    </script>
+  </body>
+</html>

@@ -1,0 +1,121 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Snow from one function</title>
+    <meta name="thumbnail" content="3" />
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #1d2430;
+      }
+      canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+    <script type="module">
+      import { createWorld, geometry, light, material, math, object, texture, wrap } from '../runtime/engine.js';
+      import { controls, readout, stage } from '../runtime/kit.js';
+
+      // One material part called by three materials, and one parameter collection read by
+      // all of them: material parts and parameter collections. The
+      // function `SnowCover` lays snow on what faces up and darkens what is wet; it reads the
+      // weather itself, from the collection `Weather`. A write to the collection (`weather.set`)
+      // reaches every material that calls the function at the next image — nothing compiles.
+      const world = createWorld('view', { controls: 'orbit' });
+      world.exposure = 1;
+      stage(world, { geometry, light, material, math, object, texture, wrap }, { width: 12, depth: 8 });
+
+      const weather = material.parameterCollection('Weather', { snow: 0, wetness: 0 });
+
+      // The function: from a base colour and roughness, the snowed and wet ones. Snow covers a
+      // face as far as it faces up and the weather's snow reaches down its slope; water darkens
+      // and polishes what it wets.
+      const snow = material.function('SnowCover');
+      const base = snow.functionInput('base', { type: 'f3', value: [0.5, 0.5, 0.5] });
+      const rough = snow.functionInput('roughness', { type: 'f1', value: [0.8], usePreviewValueAsDefault: true });
+      const up = snow.componentMask(snow.vertexNormal(), 'g');
+      const fall = snow.collectionParameter(weather, 'snow');
+      const cover = snow.saturate(snow.multiply(snow.subtract(up, snow.oneMinus(fall)), 4));
+      const wet = snow.collectionParameter(weather, 'wetness');
+      const soaked = snow.multiply(base, snow.oneMinus(snow.multiply(wet, 0.55)));
+      snow.output('color', snow.lerp(soaked, snow.constant(0.92, 0.94, 0.97), cover));
+      snow.output('roughness', snow.lerp(snow.multiply(rough, snow.oneMinus(snow.multiply(wet, 0.7))), 0.65, cover));
+
+      // Three materials of their own, each a graph that calls the function on its colour.
+      const surface = (color, roughness, metallic = 0) => {
+        const g = material.graph('surface');
+        const called = g.call(snow, { base: g.constant(...color), roughness: g.constant(roughness) });
+        g.output('baseColor', called.color);
+        g.output('roughness', called.roughness);
+        g.output('metallic', g.constant(metallic));
+        return g;
+      };
+      const graphs = {
+        stone: surface([0.42, 0.4, 0.37], 0.9),
+        wood: surface([0.45, 0.28, 0.14], 0.75),
+        metal: surface([0.12, 0.25, 0.42], 0.4, 0.6),
+      };
+      const worn = Object.fromEntries(Object.entries(graphs).map(([name, graph]) => [name, material.meshStandard({ graph })]));
+
+      // A low stone wall with a stone ball on it, a stack of crates, a barrel.
+      const put = (shape, look, [x, y, z], turn = 0) => {
+        const mesh = object.mesh(shape, look);
+        mesh.position.set(x, y, z);
+        mesh.rotation.y = turn;
+        world.scene.add(mesh);
+      };
+      put(geometry.box(3.2, 0.9, 0.6), worn.stone, [-2.6, 0.45, -1.2]);
+      put(geometry.sphere(0.4, 48, 24), worn.stone, [-2.6, 1.3, -1.2]);
+      put(geometry.box(0.8, 0.8, 0.8), worn.wood, [0.4, 0.4, 0], 0.3);
+      put(geometry.box(0.8, 0.8, 0.8), worn.wood, [1.3, 0.4, -0.2], -0.2);
+      put(geometry.box(0.8, 0.8, 0.8), worn.wood, [0.85, 1.2, -0.1], 0.1);
+      put(geometry.cylinder(0.45, 0.45, 1.2, 40), worn.metal, [3, 0.6, 0.4]);
+
+      // The weather's snow eases toward where it is asked: the panel's buttons, and their keys,
+      // N to let it snow and T to thaw. Wetness is the panel's slider.
+      let asked = 0, fallen = 0;
+      const letItSnow = () => (asked = 1);
+      const thaw = () => (asked = 0);
+      controls({ letItSnow, thaw, wetness: [0, 1, 0, 0.01] }, ({ wetness }) => {
+        weather.set('wetness', wetness);
+        world.invalidate();
+      });
+      addEventListener('keydown', (event) => {
+        if (event.repeat) return;
+        if (event.code === 'KeyN') letItSnow();
+        else if (event.code === 'KeyT') thaw();
+      });
+      world.beforeFrame(({ delta }) => {
+        if (fallen === asked) return;
+        fallen = asked > fallen ? Math.min(asked, fallen + delta / 4) : Math.max(asked, fallen - delta / 3);
+        weather.set('snow', fallen);
+        world.invalidate();
+      });
+
+      // What the collection holds, the graphs that call the function, and the stone's pixel
+      // program: the function's operations are written in place of its call.
+      const snowShown = readout('snow'), wetShown = readout('wetness'), callers = readout('callers'), cost = readout('stoneCost');
+      callers(String(Object.values(graphs).filter((graph) => graph.functions.has('SnowCover')).length));
+      material.cost(graphs.stone).then(({ pixel }) => cost(String(pixel.instructions)));
+      world.onFrame(() => {
+        snowShown(`${Math.round(fallen * 100)} %`);
+        wetShown(`${Math.round(Number(weather.get('wetness')) * 100)} %`);
+      });
+
+      world.camera.position.set(1.5, 3, 6.5);
+      world.controls.target.set(0, 0.7, -0.4);
+      world.controls.minDistance = 2;
+      world.controls.maxDistance = 16;
+      world.controls.maxPolarAngle = Math.PI / 2 - 0.05;
+      addEventListener('pagehide', () => world.dispose(), { once: true });
+    </script>
+  </body>
+</html>

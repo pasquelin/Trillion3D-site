@@ -96,15 +96,41 @@
       }
       world.scene.add(carousel);
 
+      // A gazing ball on a stone post beside the carousel: polished steel, where the sun leaves a
+      // small bright spot, as wide as its disc seen through the steel's fine roughness.
+      add(geometry.cylinder(0.3, 0.38, 1, 24), stone, 2.6, 0.5, 5.2);
+      add(geometry.sphere(0.55, 64, 32), material.meshStandard({ color: '#e6e6e6', metalness: 1, roughness: 0.06 }), 2.6, 1.55, 5.2);
+
       // Two street lamps: a post, a globe that glows, and the light it gives.
+      const GLOBE = 0.18;
       const glass = material.meshStandard({ color: '#1a1a1a', emissive: '#ffd9a8', emissiveIntensity: 0, roughness: 0.5 });
       const lamps = [[4.5, -5.5], [-4, 8.5]].map(([x, z]) => {
         add(geometry.cylinder(0.08, 0.12, 4, 16), paint('#2d3035', 0.6), x, 2, z);
-        add(geometry.sphere(0.18, 24, 12), glass, x, 4.2, z);
-        const lamp = light.point({ color: '#ffd9a8', intensity: 0, distance: 40, radius: 0.18, position: [x, 3.95, z], castShadow: true });
+        add(geometry.sphere(GLOBE, 24, 12), glass, x, 4.2, z);
+        const lamp = light.point({ color: '#ffd9a8', intensity: 0, intensityUnits: 'lumens', distance: 40, radius: GLOBE, position: [x, 3.95, z], castShadow: true });
         world.scene.add(lamp);
         return lamp;
       });
+
+      // A lamp's `intensity` is a number in its `intensityUnits`, one of the engine's `LIGHT_UNITS`
+      // (a lamp that names none is `DEFAULT_LIGHT_UNITS`, 'unitless'); the engine turns each into
+      // candelas. The same flux of L lumens, over the 4π steradians round a bare globe, written in
+      // each: lumens as they are; L / 4π candelas; nits, the candelas over the globe's whole
+      // surface 4πr² as the engine counts it; an exposure value, log2 of the candelas, which has no
+      // zero (the page writes −40 for an unlit lamp); unitless, 625 for every candela. A
+      // directional light's number is always lux and names no unit.
+      const LAMP_UNITS = ['lumens', 'candelas', 'nits', 'ev', 'unitless'];
+      const UNIT_WORDS = { lumens: 'inLumens', candelas: 'inCandelas', nits: 'inNits', ev: 'inEv', unitless: 'inUnitless' };
+      const inUnit = (lumens, unit) => {
+        const candelas = lumens / (4 * Math.PI);
+        if (unit === 'lumens') return lumens;
+        if (unit === 'candelas') return candelas;
+        if (unit === 'nits') return candelas / (4 * Math.PI * GLOBE * GLOBE);
+        if (unit === 'ev') return lumens > 0 ? Math.log2(candelas) : -40;
+        return candelas * 625;
+      };
+      const writtenAs = (lumens, unit) =>
+        lumens > 0 ? say(UNIT_WORDS[unit], { n: unit === 'ev' ? inUnit(lumens, unit).toFixed(1) : Math.round(inUnit(lumens, unit)).toLocaleString(language()) }) : say('off');
 
       // The moments of a day, as a meter reads them. The sky is the light of the whole dome;
       // the sun is the light straight from its disc, on a surface facing it. At night the same
@@ -131,10 +157,12 @@
       // light let in. A meter reading E lux asks for EV = log2(E × 100 / 250), and the image is
       // then scaled by 1 / (1.2 × 2^EV): the calibration of a camera's own meter.
       const lux = (value) => (value >= 100 ? Math.round(value).toLocaleString(language()) : value.toPrecision(2)) + ' lx';
-      let target = 15, ev = 10, shown = { sun: null, sky: null, lamp: null, ev: null };
+      let target = 15, ev = 10, shown = { sun: null, sky: null, lamp: null, written: null, ev: null };
       const ui = controls({
         moment: Object.keys(MOMENTS),
+        sunSoftAngle: [0, 40, 0, 1],
         lampLumens: [0, 20000, 8000, 100],
+        lampUnit: LAMP_UNITS,
         autoExposure: true,
         exposureValue: [-4, 17, 12, 0.1],
         turning: true,
@@ -151,11 +179,21 @@
           // its light fails: full at 20 000 lx, gone below 1 lx.
           backdrop.copy(NIGHT).lerp(sky.color, math.clamp(Math.log10(moment.sky) / 4.3, 0, 1));
         }
+        // The sun's soft angle (`softAngle`, degrees, directional lights only): it widens the spot
+        // the sun leaves on a glossy surface — the steel ball — without lighting more of anything.
+        sun.softAngle = values.sunSoftAngle;
         // A bare globe sends its lumens every way: over the 4π steradians round it, that is its
-        // intensity in candela; spread over its own surface, the luminance it glows with.
+        // intensity in candela; seen as a disc of πr², the luminance it glows with. The lamps are
+        // handed the same light in the unit chosen (`intensityUnits`, then `intensity`): the square
+        // does not change, only the number the engine reads.
         const lumens = moment.lamps ? values.lampLumens : 0;
-        for (const lamp of lamps) lamp.intensity = lumens / (4 * Math.PI);
-        glass.emissiveIntensity = lumens / (4 * Math.PI * Math.PI * 0.18 * 0.18);
+        for (const lamp of lamps) {
+          // A unit keeps the number it finds: 0 first, so 8000 lumens never stand as an EV of 8000.
+          lamp.intensity = 0;
+          lamp.intensityUnits = values.lampUnit;
+          lamp.intensity = inUnit(lumens, values.lampUnit);
+        }
+        glass.emissiveIntensity = lumens / (4 * Math.PI * Math.PI * GLOBE * GLOBE);
         // What the meter reads on the stones: the sun on a level ground, the sky, and a share of
         // the lamps' light at the foot of their posts.
         const meter = moment.sun * Math.sin(math.degToRad(moment.height)) + moment.sky + (0.3 * lumens) / (4 * Math.PI * 16);
@@ -163,12 +201,14 @@
         shown.sun?.(lux(moment.sun));
         shown.sky?.(lux(moment.sky));
         shown.lamp?.(`${lumens.toLocaleString(language())} lm · ${Math.round(lumens / (4 * Math.PI)).toLocaleString(language())} cd`);
+        shown.written?.(writtenAs(lumens, values.lampUnit));
         world.invalidate();
-      }, world);
-      shown = { sun: readout('sun'), sky: readout('sky'), lamp: readout('eachLamp'), ev: readout('exposureValue') };
+      });
+      shown = { sun: readout('sun'), sky: readout('sky'), lamp: readout('eachLamp'), written: readout('lampWritten'), ev: readout('exposureValue') };
       shown.sun(lux(MOMENTS[ui.moment].sun));
       shown.sky(lux(MOMENTS[ui.moment].sky));
       shown.lamp(say('off'));
+      shown.written(say('off'));
 
       // The opening: the camera starts wide open, the square a white glare, and the exposure
       // closes down to the noon sun like an eye stepping out of a dark room. The camera glides in

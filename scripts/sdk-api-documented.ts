@@ -27,8 +27,6 @@ export const DOCUMENTED_GAPS: ExportRow[] = [
   gap('COLUMN_KIND', 'value', 'packages/sdk-core/src/manifest/binaryFormat.ts', 'core', ENUMS),
   gap('ColumnKind', 'type', 'packages/sdk-core/src/manifest/binaryFormat.ts', 'core', ENUMS),
   gap('EngineCamera', 'type', 'packages/sdk-browser/src/camera/engineCamera.ts', 'browser', CAMERA),
-  gap('HostCamera', 'type', 'packages/sdk-browser/src/camera/world.ts', 'browser', CAMERA),
-  gap('SINGULAR_DETERMINANT', 'value', 'packages/math/src/matrix/singular.ts', 'core', MATRIX),
   gap('adjugateFactor', 'value', 'packages/math/src/matrix/singular.ts', 'core', MATRIX),
   gap(
     'createEngineCamera',
@@ -59,7 +57,6 @@ export const DOCUMENTED_GAPS: ExportRow[] = [
     'browser',
     CAMERA,
   ),
-  gap('materialSide', 'value', 'packages/sdk-browser/src/scene/materialSide.ts', 'browser', ENUMS),
   gap(
     'normalizedLinearDeterminant',
     'value',
@@ -68,7 +65,13 @@ export const DOCUMENTED_GAPS: ExportRow[] = [
     MATRIX,
   ),
   gap('readCameraWorld', 'value', 'packages/sdk-browser/src/camera/world.ts', 'browser', CAMERA),
-  gap('sideOf', 'value', 'packages/sdk-browser/src/scene/materialSide.ts', 'browser', ENUMS),
+  gap(
+    'sideOf',
+    'value',
+    'packages/sdk-browser/src/materials/surface/materialSide.ts',
+    'browser',
+    ENUMS,
+  ),
   gap(
     'writeEngineCamera',
     'value',

@@ -1,0 +1,190 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Trampoline</title>
+    <meta name="thumbnail" content="2" />
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #cfd6de;
+      }
+      canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+      }
+      p {
+        position: absolute;
+        bottom: 0;
+        margin: 0.5rem;
+        color: white;
+        font: 12px system-ui;
+      }
+      a {
+        color: inherit;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+    <p>
+      Hero © Alban Pasquelin —
+      <a href="https://polyformproject.org/licenses/noncommercial/1.0.0/">PolyForm Noncommercial 1.0.0</a>.
+    </p>
+    <script type="module">
+      import { animation, createWorld, geometry, light, material, math, object, ragdollBehaviour, texture, wrap } from '../runtime/engine.js';
+      import { controls, language, onClick, readout, stage, words } from '../runtime/kit.js';
+      const say = words();
+      const number = (value) => value.toLocaleString(language(), { maximumFractionDigits: 2 });
+
+      // One idea: dropped onto a trampoline, an active ragdoll bounces on it as well as it has
+      // learnt to land — upright, its arms out, its feet under it, its legs driving the bed down at
+      // the bottom to rise as high as asked —, where an untrained body flops over at its first
+      // bounce. The act `bounce`, a behaviour of the engine's catalogue (`RAGDOLL_BEHAVIOURS`): its
+      // row says the trampoline (`needs`) and the height it is let go from (`from: 'falling'`).
+      const ROW = ragdollBehaviour('trampoline');
+      const BED = ROW.needs.find((need) => need.kind === 'trampoline');
+
+      const world = createWorld('view', { controls: 'orbit', physics: true });
+      world.exposure = 1;
+      stage(world, { geometry, light, material, math, object, texture, wrap });
+
+      // Hero: its idle clip, its get-up clips, its measures (`ragdoll.measures`, metres) — the
+      // catalogue counts heights in its height and lengths in its legs.
+      const model = await world.scene.load('../assets/examples/hero/cache/native/full/manifest.json');
+      const clip = (name) => model.animations.find((each) => each.name === name);
+      animation.createMixer(model).clipAction(clip('idle')).play();
+      const ragdoll = await model.ragdoll();
+      ragdoll.getUpClips = { faceUp: clip('getUpFaceUp'), faceDown: clip('getUpFaceDown') };
+      const { height: tall, leg, stand } = ragdoll.measures;
+      // Where its pelvis stands on the bed at rest, m — the bed's top `BED.height` of its height
+      // over the ground, pressed `BED.give` of its leg by its weight, its root part `stand` over its
+      // soles —: where it leaves the bed bouncing.
+      const LEAVE = BED.height * tall - BED.give * leg + stand;
+      // The engine's bed, its spring and its frame's posts, drawn in the page's black (`look`).
+      const look = { trampoline: material.meshStandard({ color: '#202328', roughness: 0.9 }) };
+
+      // Waits `seconds` of the world's own time (`onFrame`'s `time`).
+      const after = (seconds) =>
+        new Promise((done) => {
+          let end;
+          const stop = world.onFrame(({ time }) => {
+            end ??= time + seconds;
+            if (time < end) return;
+            stop();
+            done();
+          });
+        });
+
+      // Its params for the row: the height to bounce to, in its heights, and how trained its
+      // landing is (`skill`, of the tuning group `roll` the row sets first).
+      const paramsOf = (values) => ({ height: values.high / tall, skill: values.trained ? 1 : 0 });
+
+      // Back on its spot, nothing built: what the engine built taken away (`staged.dispose()`: the
+      // bed, its spring, its posts), a staging still going on stopped (`signal`), the act let go of.
+      // R then puts its bodies on its clip at once (`'animated'`), active a moment later.
+      const PELVIS = ragdoll.parts[0];
+      let staged = null,
+        stop = null,
+        landed = false;
+      function clear() {
+        stop?.abort();
+        staged?.dispose();
+        staged = null;
+        ragdoll.act(ROW.trigger.act, null);
+        model.position.set(0, 0, 0);
+        model.rotation.set(0, 0, 0);
+        return (stop = new AbortController()).signal;
+      }
+      async function reset() {
+        const signal = clear();
+        ragdoll.mode = 'animated';
+        await after(0.3);
+        if (signal.aborted) return;
+        ragdoll.mode = 'active';
+        tell('ready');
+      }
+
+      // Space: the row staged by the engine (`ragdoll.show` given the world): the trampoline it
+      // asks for built under Hero's spot, sized by Hero — its bed `BED.height` of its height up,
+      // sprung so that its weight presses it `BED.give` of its leg and a body meeting it comes back
+      // at `BED.bounce` of its speed —, Hero raised on its clip over it as high as the row lets it
+      // go (`from: 'falling'`), let go `'active'`, and shown whole in that very frame: its tuning
+      // set, then the act `bounce` asked.
+      async function drop() {
+        const signal = clear();
+        landed = false;
+        const done = await ragdoll.show(ROW.id, paramsOf(ui), undefined, world, { look, signal }).catch((error) => {
+          // Stopped by a reset or another drop meanwhile (`signal`): theirs. Any other refusal —
+          // the body not at its start in time, a `RangeError` — is warned of, and Hero put back on
+          // its spot, ready, as R puts it.
+          if (signal.aborted) return;
+          console.warn(error);
+          reset();
+        });
+        if (signal.aborted) return done?.dispose();
+        if (!(staged = done)) return;
+        tell('dropped');
+        await after(2.5);
+        if (!signal.aborted && ui.high === 0 && ragdoll.is('standing')) tell('stands');
+      }
+
+      // The panel: how high it bounces, metres — at first the row's own — and whether it is
+      // trained to land. Changed while it bounces, the row is asked again with them (`perform`).
+      const HIGH = Math.round(ROW.params.height.default * tall * 20) / 20;
+      const ui = controls(
+        {
+          high: [0, 0.8, Math.min(0.8, HIGH), 0.05],
+          trained: true,
+          drop: () => drop(),
+          reset: () => reset(),
+        },
+        (values, key) => {
+          if ((key === 'high' || key === 'trained') && ragdoll.acting(ROW.trigger.act)) ragdoll.perform(ROW.id, paramsOf(values));
+        },
+      );
+      const line = readout('now');
+      const tell = (key, values) => line(say(key, values));
+
+      // How high it bounces: its pelvis's top in each flight once it has met the bed, over where
+      // it leaves the bed.
+      let last = 0,
+        rising = false;
+      world.onFrame(() => {
+        const y = PELVIS.position.y,
+          rise = last - LEAVE;
+        if (y < LEAVE - 0.05) landed = true;
+        if (landed && rising && y < last && ragdoll.acting(ROW.trigger.act) && !ragdoll.is('fallen') && rise > 0.05) tell('bouncing', { m: number(rise) });
+        rising = y > last;
+        last = y;
+      });
+      // A missed landing, or an untrained one, told as it falls (`ragdoll.on`).
+      ragdoll.on('fallen', () => tell(ui.trained ? 'fell' : 'flopped'));
+      ragdoll.on('gotUp', () => tell('up'));
+
+      // A click anywhere drops it; the keys the banner names: Space drops, R resets.
+      onClick(world.canvas, () => drop());
+      addEventListener('keydown', (event) => {
+        if (event.repeat) return;
+        if (event.code === 'Space') {
+          event.preventDefault();
+          drop();
+        } else if (event.code === 'KeyR') reset();
+      });
+
+      // From the side, a little above: the bed and the height Hero rises to.
+      world.camera.position.set(3.6, 2.2, 4.4);
+      world.controls.target.set(0, 1.5, 0);
+      world.controls.minDistance = 2;
+      world.controls.maxDistance = 12;
+      world.controls.maxPolarAngle = Math.PI / 2 - 0.05;
+      addEventListener('pagehide', () => world.dispose(), { once: true });
+
+      // Once by itself, at once; then it waits for you.
+      drop();
+    </script>
+  </body>
+</html>

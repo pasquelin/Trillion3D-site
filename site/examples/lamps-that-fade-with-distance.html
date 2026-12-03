@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Lamps that fade with distance</title>
+    <meta name="thumbnail" content="3" />
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #1d2430;
+      }
+      canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+    <script type="module">
+      import { createWorld, geometry, light, material, math, object, texture, wrap } from '../runtime/engine.js';
+      import { controls, readout, stage } from '../runtime/kit.js';
+
+      // A long row of lamps at night, each left out past its own draw distance
+      // (`maxDrawDistance`), and faded out over the metres before it
+      // (`maxDistanceFadeRange`) rather than cut: walk down the row and the far lamps come in
+      // softly, the near ones never pop.
+      const world = createWorld('view', { controls: 'orbit' });
+      world.exposure = 1;
+      const LENGTH = 90;
+      stage(world, { geometry, light, material, math, object, texture, wrap }, { width: 12, depth: LENGTH + 10, daylight: 0.03 });
+
+      // Sixteen lamps on posts down both sides of the row, six metres apart.
+      const post = material.meshStandard({ color: '#3a3d42', metalness: 0.6, roughness: 0.4 });
+      const bulb = material.meshStandard({ color: '#000000', emissive: '#ffd6a0', emissiveIntensity: 3 });
+      const lamps = [];
+      for (let k = 0; k < 16; k++) {
+        const x = k % 2 ? 3 : -3, z = LENGTH / 2 - 6 - Math.floor(k / 2) * 11;
+        const pole = object.mesh(geometry.cylinder(0.06, 0.08, 3.2, 12), post);
+        pole.position.set(x, 1.6, z);
+        const globe = object.mesh(geometry.sphere(0.18, 16, 8), bulb);
+        globe.position.set(x, 3.3, z);
+        globe.castShadow = false;
+        const lamp = light.point({ color: '#ffd6a0', intensity: 40, intensityUnits: 'candelas', distance: 9, castShadow: false, position: [x, 3.1, z] });
+        world.scene.add(pole, globe, lamp);
+        lamps.push(lamp);
+      }
+
+      // The panel: where the eye stands down the row, each lamp's draw distance and its fade
+      // range. The button, and the key F, cut the lamps whole at their distance or fade them.
+      let fading = true;
+      const apply = (distance, range) => {
+        for (const lamp of lamps) {
+          lamp.maxDrawDistance = distance;
+          lamp.maxDistanceFadeRange = fading ? range : 0;
+        }
+        world.invalidate();
+      };
+      const ui = controls({ walk: [0, 70, 0, 1], drawDistance: [10, 80, 30, 1], fadeRange: [0, 30, 12, 1], fade }, (values) => {
+        world.camera.position.set(0, 1.7, LENGTH / 2 + 4 - values.walk);
+        world.controls.target.set(0, 1.7, LENGTH / 2 - 6 - values.walk);
+        apply(values.drawDistance, values.fadeRange);
+      });
+      function fade() {
+        fading = !fading;
+        apply(ui.drawDistance, ui.fadeRange);
+      }
+      addEventListener('keydown', (event) => event.code === 'KeyF' && !event.repeat && fade());
+
+      const cut = readout('cut');
+      world.onFrame(() => cut(fading ? `${lamps[0].maxDrawDistance - lamps[0].maxDistanceFadeRange} → ${lamps[0].maxDrawDistance} m` : `${lamps[0].maxDrawDistance} m`));
+
+      world.controls.minDistance = 0.5;
+      world.controls.maxDistance = 30;
+      world.controls.maxPolarAngle = Math.PI / 2 - 0.05;
+      addEventListener('pagehide', () => world.dispose(), { once: true });
+    </script>
+  </body>
+</html>

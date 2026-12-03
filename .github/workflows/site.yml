@@ -23,7 +23,8 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-24.04
-    timeout-minutes: 40
+    # A deploying run cooks the two ORCA scenes too, minutes each in 8 GB of the runner's 16.
+    timeout-minutes: 90
     outputs:
       deploy: ${{ steps.plan.outputs.deploy }}
     steps:
@@ -46,8 +47,24 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: .engine/packages/asset-compiler-rust
+      # The HLOD scenes' `approximate` and `merge` layers bake their atlases on the GPU through
+      # wgpu's Vulkan backend, and the runner has none: Mesa's lavapipe is a Vulkan device on the
+      # CPU, which runs compute shaders with the storage buffers the bake binds. Listed here, so
+      # that a runner where it does not show fails now and not after the cook's first scenes
+      # (`GPU_UNAVAILABLE`). A baked texel may differ from a hardware GPU's by a unit in a byte;
+      # nothing compares them.
       - if: steps.plan.outputs.deploy == 'true'
-        run: pnpm run build:native && pnpm run compile:caches
+        name: Install a software Vulkan device
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends mesa-vulkan-drivers vulkan-tools
+          vulkaninfo --summary
+          vulkaninfo --summary | grep -q 'PHYSICAL_DEVICE_TYPE_CPU' ||
+            { echo "::error::no software Vulkan device"; exit 1; }
+      # The cook downloads the release's scene sources into `.scenes/` (README, "Quick start");
+      # once their caches are written they are only disk the build's copies need.
+      - if: steps.plan.outputs.deploy == 'true'
+        run: pnpm run build:native && pnpm run compile:caches && rm -rf .scenes
       # Styles, demo maths, browser engine, workers, portal, API files, scene caches and statics;
       # `--published` adds the audience measurement, which no pull request or local build carries.
       - if: steps.plan.outputs.deploy == 'true'
@@ -62,13 +79,14 @@ jobs:
           for file in index.html runtime/portal.js runtime/engine.js; do
             test -s "dist/site/$file" || { echo "::error::dist/site/$file is missing"; exit 1; }
           done
-          statics=$(git ls-files -- site/examples site/assets site/data site/reports | grep -cEv '\.tsx?$')
+          statics=$(git ls-files -- site/examples site/assets site/data | grep -cEv '\.tsx?$')
           floor=$((statics + 3))
           count=$(find dist/site -type f | wc -l)
           echo "$count files, floor $floor"
           test "$count" -ge "$floor" || { echo "::error::$count files, fewer than $floor"; exit 1; }
-      # The scene caches' objects, geometry pages among them, are the exception to the gzip below:
-      # brotli takes 11 to 24 % off them. Sent beside each original with `Content-Encoding: br` to
+      # The scene caches' objects, geometry pages among them, and the sidecars the engine reads
+      # whole are the exception to the gzip below: brotli takes 11 to 24 % off the objects, three
+      # quarters or more off the sidecars. Sent beside each original with `Content-Encoding: br` to
       # a browser that accepts it; `isCacheObject` picks them, as the docs server does locally, and
       # the engine reads the decoded bytes its fingerprints check.
       - if: steps.plan.outputs.deploy == 'true'

@@ -1,0 +1,200 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Joint limits</title>
+    <meta name="thumbnail" content="3" />
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #cfd6de;
+      }
+      canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+      }
+      p {
+        position: absolute;
+        bottom: 0;
+        margin: 0.5rem;
+        color: white;
+        font: 12px system-ui;
+      }
+      a {
+        color: inherit;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+    <p>
+      Hero © Alban Pasquelin —
+      <a href="https://polyformproject.org/licenses/noncommercial/1.0.0/">PolyForm Noncommercial 1.0.0</a>.
+    </p>
+    <script type="module">
+      import { animation, createWorld, geometry, helper, light, material, math, object, ragdollBehaviour, texture, wrap } from '../runtime/engine.js';
+      import { controls, language, onClick, readout, stage, words } from '../runtime/kit.js';
+      const say = words();
+
+      // One idea: how far each joint of a ragdoll may turn. Every joint swings within a cone and
+      // twists within a range, its asset's; the catalogue's row
+      // `limits` scales them for the joints of one kind — tighter, a knee that barely bends; looser,
+      // one that folds too far —, and `softLimits` springs every joint back before its limit, so a
+      // limb slows into the end of its range instead of striking it. Both rows set the live joints
+      // in place, and both show it the same way: a shove that throws it down.
+      const LIMITS = ragdollBehaviour('limits');
+      const SOFT = ragdollBehaviour('softLimits');
+      const DEG = Math.PI / 180;
+
+      const world = createWorld('view', { controls: 'orbit', physics: true });
+      world.exposure = 1;
+      stage(world, { geometry, light, material, math, object, texture, wrap }, { width: 12, depth: 9 });
+      // A gym: blue mats flush on the floor where it falls, wall bars on the back wall, a vaulting
+      // box at the side. The mats are static bodies it falls on (stone, as the stage's floor); the
+      // rest is drawn only.
+      const wood = material.meshStandard({ color: '#b08a5a', roughness: 0.7 });
+      const add = (shape, look, x, y, z) => {
+        const mesh = object.mesh(shape, look);
+        mesh.position.set(x, y, z);
+        mesh.castShadow = true;
+        world.scene.add(mesh);
+        return mesh;
+      };
+      for (const x of [-0.5, 1.5]) add(geometry.box(1.96, 0.01, 2.4), material.meshStandard({ color: '#2f6f8f', roughness: 0.75, physics: 'stone' }), x, 0.005, 0).physics = 'static';
+      for (const x of [-2.4, -1.2, 0, 1.2, 2.4]) add(geometry.box(0.08, 2.6, 0.08), wood, x, 1.3, -4.4);
+      for (let y = 0.3; y < 2.6; y += 0.3) add(geometry.cylinder(0.02, 0.02, 4.8, 8).rotateZ(Math.PI / 2), wood, 0, y, -4.4);
+      add(geometry.box(1.2, 0.9, 0.5), material.meshStandard({ color: '#c9a36b', roughness: 0.8 }), -2.6, 0.45, -2.4);
+      add(geometry.box(1.22, 0.06, 0.52), material.meshStandard({ color: '#7a3b2e', roughness: 0.9 }), -2.6, 0.93, -2.4);
+
+      // Hero on the mats facing +x, its right side to the eye, breathing in its idle clip.
+      const model = await world.scene.load('../assets/examples/hero/cache/native/full/manifest.json');
+      const clip = (name) => model.animations.find((each) => each.name === name);
+      animation.createMixer(model).clipAction(clip('idle')).play();
+      model.rotation.y = Math.PI / 2;
+      const ragdoll = await model.ragdoll();
+      ragdoll.mode = 'active';
+      ragdoll.getUpClips = { faceUp: clip('getUpFaceUp'), faceDown: clip('getUpFaceDown') };
+
+      // ITS LIMITS, DRAWN: each part's capsule and the cone its joint swings within
+      // (`helper.ragdoll`), placed each frame. A row of limits changes the ragdoll's asset in
+      // place, and the guides are built again from it: the cones narrow and widen as you move the
+      // range. The cone of the joints you chose is lit (`select`).
+      const guides = helper.ragdoll(ragdoll);
+      world.scene.add(guides);
+      const lit = (role) => ragdoll.part(role, ragdoll.parts.some((part) => part.role === role && part.side) ? 1 : undefined);
+
+      // Waits `seconds` of the world's own time (`onFrame`'s `time`).
+      const after = (seconds) =>
+        new Promise((done) => {
+          let end;
+          const stop = world.onFrame(({ time }) => {
+            if (time >= (end ??= time + seconds)) {
+              stop();
+              done();
+            }
+          });
+        });
+
+      // THE PANEL, each at its row's own default: the joints (the row's role: its knees), how far
+      // they turn, a share of their asset's range, and how far before every limit the spring
+      // begins, in degrees (0: hard stops, as Hero's asset has them). Each is set as it moves, by
+      // its row's trigger (`ragdoll.perform`): on the live joints, the body and its motion kept.
+      let scaled = null;
+      const ui = controls(
+        {
+          joints: [LIMITS.params.role.default, 'thigh', 'spine', 'head', 'upperArm', 'lowerArm'],
+          range: [LIMITS.params.scale.minimum, LIMITS.params.scale.maximum, LIMITS.params.scale.default, 0.05],
+          soft: [0, Math.round(SOFT.params.margin.maximum / DEG), Math.round(SOFT.params.margin.default / DEG), 1],
+          cones: true,
+          reset: () => reset(),
+        },
+        (values, key) => {
+          if (!key || key === 'joints' || key === 'range') {
+            // The joints scaled before given back their asset's range (a scale of 1), then the new.
+            if (scaled && scaled !== values.joints) ragdoll.perform(LIMITS.id, { role: scaled, scale: 1 });
+            scaled = values.joints;
+            ragdoll.perform(LIMITS.id, { role: scaled, scale: values.range });
+            guides.select({ part: lit(scaled).index, kind: 'cone' });
+          }
+          if (!key || key === 'soft') ragdoll.perform(SOFT.id, { margin: values.soft * DEG });
+          guides.visible = values.cones;
+        },
+      );
+      const line = readout('now');
+      const tell = (key, values) => line(say(key, values));
+
+      // The way across the ground nearest `direction` (world), in Hero's own frame as the engine
+      // reads it: its right from its left hip to its right one, its front the world's up across it.
+      function wayOf(direction) {
+        const right = ragdoll.part('thigh', 1).position.clone().sub(ragdoll.part('thigh', -1).position);
+        const ahead = direction.x * right.z - direction.z * right.x,
+          aside = direction.x * right.x + direction.z * right.z;
+        return Math.abs(ahead) > Math.abs(aside) ? (ahead > 0 ? 'front' : 'back') : aside > 0 ? 'right' : 'left';
+      }
+
+      // THE PUSH: the row `limits` shown whole (`ragdoll.show`) — its reflexes (no get-up: it lies
+      // where it fell, for you to see how it landed), its setting, the panel's, then its shove,
+      // hard enough to throw a person down: toward its front, or away from you where you clicked.
+      let turn = 0;
+      async function push(direction) {
+        if ((ragdoll.mode !== 'active' || !ragdoll.is('standing')) && !(await reset())) return;
+        const mine = ++turn;
+        const shove = direction ? { ...LIMITS.stimulus, toward: wayOf(direction) } : undefined;
+        ragdoll.show(LIMITS.id, { role: ui.joints, scale: ui.range }, shove);
+        tell('pushed', { joints: say(ui.joints) });
+        await after(LIMITS.within);
+        if (mine === turn) tell(ragdoll.fallen ? 'down' : 'kept', { joints: say(ui.joints), range: ui.range.toLocaleString(language(), { maximumFractionDigits: 2 }) });
+      }
+
+      // Back on its spot: its pose eased from where it lies onto its clip (`recover`, `'animated'`),
+      // then active, and a moment to stand; whether no newer turn began meanwhile.
+      async function reset() {
+        const mine = ++turn;
+        model.position.set(0, 0, 0);
+        model.rotation.set(0, Math.PI / 2, 0);
+        ragdoll.recover(0.5);
+        await after(0.5);
+        if (mine !== turn) return false;
+        ragdoll.mode = 'active';
+        await after(0.5);
+        if (mine !== turn) return false;
+        tell('ready');
+        return true;
+      }
+
+      world.onFrame(() => {
+        if (guides.visible) guides.update();
+      });
+
+      // A click on Hero pushes it away from you (`channels: ['prop']`: its capsules).
+      onClick(world.canvas, async (event) => {
+        const hit = await world.raycast({ x: event.offsetX, y: event.offsetY }, { exact: true, channels: ['prop'] });
+        if (hit?.object === model) push(math.vector3().subVectors(hit.point, world.camera.position));
+      });
+      // The keys the banner names: Space pushes it to its front, R stands it up.
+      addEventListener('keydown', (event) => {
+        if (event.repeat) return;
+        if (event.code === 'Space') {
+          event.preventDefault();
+          push(null);
+        } else if (event.code === 'KeyR') reset();
+      });
+
+      // From its right, the mats it falls on before it.
+      world.camera.position.set(0.9, 1.5, 3.9);
+      world.controls.target.set(0.7, 0.75, 0);
+      world.controls.minDistance = 1.5;
+      world.controls.maxDistance = 10;
+      world.controls.maxPolarAngle = Math.PI / 2 - 0.05;
+      addEventListener('pagehide', () => world.dispose(), { once: true });
+
+      // Once by itself, a moment after it stands: pushed over, its knees held to half their range.
+      tell('ready');
+      await after(1.5);
+      if (turn === 0) push(null);
+    </script>
+  </body>
+</html>

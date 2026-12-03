@@ -1,0 +1,184 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Pushing a wall</title>
+    <meta name="thumbnail" content="1" />
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #cfd6de;
+      }
+      canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+      }
+      p {
+        position: absolute;
+        bottom: 0;
+        margin: 0.5rem;
+        color: white;
+        font: 12px system-ui;
+      }
+      a {
+        color: inherit;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+    <p>
+      Hero © Alban Pasquelin —
+      <a href="https://polyformproject.org/licenses/noncommercial/1.0.0/">PolyForm Noncommercial 1.0.0</a>.
+    </p>
+    <script type="module">
+      import { animation, createWorld, geometry, light, material, math, object, ragdollBehaviour, texture, wrap } from '../runtime/engine.js';
+      import { controls, language, onClick, readout, stage, words } from '../runtime/kit.js';
+      const say = words();
+      const number = (value) => value.toLocaleString(language(), { maximumFractionDigits: 0 });
+
+      // One idea: staggering toward a wall, an active ragdoll puts its hands on it a reaction
+      // later, its elbows giving, stops itself on them and pushes back onto its feet; met faster
+      // than its arms take, it takes the wall on its forearms, its head turned away. The act
+      // `wallPush`, a behaviour of the engine's catalogue (`RAGDOLL_BEHAVIOURS`): its row says the
+      // wall it is shown against (`needs`) and the shove that sends it there (`stimulus`).
+      const ROW = ragdollBehaviour('wallPush');
+      const WALL = ROW.needs.find((need) => need.kind === 'wall');
+
+      const world = createWorld('view', { controls: 'orbit', physics: true });
+      world.exposure = 1;
+      stage(world, { geometry, light, material, math, object, texture, wrap });
+
+      // Hero facing the wall (+z): its idle clip, its get-up clips. Its leg (`ragdoll.measures`,
+      // metres): what the catalogue counts lengths and pushes in.
+      const model = await world.scene.load('../assets/examples/hero/cache/native/full/manifest.json');
+      const clip = (name) => model.animations.find((each) => each.name === name);
+      animation.createMixer(model).clipAction(clip('idle')).play();
+      const ragdoll = await model.ragdoll();
+      ragdoll.getUpClips = { faceUp: clip('getUpFaceUp'), faceDown: clip('getUpFaceDown') };
+      const { leg } = ragdoll.measures;
+      // The engine's wall in the page's brick (`look`).
+      const look = { wall: material.meshStandard({ color: '#9c4f38', roughness: 0.85 }) };
+
+      // How far its head's surface stands off the wall's near face (`face`, z) now, m: its
+      // capsule's middle (`ragdoll.asset.parts[k].center`, in its bone's frame, at the model's
+      // scale) where its part stands, less its radius.
+      const HEAD = ragdoll.part('head'),
+        SPEC = ragdoll.asset.parts[HEAD.index],
+        SIZE = model.scale.x;
+      let face = Infinity;
+      const headGap = () => face - math.vector3().fromArray(SPEC.center).multiplyScalar(SIZE).applyQuaternion(HEAD.quaternion).add(HEAD.position).z - SPEC.radius * SIZE;
+      // Nearer than this, its head touched the wall, m.
+      const TOUCH = 0.02;
+
+      // Waits `seconds` of the world's own time (`onFrame`'s `time`).
+      const after = (seconds) =>
+        new Promise((done) => {
+          let end;
+          const stop = world.onFrame(({ time }) => {
+            end ??= time + seconds;
+            if (time < end) return;
+            stop();
+            done();
+          });
+        });
+
+      // Before the wall, staged by the engine (`ragdoll.show` given the world): the wall the row
+      // asks for built a step and an arm before Hero's spot, sized by its measures, Hero still on
+      // its feet a moment — the state the row starts from —, then the row shown whole: the act
+      // asked at the row's weight, or at none when the panel says so (as if asked nothing), and its
+      // own shove toward the wall at the panel's speed, turned into legs a second. R stages it with
+      // no shove (`'none'`). What the engine built is taken away first (`staged.dispose()`), a
+      // staging still going on stopped (`signal`). While it plays, the nearest its head comes to
+      // the wall; judged when its time is up (`within`).
+      let staged = null,
+        stop = null,
+        nearest = Infinity,
+        watching = false;
+      world.onFrame(() => {
+        if (watching) nearest = Math.min(nearest, headGap());
+      });
+      function clear() {
+        stop?.abort();
+        staged?.dispose();
+        staged = null;
+        watching = false;
+        ragdoll.act(ROW.trigger.act, null);
+        model.position.set(0, 0, 0);
+        model.rotation.set(0, 0, 0);
+        return (stop = new AbortController()).signal;
+      }
+      async function play(shove = { ...ROW.stimulus, speed: ui.shove / leg }) {
+        const signal = clear();
+        const params = { weight: ui.hands ? ROW.params.weight.default : 0 };
+        const done = await ragdoll.show(ROW.id, params, shove, world, { look, signal }).catch((error) => {
+          // Stopped by a reset or another shove meanwhile (`signal`): theirs. Any other refusal —
+          // the body not at its start in time, a `RangeError` — is warned of, and Hero left on its
+          // spot, on its clip (`'animated'`), no wall built: staged again at once, as R stages it,
+          // it would be refused again.
+          if (signal.aborted) return;
+          console.warn(error);
+          clear();
+          ragdoll.mode = 'animated';
+        });
+        if (signal.aborted) return done?.dispose();
+        if (!(staged = done)) return;
+        // Its near face: the least z of the box of the wall the engine built
+        // (`math.box3().setFromObject`).
+        face = math.box3().setFromObject(staged.nodes.get('wall')[0]).min.z;
+        if (shove.kind === 'none') return tell('ready');
+        nearest = Infinity;
+        watching = true;
+        tell('shoved');
+        await after(ROW.within);
+        if (signal.aborted) return;
+        watching = false;
+        if (!ragdoll.is('standing')) tell('fell');
+        else if (nearest < TOUCH) tell('headHit');
+        else tell(ui.hands ? 'stopped' : 'leaned', { cm: number(nearest * 100) });
+      }
+      const reset = () => play({ kind: 'none' });
+
+      // The panel: its hands put out or not, and how hard the shove is, in metres a second given
+      // to the whole body — at first the row's own.
+      const SPEED = Math.round(ROW.stimulus.speed * leg * 10) / 10;
+      const ui = controls({
+        hands: true,
+        shove: [0.5, 3.5, Math.min(3.5, Math.max(0.5, SPEED)), 0.1],
+        push: () => play(),
+        reset: () => reset(),
+      });
+      const line = readout('now');
+      const tell = (key, values) => line(say(key, values));
+
+      // What it does, told as it does it (`ragdoll.on`).
+      ragdoll.on('stumbled', () => tell('staggers'));
+      ragdoll.on('lostBalance', () => tell('lost'));
+
+      // A click anywhere shoves it; the keys the banner names: Space shoves, R resets.
+      onClick(world.canvas, () => play());
+      addEventListener('keydown', (event) => {
+        if (event.repeat) return;
+        if (event.code === 'Space') {
+          event.preventDefault();
+          play();
+        } else if (event.code === 'KeyR') reset();
+      });
+
+      // From the side and a little behind: Hero, its hands and the wall.
+      const FACE = WALL.ahead * leg;
+      world.camera.position.set(3.2, 1.6, -0.8);
+      world.controls.target.set(0, 1.1, FACE / 2);
+      world.controls.minDistance = 1.5;
+      world.controls.maxDistance = 9;
+      world.controls.maxPolarAngle = Math.PI / 2 - 0.05;
+      addEventListener('pagehide', () => world.dispose(), { once: true });
+
+      // Once by itself, as soon as the wall stands; then it waits for you.
+      play();
+    </script>
+  </body>
+</html>

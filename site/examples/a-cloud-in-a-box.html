@@ -1,0 +1,226 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>A cloud in a box</title>
+    <meta name="thumbnail" content="4" />
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #26344d;
+      }
+      canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+    <script type="module">
+      import { createWorld, geometry, light, material, math, object } from '../runtime/engine.js';
+      import { controls, readout, seeded } from '../runtime/kit.js';
+
+      // A cloud kept in a case, made with the engine's volume material (`material.volume`): a box
+      // whose mesh draws no surface but is voxelised into the fog's volume, where a graph of the
+      // volume domain (`material.graph('volume')`) gives each cell it covers an extinction, an
+      // albedo and a light of its own, on a mesh in the volumetric
+      // fog. The sun lights it cell by cell, through the phase function, and lightning from a lamp
+      // hidden inside it.
+      const world = createWorld('view', { controls: 'orbit' });
+      world.exposure = 1;
+      world.scene.background = math.color('#26344d');
+      // The fog's volume (`heightFog.volumetric`) is what the cloud is voxelised into; it holds
+      // none of the scene's own fog (`densityScale: 0` scales the height fog's medium alone, not
+      // the objects voxelised), so that within its `reach` only the cloud is in the air. Past
+      // the reach the analytic fog takes over and fades the far ground into the dusk. The
+      // volume's `anisotropy` is the phase function's g, how far the light keeps its way: the sky
+      // is written again only when it changes, never as the cloud's own sliders move.
+      const air = (anisotropy) =>
+        (world.scene.sky = {
+          atmosphere: false,
+          sun: false,
+          skyLight: false,
+          clouds: false,
+          heightFog: { color: [0.02, 0.034, 0.07], baseDensity: 0.3, falloff: 0, volumetric: { reach: 18, densityScale: 0, anisotropy } },
+        });
+
+      // The case: a dark plinth with a polished top, and a frame of brass bars round the box.
+      const ground = object.mesh(geometry.cylinder(60, 60, 0.2, 128), material.meshStandard({ color: '#3d3a37', roughness: 0.95 }));
+      ground.position.y = -0.1;
+      world.scene.add(ground);
+      const SIZE = [3.2, 2.2, 3.2], CENTRE = [0, 1.62, 0];
+      const plinth = object.mesh(geometry.box(SIZE[0] + 0.5, 0.5, SIZE[2] + 0.5), material.meshStandard({ color: '#1d1714', roughness: 0.25 }));
+      plinth.position.y = 0.25;
+      world.scene.add(plinth);
+      const brass = material.meshStandard({ color: '#c49a5a', metalness: 1, roughness: 0.28 });
+      const BAR = 0.05;
+      for (let axis = 0; axis < 3; axis++)
+        for (const a of [-0.5, 0.5])
+          for (const b of [-0.5, 0.5]) {
+            const edge = object.mesh(geometry.box(...SIZE.map((side, k) => (k === axis ? side + BAR : BAR))), brass);
+            const at = [...CENTRE];
+            at[(axis + 1) % 3] += a * SIZE[(axis + 1) % 3];
+            at[(axis + 2) % 3] += b * SIZE[(axis + 2) % 3];
+            edge.position.set(...at);
+            world.scene.add(edge);
+          }
+
+      // The cloud's graph, run at the centre of each cell of the volume the box covers: its
+      // context is that point in the world (`worldPosition`), the object's origin
+      // (`objectPosition`) and the time — no texture coordinate, no normal. The bulk is a soft
+      // ellipsoid with a flat base, measured from the box's origin so the cloud goes where the
+      // box goes; a noise of four octaves (`noise`, simplex), carried through it by the wind,
+      // erodes its edge into billows. What is left is the density, times the extinction asked.
+      const g = material.graph('volume');
+      const here = g.subtract(g.worldPosition(), g.objectPosition());
+      const bulk = g.saturate(g.oneMinus(g.length(g.multiply(here, g.constant(1 / 1.45, 1 / 0.88, 1 / 1.45)))));
+      const shape = g.multiply(bulk, g.saturate(g.multiply(g.add(g.componentMask(here, 'g'), 0.5), 4)));
+      const drift = g.multiply(g.multiply(g.time(), g.scalarParameter('wind', 0.25)), g.constant(1, 0.2, 0.45));
+      const billows = g.noise({ position: g.add(g.multiply(here, 1.1), drift), levels: 4, outputMin: 0, outputMax: 1 });
+      const filled = g.subtract(g.add(billows, g.multiply(shape, 1.4)), g.scalarParameter('cut', 1));
+      const density = g.multiply(g.saturate(g.multiply(filled, 3)), g.saturate(g.multiply(shape, 8)));
+      // The outputs a volume reads: its extinction per metre (`subsurfaceColor`, its red), and
+      // the share of that light it scatters rather than absorbs (`baseColor`, its albedo). Each
+      // is a parameter the panel writes (`g.set`): a new value, not a new program.
+      g.output('subsurfaceColor', g.multiply(density, g.scalarParameter('extinction', 6)));
+      g.output('baseColor', g.vectorParameter('albedo', [1, 1, 1, 1]));
+      const cloud = object.mesh(geometry.box(...SIZE), material.volume({ graph: g }));
+      cloud.position.set(...CENTRE);
+      world.scene.add(cloud);
+
+      // A low evening sun behind the case. Its shadow map is read in the volume too (a
+      // directional light's `shadowsFog` is on by default): the bars of the frame cut dark lanes
+      // through the cloud. A cool light from the sky above. A light's `fogScattering` scales what
+      // the volume scatters of it alone.
+      // What the fog's volume does not do: shadow itself. Each cell is lit as if the rest of the
+      // cloud were not in the light's way, and the cloud casts no shadow on the plinth — the
+      // self-shadowed volumes of density volumes, which the engine draws from a
+      // compiled sparse volume, are not yet placed by a page. What does change with the sun is
+      // the phase function: the readouts below give the angle the sun's light turns through to
+      // reach the eye, and how much more (or less) than an even scatter the phase sends that way.
+      const sun = light.directional({ color: '#ffc98a', intensity: 5, castShadow: true });
+      sun.fogScattering = 1.4;
+      world.scene.add(sun, light.hemisphere({ color: '#6f86b8', groundColor: '#26211d', intensity: 0.6 }));
+      const placeSun = (turn, height) => {
+        const up = (height * Math.PI) / 180, round = (turn * Math.PI) / 180;
+        sun.position.set(Math.sin(round) * Math.cos(up) * 10, Math.sin(up) * 10, -Math.cos(round) * Math.cos(up) * 10);
+      };
+
+      // The lightning: a lamp hidden in the cloud. A lamp whose intensity is 0 gives no light and
+      // leaves the engine's light store; this one rests at a thousandth of a candela, always in
+      // the store, so a strike only rewrites its intensity. A strike is three or four pulses,
+      // each at least 90 ms long, in under a second. The volume keeps 90 % of the last image's
+      // light in each cell by default (`volumetricFogHistoryShare`), which would smear a pulse
+      // of a few images into a faint glow: during a strike it keeps 30 %, then the preset's
+      // share is given back (`null`).
+      const REST = 0.001, PEAK = 80;
+      const flash = light.point({ color: '#c9d8ff', intensity: REST, intensityUnits: 'candelas', distance: 12, position: [0.3, CENTRE[1] + 0.1, -0.2] });
+      flash.fogScattering = 3;
+      world.scene.add(flash);
+      const next = seeded(5);
+      let strike = null;
+      const lightning = () => {
+        const pulses = [];
+        let at = 0;
+        for (let k = 0, count = 3 + Math.floor(next() * 2); k < count; k++) {
+          const length = 0.09 + next() * 0.07;
+          pulses.push({ at, length, strength: k === 0 ? 1 : 0.45 + next() * 0.55 });
+          at += length + 0.05 + next() * 0.12;
+        }
+        strike = { time: 0, pulses, end: at };
+        world.volumetricFog = { volumetricFogHistoryShare: 0.3 };
+        world.invalidate();
+      };
+
+      // The panel: the cloud's extinction, how much of the box it fills, how much of the light it
+      // scatters, how forward; the wind; the sun; the volume's grid; L the lightning.
+      const QUALITIES = ['ultra', 'high', 'low'];
+      const ui = controls(
+        {
+          extinction: [0, 20, 6, 0.1],
+          coverage: [0, 1, 0.55, 0.01],
+          scattering: [0, 1, 1, 0.01],
+          forward: [0, 0.9, 0.5, 0.01],
+          wind: [0, 1.5, 0.25, 0.05],
+          sunTurn: [-180, 180, 20, 1],
+          sunHeight: [2, 80, 18, 1],
+          quality: QUALITIES,
+          lightning,
+          storm: false,
+        },
+        (v, key) => {
+          g.set('extinction', v.extinction);
+          g.set('cut', 1.45 - 0.8 * v.coverage);
+          g.set('albedo', [v.scattering, v.scattering, v.scattering, 1]);
+          g.set('wind', v.wind);
+          if (key === undefined || key === 'forward') air(v.forward);
+          placeSun(v.sunTurn, v.sunHeight);
+          // The volume's grid at the level chosen, whatever the quality preset says.
+          world.volumetricFog = { volumetricFogQuality: v.quality };
+          world.invalidate();
+        },
+      );
+      addEventListener('keydown', (event) => {
+        if (!event.repeat && event.code === 'KeyL') lightning();
+      });
+
+      // With Storm on, a strike comes every 2.5 to 6 seconds.
+      let calm = 0, wait = 3;
+      world.beforeFrame(({ delta }) => {
+        if (ui.storm && !strike && (calm += delta) > wait) {
+          calm = 0;
+          wait = 2.5 + 3.5 * next();
+          lightning();
+        }
+        if (strike) {
+          strike.time += delta;
+          let lit = 0;
+          for (const { at, length, strength } of strike.pulses) {
+            const into = (strike.time - at) / length;
+            if (into >= 0 && into < 1) lit = Math.max(lit, strength * (1 - into * into));
+          }
+          flash.intensity = REST + PEAK * lit;
+          if (strike.time > strike.end) {
+            strike = null;
+            flash.intensity = REST;
+            world.volumetricFog = { volumetricFogHistoryShare: null };
+          }
+        }
+        // The graph's time moves the billows: the volume is voxelised again at each image.
+        world.invalidate();
+      });
+
+      // The volume's grid at the level chosen: the size the last image was drawn at
+      // (`world.quality.renderSize`, before it is rebuilt to the display) cut in cells of 16, 8
+      // or 4 pixels, by 64 or 128 slices in depth. How much light a metre of the cloud's densest
+      // part lets through: Beer and Lambert's e to the minus the extinction. And the phase: the
+      // angle between the sun's light and the way to the eye, and Henyey and Greenstein's phase
+      // that way over an even one's, (1 − g²) / (1 + g² − 2g·cos θ)^1.5 — above 1 with the sun
+      // behind the cloud, below 1 with the sun behind the eye.
+      const GRIDS = { low: [16, 64], high: [8, 128], ultra: [4, 128] };
+      const grid = readout('grid'), through = readout('through'), angle = readout('angle'), phase = readout('phase');
+      const toSun = math.vector3(), toCloud = math.vector3(), middle = math.vector3(...CENTRE);
+      world.onFrame(() => {
+        const [cell, slices] = GRIDS[ui.quality], size = world.quality.renderSize;
+        grid(size ? `${Math.ceil(size.width / cell)} × ${Math.ceil(size.height / cell)} × ${slices}` : '—');
+        through(`${(Math.exp(-ui.extinction) * 100).toFixed(ui.extinction > 4.6 ? 2 : 1)} %`);
+        toSun.copy(sun.position).normalize();
+        toCloud.copy(middle).sub(world.camera.position).normalize();
+        const cos = Math.min(1, Math.max(-1, toSun.dot(toCloud))), gee = ui.forward;
+        angle(`${Math.round((Math.acos(cos) * 180) / Math.PI)}°`);
+        phase(`${((1 - gee * gee) / (1 + gee * gee - 2 * gee * cos) ** 1.5).toFixed(2)} ×`);
+      });
+
+      world.camera.position.set(3.9, 2.2, 4.8);
+      world.controls.target.set(0, 1.6, 0);
+      world.controls.minDistance = 3;
+      world.controls.maxDistance = 16;
+      world.controls.maxPolarAngle = Math.PI / 2 - 0.05;
+      addEventListener('pagehide', () => world.dispose(), { once: true });
+    </script>
+  </body>
+</html>

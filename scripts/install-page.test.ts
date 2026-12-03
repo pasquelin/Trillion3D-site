@@ -14,7 +14,7 @@ test('the Install page installs, compiles, draws and names its two headers', () 
   ])
   assert.match(
     page,
-    /"trillion3d": "https:\/\/cdn\.jsdelivr\.net\/npm\/trillion3d\/dist\/trillion3d\.module\.js"/,
+    /"trillion3d": "https:\/\/unpkg\.com\/trillion3d@1\/dist\/trillion3d\.module\.js"/,
   )
   assert.match(page, /scene\.load\('\/model\/native\/slice\/manifest\.json'\)/)
   assert.deepEqual(headers, {

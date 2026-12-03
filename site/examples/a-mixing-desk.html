@@ -1,0 +1,848 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>A mixing desk</title>
+    <meta name="thumbnail" content="10" />
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #060a17;
+      }
+      canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+      }
+      p {
+        position: absolute;
+        bottom: 0;
+        margin: 0.5rem;
+        color: white;
+        font: 12px system-ui;
+      }
+      a {
+        color: inherit;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+    <p>
+      Hero © Alban Pasquelin —
+      <a href="https://polyformproject.org/licenses/noncommercial/1.0.0/">PolyForm Noncommercial 1.0.0</a>.
+    </p>
+    <script type="module">
+      import { animation, createWorld, effect, geometry, light, material, math, object } from '../runtime/engine.js';
+      import { controls, ease, opening, readout, seeded, words } from '../runtime/kit.js';
+      const say = words();
+
+      // An open-air concert at night, mixed the way a game mixes its sound: sound classes,
+      // a sound concurrency and a voice count. Every sound of the world plays in a class: the
+      // band's music, the frogs' ambience, the fireworks' effects, the robot's voice. A class is one
+      // level the page sets (`world.listener.mixClass`), however many sounds it holds. The
+      // fireworks' bangs share one concurrency group that lets only so many play at once
+      // (`sound.concurrency`); the world plays only so many voices (`world.listener.maxVoices`) and
+      // holds the rest virtual: silent, their time running on, heard again where they would be once
+      // they rank again. The listener is the camera: orbit, and each sound turns round your head,
+      // placed by equal power or by the head's own response (`world.listener.hrtf`).
+      const world = createWorld('view', { controls: 'orbit' });
+      world.exposure = 1;
+      const night = math.color('#060a17');
+      world.scene.background = night;
+      world.scene.sky = { atmosphere: false, sun: false, skyLight: false, clouds: false, heightFog: { color: [0.05, 0.07, 0.16], baseDensity: 0.02, falloff: 0.12, startDistance: 18, maxOpacity: 0.9, cutoffDistance: 160 } };
+      world.effects.add(effect.bloom({ intensity: 0.1 }));
+      const random = seeded(7);
+      const put = (parent, mesh, x, y, z) => {
+        mesh.position.set(x, y, z);
+        parent.add(mesh);
+        return mesh;
+      };
+      // Each part of the scene a named group of its own: the project the page exports reads as one.
+      const part = (name) => {
+        const group = object.group();
+        group.name = name;
+        world.scene.add(group);
+        return group;
+      };
+      const glow = (colour, strength) => material.meshStandard({ color: '#000000', emissive: colour, emissiveIntensity: strength });
+      const at = math.matrix4(), turn = math.quaternion(), size = math.vector3(), spot = math.vector3();
+      const UP = math.vector3(0, 1, 0);
+      const placeAt = (instances, index, x, y, z, yaw = 0, sx = 1, sy = 1, sz = 1) => {
+        turn.setFromAxisAngle(UP, yaw);
+        instances.setMatrixAt(index, at.compose(spot.set(x, y, z), turn, size.set(sx, sy, sz)));
+      };
+      // A rod from one point to another: a cylinder its length, turned from upright onto the line.
+      const rod = (parent, from, to, radius, look) => {
+        const along = math.vector3(to[0] - from[0], to[1] - from[1], to[2] - from[2]), length = along.length();
+        const mesh = put(parent, object.mesh(geometry.cylinder(radius, radius, length, 10), look), (from[0] + to[0]) / 2, (from[1] + to[1]) / 2, (from[2] + to[2]) / 2);
+        mesh.quaternion.setFromUnitVectors(UP, along.divideScalar(length));
+        return mesh;
+      };
+
+      // ---------------------------------------------------------------------------------------
+      // The park: a lawn, a moat round an island, a bandstand on the island, trees, a moon.
+      const lawn = material.meshStandard({ color: '#1a2716', roughness: 1 }),
+        gravel = material.meshStandard({ color: '#4a443a', roughness: 0.95 }),
+        stone = material.meshStandard({ color: '#8a8377', roughness: 0.85 }),
+        paint = material.meshStandard({ color: '#d4cdbd', roughness: 0.6 }),
+        boards = material.meshStandard({ color: '#5a3c24', roughness: 0.55 }),
+        iron = material.meshStandard({ color: '#1d2026', metalness: 0.7, roughness: 0.4 });
+      const park = part('park');
+      put(park, object.mesh(geometry.cylinder(600, 600, 0.2, 96), lawn), 0, -0.1, 0);
+      put(park, object.mesh(geometry.cylinder(5.25, 5.25, 0.04, 64), gravel), 0, 0.02, 0);
+      // The moat: a still, dark water, smooth enough to mirror the bandstand's lights.
+      const water = object.mesh(geometry.ring(5.3, 8.5, 96, 1), material.meshStandard({ color: '#050c16', roughness: 0.04 }));
+      water.rotation.x = -Math.PI / 2;
+      put(park, water, 0, 0.03, 0);
+      for (const radius of [5.27, 8.53]) {
+        const curb = object.mesh(geometry.torus(radius, 0.13, 10, 128), stone);
+        curb.rotation.x = Math.PI / 2;
+        put(park, curb, 0, 0.06, 0);
+      }
+      // A footbridge over the moat, toward the desk, and the gravel path to it.
+      put(park, object.mesh(geometry.box(1.9, 0.12, 3.8), boards), 0, 0.2, 6.9);
+      for (const x of [-0.92, 0.92]) {
+        put(park, object.mesh(geometry.box(0.06, 0.06, 3.8), boards), x, 0.92, 6.9);
+        for (let z = 5.1; z <= 8.8; z += 0.92) put(park, object.mesh(geometry.cylinder(0.03, 0.03, 0.7, 8), boards), x, 0.58, z);
+      }
+      put(park, object.mesh(geometry.box(1.9, 0.03, 6.8), gravel), 0, 0.015, 12.2);
+      // Benches either side of the path, facing the stage.
+      for (const [x, z] of [[-2.6, 10.6], [-4.6, 11.4], [-3.3, 13.4], [2.6, 10.6], [4.6, 11.4], [3.3, 13.4]]) {
+        const bench = put(park, object.group(), x, 0, z);
+        bench.rotation.y = Math.atan2(x, z) * 0.6;
+        put(bench, object.mesh(geometry.box(1.6, 0.05, 0.42), boards), 0, 0.45, 0);
+        put(bench, object.mesh(geometry.box(1.6, 0.32, 0.04), boards), 0, 0.78, 0.2).rotation.x = -0.15;
+        for (const side of [-0.7, 0.7]) put(bench, object.mesh(geometry.box(0.05, 0.45, 0.4), iron), side, 0.225, 0);
+      }
+
+      // The bandstand: an octagon on a plinth, eight columns, a copper roof. Every octagon is turned
+      // an eighth of a half-turn so that a flat side, with its steps, faces the desk.
+      const FLOOR = 0.93, R = 4.1, EIGHTH = Math.PI / 8;
+      const bandstand = part('bandstand');
+      const octagon = (top, bottom, height, look, y) => {
+        const mesh = put(bandstand, object.mesh(geometry.cylinder(top, bottom, height, 8), look), 0, y, 0);
+        mesh.rotation.y = EIGHTH;
+        return mesh;
+      };
+      octagon(4.5, 4.7, 0.9, paint, 0.45);
+      octagon(4.38, 4.38, 0.03, boards, FLOOR - 0.015);
+      octagon(4.6, 4.6, 0.3, paint, FLOOR + 3.15);
+      octagon(4.35, 4.35, 0.02, boards, FLOOR + 2.99);
+      const roof = put(bandstand, object.mesh(geometry.cone(5.2, 2.1, 8), material.meshStandard({ color: '#2f5c53', roughness: 0.45, metalness: 0.35 })), 0, FLOOR + 3.3 + 1.05, 0);
+      roof.rotation.y = EIGHTH;
+      const brass = material.meshStandard({ color: '#c9a14a', metalness: 1, roughness: 0.3 });
+      put(bandstand, object.mesh(geometry.sphere(0.16, 20, 12), brass), 0, FLOOR + 5.5, 0);
+      // A lantern hangs from the ceiling: the bandstand's lamp.
+      put(bandstand, object.mesh(geometry.cylinder(0.008, 0.008, 0.3, 4), iron), 0, FLOOR + 2.83, 0);
+      put(bandstand, object.mesh(geometry.sphere(0.13, 20, 14), glow('#ffd29a', 9)), 0, FLOOR + 2.62, 0);
+      const corners = Array.from({ length: 8 }, (_, k) => EIGHTH + (k * Math.PI) / 4);
+      for (const angle of corners) put(bandstand, object.mesh(geometry.cylinder(0.08, 0.1, 3, 12), paint), R * Math.sin(angle), FLOOR + 1.5, R * Math.cos(angle));
+      // Railings on seven sides, the eighth open over the steps.
+      const balusters = object.instanced(geometry.cylinder(0.022, 0.022, 0.78, 6), paint, 7 * 6);
+      bandstand.add(balusters);
+      const side = 2 * R * Math.sin(EIGHTH);
+      for (let k = 0; k < 7; k++) {
+        const a = corners[k], b = corners[k + 1], mid = (a + b) / 2;
+        const rail = put(bandstand, object.mesh(geometry.box(side, 0.06, 0.07), paint), R * 0.924 * Math.sin(mid), FLOOR + 0.82, R * 0.924 * Math.cos(mid));
+        rail.rotation.y = mid + Math.PI / 2;
+        for (let j = 0; j < 6; j++) {
+          const s = (j + 1) / 7, x = R * (Math.sin(a) * (1 - s) + Math.sin(b) * s), z = R * (Math.cos(a) * (1 - s) + Math.cos(b) * s);
+          placeAt(balusters, k * 6 + j, x, FLOOR + 0.4, z);
+        }
+      }
+      put(bandstand, object.mesh(geometry.box(2.4, 0.62, 0.42), paint), 0, 0.31, 4.45);
+      put(bandstand, object.mesh(geometry.box(2.4, 0.31, 0.42), paint), 0, 0.155, 4.87);
+
+      // A ring of trees round the park, dark against the sky, none between the desk and the stage.
+      const trunks = object.instanced(geometry.cylinder(0.16, 0.24, 2.4, 8), material.meshStandard({ color: '#20160f', roughness: 1 }), 60);
+      const firs = object.instanced(geometry.cone(1.9, 5, 10), material.meshStandard({ color: '#0f1d14', roughness: 0.9 }), 60);
+      const oaks = object.instanced(geometry.sphere(2, 14, 10), material.meshStandard({ color: '#14251a', roughness: 0.9 }), 60);
+      let trunk = 0, fir = 0, oak = 0;
+      for (let k = 0; k < 60; k++) {
+        const angle = (k / 60) * Math.PI * 2 + random() * 0.08, reach = 21 + random() * 18;
+        const x = reach * Math.sin(angle), z = reach * Math.cos(angle);
+        if (z > 8 && Math.abs(x) < 16) continue;
+        const tall = 0.8 + random() * 0.6;
+        placeAt(trunks, trunk++, x, 1.2 * tall, z, 0, 1, tall, 1);
+        if (random() < 0.5) placeAt(firs, fir++, x, 2.4 * tall + 2.2 * tall, z, random() * 3, tall, tall, tall);
+        else placeAt(oaks, oak++, x, 2.4 * tall + 1.4 * tall, z, random() * 3, tall * 1.1, tall, tall * 1.1);
+      }
+      trunks.count = trunk;
+      firs.count = fir;
+      oaks.count = oak;
+      part('trees').add(trunks, firs, oaks);
+      put(park, object.mesh(geometry.sphere(5, 32, 16), glow('#dfe6ff', 40)), -70, 72, -170);
+
+      // Stars: a thousand particles born at once on a sphere far round the park, living for days.
+      const stars = world.particles.add({
+        capacity: 1200,
+        rate: 0,
+        lifetime: 1e6,
+        speed: 0,
+        acceleration: [0, 0, 0],
+        shape: { kind: 'sphere', radius: 230, surface: true },
+        size: [0.35, 0.9],
+        color: [[0.75, 0.82, 1, 1], [1.4, 1.35, 1.25, 1]],
+        seed: 3,
+      });
+      stars.burst(1200);
+
+      // Festoons from the eaves to eight poles beyond the moat, warm bulbs on a sagging wire.
+      const bulbs = object.instanced(geometry.sphere(0.065, 10, 8), glow('#ffc978', 7), 8 * 13);
+      const festoons = part('festoons');
+      festoons.add(bulbs);
+      corners.forEach((angle, k) => {
+        const from = [4.75 * Math.sin(angle), FLOOR + 3.05, 4.75 * Math.cos(angle)], to = [12.5 * Math.sin(angle), 3.95, 12.5 * Math.cos(angle)];
+        const along = (s) => [from[0] + (to[0] - from[0]) * s, from[1] + (to[1] - from[1]) * s - 0.9 * 4 * s * (1 - s), from[2] + (to[2] - from[2]) * s];
+        festoons.add(object.mesh(geometry.tube(math.curve(Array.from({ length: 9 }, (_, j) => along(j / 8))), 24, 0.008, 4), iron));
+        for (let j = 0; j < 13; j++) placeAt(bulbs, k * 13 + j, ...along((j + 0.5) / 13));
+        put(festoons, object.mesh(geometry.cylinder(0.05, 0.07, 4, 10), iron), to[0], 2, to[2]);
+      });
+
+      // The light of the night: a cold moon, the bandstand's lamp, two warm lamps by the path.
+      world.scene.add(
+        light.directional({ color: '#8ea6ff', intensity: 0.45, castShadow: true, position: [-30, 40, -25] }),
+        light.hemisphere({ color: '#2a3c6a', groundColor: '#0a0d08', intensity: 0.55 }),
+        light.point({ color: '#ffc68a', intensity: 30, intensityUnits: 'candelas', distance: 16, castShadow: false, position: [0, FLOOR + 2.45, 0] }),
+        light.point({ color: '#ffb870', intensity: 18, intensityUnits: 'candelas', distance: 14, castShadow: false, position: [-4.8, 3.6, 11.6] }),
+        light.point({ color: '#ffb870', intensity: 18, intensityUnits: 'candelas', distance: 14, castShadow: false, position: [4.8, 3.6, 11.6] }),
+      );
+
+      // ---------------------------------------------------------------------------------------
+      // THE SOUNDS, made here sample by sample, no file downloaded: a band's three stems, four frog
+      // calls, three firework bangs and two lines the robot says. Each is a buffer the engine plays
+      // from a node of the scene (`object.sound`).
+      const RATE = 44100;
+      const buffer = (seconds, fill, peak = 0.9) => {
+        const made = new AudioBuffer({ numberOfChannels: 1, length: Math.round(seconds * RATE), sampleRate: RATE });
+        const out = made.getChannelData(0);
+        fill(out);
+        let top = 0;
+        for (let k = 0; k < out.length; k++) top = Math.max(top, Math.abs(out[k]));
+        if (top > 0) for (let k = 0; k < out.length; k++) out[k] *= peak / top;
+        return made;
+      };
+      // A note written into a loop: what passes the end goes on at the start, so a loop turns round
+      // with no click.
+      const write = (out, start, seconds, voice) => {
+        const first = Math.round(start * RATE), n = Math.round(seconds * RATE);
+        for (let k = 0; k < n; k++) out[(first + k) % out.length] += voice(k / RATE, k);
+      };
+      const noise = seeded(19), TAU = Math.PI * 2;
+
+      // The band: 120 beats a minute, four bars of A minor, F, C and G, eight seconds that loop.
+      const BAR = 2, ROOTS = [55, 43.65, 65.41, 49];
+      const CHORDS = [[220, 261.63, 329.63], [174.61, 220, 261.63], [196, 261.63, 329.63], [196, 246.94, 293.66]];
+      const drums = buffer(8, (out) => {
+        const kick = (t) => 0.9 * Math.exp(-t / 0.16) * Math.sin(TAU * (45 * t + 75 * 0.05 * (1 - Math.exp(-t / 0.05)))) + 0.25 * Math.exp(-t / 0.004) * (noise() - 0.5);
+        let last = 0;
+        const snare = (t) => {
+          const hiss = noise() - 0.5, edge = hiss - last;
+          last = hiss;
+          return 0.55 * Math.exp(-t / 0.11) * edge + 0.3 * Math.exp(-t / 0.05) * Math.sin(TAU * 185 * t);
+        };
+        let a = 0, b = 0;
+        const hat = (decay, level) => (t) => {
+          const hiss = noise() - 0.5, edge = hiss - 2 * a + b;
+          b = a;
+          a = hiss;
+          return level * Math.exp(-t / decay) * edge;
+        };
+        for (let bar = 0; bar < 4; bar++) {
+          const t0 = bar * BAR;
+          for (const beat of bar % 2 ? [0, 1, 1.75] : [0, 1]) write(out, t0 + beat, 0.5, kick);
+          for (const beat of [0.5, 1.5]) write(out, t0 + beat, 0.45, snare);
+          for (let eighth = 0; eighth < 8; eighth++) write(out, t0 + eighth * 0.25, 0.3, eighth === 7 && bar === 3 ? hat(0.15, 0.22) : hat(0.03, eighth % 2 ? 0.2 : 0.12));
+        }
+      });
+      const bass = buffer(8, (out) => {
+        ROOTS.forEach((root, bar) => {
+          [[0, 0.6, 1], [0.75, 0.2, 1], [1, 0.42, 1], [1.5, 0.2, 1.5], [1.75, 0.22, 2]].forEach(([beat, length, step]) => {
+            const f = root * step;
+            write(out, bar * BAR + beat, length, (t) => {
+              const shape = Math.min(1, t / 0.005) * Math.exp(-t / 0.35) * Math.min(1, (length - t) / 0.02);
+              let wave = 0;
+              for (let n = 1; n <= 7; n++) wave += Math.sin(TAU * n * f * t) / n ** 1.4;
+              return 0.4 * shape * wave;
+            });
+          });
+        });
+      });
+      const keys = buffer(8, (out) => {
+        const piano = (f, length, level) => (t) => {
+          const body = Math.sin(TAU * f * t) + 0.3 * Math.sin(TAU * 2 * f * t) + 0.1 * Math.sin(TAU * 3 * f * t);
+          return level * Math.min(1, t / 0.004) * Math.min(1, (length - t) / 0.03) * (Math.exp(-t / 0.6) * body + 0.2 * Math.exp(-t / 0.04) * Math.sin(TAU * 7 * f * t));
+        };
+        CHORDS.forEach((chord, bar) => {
+          // A soft pad under the whole bar, chord stabs on the off-beats, and an arpeggio up high.
+          for (const f of chord) write(out, bar * BAR, BAR, (t) => 0.035 * Math.sin(Math.PI * Math.min(1, t / BAR)) * Math.sin(TAU * f * t + Math.sin(TAU * 4 * t) * 0.3));
+          for (const beat of [0.75, 1.5]) for (const f of chord) write(out, bar * BAR + beat, 0.4, piano(f, 0.4, 0.14));
+          for (let n = 0; n < 8; n++) write(out, bar * BAR + n * 0.25, 0.5, piano(chord[[0, 1, 2, 1][n % 4]] * 2, 0.5, 0.08));
+        });
+      });
+
+      // The frogs' calls: four voices, each a few croaks — a buzz of harmonics pulsed tens of times
+      // a second, its pitch falling a little — then a silence, loops of different lengths so that
+      // the chorus never repeats.
+      const CALLS = [
+        { loop: 2.7, croaks: [0.2, 0.55], f0: 115, pulse: 32, length: 0.22 },
+        { loop: 3.3, croaks: [0.1, 0.38, 0.66], f0: 145, pulse: 38, length: 0.16 },
+        { loop: 3.9, croaks: [0.3], f0: 92, pulse: 26, length: 0.4 },
+        { loop: 4.6, croaks: [0.2, 0.45, 0.7, 0.95], f0: 170, pulse: 44, length: 0.12 },
+      ];
+      const calls = CALLS.map(({ loop, croaks, f0, pulse, length }) =>
+        buffer(loop, (out) => {
+          for (const start of croaks)
+            write(out, start, length, (t) => {
+              const f = f0 * (1 - 0.12 * (t / length)), shape = Math.min(1, t / 0.015) * Math.min(1, (length - t) / 0.04);
+              let wave = 0;
+              for (let n = 1; n <= 10; n++) wave += (Math.exp(-(((n * f - 620) / 380) ** 2)) + 0.35 / n) * Math.sin(TAU * n * f * t);
+              return shape * (0.5 + 0.5 * Math.cos(TAU * pulse * t)) ** 3 * wave;
+            });
+        }, 0.7),
+      );
+
+      // A firework's bang: a thump, a blast of rumbling air, then the crackle of the stars burning.
+      const bangs = [11, 23, 37].map((seed) => {
+        const crackle = seeded(seed);
+        return buffer(2.8, (out) => {
+          let air = 0;
+          for (let k = 0; k < out.length; k++) {
+            const t = k / RATE;
+            air += 0.06 * (crackle() - 0.5 - air);
+            out[k] = 0.9 * Math.exp(-t / 0.22) * Math.sin(TAU * (38 * t + 60 * 0.08 * (1 - Math.exp(-t / 0.08)))) + 9 * Math.min(1, t / 0.003) * Math.exp(-t / 0.35) * air;
+          }
+          for (let n = 0; n < 160; n++) {
+            const start = 0.35 + crackle() ** 1.5 * 2.2, level = 0.35 * Math.exp(-(start - 0.35) / 0.9);
+            write(out, start, 0.006, (t) => level * (crackle() - 0.5) * Math.exp(-t / 0.0015));
+          }
+        });
+      });
+
+      // The robot's voice: syllables of harmonics shaped by two formants, as a vowel is, gliding in
+      // pitch — a line of babble.
+      const VOWELS = [[750, 1200], [500, 1800], [320, 2300], [450, 900], [350, 700]];
+      const babble = (seconds, seed) => {
+        const next = seeded(seed);
+        return buffer(seconds, (out) => {
+          let t = 0.08;
+          while (t < seconds - 0.4) {
+            const syllables = 2 + Math.floor(next() * 3);
+            for (let s = 0; s < syllables && t < seconds - 0.25; s++) {
+              const length = 0.08 + next() * 0.09, f0 = 170 + next() * 110, glide = (next() - 0.4) * 0.5, [f1, f2] = VOWELS[Math.floor(next() * VOWELS.length)];
+              const weights = Array.from({ length: 24 }, (_, n) => {
+                const f = (n + 1) * f0;
+                return Math.exp(-(((f - f1) / 160) ** 2)) + 0.6 * Math.exp(-(((f - f2) / 260) ** 2)) + 0.05;
+              });
+              let phase = 0;
+              write(out, t, length, (u) => {
+                phase += (TAU * f0 * (1 + glide * (u / length))) / RATE;
+                let wave = 0;
+                for (let n = 0; n < 24; n++) wave += weights[n] * Math.sin((n + 1) * phase);
+                return Math.min(1, u / 0.01) * Math.min(1, (length - u) / 0.025) * wave * (0.8 + 0.2 * Math.sin(TAU * 40 * u));
+              });
+              t += length + 0.012;
+            }
+            t += 0.1 + next() * 0.12;
+          }
+        }, 0.8);
+      };
+      const lines = [babble(2.4, 5), babble(2.9, 8)];
+
+      // How loud each buffer is, every fiftieth of a second (the root of its mean square): what the
+      // desk's meters, the instruments' lights and the frogs' throats read at the time each sound
+      // has reached in its own samples (`sound.time`, the engine's own clock of it).
+      const STEP = 0.02;
+      const levels = new Map();
+      for (const made of [drums, bass, keys, ...calls, ...bangs, ...lines]) {
+        const samples = made.getChannelData(0), n = Math.round(STEP * RATE), steps = new Float32Array(Math.ceil(samples.length / n));
+        let top = 0;
+        for (let i = 0; i < steps.length; i++) {
+          let sum = 0;
+          for (let k = i * n; k < Math.min(samples.length, (i + 1) * n); k++) sum += samples[k] * samples[k];
+          top = Math.max(top, (steps[i] = Math.sqrt(sum / n)));
+        }
+        levels.set(made, { steps, top });
+      }
+      const levelOf = (sound) => {
+        const level = sound.playing && levels.get(sound.buffer);
+        return level ? level.steps[Math.min(level.steps.length - 1, Math.floor(sound.time / STEP))] : 0;
+      };
+
+      // ---------------------------------------------------------------------------------------
+      // THE BAND on the bandstand, each stem played from its instrument. A sound is a node: added
+      // under a node of the scene, it stands where that node stands. Its class (`soundClass`) is the
+      // bus it plays into; its priority says how much it matters when the voices run short.
+      // `autoplay: false`: nothing sounds before the reader's first click or key — the page's one
+      // audio context is made by the first sound the world plays, and a browser lets it run only
+      // after a gesture.
+      const MUSIC = { soundClass: 'music', loop: true, autoplay: false, priority: 5 };
+      const near = (radius, falloffDistance) => ({ radius, falloffDistance });
+      const lacquer = material.meshStandard({ color: '#6e1020', roughness: 0.3, metalness: 0.2 }),
+        skin = material.meshStandard({ color: '#e9e4d8', roughness: 0.55 }),
+        black = material.meshStandard({ color: '#18191d', roughness: 0.7 }),
+        cymbal = material.meshStandard({ color: '#c79a3c', metalness: 1, roughness: 0.25 }),
+        chrome = material.meshStandard({ color: '#d0d4da', metalness: 1, roughness: 0.2 });
+      // Each instrument has a light that beats with its stem: amber for the drums, the bass and the keys.
+      const beat = { drums: glow('#ffa33a', 1), bass: glow('#ffa33a', 1), keys: glow('#ffa33a', 1) };
+
+      const kit = object.group();
+      kit.name = 'drums';
+      put(bandstand, kit, -1.8, FLOOR, -1.5).rotation.y = 0.45;
+      put(kit, object.mesh(geometry.cylinder(0.32, 0.32, 0.42, 32), lacquer), 0, 0.33, 0).rotation.x = Math.PI / 2;
+      put(kit, object.mesh(geometry.circle(0.3, 32), skin), 0, 0.33, 0.215);
+      put(kit, object.mesh(geometry.torus(0.22, 0.018, 8, 40), beat.drums), 0, 0.33, 0.22);
+      for (const [x, y, z, r, h] of [[0.42, 0.62, 0.25, 0.17, 0.14], [-0.36, 0.72, 0.1, 0.14, 0.16], [0.2, 0.86, -0.12, 0.13, 0.14]]) {
+        put(kit, object.mesh(geometry.cylinder(r, r, h, 24), lacquer), x, y, z);
+        put(kit, object.mesh(geometry.cylinder(r * 0.98, r * 0.98, 0.005, 24), skin), x, y + h / 2, z);
+        put(kit, object.mesh(geometry.cylinder(0.01, 0.01, y, 6), chrome), x, y / 2, z);
+      }
+      for (const [x, y, z, tilt] of [[-0.6, 1.25, 0.2, 0.25], [0.55, 1.3, -0.3, -0.2], [-0.45, 0.95, -0.25, 0]]) {
+        put(kit, object.mesh(geometry.cylinder(0.011, 0.011, y, 6), chrome), x, y / 2, z);
+        put(kit, object.mesh(geometry.cylinder(0.26, 0.26, 0.008, 32), cymbal), x, y, z).rotation.z = tilt;
+      }
+      put(kit, object.mesh(geometry.cylinder(0.17, 0.17, 0.08, 20), black), 0, 0.5, -0.55);
+      const stems = [object.sound(drums, { ...MUSIC, attenuation: near(7, 45) }), object.sound(bass, { ...MUSIC, attenuation: near(7, 45) }), object.sound(keys, { ...MUSIC, attenuation: near(7, 45) })];
+      kit.add(stems[0]);
+
+      const amp = object.group();
+      amp.name = 'bass amplifier';
+      put(bandstand, amp, 2.05, FLOOR, -1.55).rotation.y = -0.5;
+      put(amp, object.mesh(geometry.box(0.8, 0.95, 0.48), black), 0, 0.475, 0);
+      put(amp, object.mesh(geometry.box(0.8, 0.22, 0.45), black), 0, 1.07, 0);
+      put(amp, object.mesh(geometry.box(0.6, 0.025, 0.01), beat.bass), 0, 1.1, 0.226);
+      put(amp, object.mesh(geometry.circle(0.28, 32), material.meshStandard({ color: '#2a2b30', roughness: 0.9 })), 0, 0.48, 0.242);
+      put(amp, object.mesh(geometry.torus(0.29, 0.016, 8, 40), beat.bass), 0, 0.48, 0.245);
+      amp.add(stems[1]);
+
+      // The keyboard, its player's side away from the audience, its light toward it.
+      const piano = object.group();
+      piano.name = 'keyboard';
+      put(bandstand, piano, 2.0, FLOOR, 0.55).rotation.y = Math.PI - 0.35;
+      for (const lean of [0.5, -0.5]) put(piano, object.mesh(geometry.box(0.04, 0.95, 0.04), chrome), 0, 0.42, 0).rotation.z = lean;
+      put(piano, object.mesh(geometry.box(1.25, 0.1, 0.36), black), 0, 0.84, 0);
+      put(piano, object.mesh(geometry.box(1.15, 0.025, 0.15), skin), 0, 0.9, 0.08);
+      piano.add(stems[2]);
+      for (let n = 0; n < 14; n++) if (n % 7 !== 2 && n % 7 !== 6) put(piano, object.mesh(geometry.box(0.035, 0.03, 0.08), black), -0.55 + n * 0.08 + 0.04, 0.915, 0.04);
+      put(piano, object.mesh(geometry.box(1.2, 0.02, 0.012), beat.keys), 0, 0.84, -0.186);
+
+      // Hero, the robot of Trillion3D, the evening's host at a microphone; its voice in the `voice`
+      // class, the highest priority of the scene.
+      const hero = await world.scene.load('../assets/examples/hero/cache/native/full/manifest.json');
+      const clips = Object.fromEntries(hero.animations.map((clip) => [clip.name, clip]));
+      for (const name of ['idle', 'wave']) if (!clips[name]) throw new Error(`Hero must keep its ${name}`);
+      hero.name = 'Hero';
+      hero.position.set(0, FLOOR, 0.9);
+      const mixer = animation.createMixer(hero);
+      mixer.clipAction(clips.idle).play();
+      // The microphone on its stand, a hand's breadth before the host's mouth: a heavy base, a pole,
+      // a short boom leaning toward the host, the handle and its round grille — where the host's
+      // voice is heard from.
+      const GRILLE = [0, FLOOR + 1.55, 1.2], POLE_TOP = [0, FLOOR + 1.36, 1.42];
+      const grilleLook = material.meshStandard({ color: '#3a3d43', metalness: 0.8, roughness: 0.45 });
+      put(bandstand, object.mesh(geometry.cylinder(0.14, 0.16, 0.025, 24), black), 0, FLOOR + 0.0125, 1.42);
+      rod(bandstand, [0, FLOOR, 1.42], POLE_TOP, 0.016, chrome);
+      rod(bandstand, POLE_TOP, [0, FLOOR + 1.47, 1.3], 0.011, chrome);
+      rod(bandstand, [0, FLOOR + 1.47, 1.3], GRILLE, 0.019, black);
+      const microphone = put(bandstand, object.mesh(geometry.sphere(0.05, 20, 14), grilleLook), ...GRILLE);
+      const host = object.sound(lines[0], { soundClass: 'voice', autoplay: false, priority: 10, attenuation: near(10, 50) });
+      microphone.add(host);
+
+      // ---------------------------------------------------------------------------------------
+      // THE FROGS: twenty-eight in the moat, on lily pads and on its stones, each a looping call in
+      // the `ambience` class at the lowest priority, heard only near: a logarithmic falloff over
+      // 20 m, so that the far side of the moat is out of earshot from the desk. Their
+      // throats swell as they call, read from each sound's own time: a frog held virtual goes on
+      // calling in silence, its time running, and is heard again where it would be.
+      const leaf = material.meshStandard({ color: '#24552c', roughness: 0.6 }),
+        frogSkin = material.meshStandard({ color: '#3f6d2a', roughness: 0.45 }),
+        eye = material.meshStandard({ color: '#d4b94a', roughness: 0.3 }),
+        throat = glow('#ffd27a', 5);
+      const pads = object.instanced(geometry.cylinder(1, 1, 0.02, 20), leaf, 30);
+      const pond = part('frogs');
+      pond.add(pads);
+      const flowers = object.instanced(geometry.sphere(0.07, 10, 8), glow('#ff8fb8', 1.2), 30);
+      pond.add(flowers);
+      const frogs = [];
+      let padCount = 0, flowerCount = 0;
+      const body = geometry.sphere(0.2, 20, 14), ball = geometry.sphere(0.055, 12, 8), pupil = geometry.sphere(0.028, 8, 6), sac = geometry.sphere(0.12, 14, 10), thigh = geometry.sphere(0.09, 10, 8);
+      const CLEAR = 1.55;
+      for (let k = 0; k < 28; k++) {
+        let angle = (k / 28) * Math.PI * 2 + random() * 0.15;
+        const onPad = k % 3 !== 0, reach = onPad ? 5.9 + random() * 2 : k % 2 ? 5.27 : 8.53;
+        // None on the footbridge or the stage's steps: a spot in front of the stage nearer the
+        // middle than `CLEAR` slides along its ring to the bridge's side.
+        if (Math.cos(angle) > 0 && Math.abs(reach * Math.sin(angle)) < CLEAR) angle = (Math.sin(angle) < 0 ? -1 : 1) * Math.asin(CLEAR / reach);
+        const x = reach * Math.sin(angle), z = reach * Math.cos(angle), y = onPad ? 0.06 : 0.17;
+        if (onPad) {
+          const r = 0.34 + random() * 0.14;
+          placeAt(pads, padCount++, x, 0.045, z, random() * 6, r, 1, r);
+          if (random() < 0.4) placeAt(flowers, flowerCount++, x + 0.5, 0.09, z + 0.3, 0, 1, 0.7, 1);
+        }
+        const frog = object.group();
+        frog.position.set(x, y + 0.08, z);
+        frog.rotation.y = angle + (reach > 8 ? Math.PI : 0) + (random() - 0.5);
+        frog.scale.setScalar(0.9 + random() * 0.35);
+        put(frog, object.mesh(body, frogSkin), 0, 0.06, 0).scale.set(1, 0.62, 1.25);
+        for (const sideways of [-1, 1]) {
+          put(frog, object.mesh(ball, eye), sideways * 0.085, 0.17, 0.12);
+          put(frog, object.mesh(pupil, black), sideways * 0.1, 0.19, 0.155);
+          put(frog, object.mesh(thigh, frogSkin), sideways * 0.17, 0.02, -0.1).scale.set(0.8, 0.6, 1.5);
+        }
+        const swell = put(frog, object.mesh(sac, throat), 0, 0.0, 0.17);
+        const variant = k % calls.length;
+        const call = object.sound(calls[variant], {
+          soundClass: 'ambience',
+          loop: true,
+          autoplay: false,
+          priority: 0.5,
+          pitch: 0.85 + random() * 0.4,
+          attenuation: { radius: 1, falloffDistance: 20, curve: 'logarithmic' },
+        });
+        frog.add(call);
+        pond.add(frog);
+        frogs.push({ call, swell, top: levels.get(calls[variant]).top });
+      }
+      pads.count = padCount;
+      flowers.count = flowerCount;
+
+      // ---------------------------------------------------------------------------------------
+      // THE FIREWORKS over the trees: one pool of sparks, each shell a burst where it bursts, and
+      // its bang a sound in the `effects` class. One shell in three is a big one: more sparks,
+      // flung faster, its bang deeper, louder and of a higher priority (`sound.priority`) than a
+      // small shell's. The bangs share ONE concurrency group: the object their `concurrency` names. At most `maxCount` of them play at once;
+      // a bang that would pass it stops the one its `rule` names, or is refused; and none starts
+      // within `retriggerTime` seconds of the group's last start.
+      const shells = world.particles.add({
+        capacity: 5200,
+        rate: 0,
+        lifetime: [1.8, 2.8],
+        speed: 0,
+        shape: { kind: 'sphere', radius: 0.3, surface: true },
+        normalSpeed: [7, 10],
+        acceleration: [0, -3.2, 0],
+        drag: 0.9,
+        align: 'velocity',
+        stretch: 0.045,
+        size: [0.07, 0.12],
+        color: [1, 0.8, 0.5, 1],
+        colorOverLife: [
+          { at: 0, color: [3, 3, 3, 1] },
+          { at: 0.12, color: [1.8, 1.8, 1.8, 1] },
+          { at: 0.65, color: [1, 1, 1, 0.7] },
+          { at: 1, color: [0.4, 0.4, 0.4, 0] },
+        ],
+        seed: 4,
+      });
+      const TINTS = [[1, 0.75, 0.4, 1], [1, 0.35, 0.55, 1], [0.45, 0.8, 1, 1], [0.6, 1, 0.55, 1], [0.95, 0.95, 1, 1], [0.8, 0.5, 1, 1]];
+      const flash = light.point({ color: '#ffffff', intensity: 0, intensityUnits: 'candelas', distance: 140, castShadow: false });
+      const fireworks = part('fireworks');
+      fireworks.add(flash);
+      let crowd = { maxCount: 4, rule: 'stopOldest', retriggerTime: 0 };
+      const bangSounds = Array.from({ length: 24 }, () => {
+        const bang = object.sound(bangs[0], { soundClass: 'effects', autoplay: false, concurrency: crowd, attenuation: near(25, 140) });
+        fireworks.add(bang);
+        return bang;
+      });
+
+      // ---------------------------------------------------------------------------------------
+      // THE DESK, at the back of the lawn where a sound engineer stands: a fader and a meter for each
+      // class, and the master. The faders follow the panel; each meter lights with what the page
+      // asks of its class — its playing sounds' own levels, times its fader (see the frame below).
+      const CLASSES = ['music', 'ambience', 'effects', 'voice'];
+      const STRIPS = [
+        { name: 'music', x: -1.05, colour: '#ffa33a' },
+        { name: 'ambience', x: -0.55, colour: '#7be07f' },
+        { name: 'effects', x: -0.05, colour: '#ff5fa8' },
+        { name: 'voice', x: 0.45, colour: '#6cc4ff' },
+        { name: 'master', x: 1.05, colour: '#f2f4f8' },
+      ];
+      const desk = part('mixing desk');
+      desk.position.z = 14.8;
+      put(desk, object.mesh(geometry.box(4.2, 0.18, 2.5), boards), 0, 0.09, 0.15);
+      const steel = material.meshStandard({ color: '#1e2127', metalness: 0.5, roughness: 0.45 }),
+        face = material.meshStandard({ color: '#2a2e36', metalness: 0.55, roughness: 0.35 });
+      put(desk, object.mesh(geometry.box(2.9, 0.8, 1.0), steel), 0, 0.58, 0);
+      // The fader panel, sloping up away from the engineer, and behind it the meter bridge, upright.
+      const panel = put(desk, object.group(), 0, 1.0, 0.05);
+      panel.rotation.x = 0.16;
+      put(panel, object.mesh(geometry.box(2.9, 0.05, 0.9), face), 0, 0, 0);
+      const bridge = put(desk, object.group(), 0, 1.33, -0.47);
+      bridge.rotation.x = -0.12;
+      put(bridge, object.mesh(geometry.box(2.9, 0.46, 0.1), steel), 0, 0, 0);
+      const SEGMENTS = 12, ledY = (segment) => -0.175 + segment * 0.031;
+      const led = geometry.box(0.13, 0.022, 0.01);
+      const knob = geometry.cylinder(0.026, 0.03, 0.035, 16), knobLook = material.meshStandard({ color: '#3b3f48', roughness: 0.4, metalness: 0.3 });
+      for (const strip of STRIPS) {
+        put(panel, object.mesh(geometry.box(0.024, 0.012, 0.42), material.meshStandard({ color: '#050506' })), strip.x, 0.03, 0.2);
+        strip.cap = put(panel, object.mesh(geometry.box(0.11, 0.045, 0.05), chrome), strip.x, 0.05, 0.2);
+        put(strip.cap, object.mesh(geometry.box(0.11, 0.004, 0.008), glow(strip.colour, 1.5)), 0, 0.024, 0);
+        put(panel, object.mesh(geometry.box(0.36, 0.006, 0.03), glow(strip.colour, 0.6)), strip.x, 0.03, 0.42);
+        for (const z of [-0.12, -0.22, -0.32]) put(panel, object.mesh(knob, knobLook), strip.x, 0.04, z);
+        put(panel, object.mesh(geometry.box(0.06, 0.02, 0.035), glow(strip.colour, 0.9)), strip.x - 0.12, 0.035, -0.02);
+        // Each column of segments: dim when unlit, and the lit ones over them from the bottom up, as
+        // many drawn as the level reaches (`count`).
+        const unlit = object.instanced(led, glow(strip.colour, 0.08), SEGMENTS);
+        for (let n = 0; n < SEGMENTS; n++) placeAt(unlit, n, strip.x, ledY(n), 0.052);
+        bridge.add(unlit);
+        strip.low = object.instanced(led, glow(strip.colour, 3), SEGMENTS - 2);
+        strip.peak = object.instanced(led, glow('#ff3b2f', 4), 2);
+        for (let n = 0; n < SEGMENTS - 2; n++) placeAt(strip.low, n, strip.x, ledY(n), 0.056);
+        for (let n = 0; n < 2; n++) placeAt(strip.peak, n, strip.x, ledY(SEGMENTS - 2 + n), 0.056);
+        strip.low.count = strip.peak.count = 0;
+        bridge.add(strip.low, strip.peak);
+      }
+      // A gooseneck lamp clamped on the meter bridge, its shade bent down over the faders: a bulb
+      // glowing in its mouth, and the light a spot from there (`light.spot`), aimed at the panel by
+      // its `target`, a node of the desk, so that it lights the faders and leaves the meters dark.
+      const HEAD = math.vector3(-1.02, 1.79, -0.08), AIM = math.vector3(-0.4, 1.0, 0.22);
+      const beam = AIM.clone().sub(HEAD).normalize(), back = (metres) => HEAD.clone().addScaledVector(beam, -metres).toArray();
+      put(desk, object.mesh(geometry.cylinder(0.04, 0.045, 0.02, 16), iron), -1.3, 1.57, -0.5);
+      desk.add(object.mesh(geometry.tube(math.curve([[-1.3, 1.58, -0.5], [-1.3, 1.74, -0.47], [-1.24, 1.89, -0.34], back(0.19), back(0.11)]), 24, 0.007, 6), iron));
+      const shade = put(desk, object.mesh(geometry.cylinder(0.026, 0.07, 0.11, 20), iron), ...back(0.055));
+      shade.quaternion.setFromUnitVectors(UP, beam.clone().negate());
+      put(desk, object.mesh(geometry.sphere(0.034, 14, 10), glow('#ffe2b0', 6)), ...back(-0.004));
+      const lamp = light.spot({ color: '#ffd9a8', intensity: 4, intensityUnits: 'candelas', distance: 2.5, outerConeAngle: 0.7, innerConeAngle: 0.3, castShadow: false, position: back(-0.05), target: AIM.toArray() });
+      desk.add(lamp, lamp.target);
+
+      // ---------------------------------------------------------------------------------------
+      // THE MIX. Nothing sounds before the reader's first click, touch or key: the page's one audio
+      // context is made by the first sound the world plays, and a browser lets it run only after a
+      // gesture that activates the page — a mouse press, a key but Escape, a touch once lifted (a
+      // touch's `pointerdown` counts for nothing, so the page waits for `pointerup`), as the
+      // browser's own word on it says (`navigator.userActivation`) where it gives one. Then every
+      // loop starts — the stems together, so they keep time, the frogs each at a moment of their
+      // own call.
+      let listening = false;
+      const sounds = [...stems, host, ...frogs.map(({ call }) => call), ...bangSounds];
+      const listen = () => {
+        if (listening || navigator.userActivation?.hasBeenActive === false) return;
+        listening = true;
+        for (const stem of stems) stem.play();
+        for (const { call } of frogs) call.play(random() * call.buffer.duration);
+        nextLine = clock + 1.5;
+      };
+      addEventListener('pointerup', listen, true);
+      addEventListener('keydown', (event) => event.key !== 'Escape' && listen(), true);
+
+      // A class's level: its bus eased to the fader over the fade's seconds
+      // (`mixClass(name, { volume, fadeTime })`). The music is
+      // ducked under the host's voice — lowered while it speaks, brought back once it is done.
+      const DUCKED = 0.25;
+      let ducked = false;
+      // Each class's level as the desk shows it. The engine eases a class's bus in a straight line
+      // over the fade, on the audio clock, and gives no read of where it stands; the page keeps a
+      // copy of the ramp it asked for, timed by the world's sound clock (`world.listener.time`: the
+      // audio hardware's time since the first sound, still before it), which runs as the bus does.
+      const ramps = Object.fromEntries(CLASSES.map((name) => [name, { from: 1, to: 1, start: 0, seconds: 0 }]));
+      const levelNow = (ramp) => ramp.from + (ramp.to - ramp.from) * Math.min(1, (world.listener.time - ramp.start) / Math.max(1e-3, ramp.seconds));
+      const mix = (name, fadeTime, values = ui) => {
+        const ramp = ramps[name], volume = values[name] * (name === 'music' && ducked ? DUCKED : 1);
+        Object.assign(ramp, { from: levelNow(ramp), to: volume, start: world.listener.time, seconds: fadeTime });
+        world.listener.mixClass(name, { volume, fadeTime });
+      };
+
+      // The host waves every fifteen seconds and, once the page sounds, speaks; the panel's button
+      // (or the A key) makes it speak now.
+      let clock = 0, nextLine = 6, line = 0;
+      const speak = () => {
+        mixer.playMontage(clips.wave, { bones: ['Spine'], blendIn: 0.3, blendOut: 0.5 });
+        nextLine = clock + 15;
+        if (!listening) return;
+        line = (line + 1) % lines.length;
+        host.buffer = lines[line];
+        host.play();
+      };
+      const announce = () => {
+        listen();
+        speak();
+      };
+      addEventListener('keydown', (event) => {
+        if (event.code === 'KeyA' && !event.repeat) announce();
+      });
+
+      const told = [];
+      const ui = controls(
+        {
+          music: [0, 1.5, 1, 0.05],
+          ambience: [0, 1.5, 1, 0.05],
+          effects: [0, 1.5, 0.8, 0.05],
+          voice: [0, 1.5, 1, 0.05],
+          master: [0, 1, 0.8, 0.05],
+          fade: [0, 3, 0.5, 0.1],
+          musicPitch: [0.5, 1.5, 1, 0.05],
+          duck: true,
+          announce,
+          voices: [1, 48, 32, 1],
+          hrtf: false,
+          bangsAtOnce: [1, 12, 4, 1],
+          whenFull: ['stopOldest', 'stopFarthestThenOldest', 'stopLowestPriority', 'stopQuietest', 'preventNew'],
+          leastGap: [0, 1, 0, 0.05],
+          burstsPerSecond: [0, 4, 1.5, 0.1],
+        },
+        (values, key) => {
+          // A fader moved eases its class over the fade; at the start, each is set at once.
+          for (const name of CLASSES) if (!key || key === name) mix(name, key ? values.fade : 0, values);
+          // A class's pitch, and its speed with it, at once: the whole band, slowed or hurried.
+          if (!key || key === 'musicPitch') world.listener.mixClass('music', { pitch: values.musicPitch });
+          // The listener's level, its voices and its panning: fields of `world.listener`, each heard
+          // at once by every sound of the world. A write of the voices or the panning hears every
+          // voice again, so each field is written only when its own control moved.
+          if (!key || key === 'master') world.listener.volume = values.master;
+          if (!key || key === 'voices') world.listener.maxVoices = values.voices;
+          if (!key || key === 'hrtf') world.listener.hrtf = values.hrtf;
+          // Another count or rule is another group, as another concurrency asset would be: the
+          // bangs to come name it; those playing finish in the old one. (A group written in place
+          // keeps whatever it already plays: a full group lets a new bang in by stopping one, never
+          // two, so a lowered count is never reached while the bangs keep coming.)
+          if (!key || key === 'bangsAtOnce' || key === 'whenFull') {
+            crowd = { maxCount: values.bangsAtOnce, rule: values.whenFull, retriggerTime: values.leastGap };
+            told.length = 0;
+          }
+          // The least gap between two starts is read at each start: written into the group in place,
+          // it holds from the next bang.
+          if (key === 'leastGap') crowd.retriggerTime = values.leastGap;
+          world.invalidate();
+        },
+      );
+      const playing = readout('sounds'),
+        virtual = readout('virtual'),
+        atOnce = readout('bangs'),
+        verdicts = readout('refusedOrCut'),
+        bus = readout('music');
+      const ear = math.vector3(), from = math.vector3();
+
+      // A shell: the pool moved to its place in the sky, its sparks' speed and colour set, and a
+      // burst asked there (`update` changes what the next sparks are born with). Its bang: a free
+      // sound moved there, made a big or a small shell's, put in the group and played. Whether the
+      // group let it in is the sound's own answer (`playing`, at once: the engine gives no reason),
+      // and a bang it stopped to make room no longer plays either.
+      const inGroup = () => bangSounds.filter((sound) => sound.playing && sound.concurrency === crowd);
+      let nextShell = 2, flashed = 0;
+      const fire = () => {
+        const big = random() < 1 / 3;
+        const tint = TINTS[Math.floor(random() * TINTS.length)], where = [-26 + random() * 52, 15 + random() * 8, -30 - random() * 16];
+        shells.update({ origin: where, color: tint, normalSpeed: big ? [9.5, 12] : [6, 8.5] });
+        shells.burst(big ? 420 + Math.floor(random() * 80) : 200 + Math.floor(random() * 80));
+        flash.position.set(...where);
+        flash.color.setRGB(tint[0], tint[1], tint[2]);
+        flashed = big ? 1 : 0.55;
+        if (!listening || world.listener.time <= 0) return;
+        const bang = bangSounds.find((sound) => !sound.playing);
+        if (!bang) return;
+        const before = inGroup();
+        bang.position.set(...where);
+        bang.buffer = bangs[Math.floor(random() * bangs.length)];
+        // A big shell's bang: lower (`pitch`), louder (`volume`), and the one that stays when the
+        // group must choose by priority (`stopLowestPriority`) or by loudness (`stopQuietest`).
+        bang.pitch = big ? 0.8 : 1.15;
+        bang.volume = big ? 1 : 0.6;
+        bang.priority = big ? 3 : 1;
+        bang.concurrency = crowd;
+        bang.play();
+        if (!bang.playing) told.push({ at: clock, refused: true });
+        else if (before.some((sound) => !sound.playing)) told.push({ at: clock, refused: false });
+      };
+
+      // The opening: the camera glides down from over the park to stand behind the desk, the whole
+      // desk in the foot of the picture, the host in its middle, the shells' bursts above; a press
+      // or the wheel gives it to the reader.
+      world.camera.fov = 56;
+      world.controls.target.set(0, 2, 0);
+      world.controls.minDistance = 3;
+      world.controls.maxDistance = 60;
+      world.controls.maxPolarAngle = Math.PI / 2 - 0.04;
+      const FROM = [-16, 15, 38], TO = [0, 4.6, 23];
+      opening(world, (time) => {
+        const t = ease.inOut(time / 6);
+        world.camera.position.set(...FROM.map((value, k) => math.lerp(value, TO[k], t)));
+        return time < 6;
+      });
+
+      world.beforeFrame(({ delta }) => {
+        const step = Math.min(delta, 0.05);
+        clock += step;
+        if (clock >= nextLine) speak();
+        // Each instrument's light and each frog's throat follow the level its sound has reached.
+        const pulse = (look, level) => {
+          const strength = Math.round((0.6 + level * 30) * 10) / 10;
+          if (look.emissiveIntensity !== strength) look.emissiveIntensity = strength;
+        };
+        pulse(beat.drums, levelOf(stems[0]));
+        pulse(beat.bass, levelOf(stems[1]));
+        pulse(beat.keys, levelOf(stems[2]));
+        for (const { call, swell, top } of frogs) swell.scale.setScalar(0.25 + 1.1 * Math.min(1, levelOf(call) / top));
+        // The desk: each fader where the panel holds it. Each meter shows what the page asks of its
+        // class, not a measure of what the engine plays: the level each playing sound of the class
+        // has reached in its own samples (`sound.time`) times its `volume`, added as unrelated
+        // sounds add (the root of the sum of their squares), times the level the class's fader has
+        // eased to (`ramps`); the master's, the four together times the master fader. Not counted:
+        // the distance to the listener, and the sounds held virtual — a frog out of earshot or past
+        // the voices still lights its meter. The engine gives no read of a class bus's level or of
+        // a sound as heard, so this is as near as a page gets.
+        // Twelve segments of 3 dB, from 36 dB under the samples' full scale to it, the top two red.
+        const power = (sum, sound) => sum + (levelOf(sound) * sound.volume) ** 2;
+        const sends = {
+          music: Math.sqrt(stems.reduce(power, 0)) * levelNow(ramps.music),
+          ambience: Math.sqrt(frogs.reduce((sum, { call }) => power(sum, call), 0)) * levelNow(ramps.ambience),
+          effects: Math.sqrt(bangSounds.reduce(power, 0)) * levelNow(ramps.effects),
+          voice: Math.sqrt(power(0, host)) * levelNow(ramps.voice),
+        };
+        sends.master = Math.hypot(sends.music, sends.ambience, sends.effects, sends.voice) * ui.master;
+        for (const strip of STRIPS) {
+          const fader = strip.name === 'master' ? ui.master : ui[strip.name] / 1.5;
+          strip.cap.position.z = 0.4 - 0.38 * fader;
+          const db = 20 * Math.log10(Math.max(1e-6, sends[strip.name])), lit = Math.max(0, Math.min(SEGMENTS, Math.floor((db + 36) / 3)));
+          strip.low.count = Math.min(lit, SEGMENTS - 2);
+          strip.peak.count = Math.max(0, lit - (SEGMENTS - 2));
+        }
+        flashed *= Math.exp(-step / 0.1);
+        flash.intensity = 8000 * flashed;
+        world.invalidate();
+      });
+
+      world.onFrame(() => {
+        if (ui.burstsPerSecond > 0 && clock >= nextShell) {
+          fire();
+          nextShell = clock + (0.5 + random()) / ui.burstsPerSecond;
+        }
+        // The duck is the page's own: it lowers the music by hand while the host's sound plays —
+        // down in 0.3 s, back in 1.2 s once it is done —, as a game pushes a sound mix. The engine has no passive mix, no class lowered on its own while
+        // a sound of another plays.
+        if ((host.playing && ui.duck) !== ducked) {
+          ducked = !ducked;
+          mix('music', ducked ? 0.3 : 1.2);
+        }
+        while (told.length && told[0].at < clock - 10) told.shift();
+        if (!listening) {
+          playing(say('clickToListen'));
+          for (const write of [virtual, atOnce, verdicts, bus]) write('—');
+          return;
+        }
+        // What plays now: every sound of the scene that plays, heard or held virtual. The engine
+        // tells the page neither which voices are virtual nor how many, so the page reckons them by
+        // the engine's own rule (`world.listener.maxVoices`): a sound farther than its sphere's
+        // `radius` plus `falloffDistance` is heard at level 0 — out of earshot — and held virtual;
+        // of the others, those ranked past `maxVoices` by priority times loudness are held virtual
+        // too. The listener is the camera.
+        world.camera.getWorldPosition(ear);
+        let count = 0, far = 0;
+        for (const sound of sounds) {
+          if (!sound.playing) continue;
+          count++;
+          const { radius, falloffDistance } = sound.attenuation;
+          if (sound.getWorldPosition(from).distanceTo(ear) - radius >= falloffDistance) far++;
+        }
+        playing(String(count));
+        virtual(say('virtualAndFar', { virtual: far + Math.max(0, count - far - world.listener.maxVoices), far }));
+        atOnce(say('ofMax', { n: inGroup().length, max: crowd.maxCount }));
+        verdicts(say('refusedAndCut', { refused: told.filter((one) => one.refused).length, cut: told.filter((one) => !one.refused).length }));
+        bus(say(ducked ? 'ducked' : 'atItsFader'));
+      });
+      addEventListener('pagehide', () => world.dispose(), { once: true });
+    </script>
+  </body>
+</html>

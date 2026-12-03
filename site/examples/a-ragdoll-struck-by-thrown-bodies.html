@@ -1,0 +1,132 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>A ragdoll struck by thrown bodies</title>
+    <meta name="thumbnail" content="4" />
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #cfd6de;
+      }
+      canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+      }
+      p {
+        position: absolute;
+        bottom: 0;
+        margin: 0.5rem;
+        color: white;
+        font: 12px system-ui;
+      }
+      a {
+        color: inherit;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+    <p>
+      Hero © Alban Pasquelin —
+      <a href="https://polyformproject.org/licenses/noncommercial/1.0.0/">PolyForm Noncommercial 1.0.0</a>.
+    </p>
+    <script type="module">
+      import { animation, createWorld, geometry, light, material, math, object, texture, wrap } from '../runtime/engine.js';
+      import { controls, language, readout, stage, words } from '../runtime/kit.js';
+      const say = words();
+
+      // One idea: nothing pushes the ragdoll by hand. A ball or a crate is thrown at its chest, and
+      // its parts take the blow as the physics answers the contact; its reflexes step to catch it,
+      // or brace and guard its head as it falls, and get it up again.
+      const world = createWorld('view', { controls: 'orbit', physics: true });
+      world.exposure = 1;
+      stage(world, { geometry, light, material, math, object, texture, wrap });
+
+      const model = await world.scene.load('../assets/examples/hero/cache/native/full/manifest.json');
+      const clip = (name) => model.animations.find((each) => each.name === name);
+      animation.createMixer(model).clipAction(clip('idle')).play();
+      const ragdoll = await model.ragdoll();
+      ragdoll.mode = 'active';
+      ragdoll.getUpClips = { faceUp: clip('getUpFaceUp'), faceDown: clip('getUpFaceDown') };
+
+      // The bodies: a ball, or a crate, of the panel's mass, thrown from 6 m on the eye's side at
+      // its chest, at the panel's speed; the last six kept.
+      const shapes = { ball: geometry.sphere(0.16, 24, 16), crate: geometry.box(0.42, 0.42, 0.42) };
+      const looks = {
+        ball: material.meshStandard({ color: '#c9a227', roughness: 0.35, metalness: 0.6, physics: 'metal' }),
+        crate: material.meshStandard({ color: '#9a6b3f', roughness: 0.8, physics: 'wood' }),
+      };
+      const thrown = [];
+      const toss = (kind) => {
+        const chest = ragdoll.part('chest').position,
+          eye = world.camera.position;
+        const from = math.vector3(eye.x - chest.x, 0, eye.z - chest.z).normalize().multiplyScalar(6).add(chest);
+        const body = object.mesh(shapes[kind], looks[kind]);
+        body.position.copy(from);
+        body.physics = { type: 'dynamic', mass: ui.mass, ccd: true };
+        body.physics.on('contact', ({ other, impulse }) => {
+          if (other === model && impulse > 1) struck(say('struckBy', { what: say(kind), impulse: Math.round(impulse).toLocaleString(language()) }));
+        });
+        world.scene.add(body);
+        body.physics.velocity.subVectors(chest, from).normalize().multiplyScalar(ui.speed);
+        thrown.push(body);
+        if (thrown.length > 6) world.scene.remove(thrown.shift());
+      };
+      // The floor cleared of what was thrown, and Hero up on its spot, eased onto its clip
+      // over `RECOVER` seconds (`'animated'`), active again after — the animation's, a blow moves none.
+      const RECOVER = 0.5;
+      let recovering = 0;
+      const reset = () => {
+        for (const body of thrown.splice(0)) world.scene.remove(body);
+        model.position.set(0, 0, 0);
+        ragdoll.recover(RECOVER);
+        recovering = RECOVER;
+      };
+
+      const ui = controls({
+        ball: () => toss('ball'),
+        crate: () => toss('crate'),
+        reset: () => reset(),
+        mass: [2, 80, 30, 1],
+        speed: [4, 24, 14, 1],
+      });
+      // The keys the banner names: B throws a ball, C a crate, R resets.
+      addEventListener('keydown', (event) => {
+        if (event.repeat) return;
+        if (event.code === 'KeyB') toss('ball');
+        else if (event.code === 'KeyC') toss('crate');
+        else if (event.code === 'KeyR') reset();
+      });
+
+      // What it does, and what struck it last and how hard: a contact names the model its
+      // ragdoll's part belongs to, with the impulse the physics estimates for it.
+      const state = readout('state'),
+        told = readout('events'),
+        struck = readout('struck');
+      const recent = [];
+      const showState = () => state(say(ragdoll.mode === 'animated' ? 'gettingUp' : ragdoll.settled ? 'lying' : ragdoll.fallen ? 'down' : 'standing'));
+      for (const event of ['stumbled', 'lostBalance', 'braced', 'fallen', 'settled', 'gotUp'])
+        ragdoll.on(event, () => {
+          recent.push(say(event));
+          if (recent.length > 4) recent.shift();
+          told(recent.join(' → '));
+        });
+      world.onFrame(({ delta }) => {
+        if (recovering > 0 && (recovering -= delta) <= 0 && ragdoll.mode === 'animated') ragdoll.mode = 'active';
+        showState();
+      });
+
+      // The figure framed whole, the throws coming from the eye's side.
+      world.camera.position.set(2.6, 1.6, 4.2);
+      world.controls.target.set(0, 0.9, 0);
+      world.controls.minDistance = 1.5;
+      world.controls.maxDistance = 12;
+      world.controls.maxPolarAngle = Math.PI / 2 - 0.05;
+      addEventListener('pagehide', () => world.dispose(), { once: true });
+    </script>
+  </body>
+</html>

@@ -1,0 +1,159 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Software and hardware raster</title>
+    <meta name="thumbnail" content="7" />
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #9fb8cf;
+      }
+      canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+      }
+      p {
+        position: absolute;
+        bottom: 0;
+        margin: 0.5rem;
+        color: white;
+        font: 12px system-ui;
+      }
+      a {
+        color: inherit;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+    <p>
+      <span data-words="credit"></span> Hero © Alban Pasquelin —
+      <a href="https://polyformproject.org/licenses/noncommercial/1.0.0/">PolyForm Noncommercial 1.0.0</a>.
+    </p>
+    <script type="module">
+      import { createWorld } from '../runtime/engine.js';
+      import { controls, language, opening, readout, words } from '../runtime/kit.js';
+      const say = words();
+
+      // TWO RASTERS, ONE IMAGE. Every frame the cut lists the clusters this view draws and judges
+      // each one. A cluster whose longest edge, seen at its nearest, spans fewer pixels than
+      // `world.hardwareRasterEdgePixels` (32 by default), and that crosses neither the near nor the
+      // far plane, is rastered in compute, a group of threads to a cluster: the software raster.
+      // Every other one goes to the GPU's own rasterizer, the hardware raster, quick on wide
+      // triangles and slow on tiny ones. `world.softwareRaster = false` hands every cluster to the
+      // hardware raster. Both write one visibility buffer: the image is the same, pixel for pixel;
+      // only the time moves. The paged shadow maps' raster splits its clusters by the same edge.
+      const world = createWorld('view', { controls: 'orbit' });
+      world.scene.sky = true;
+      world.camera.near = 0.5;
+      world.camera.far = 8000;
+      world.controls.minDistance = 5;
+      world.controls.maxDistance = 1200;
+      // A dense scene: the island of the world file (`a-world-from-a-world-file`), sixteen hundred
+      // actors streamed in cells, its spruces and oaks drawn as voxels far off.
+      await world.scene.load('../assets/examples/a-world-from-a-world-file/cache/native/full/manifest.json');
+
+      // THE DEPTH BUCKETS. The clusters whose material cuts holes (cut-outs) and the voxel bricks
+      // are drawn nearest first while `world.depthBucketing` is on (the default): the cut files
+      // each one in one of 256 buckets by the view depth of its box, spread by its logarithm from
+      // `world.depthBucketsMinZ` to `world.depthBucketsMaxZ` (10 m and 1 km by default), so that a
+      // hidden pixel leaves before its texture is read. The engine orders them
+      // only while the scene holds voxels, which these woods do; a voxel brick always goes to the
+      // hardware raster. The image does not change; the time of the passes that draw the bricks
+      // may. Every setting applies from the next frame.
+      const SPANS = { standard: [10, 1000], near: [1, 100], far: [100, 10000] };
+      controls(
+        {
+          softwareRaster: true,
+          edgePixels: [1, 128, 32, 1],
+          depthBucketing: true,
+          bucketSpan: Object.keys(SPANS),
+          pullBack: () => pull.restart(),
+        },
+        (values) => {
+          world.softwareRaster = values.softwareRaster;
+          world.hardwareRasterEdgePixels = values.edgePixels;
+          world.depthBucketing = values.depthBucketing;
+          world.depthBucketsMinZ = SPANS[values.bucketSpan][0];
+          world.depthBucketsMaxZ = SPANS[values.bucketSpan][1];
+        },
+      );
+      const hardware = readout('hardwareTime'),
+        software = readout('softwareTime'),
+        clusters = readout('clustersDrawn'),
+        distance = readout('distance');
+
+      // THE PULL-BACK, played by itself a second after the load: from 60 m to 700 m away from a
+      // wood of spruces east of the island's middle, in 16 s, each doubling of the distance taking
+      // the same while. Near, the trees' clusters are wide on screen and the hardware raster takes
+      // them; farther, they shrink under the edge and the software raster takes more of the image.
+      // A press or a wheel on the view hands the camera back; R pulls back again.
+      const WOOD = [300, 33, -20],
+        EAST = [0.989, 0.148],
+        NEAR = 60,
+        FAR = 700,
+        SECONDS = 16;
+      const pull = opening(world, (time) => {
+        const away = NEAR * (FAR / NEAR) ** Math.min(Math.max(time - 1, 0) / SECONDS, 1);
+        world.camera.position.set(WOOD[0] + EAST[0] * away, WOOD[1] + 0.47 * away, WOOD[2] + EAST[1] * away);
+        world.controls.target.set(...WOOD);
+        return time < SECONDS + 1;
+      });
+      addEventListener('keydown', (event) => {
+        if (event.code === 'KeyR' && !event.repeat) pull.restart();
+      });
+      // The clusters this image drew (`metrics.clusters`), both rasters together, and how far the
+      // eye stands from the wood.
+      world.onFrame(({ metrics }) => {
+        clusters(metrics.clusters == null ? say('notCounted') : metrics.clusters.toLocaleString(language()));
+        const { x, y, z } = world.camera.position;
+        distance(`${Math.round(Math.hypot(x - WOOD[0], y - WOOD[1], z - WOOD[2]))} m`);
+      });
+
+      // THE TIME OF EACH RASTER, on the GPU's own clock. The engine has no view that tints a
+      // cluster by the raster that drew it, so the page reads what each one costs. A reader of the
+      // frame's time (`world.diagnostic.time.open`) asks the device to time one image in four;
+      // `drawStill` draws the image again while the camera rests, so there is always one to time.
+      // With `gpuTimingDetail` (`world.shading`) each compute step is a timed pass of its own, under
+      // its label: the hardware raster is its two render passes (the occluders, then the rest),
+      // the software raster its compute passes (the depth of each half, and the identifiers on a
+      // device without 64-bit atomics). Their mean per image over the last second, added up; the
+      // passes both share (the binning, the export of the buffer) are left out.
+      world.shading = { gpuTimingDetail: true };
+      const HARDWARE = ['Trillion3D visibility primary', 'Trillion3D visibility secondary'];
+      const SOFTWARE = ['Trillion3D raster occluder depth', 'Trillion3D raster tested depth', 'Trillion3D raster identifiers'];
+      const time = (ms) => (ms < 0.9995 ? `${(ms * 1000).toPrecision(3)} µs` : `${ms.toPrecision(3)} ms`);
+      const meanOf = (stages, labels) => {
+        let sum = null;
+        for (const { passes } of stages) for (const label of labels) if (passes[label]) sum = (sum ?? 0) + passes[label].mean;
+        return sum;
+      };
+      hardware(say('notMeasured'));
+      software(say('notMeasured'));
+      const timer = await world.diagnostic.time.open({ every: 4, drawStill: true });
+      const reading = setInterval(() => {
+        const stages = Object.values(timer.read()?.gpu.stages ?? {});
+        // No image of the second was timed (or this browser times none): the last figures stay.
+        const hw = meanOf(stages, HARDWARE);
+        if (hw == null) return;
+        // A software pass that did not run cost nothing.
+        const sw = meanOf(stages, SOFTWARE) ?? 0;
+        hardware(time(hw));
+        software(`${time(sw)} · ${Math.round((100 * sw) / Math.max(hw + sw, 1e-6))} %`);
+      }, 1000);
+      addEventListener(
+        'pagehide',
+        () => {
+          clearInterval(reading);
+          timer.close();
+          world.dispose();
+        },
+        { once: true },
+      );
+    </script>
+  </body>
+</html>

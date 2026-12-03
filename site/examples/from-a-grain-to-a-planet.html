@@ -3,7 +3,7 @@
   <head>
     <meta charset="utf-8" />
     <title>From grain to planet</title>
-    <meta name="thumbnail" content="12" />
+    <meta name="thumbnail" content="19.5" />
     <style>
       html,
       body {
@@ -22,15 +22,23 @@
     <canvas id="view"></canvas>
     <script type="module">
       import { createWorld, geometry, material, object, light, math, buffer } from '../runtime/engine.js';
-      import { controls, readout, seeded, words, opening, ease, valueNoise } from '../runtime/kit.js';
+      import { controls, ease, language, opening, readout, seeded, valueNoise, words } from '../runtime/kit.js';
       const say = words();
 
       const world = createWorld('view', { controls: 'orbit' });
-      world.scene.background = math.color('#0b1024');
+      world.exposure = 1;
       const random = seeded(41);
 
       // One small planet, 8 km in radius, and one point on its beach: the focus, at the origin.
-      // Everything is placed relative to it, so a grain beside it keeps every digit it needs.
+      // The engine draws relative to the eye (its render origin):
+      // each frame the CPU takes the eye's position off the view and off every
+      // object's placement in double precision, and only then rounds what goes to the GPU to
+      // 32-bit floats, so the planet holds still seen from 52 km. It does not yet hold for the
+      // meshes a page builds: a millimetre ball placed 8 km from the origin, the camera beside
+      // it, was seen drawn in steps of half a millimetre — a 32-bit float's step at that
+      // distance —, even modelled in millimetres and scaled down (an engine defect, reported). So
+      // the page keeps the one point that must be finest, the focus, at the origin, and places
+      // everything relative to it: a grain beside it keeps every digit it needs.
       const R = 8000;
       // Smooth noise in 3D, from a grid of hashed values.
       const noise = valueNoise({ math }, 1274126177);
@@ -55,6 +63,7 @@
         const h = rawHeight(d, finest) - FOCUS_RAW + 0.1;
         return Math.abs(h) >= 15 ? h : h * (0.25 + 0.75 * (h / 15) ** 2);
       };
+      const FOCUS_HEIGHT = height([0, 1, 0], 0.0002);
       // A direction at arc distance `r` from the focus, `angle` round it, and a point `h` above
       // the sea there, relative to the focus: (cos θ − 1) is written without a cancellation.
       const direction = (r, angle) => [Math.sin(r / R) * Math.cos(angle), Math.cos(r / R), Math.sin(r / R) * Math.sin(angle)];
@@ -67,13 +76,14 @@
         const radii = [];
         for (let r = first; r < Math.PI * R; r *= growth) radii.push(r);
         radii.push(Math.PI * R * 0.9999);
-        const heights = [lift([0, 1, 0], 0, first)], position = [0, heights[0], 0], directions = [[0, 1, 0]];
+        const heights = [lift([0, 1, 0], 0, first)], position = [0, heights[0], 0], directions = [[0, 1, 0]], distances = [0];
         radii.forEach((r, k) => {
           for (let j = 0; j < sides; j++) {
             const d = direction(r, ((j + 0.5 * (k % 2)) / sides) * Math.PI * 2), h = lift(d, r, r * (growth - 1));
             position.push(...point(d, r, h));
             heights.push(h);
             directions.push(d);
+            distances.push(r);
           }
         });
         const index = [];
@@ -95,7 +105,7 @@
           const f = math.clamp((r - radii[k]) / (radii[k + 1] - radii[k]), 0, 1);
           return along(k) * (1 - f) + along(k + 1) * f;
         };
-        return { position, directions, heights, index, at };
+        return { position, directions, distances, heights, index, at };
       }
       // Smooth normals: each vertex the sum of the faces round it.
       // The scratch each vertex normal is normalised in.
@@ -114,42 +124,98 @@
         }
         return n;
       }
-      // One mesh per kind of ground, each holding the faces whose middle is that kind.
+      // The rings cut in three bands, each its own mesh. The engine lays a mesh's vertices on a
+      // grid fitted to the mesh, no finer than a sixteenth of a centimetre in its own units: the
+      // band round the focus, out to a metre, is written in millimetres and scaled down a thousand
+      // times, so its grid holds the tenth of a millimetre its first rings need; the band out to
+      // 400 m keeps its millimetre; the rest, which no eye sees closer, a coarser grid of its own.
+      const BANDS = [{ within: 1, unit: 1000 }, { within: 400, unit: 1 }, { within: Infinity, unit: 1 }];
+      const bandOf = (r) => BANDS.findIndex(({ within }) => r < within);
+      const built = ({ position, normal, index }) => geometry.createBuffer({ position: buffer.float32(new Float32Array(position), 3), normal: buffer.float32(new Float32Array(normal), 3), index: buffer.uint32(index) });
+      /** The faces of `mesh` sorted into meshes by band and by `kindOf(face)`, each in its band's
+       *  unit and scaled back to metres, in the kind's `look`. */
+      function addBands(mesh, vertexNormals, kindOf, looks) {
+        const buckets = new Map();
+        for (let f = 0; f < mesh.index.length; f += 3) {
+          const corners = mesh.index.slice(f, f + 3), band = bandOf(Math.min(...corners.map((v) => mesh.distances[v])));
+          const key = `${kindOf(corners)}/${band}`;
+          if (!buckets.has(key)) buckets.set(key, { position: [], normal: [], index: [], seen: new Map() });
+          const bucket = buckets.get(key), { unit } = BANDS[band];
+          for (const v of corners) {
+            if (!bucket.seen.has(v)) {
+              bucket.seen.set(v, bucket.position.length / 3);
+              bucket.position.push(mesh.position[v * 3] * unit, mesh.position[v * 3 + 1] * unit, mesh.position[v * 3 + 2] * unit);
+              bucket.normal.push(vertexNormals[v * 3], vertexNormals[v * 3 + 1], vertexNormals[v * 3 + 2]);
+            }
+            bucket.index.push(bucket.seen.get(v));
+          }
+        }
+        for (const [key, bucket] of buckets) {
+          const [kind, band] = key.split('/'), part = object.mesh(built(bucket), looks[kind]);
+          part.scale.setScalar(1 / BANDS[band].unit);
+          world.scene.add(part);
+        }
+      }
+      // One mesh per kind of ground and band, each holding the faces whose middle is that kind.
       const KINDS = { seabed: '#9c8661', sand: '#dcc596', grass: '#5e8a38', rock: '#7c7266', snow: '#f1f1ec' };
       const kindOf = (h, steep) => (h < -1.5 ? 'seabed' : h < 4 ? 'sand' : h > 640 ? 'snow' : h > 400 || steep > 0.3 ? 'rock' : 'grass');
       const ground = rings(0.0001, 1.09, 96, (d, r, cell) => height(d, 2 * cell));
       const groundNormals = normals(ground.position, ground.index);
-      const buckets = Object.fromEntries(Object.keys(KINDS).map((kind) => [kind, { position: [], normal: [], index: [], seen: new Map() }]));
-      for (let f = 0; f < ground.index.length; f += 3) {
-        const corners = ground.index.slice(f, f + 3), d = ground.directions[corners[0]];
+      addBands(ground, groundNormals, (corners) => {
+        const d = ground.directions[corners[0]];
         const h = corners.reduce((sum, v) => sum + ground.heights[v], 0) / 3;
         const up = corners.reduce((sum, v) => sum + (groundNormals[v * 3] * d[0] + groundNormals[v * 3 + 1] * d[1] + groundNormals[v * 3 + 2] * d[2]), 0) / 3;
-        const bucket = buckets[kindOf(h, 1 - up)];
-        for (const v of corners) {
-          if (!bucket.seen.has(v)) {
-            bucket.seen.set(v, bucket.position.length / 3);
-            bucket.position.push(ground.position[v * 3], ground.position[v * 3 + 1], ground.position[v * 3 + 2]);
-            bucket.normal.push(groundNormals[v * 3], groundNormals[v * 3 + 1], groundNormals[v * 3 + 2]);
-          }
-          bucket.index.push(bucket.seen.get(v));
-        }
-      }
-      const built = ({ position, normal, index }) => geometry.createBuffer({ position: buffer.float32(new Float32Array(position), 3), normal: buffer.float32(new Float32Array(normal), 3), index: buffer.uint32(index) });
-      for (const [kind, bucket] of Object.entries(buckets))
-        if (bucket.index.length) world.scene.add(object.mesh(built(bucket), material.meshStandard({ color: KINDS[kind], roughness: kind === 'snow' ? 0.6 : 0.95 })));
+        return kindOf(h, 1 - up);
+      }, Object.fromEntries(Object.entries(KINDS).map(([kind, color]) => [kind, material.meshStandard({ color, roughness: kind === 'snow' ? 0.6 : 0.95 })])));
       // The sea: the same rings, coarser, at height zero, clear enough to show the sand below.
       const sea = rings(0.0003, 1.14, 64, () => 0);
-      world.scene.add(object.mesh(built({ ...sea, normal: sea.directions.flat() }), material.meshStandard({ color: '#1d5f8e', roughness: 0.1, metalness: 0.1, transparent: true, opacity: 0.84, depthWrite: false })));
-      // The air: six shells seen from inside, their blue adding up to the sky overhead and to a
-      // halo round the planet's rim from space, the clouds within it.
-      const centre = [0, -R, 0], air = material.meshBasic({ color: '#7fb0ff', transparent: true, opacity: 0.18, side: 'back', depthWrite: false });
-      const dome = geometry.sphere(1, 128, 64);
-      for (let k = 1; k <= 6; k++) {
-        const shell = object.mesh(dome, air);
-        shell.position.set(...centre);
-        shell.scale.setScalar(R * (1 + k * 0.028));
-        world.scene.add(shell);
-      }
+      addBands(sea, sea.directions.flat(), () => 'sea', { sea: material.meshStandard({ color: '#1d5f8e', roughness: 0.1, metalness: 0.1, transparent: true, opacity: 0.84, depthWrite: false }) });
+      // THE AIR AND THE CLOUDS are the engine's sky module (`world.scene.sky`), given this planet: its radius in kilometres
+      // (`planetRadius`), its top at the origin (`groundHeight` 0, `groundPosition` [0, 0]: the
+      // sphere's centre 8 km under the focus, where the page's own ground has it). An Earth's air
+      // would be a film of a few metres here, so the page scales Earth's to the planet: the
+      // heights over which each gas thins (`rayleighScaleHeight`, `mieScaleHeight`), the ozone
+      // layer's place, and the air's thickness (`height`) are Earth's times 0.0375, and each
+      // coefficient, per kilometre, is Earth's divided by as much — the same air overhead, so the
+      // same blue sky from the beach, a blue rim round the planet from space and a haze over
+      // the island. The sun is the page's directional light below, which the air takes for its
+      // own and reddens as it sinks; the sky light (`skyLight`) gives the shade the sky's light.
+      // The clouds are one layer of the module, its layout tile, its march and its density scaled
+      // alike (`layoutRepeatKm`, `marchLengthKm`, `shadowRayLengthKm`, `densityPerMetre`). Its
+      // altitude is not Earth's scaled: this planet's hills are far taller for its size than
+      // Earth's, and a layer at a scaled 240 m would sit among them; it lies above the island's
+      // hills instead, 600 to 900 m up, still inside the air (`baseAltitudeKm`, `thicknessKm`).
+      // The clouds cast no shadow on the ground (a light's own switch, `castCloudShadows`, off by
+      // default), so the beach stays in the sun.
+      const EARTH = 0.0375;
+      const thinned = (rgb) => rgb.map((value) => value / EARTH);
+      world.scene.sky = {
+        atmosphere: {
+          planetRadius: R / 1000,
+          height: 60 * EARTH,
+          groundHeight: 0,
+          groundPosition: [0, 0],
+          rayleighScattering: thinned([0.005802, 0.013558, 0.0331]),
+          rayleighScaleHeight: 8 * EARTH,
+          mieScattering: thinned([0.003996, 0.003996, 0.003996]),
+          mieAbsorption: thinned([0.000444, 0.000444, 0.000444]),
+          mieScaleHeight: 1.2 * EARTH,
+          ozoneAbsorption: thinned([0.00065, 0.001881, 0.000085]),
+          ozoneLayer: { altitude: 25 * EARTH, width: 15 * EARTH, peak: 1 },
+        },
+        sun: false,
+        skyLight: true,
+        clouds: {
+          baseAltitudeKm: 0.6,
+          thicknessKm: 0.3,
+          layoutRepeatKm: 256 * EARTH,
+          marchLengthKm: 50 * EARTH,
+          shadowRayLengthKm: 15 * EARTH,
+          densityPerMetre: 0.008 / EARTH,
+          coverageBias: -0.3,
+        },
+        heightFog: false,
+      };
 
       // Things on the ground, each at its own scale and each placed at a distance drawn evenly on
       // a log scale: as many sand grains in the first millimetre as trees in the first kilometre,
@@ -164,10 +230,17 @@
         world.scene.add(mesh);
       }
       const logScale = (low, high) => low * (high / low) ** random();
-      function scatter(count, low, high, make, accept = () => true) {
+      // The sun's path to the focus is kept clear: nothing of `reach` metres stands in it, so the
+      // grain is in sunlight at every zoom.
+      const SUN = [-72, 36, -60].map((axis, _, all) => axis / Math.hypot(...all));
+      const inTheSun = (r, angle, h, reach) => {
+        const p = [r * Math.cos(angle), h - FOCUS_HEIGHT, r * Math.sin(angle)], t = p[0] * SUN[0] + p[1] * SUN[1] + p[2] * SUN[2];
+        return t < 0 || Math.hypot(p[0] - t * SUN[0], p[1] - t * SUN[1], p[2] - t * SUN[2]) > reach;
+      };
+      function scatter(count, low, high, make, accept = () => true, reach = 0) {
         for (let k = 0, tries = 0; k < count && tries < count * 6; tries++) {
           const r = logScale(low, high), angle = random() * Math.PI * 2, h = ground.at(r, angle);
-          if (!accept(h, r, angle)) continue;
+          if (!accept(h, r, angle) || !inTheSun(r, angle, h, reach)) continue;
           make(r, angle);
           k++;
         }
@@ -179,34 +252,35 @@
         const grain = object.mesh(crystal, grains[Math.floor(random() * grains.length)]), size = 0.00035 + random() * 0.00045;
         place(grain, r, angle, size * 0.2);
         grain.scale.set(size * (0.8 + random() * 0.5), size * (0.6 + random() * 0.4), size * (0.8 + random() * 0.5));
-      }, (h) => h > -0.004);
+      }, (h) => h > -0.004, 0.0008);
       // Pebbles and shells, a few millimetres to a few centimetres.
       const pebble = geometry.sphere(1, 20, 14), shell = geometry.lathe(Array.from({ length: 10 }, (_, k) => [Math.sin((k / 9) * Math.PI) * (1 - k / 14), (k / 9) * 0.9]), 20);
       const pebbles = ['#8a857d', '#b9b1a3', '#5d5a57', '#a38c6d', '#d8d2c6'].map((c) => paint(c, 0.55)), pink = paint('#f0c2b0', 0.4);
+      // Each no larger than a third of its distance from the focus, so none hides the grains.
       scatter(700, 0.006, 2.5, (r, angle) => {
-        const size = 0.003 + random() ** 2 * 0.03, isShell = random() < 0.15;
+        const size = Math.min(0.003 + random() ** 2 * 0.03, r / 3), isShell = random() < 0.15;
         const stone = object.mesh(isShell ? shell : pebble, isShell ? pink : pebbles[Math.floor(random() * pebbles.length)]);
         place(stone, r, angle, isShell ? -size * 0.1 : size * 0.1);
         stone.scale.set(size * (1 + random() * 0.6), size * (0.45 + random() * 0.3), size);
-      }, (h) => h > -0.05);
+      }, (h) => h > -0.05, 0.05);
       // Stones and driftwood on the beach, boulders along the shore.
       const wood = paint('#a58c6f', 0.9), log = geometry.cylinder(0.5, 0.42, 1, 12).rotateZ(Math.PI / 2);
       scatter(360, 0.4, 60, (r, angle) => {
-        const size = 0.06 + random() ** 2 * 0.5, stone = object.mesh(pebble, pebbles[Math.floor(random() * pebbles.length)]);
+        const size = Math.min(0.06 + random() ** 2 * 0.5, r / 3), stone = object.mesh(pebble, pebbles[Math.floor(random() * pebbles.length)]);
         place(stone, r, angle, 0);
         stone.scale.set(size * 1.3, size * 0.7, size);
-      }, (h) => h > -0.3 && h < 8);
+      }, (h) => h > -0.3 && h < 8, 0.8);
       scatter(40, 3, 80, (r, angle) => {
         const drift = object.mesh(log, wood), length = 1.5 + random() * 3;
         place(drift, r, angle, 0.12);
         drift.scale.set(length, 0.28, 0.28);
-      }, (h) => h > 0.1 && h < 3);
+      }, (h) => h > 0.1 && h < 3, 2.5);
       const granite = paint('#8d857a', 0.85), lump = geometry.sphere(1, 12, 8);
       scatter(220, 8, 400, (r, angle) => {
         const size = 0.8 + random() * 3.2, boulder = object.mesh(lump, granite);
         place(boulder, r, angle, 0);
         boulder.scale.set(size * 1.2, size * 0.8, size);
-      }, (h) => h > -2 && h < 40);
+      }, (h) => h > -2 && h < 40, 5);
       // Trees on the gentle land, houses in the valleys, a lighthouse above the beach.
       const needle = paint('#2e5a2c'), leaf = paint('#4f7f34'), bark = paint('#5a4230');
       const pine = geometry.cone(1, 2.4, 10).translate(0, 2.4, 0), round = geometry.sphere(1, 14, 10).translate(0, 2.1, 0), stem = geometry.cylinder(0.12, 0.18, 1.4, 8).translate(0, 0.7, 0);
@@ -216,7 +290,7 @@
           place(part, r, angle, -0.3, spin);
           part.scale.setScalar(size);
         }
-      }, (h, r, angle) => h > 4 && h < 420 && Math.abs(ground.at(r + 6, angle) - h) < 3);
+      }, (h, r, angle) => h > 4 && h < 420 && Math.abs(ground.at(r + 6, angle) - h) < 3, 10);
       const walls = paint('#efe6d6', 0.7), tiles = paint('#b0463a', 0.6);
       const block = geometry.box(1, 1, 1).translate(0, 0.5, 0), roof = geometry.cone(0.8, 0.6, 4).rotateY(Math.PI / 4).translate(0, 1.3, 0);
       scatter(140, 120, 3000, (r, angle) => {
@@ -225,12 +299,12 @@
           place(part, r, angle, -0.4, spin);
           part.scale.set(size, size * 0.8, size * 1.3);
         }
-      }, (h, r, angle) => h > 6 && h < 250 && Math.abs(ground.at(r + 10, angle) - h) < 3);
+      }, (h, r, angle) => h > 6 && h < 250 && Math.abs(ground.at(r + 10, angle) - h) < 3, 15);
       const lighthouse = [[geometry.cylinder(1.4, 2.2, 16, 24).translate(0, 8, 0), walls], [geometry.cylinder(1.62, 1.75, 2.4, 24).translate(0, 11, 0), tiles], [geometry.cylinder(1.2, 1.2, 2, 16).translate(0, 17, 0), material.meshStandard({ color: '#fff2b0', emissive: '#ffd36a', emissiveIntensity: 2 })], [geometry.cone(1.6, 1.8, 16).translate(0, 18.9, 0), tiles]];
       // It stands seventy metres from the focus, round the circle where the land first rises.
       const beacon = Array.from({ length: 64 }, (_, k) => (k / 64) * Math.PI * 2).find((angle) => ground.at(70, angle) > 5) ?? 0;
       for (const [shape, look] of lighthouse) place(object.mesh(shape, look), 70, beacon, -0.5, 0);
-      // Sailing boats on the sea, clouds over everything, a moon far off.
+      // Sailing boats on the sea, a moon far off.
       const hull = geometry.capsule(1, 4, 4, 12).rotateX(Math.PI / 2).scale(0.9, 0.5, 1), sail = geometry.box(0.08, 6, 3.4).translate(0, 3.5, 0);
       const navy = paint('#2b3a55', 0.5), canvas = paint('#fbf8f1', 0.7);
       scatter(6, 60, 1200, (r, angle) => {
@@ -238,29 +312,18 @@
         place(object.mesh(hull, navy), r, angle, 0.2, spin, 0);
         place(object.mesh(sail, canvas), r, angle, 0.2, spin, 0);
       }, (h) => h < -6);
-      const cloud = paint('#ffffff', 1), puff = geometry.sphere(1, 16, 10);
-      for (let k = 0; k < 90; k++) {
-        const r = logScale(700, 24000), angle = random() * Math.PI * 2, d = direction(r, angle), size = 90 + random() * 380;
-        for (let p = 0; p < 4; p++) {
-          const blob = object.mesh(puff, cloud), side = (p - 1.5) * size * 0.7;
-          blob.position.set(...point(d, r, 650 + random() * 300).map((value, i) => value + (i === 0 ? side * Math.cos(angle + 1.6) : i === 2 ? side * Math.sin(angle + 1.6) : 0)));
-          blob.scale.set(size * (0.8 + random() * 0.4), size * 0.35, size * (0.7 + random() * 0.4));
-          world.scene.add(blob);
-        }
-      }
       const moon = object.mesh(geometry.sphere(2400, 96, 48), paint('#c9c6c0', 0.95));
       moon.position.set(-30000, -2000, -34000);
+      moon.castShadow = false;
       world.scene.add(moon);
 
-      // Late afternoon at the focus: the sun twenty degrees up, the sky's blue in the shade.
-      world.scene.add(
-        light.directional({ color: '#ffcf91', intensity: 3.4, position: [-72, 36, -60], castShadow: true }),
-        light.hemisphere({ color: '#9fbfff', groundColor: '#5a4c3a', intensity: 0.85 }),
-      );
+      // Late afternoon at the focus: the sun twenty degrees up, white — the air between it and
+      // the ground warms it (`atmosphereSun`, on for a directional light by default).
+      world.scene.add(light.directional({ color: '#ffffff', intensity: 6, position: [-72, 36, -60], castShadow: true }));
 
       // The camera orbits the focus; its distance runs from 4 mm to 60 km. The near plane follows
       // the distance, a hundredth of it, so the grain and the planet are both drawn sharp.
-      const focus = height([0, 1, 0], 0.0002);
+      const focus = FOCUS_HEIGHT;
       world.controls.target.set(0, focus, 0);
       world.controls.minDistance = 0.004;
       world.controls.maxDistance = 60000;
@@ -268,7 +331,10 @@
       world.controls.zoomSpeed = 2;
       world.camera.far = 1e6;
       const NEAR = 0.004, FAR = 52000;
-      const view = [Math.sin(0.75) * Math.cos(0.6), Math.cos(0.75), Math.sin(0.75) * Math.sin(0.6)];
+      // The eye starts on the sun's side of the focus, a little round from it, so the grains it
+      // looks at show their lit faces.
+      const START = Math.atan2(SUN[2], SUN[0]) + 0.5;
+      const view = [Math.sin(0.75) * Math.cos(START), Math.cos(0.75), Math.sin(0.75) * Math.sin(START)];
       const setDistance = (distance) => {
         const offset = world.camera.position.clone().sub(world.controls.target), length = offset.length() || 1;
         world.camera.position.copy(world.controls.target).add(offset.multiplyScalar(distance / length));
@@ -302,10 +368,12 @@
         toTheBeach: () => fly(12),
         toTheIsland: () => fly(5000),
         toThePlanet: () => fly(FAR),
-      }, world);
+      });
       const shown = readout('viewWidth'), seen = readout('youSee');
-      const width = (metres) => (metres < 0.01 ? `${(metres * 1000).toFixed(1)} mm` : metres < 1 ? `${(metres * 100).toFixed(1)} cm` : metres < 1000 ? `${metres.toFixed(metres < 10 ? 1 : 0)} m` : `${(metres / 1000).toFixed(1)} km`);
-      const SCALES = [[0.012, 'grains of sand'], [0.15, 'sand and shells'], [3, 'pebbles'], [60, 'the beach'], [900, 'the coast'], [9000, 'the island'], [Infinity, 'the planet']];
+      // A length in the unit that suits it, in the reader's language.
+      const decimals = (value, digits) => value.toLocaleString(language(), { minimumFractionDigits: digits, maximumFractionDigits: digits });
+      const width = (metres) => (metres < 0.01 ? `${decimals(metres * 1000, 1)}\u00a0mm` : metres < 1 ? `${decimals(metres * 100, 1)}\u00a0cm` : metres < 1000 ? `${decimals(metres, metres < 10 ? 1 : 0)}\u00a0m` : `${decimals(metres / 1000, 1)}\u00a0km`);
+      const SCALES = [[0.012, 'grains'], [0.15, 'sand'], [3, 'pebbles'], [60, 'beach'], [900, 'coast'], [9000, 'island'], [Infinity, 'planet']];
 
       let near = 0;
       world.onFrame(() => {
@@ -316,8 +384,9 @@
         }
         const across = 2 * distance * Math.tan(math.degToRad(world.camera.fov / 2));
         shown(width(across));
-        seen(say(SCALES.find(([limit]) => across < limit)[1]));
+        seen(say(`scale.${SCALES.find(([limit]) => across < limit)[1]}`));
       });
+      addEventListener('pagehide', () => world.dispose(), { once: true });
     </script>
   </body>
 </html>

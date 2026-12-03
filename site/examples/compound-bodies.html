@@ -1,0 +1,211 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Compound bodies</title>
+    <meta name="thumbnail" content="4" />
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #cfd6de;
+      }
+      canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+    <script type="module">
+      import { buffer, createWorld, geometry, light, material, math, object, texture, wrap } from '../runtime/engine.js';
+      import { controls, onClick, readout, seeded, stage, words } from '../runtime/kit.js';
+      const say = words();
+
+      // One idea: a body's collision shape told rather than read from its drawing
+      // (`PhysicsBodyOptions.shape`, a `PhysicsShape`). A compound (`{ type: 'compound', parts }`)
+      // is one rigid body built of primitives (`PhysicsPrimitive`: a box, a sphere, a capsule, a
+      // cylinder), each placed and turned in the object's own frame (`PhysicsPart`: `position`,
+      // `quaternion`): a chair on four legs, a dumbbell on its two weights. It falls, tumbles and
+      // rests as those parts say, its mass their volume times its matter's density, turning about
+      // their centre of mass. One primitive over the whole (`{ type: 'box', halfExtents }`) or the
+      // convex hull of the drawing (`{ type: 'hull' }`, which the engine also takes for a dynamic
+      // geometry built by hand) fills the gaps between the parts: what passes between them lands on.
+      const world = createWorld('view', { controls: 'orbit', physics: true });
+      world.exposure = 1;
+      stage(world, { geometry, light, material, math, object, texture, wrap });
+
+      // A part's drawing: its primitive's geometry, `grow` metres larger every way, then placed and
+      // turned as the part is in its object's frame.
+      const drawn = (part, grow = 0) => {
+        const shape =
+          part.type === 'box'
+            ? geometry.box(...part.halfExtents.map((half) => 2 * half + grow))
+            : geometry.cylinder(part.radius + grow / 2, part.radius + grow / 2, 2 * part.halfHeight + grow, 32);
+        const { position = [0, 0, 0], quaternion = [0, 0, 0, 1] } = part;
+        return shape.applyMatrix4(math.matrix4().compose(math.vector3(...position), math.quaternion(...quaternion), math.vector3(1, 1, 1)));
+      };
+      // The thing drawn as one geometry, its parts welded together: the points its hull is made of.
+      function welded(parts) {
+        const position = [],
+          normal = [],
+          index = [];
+        for (const part of parts) {
+          const piece = drawn(part),
+            base = position.length / 3;
+          position.push(...piece.getAttribute('position').array);
+          normal.push(...piece.getAttribute('normal').array);
+          for (const corner of piece.getIndex().array) index.push(base + corner);
+        }
+        return geometry.createBuffer({ position: buffer.float32(position, 3), normal: buffer.float32(normal, 3), index: buffer.uint32(index) });
+      }
+
+      // The two things, each as its parts about the middle of its bounds — a primitive stands on
+      // its object's origin, so the one box over the whole does too. `half` is that box's
+      // half-size, metres; `at`, where it falls (x, z).
+      const SIDE = [0, 0, Math.SQRT1_2, Math.SQRT1_2]; // a quarter turn about z: a cylinder lying along x
+      const leg = (x, z) => ({ type: 'box', halfExtents: [0.02, 0.21, 0.02], position: [x, -0.25, z] });
+      const plate = (x, radius) => ({ type: 'cylinder', halfHeight: 0.03, radius, position: [x, 0, 0], quaternion: SIDE });
+      const THINGS = [
+        {
+          name: 'chair',
+          at: [-1, 0],
+          half: [0.23, 0.46, 0.23],
+          look: material.meshStandard({ color: '#b98a5c', roughness: 0.7, physics: 'wood' }),
+          parts: [
+            { type: 'box', halfExtents: [0.23, 0.025, 0.23], position: [0, -0.015, 0] },
+            { type: 'box', halfExtents: [0.23, 0.225, 0.02], position: [0, 0.235, -0.21] },
+            leg(-0.2, -0.2),
+            leg(-0.2, 0.2),
+            leg(0.2, -0.2),
+            leg(0.2, 0.2),
+          ],
+        },
+        {
+          name: 'dumbbell',
+          at: [1, 0],
+          half: [0.31, 0.12, 0.12],
+          look: material.meshStandard({ color: '#3a3f47', roughness: 0.35, metalness: 0.8, physics: 'metal' }),
+          parts: [{ type: 'cylinder', halfHeight: 0.31, radius: 0.025, quaternion: SIDE }, plate(-0.25, 0.12), plate(0.25, 0.12), plate(-0.19, 0.09), plate(0.19, 0.09)],
+        },
+      ];
+
+      // What they fall on, static: a short post the chair's legs can stand around, and a low rail
+      // the dumbbell's weights can stand astride — or which the shape that fills the gaps lands on.
+      const red = material.meshStandard({ color: '#c94f3d', roughness: 0.5, physics: 'metal' });
+      const post = object.mesh(geometry.cylinder(0.1, 0.1, 0.3, 32), red);
+      post.position.set(-1, 0.15, 0);
+      const rail = object.mesh(geometry.box(0.06, 0.07, 1.2), red);
+      rail.position.set(1, 0.035, 0);
+      for (const prop of [post, rail]) {
+        prop.physics = 'static';
+        world.scene.add(prop);
+      }
+
+      // Each thing is one mesh, a direct child of the scene as a body must be; under it, drawn
+      // only, the collision shape shown as a pale blue ghost a few millimetres larger.
+      const GHOST = material.meshStandard({ color: '#2aa6ff', roughness: 0.4, transparent: true, opacity: 0.35 });
+      for (const thing of THINGS) {
+        thing.mesh = object.mesh(welded(thing.parts), thing.look);
+        thing.mesh.castShadow = true;
+        thing.ghost = object.group();
+        thing.mesh.add(thing.ghost);
+        thing.mesh.position.set(thing.at[0], 1.3 + thing.half[1], thing.at[1]);
+        world.scene.add(thing.mesh);
+      }
+
+      // The shape the panel names: the parts themselves, one box over the whole, or the hull.
+      const shapeOf = (thing, shape) =>
+        shape === 'parts' ? { type: 'compound', parts: thing.parts } : shape === 'box' ? { type: 'box', halfExtents: thing.half } : { type: 'hull' };
+      // The ghost of that shape; the hull is worked out by the physics, and is not drawn.
+      function cage(thing, { shape, outline }) {
+        thing.ghost.clear();
+        thing.ghost.visible = outline;
+        const pieces = shape === 'parts' ? thing.parts : shape === 'box' ? [{ type: 'box', halfExtents: thing.half }] : [];
+        for (const piece of pieces) {
+          const ghost = object.mesh(drawn(piece, 0.012), GHOST);
+          ghost.castShadow = false;
+          thing.ghost.add(ghost);
+        }
+      }
+
+      // Back above its prop, upright, and a new body made there (`mesh.physics` set again): it falls
+      // at once, with the panel's shape.
+      let dropped = false;
+      function drop(thing) {
+        dropped = true;
+        thing.mesh.position.set(thing.at[0], 1.3 + thing.half[1], thing.at[1]);
+        thing.mesh.rotation.set(0, 0, 0);
+        thing.mesh.physics = { type: 'dynamic', shape: shapeOf(thing, ui.shape) };
+      }
+      const dropAll = () => THINGS.forEach(drop);
+      // Thrown up and spun (`physics.velocity`, `physics.angularVelocity`, m/s and rad/s): it lands
+      // on whichever part comes down first.
+      const next = seeded(11);
+      function toss(thing) {
+        if (!dropped) dropAll();
+        const { velocity, angularVelocity } = thing.mesh.physics;
+        velocity.set((next() - 0.5) * 0.8, 3.6, (next() - 0.5) * 0.8);
+        angularVelocity.set((next() - 0.5) * 10, (next() - 0.5) * 4, (next() - 0.5) * 10);
+      }
+      const tossAll = () => THINGS.forEach(toss);
+
+      const ui = controls({ shape: ['parts', 'box', 'hull'], outline: true, toss: tossAll, reset: dropAll }, (values, key) => {
+        for (const thing of THINGS) cage(thing, values);
+        if (key === 'shape') dropAll();
+      });
+
+      // How each one rests, read from its place and its turn (`quaternion`): the chair's own up
+      // still up, the dumbbell's bar still level, and how high its middle stands over the floor.
+      const lines = { chair: readout('chair'), dumbbell: readout('dumbbell') };
+      const near = (mesh, [x, z], reach) => Math.abs(mesh.position.x - x) < reach && Math.abs(mesh.position.z - z) < 0.6;
+      function rest({ name, mesh, half, at }) {
+        const p = mesh.physics;
+        if (!p) return say('waiting');
+        if (p.velocity.length() > 0.05 || p.angularVelocity.length() > 0.1) return say('moving');
+        const { x, y, z, w } = mesh.quaternion,
+          up = 1 - 2 * (x * x + z * z),
+          bar = Math.abs(2 * (x * y + w * z)),
+          low = mesh.position.y < half[1] + 0.03;
+        if (name === 'chair') return up < 0.9 ? say('tipped') : low ? say(near(mesh, at, 0.15) ? 'overPost' : 'onLegs') : say(near(mesh, at, 0.3) ? 'onPost' : 'propped');
+        if (bar > 0.7) return say('onEnd');
+        return low ? say(near(mesh, at, 0.15) ? 'astride' : 'lying') : say(near(mesh, at, 0.3) ? 'onRail' : 'propped');
+      }
+
+      // A click on a thing tosses it: the physics answers the ray on its body (`channels`).
+      onClick(world.canvas, async (event) => {
+        const hit = await world.raycast({ x: event.offsetX, y: event.offsetY }, { exact: true, channels: ['prop'] });
+        const thing = THINGS.find((each) => each.mesh === hit?.object);
+        if (thing) toss(thing);
+      });
+      addEventListener('keydown', (event) => {
+        if (event.repeat) return;
+        if (event.code === 'Space') {
+          event.preventDefault();
+          tossAll();
+        } else if (event.code === 'KeyR') dropAll();
+      });
+
+      world.camera.position.set(0.4, 1.6, 3.4);
+      world.controls.target.set(0, 0.35, 0);
+      world.controls.minDistance = 1.5;
+      world.controls.maxDistance = 9;
+      world.controls.maxPolarAngle = Math.PI / 2 - 0.05;
+      addEventListener('pagehide', () => world.dispose(), { once: true });
+
+      // Each drawn frame: how each rests. Until the first drop, a frame is asked each time (a world
+      // with nothing moving draws none), and both fall a second after the physics holds its floor.
+      let clock = -1;
+      world.onFrame(({ delta }) => {
+        for (const thing of THINGS) lines[thing.name](rest(thing));
+        if (dropped) return;
+        world.invalidate();
+        if (clock < 0 && world.physics.stats.bodies > 0) clock = 0;
+        if (clock >= 0 && (clock += delta) >= 1) dropAll();
+      });
+    </script>
+  </body>
+</html>

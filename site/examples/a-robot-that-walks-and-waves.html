@@ -3,7 +3,7 @@
   <head>
     <meta charset="utf-8" />
     <title>Blending robot motions</title>
-    <meta name="thumbnail" content="2.3" />
+    <meta name="thumbnail" content="3.8" />
     <style>
       html,
       body {
@@ -16,20 +16,37 @@
         width: 100%;
         height: 100%;
       }
+      p {
+        position: absolute;
+        bottom: 0;
+        margin: 0.5rem;
+        color: white;
+        font: 12px system-ui;
+      }
+      a {
+        color: inherit;
+      }
     </style>
   </head>
   <body>
     <canvas id="view"></canvas>
+    <p>
+      Hero © Alban Pasquelin —
+      <a href="https://polyformproject.org/licenses/noncommercial/1.0.0/">PolyForm Noncommercial 1.0.0</a>.
+    </p>
     <script type="module">
       import { createWorld, geometry, material, object, light, animation } from '../runtime/engine.js';
-      import { controls, walkingRobot } from '../runtime/kit.js';
+      import { controls, readout, words } from '../runtime/kit.js';
+      const say = words();
 
       const world = createWorld('view', { controls: 'orbit' });
+      world.exposure = 1;
 
-      // The robot is a tree of named groups, each joint a group turned by three clips — walk,
-      // wave and dance — keyed tracks the kit's `walkingRobot` plays together on one mixer.
-      const { robot, paint, actions, walkRound } = walkingRobot({ geometry, material, object, animation });
-      world.scene.add(robot);
+      // Hero, the robot of Trillion3D, and the clips its file carries: idle, a walk (0.8 m/s) and a
+      // run (2.4 m/s) that carry it forward at its feet (its `Root` bone), and a greeting.
+      const robot = await world.scene.load('../assets/examples/hero/cache/native/full/manifest.json');
+      const clips = Object.fromEntries(robot.animations.map((clip) => [clip.name, clip]));
+      for (const name of ['idle', 'walk', 'run', 'greet']) if (!clips[name]) throw new Error(`Hero must keep its ${name}`);
 
       // A stage: a dark floor, rings of tiles, a still spotlight wide enough for the whole walk —
       // a light that moves redraws its whole shadow map, which would trail the robot.
@@ -42,30 +59,103 @@
         band.position.y = 0.01;
         world.scene.add(band);
       }
-      const spot = light.spot({ color: '#fff4e0', intensity: 400, distance: 20, angle: 0.62, penumbra: 0.5, castShadow: true, position: [0, 10, 3] });
-      world.scene.add(spot, light.directional({ intensity: 0.8, color: '#8fb4ff', position: [-5, 6, -4] }), light.hemisphere({ intensity: 1.4, color: '#c8dcff', groundColor: '#6b5a48' }));
-      world.camera.position.set(0, 2.9, 6.8);
-      world.camera.lookAt(0, 1.3, 0);
-      world.controls.target.set(0, 1.3, 0);
+      const spot = light.spot({ color: '#fff4e0', intensity: 400, intensityUnits: 'candelas', distance: 20, outerConeAngle: 0.62, innerConeAngle: 0.31, castShadow: true, position: [0, 10, 3] });
+      world.scene.add(spot, light.directional({ intensity: 0.8, color: '#8fb4ff', position: [-5, 6, -4], castShadow: false }), light.hemisphere({ intensity: 1.4, color: '#c8dcff', groundColor: '#6b5a48' }));
+      world.camera.position.set(0, 1.8, 5.2);
+      world.camera.lookAt(0, 0.8, 0);
+      world.controls.target.set(0, 0.8, 0);
       world.controls.maxPolarAngle = Math.PI / 2 - 0.05;
 
-      // `shadow`: the spot's shadow of the moving robot over the still stage — the corner counts
-      // what it redraws each frame; `needsUpdate` tells the world the light changed.
-      const ui = controls({ walk: [0, 1, 1], wave: [0, 1, 1], dance: [0, 1, 0], speed: [0.1, 2, 1], colour: '#f2b134', shadow: true }, (values) => {
-        spot.castShadow = values.shadow;
-        spot.needsUpdate = true;
-        for (const [name, action] of Object.entries(actions)) {
-          action.weight = values[name];
-          action.timeScale = values.speed;
-        }
-        paint.color.set(values.colour);
-      }, world);
-      // Walking moves the robot round the stage, as far as its walk weighs.
-      let heading = 0;
+      // A state machine on its mixer: standing (`idle`), moving — a
+      // blend grid where the walk and the run are mixed by the `speed` parameter, their steps in
+      // time — or greeting with its whole body, played once and held (`loop: false`). It starts by
+      // greeting you (`initial`; else its first state). Each way is taken when its condition
+      // holds, cross-faded over its `blend` seconds. Out of the greeting: to a walk once three
+      // quarters of it are played (`exitTime: 0.75`, the wave played out), else back to standing
+      // as it ends (`atEnd`: taken with `blend` seconds of the clip left, the fade ending with it).
+      const mixer = animation.createMixer(robot);
+      // The speed it is asked to go, eased toward as a body gathers pace: read by the graph once an
+      // update.
+      let speed = 0;
+      const graph = await animation.graph(mixer, {
+        parameters: { speed: () => speed },
+        initial: 'greet',
+        states: {
+          idle: { clip: clips.idle },
+          move: { blend: { x: 'speed', samples: [{ clip: clips.walk, x: 0.8 }, { clip: clips.run, x: 2.4 }] }, rootMotion: true },
+          greet: { clip: clips.greet, loop: false },
+        },
+        transitions: [
+          { from: 'idle', to: 'move', when: [{ param: 'speed', op: '>', value: 0.2 }], blend: 0.3 },
+          { from: 'move', to: 'idle', when: [{ param: 'speed', op: '<=', value: 0.2 }], blend: 0.3 },
+          { from: 'greet', to: 'move', when: [{ param: 'speed', op: '>', value: 0.2 }], exitTime: 0.75, blend: 0.45 },
+          { from: 'greet', to: 'idle', atEnd: true, blend: 0.3 },
+        ],
+      });
+      // Root motion: the walk's and the run's move of the root joint is taken out of their pose
+      // and moves the robot itself, so its feet carry it as far as its steps reach.
+      mixer.rootBone = 'Root';
+
+      // The wave's own action: the clip's (no `instance` asked), the one `playMontage` plays. Told
+      // when it stops by itself, its fade out ended (`onFinished`). And a weight for each track of
+      // its clip, in the clip's order, over the bones it moves (`trackWeights`):
+      // its arm's tracks by the panel's `arm` — a half-raised wave at 0.5 —, its head's whole.
+      const wave = mixer.clipAction(clips.greet);
+      const ARM = ['RightShoulder', 'RightUpperArm', 'RightLowerArm', 'RightHand'];
+
+      // `speed`: how fast it is asked to go. `greet`: a wave played once over whatever it does, on
+      // its right arm and head alone (each bone named with every bone under it) — a montage in a
+      // layer over the base. `stopAndGreet`: the whole greeting, forced
+      // whatever the ways say (`setState`, faded into over 0.3 s): its ways lead on from there.
+      const ui = controls(
+        {
+          speed: [0, 2.4, 0.8, 0.05],
+          greet: () => {
+            mixer.playMontage(clips.greet, { bones: ['RightShoulder', 'Neck'], blendIn: 0.2, blendOut: 0.3 });
+            waved(say('waving'));
+          },
+          arm: [0, 1, 1, 0.05],
+          stopAndGreet: () => graph.setState('greet', 0.3),
+          rootMotion: true,
+          shadow: true,
+        },
+        (values, key) => {
+          spot.castShadow = values.shadow;
+          spot.needsUpdate = true;
+          mixer.applyRootMotion = values.rootMotion;
+          // Another array each time: the mixer reads the mask again only when a new one is set.
+          if (key === undefined || key === 'arm') wave.trackWeights = Float32Array.from(clips.greet.tracks, (track) => (ARM.includes(track.name.split('.')[0]) ? values.arm : 1));
+        },
+      );
+
+      const state = readout('state'),
+        pace = readout('pace'),
+        way = readout('way'),
+        waved = readout('wave');
+      // Each state the graph enters, with the one it left (`onEnter`): the way it just took.
+      graph.onEnter = (to, from) => way(`${say(from)} → ${say(to)}`);
+      wave.onFinished = () => waved(say('finished'));
+      way('—');
+      waved('—');
+      // Its walk round the stage: it steers by itself, turning as far as it went over the ring's
+      // radius, so it keeps to the first ring. Without root motion it marks time where it stands.
+      // It sets off on the ring's left, coming toward the camera.
+      const RADIUS = 2.4;
+      let heading = -0.4;
+      robot.position.set(-Math.cos(heading) * RADIUS, 0, Math.sin(heading) * RADIUS);
+      robot.rotation.set(0, heading, 0);
+      const last = robot.position.clone();
+      world.beforeFrame(({ delta }) => {
+        speed += (ui.speed - speed) * (1 - Math.exp(-2.5 * delta));
+      });
       world.onFrame(({ delta }) => {
-        heading = (heading + delta * ui.speed * ui.walk * 0.35) % (Math.PI * 2);
-        walkRound(heading, 2.4);
-        world.invalidate();
+        const went = robot.position.distanceTo(last);
+        // All three angles at once: past ±90° the engine may hand back the equivalent (π, y, π).
+        heading += went / RADIUS;
+        robot.rotation.set(0, heading, 0);
+        last.copy(robot.position);
+        state(say(graph.state));
+        pace(`${(delta > 0 ? went / delta : 0).toFixed(1)} m/s`);
       });
     </script>
   </body>

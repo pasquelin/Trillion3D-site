@@ -1,0 +1,311 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>A portal</title>
+    <meta name="thumbnail" content="5" />
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #1b1f27;
+      }
+      #view {
+        display: block;
+        width: 100%;
+        height: 100%;
+      }
+      /* The canvas the far side's view draws into: laid out, so it has a size, but out of sight —
+         its picture is seen through the doorway. */
+      #beyond {
+        position: fixed;
+        left: -10000px;
+        top: 0;
+      }
+      p {
+        position: absolute;
+        bottom: 0;
+        margin: 0.5rem;
+        color: white;
+        font: 12px system-ui;
+      }
+      a {
+        color: inherit;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+    <canvas id="beyond" data-example-overlay></canvas>
+    <p>
+      Hero © Alban Pasquelin —
+      <a href="https://polyformproject.org/licenses/noncommercial/1.0.0/">PolyForm Noncommercial 1.0.0</a>.
+    </p>
+    <script type="module">
+      import { animation, buffer, camera, createWorld, geometry, light, material, math, object, texture } from '../runtime/engine.js';
+      import { controls, readout } from '../runtime/kit.js';
+
+      // A doorway that opens on another place, as games draw a portal: a second view of the same
+      // scene (`world.addView`), its camera standing at the far door as the eye stands at the near
+      // one, cut by the far door's plane (`camera.clipPlane`) so that nothing between it and that
+      // door is drawn; the doorway's surface then shows that view's picture, each pixel reading
+      // the picture where the eye sees that pixel. The engine has no render target a material
+      // samples: the view draws into a canvas of its own, kept the moment it is drawn, and the
+      // doorway wears it as a texture (`texture.canvas`) — the picture it shows is one image old.
+      // `cutClipPlane` is the project switch that lets a view's plane cut what it draws.
+      const world = createWorld('view', { controls: 'orbit', cutClipPlane: true });
+      world.exposure = 1;
+      world.camera.position.set(2.6, 2.0, 7.4);
+      world.controls.target.set(0, 1.5, 0);
+      world.controls.minDistance = 2.5;
+      world.controls.maxDistance = 14;
+      world.controls.maxPolarAngle = Math.PI / 2 - 0.05;
+      const sky = math.color('#a8c4e0');
+      world.scene.background = sky;
+      world.scene.sky = { atmosphere: false, sun: false, skyLight: false, clouds: false, heightFog: { color: sky.toArray(), near: 25, far: 110 } };
+      world.scene.add(
+        light.directional({ color: '#fff0d8', intensity: 3.2, castShadow: true, position: [-6, 10, 7] }),
+        light.hemisphere({ color: '#d6e6ff', groundColor: '#6d6656', intensity: 1.1 }),
+      );
+      const paint = (color, roughness = 0.85, metalness = 0) => material.meshStandard({ color, roughness, metalness });
+      const add = (parent, shape, look, [x, y, z], [rx, ry, rz] = [0, 0, 0]) => {
+        const mesh = object.mesh(shape, look);
+        mesh.position.set(x, y, z);
+        mesh.rotation.set(rx, ry, rz);
+        parent.add(mesh);
+        return mesh;
+      };
+
+      // HERE: a pale stone square in a desert, and the doorway in its middle.
+      const here = object.group();
+      // The desert, one mesh out to 250 m: flat round the square, then rising into dunes — long
+      // ridges that wander, higher the further out —, so the dunes grow out of the sand rather
+      // than stand on it. A grid whose lines stand a metre apart near the middle, then each 8 %
+      // further apart than the last; its normals from its triangles (`computeVertexNormals`).
+      {
+        const dune = (x, z) => {
+          const r = Math.hypot(x, z), rise = Math.min(1, Math.max(0, (r - 9) / 16));
+          const ridges = 0.5 + 0.5 * Math.sin(x / 7 + 1.4 * Math.sin(z / 11));
+          return rise * rise * (3 - 2 * rise) * ridges * (1.2 + 0.6 * Math.sin(z / 19 + x / 27)) * (1 + Math.min(r, 120) / 60);
+        };
+        const lines = [];
+        for (let at = 0; at <= 14; at += 1) lines.push(at);
+        for (let at = 14, step = 1; at < 250; ) lines.push((at = Math.min(250, at + (step *= 1.08))));
+        const axis = [...lines.slice(1).reverse().map((at) => -at), ...lines], n = axis.length;
+        const position = new Float32Array(n * n * 3), index = [];
+        for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) position.set([axis[i], dune(axis[i], axis[j]), axis[j]], (j * n + i) * 3);
+        for (let j = 0; j < n - 1; j++)
+          for (let i = 0; i < n - 1; i++) {
+            const a = j * n + i, b = a + 1, c = a + n, d = c + 1;
+            index.push(a, c, b, b, c, d);
+          }
+        const sand = geometry.createBuffer({ position: buffer.float32(position, 3), index: buffer.uint32(index, 1) });
+        sand.computeVertexNormals();
+        // The sand's colour, from smooth noises of the world position (`noise` with nothing
+        // wired): paler and warmer drifts some fifteen metres across.
+        const g = material.graph('surface');
+        const drift = g.noise({ scale: 0.07, levels: 3, turbulence: false, outputMin: 0, outputMax: 1 });
+        g.output('baseColor', g.lerp(g.constant(0.58, 0.44, 0.26), g.constant(0.72, 0.58, 0.36), drift));
+        g.output('roughness', g.constant(1));
+        g.output('specular', g.constant(0.25));
+        add(here, sand, material.meshStandard({ graph: g }), [0, 0, 0]).castShadow = false;
+      }
+      add(here, geometry.box(10, 0.12, 10), paint('#cfc8bb', 0.8), [0, 0.06, 0]);
+
+      // The doorway, facing +z, its opening 2 m wide and 3 m tall: two posts on plinths, a stepped
+      // lintel — a beam, a cornice and a crest stone over it —, a threshold, and a carved frame
+      // round the opening on both faces.
+      const stone = paint('#9c9284', 0.8), pale = paint('#b5aa98', 0.75), carved = paint('#82786b', 0.85);
+      for (const side of [-1, 1]) {
+        add(here, geometry.box(0.78, 0.3, 0.86), pale, [side * 1.25, 0.27, 0]);
+        add(here, geometry.box(0.5, 2.68, 0.6), stone, [side * 1.25, 1.76, 0]);
+        for (const face of [-1, 1]) add(here, geometry.box(0.14, 2.7, 0.05), carved, [side * 1.07, 1.77, face * 0.325]);
+      }
+      add(here, geometry.box(2.0, 0.16, 0.9), pale, [0, 0.2, 0]);
+      add(here, geometry.box(3.3, 0.45, 0.72), stone, [0, 3.325, 0]);
+      for (const face of [-1, 1]) add(here, geometry.box(2.28, 0.14, 0.05), carved, [0, 3.06, face * 0.345]);
+      add(here, geometry.box(3.7, 0.16, 0.9), pale, [0, 3.63, 0]);
+      add(here, geometry.box(1.4, 0.32, 0.72), stone, [0, 3.87, 0]);
+      // Four stone stumps round the square, what is left of an older ring.
+      for (const [x, z, h] of [[-4, -3, 1.4], [3.6, -3.4, 0.9], [4.2, 2.8, 1.2], [-3.4, 3.2, 0.7]]) add(here, geometry.cylinder(0.35, 0.4, h, 16), stone, [x, 0.12 + h / 2, z]);
+
+      // THERE: a meadow 400 m away, past the haze, which the near view never reaches — green
+      // grass, a pond, trees, flowers, a cottage.
+      const FAR = [400, 0, 0];
+      const there = object.group();
+      there.position.set(...FAR);
+      add(there, geometry.cylinder(70, 70, 0.2, 96), paint('#5f9a45', 0.95), [0, -0.1, 0]);
+      add(there, geometry.cylinder(4, 4, 0.04, 48), paint('#3d7fb0', 0.08), [4.5, 0.02, -7]);
+      const leaves = [paint('#3f7a35', 0.9), paint('#4f8c3a', 0.9), paint('#2f6b3a', 0.9)];
+      const TREES = [[-4, -6, 1.1], [-7, -11, 1.4], [6, -14, 1.2], [-2, -15, 1.6], [9, -6, 0.9], [-9, -3, 1.0], [1.5, 2.5, 0.8]];
+      TREES.forEach(([x, z, s], k) => {
+        add(there, geometry.cylinder(0.12 * s, 0.16 * s, 1.6 * s, 10), paint('#5b4331'), [x, 0.8 * s, z]);
+        add(there, geometry.sphere(1.1 * s, 20, 14), leaves[k % 3], [x, 2.2 * s, z]);
+      });
+      // The flowers: each a thin stem and a flat head — a sphere pressed to a disc —, tilted a
+      // little, between 22 and 38 cm tall, in four colours.
+      const petals = ['#f4d35e', '#ee6c4d', '#f7f7ff', '#c77dff'].map((c) => material.meshStandard({ color: c, roughness: 0.6 }));
+      const stemLook = paint('#4f7f35', 0.8);
+      const stem = geometry.cylinder(0.009, 0.011, 1, 5), head = geometry.sphere(0.06, 12, 8);
+      let seed = 7;
+      const next = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+      for (let k = 0; k < 120; k++) {
+        const flower = object.group();
+        flower.position.set((next() - 0.5) * 18, 0, -next() * 16);
+        flower.rotation.set((next() - 0.5) * 0.3, next() * Math.PI * 2, (next() - 0.5) * 0.3);
+        there.add(flower);
+        const tall = 0.22 + next() * 0.16;
+        add(flower, stem, stemLook, [0, tall / 2, 0]).scale.set(1, tall, 1);
+        add(flower, head, petals[k % 4], [0, tall, 0]).scale.set(1, 0.38, 1);
+      }
+      const cottage = object.group();
+      cottage.position.set(-5.5, 0, -12);
+      cottage.rotation.y = 0.5;
+      there.add(cottage);
+      add(cottage, geometry.box(3.2, 2.2, 2.6), paint('#efe6d2', 0.9), [0, 1.1, 0]);
+      const gable = math.shape([[-1.5, 0], [1.5, 0], [0, 1.3]]);
+      add(cottage, geometry.extrude(gable, { depth: 3.4, bevelEnabled: false }), paint('#9b3b2c', 0.7), [-1.7, 2.2, 0], [0, Math.PI / 2, 0]);
+      add(cottage, geometry.box(0.6, 1.2, 0.05), paint('#5b4331'), [0, 0.6, 1.31]);
+      // A tree right behind the far door, on the side of it the far camera stands: what the far
+      // door's plane cuts away.
+      add(there, geometry.cylinder(0.15, 0.2, 2, 10), paint('#5b4331'), [-0.6, 1, 1.4]);
+      add(there, geometry.sphere(1.2, 20, 14), leaves[0], [-0.6, 2.4, 1.4]);
+
+      // Both places join the scene built whole, at once.
+      world.scene.add(here, there);
+
+      // Hero, here beside the doorway, waving every eight seconds at whoever comes to look.
+      const hero = await world.scene.load('../assets/examples/hero/cache/native/full/manifest.json');
+      const clips = Object.fromEntries(hero.animations.map((clip) => [clip.name, clip]));
+      for (const name of ['idle', 'wave']) if (!clips[name]) throw new Error(`Hero must keep its ${name}`);
+      hero.position.set(2.1, 0.12, 1.1);
+      hero.rotation.y = 0.35;
+      const mixer = animation.createMixer(hero);
+      mixer.play(clips.idle);
+      let since = 4;
+
+      // THE FAR VIEW: a camera of the eye's lens, into its canvas, the same shape as the world's,
+      // drawn at the full size of that canvas (`renderScale: 1`) — the canvas is sized in CSS
+      // pixels, the view draws at the device's ratio, so at a share of 1 the far picture has the
+      // eye's own pixels. It is drawn without temporal antialiasing at first
+      // (`temporalAntialiasing: false`): with it, this page's far picture was seen to ghost — the
+      // cottage showing through the tree before it —, reported to the engine; the panel turns it
+      // on to compare. It is added once the world has drawn what it will draw (`world.awaitPages`):
+      // the scene's pages settled, the view cuts them as they stay.
+      const far = camera.perspective({ fov: world.camera.fov, near: 0.05 });
+      await world.awaitPages();
+      const beyond = world.addView({ canvas: 'beyond', camera: far, renderScale: 1, temporalAntialiasing: false });
+      let share = 1;
+      const fit = () => {
+        Object.assign(beyond.canvas.style, { width: `${Math.round(innerWidth * share)}px`, height: `${Math.round(innerHeight * share)}px` });
+      };
+      fit();
+      addEventListener('resize', fit);
+
+      // THE DOORWAY'S SURFACE: black, lit by nothing, its glow (`emissive`) the far view's picture
+      // read where the eye sees the pixel — the point of the surface (`worldPosition`) taken from
+      // the eye (`eye`) along the eye's right, up and forward, its place on the screen — with the
+      // eye as it stood when the far view drew the picture. It is made with the far view's first
+      // image, when there is a picture to show.
+      const kept = document.createElement('canvas');
+      const pen = kept.getContext('2d');
+      let g = null, picture = null, doorway = null, gain = 1.15, open = true;
+      const makeDoorway = () => {
+        picture = texture.canvas(kept);
+        // Read as the canvas is laid out: its first row at the top, as the screen's.
+        picture.flipY = false;
+        g = material.graph('surface');
+        const fromEye = g.subtract(g.worldPosition(), g.vectorParameter('eye', [0, 0, 0]));
+        const across = g.dot(fromEye, g.vectorParameter('right', [1, 0, 0]));
+        const upward = g.dot(fromEye, g.vectorParameter('up', [0, 1, 0]));
+        const ahead = g.max(g.dot(fromEye, g.vectorParameter('forward', [0, 0, -1])), 0.001);
+        const onScreen = g.appendVector(g.add(0.5, g.multiply(0.5, g.divide(across, ahead))), g.subtract(0.5, g.multiply(0.5, g.divide(upward, ahead))));
+        const seen = g.channel(g.textureSample(picture, { uv: onScreen }), 'rgb');
+        g.output('emissive', g.multiply(seen, g.scalarParameter('gain', gain)));
+        doorway = add(here, geometry.plane(2.0, 3.0), material.meshStandard({ color: '#000000', roughness: 1, graph: g, side: 'double' }), [0, 1.6, 0]);
+        doorway.visible = open;
+      };
+
+      // Each image of the far view: kept, and the eye it was drawn for written into the graph.
+      const eye = { at: [0, 0, 0], right: [1, 0, 0], up: [0, 1, 0], forward: [0, 0, -1] };
+      let shownSize = () => {}, shownCost = () => {};
+      beyond.onFrame(({ metrics }) => {
+        const { width, height } = beyond.canvas;
+        if (kept.width !== width || kept.height !== height) Object.assign(kept, { width, height });
+        pen.drawImage(beyond.canvas, 0, 0);
+        if (!g) makeDoorway();
+        else picture.needsUpdate = true;
+        g.set('eye', eye.at);
+        g.set('right', eye.right);
+        g.set('up', eye.up);
+        g.set('forward', eye.forward);
+        shownSize(`${metrics.renderWidth} × ${metrics.renderHeight}`);
+        shownCost(metrics.gpuFrameMs === null ? '—' : `${metrics.gpuFrameMs.toFixed(1)} ms`);
+      });
+
+      // Before each image: the far camera stands where the eye stands, moved by the way from the
+      // near door to the far one, and looks the same way; the far door's plane cuts what lies on
+      // the eye's side of it. The eye's axes are kept for the graph, scaled by the lens: across
+      // by the focal length over the picture's shape, up by the focal length. The far camera's
+      // place, turn, lens and plane are written only when they change: a still eye leaves the
+      // far view's camera untouched.
+      let clipping = true, cut = null, held = [];
+      world.beforeFrame(() => {
+        const cam = world.camera;
+        cam.updateWorldMatrix(true, false);
+        const e = cam.matrixWorld.elements, q = cam.quaternion;
+        const pose = [e[12], e[13], e[14], q.x, q.y, q.z, q.w];
+        if (pose.some((value, k) => value !== held[k])) {
+          held = pose;
+          far.position.set(e[12] + FAR[0], e[13] + FAR[1], e[14] + FAR[2]);
+          far.quaternion.copy(q);
+        }
+        if (far.fov !== cam.fov) far.fov = cam.fov;
+        const focal = 1 / Math.tan((cam.fov * Math.PI) / 360), shape = innerWidth / innerHeight;
+        eye.at = [e[12], e[13], e[14]];
+        eye.right = [(e[0] * focal) / shape, (e[1] * focal) / shape, (e[2] * focal) / shape];
+        eye.up = [e[4] * focal, e[5] * focal, e[6] * focal];
+        eye.forward = [-e[8], -e[9], -e[10]];
+        // The side of the near door the eye is on: the far view keeps what lies on the other.
+        const side = clipping ? (e[14] >= 0 ? -1 : 1) : 0;
+        if (side !== cut) far.clipPlane = side ? { base: FAR, normal: [0, 0, side] } : null;
+        cut = side;
+      });
+
+      // THE PANEL: the portal open or shut, the far plane's cut, the far picture's share of the
+      // eye's size (1: as many pixels as the eye's own image), its brightness, and the far view's
+      // own temporal antialiasing (`view.temporalAntialiasing`).
+      controls(
+        {
+          portal: true,
+          clipAtTheFarDoor: true,
+          pictureSize: [0.25, 1, 1, 0.05],
+          brightness: [0.6, 1.6, 1.15, 0.05],
+          farSmoothing: false,
+        },
+        (values) => {
+          open = values.portal;
+          if (doorway) doorway.visible = open;
+          beyond.maxFrameRate = open ? Infinity : 1;
+          clipping = values.clipAtTheFarDoor;
+          share = values.pictureSize;
+          fit();
+          gain = values.brightness;
+          g?.set('gain', gain);
+          beyond.temporalAntialiasing = values.farSmoothing;
+          world.invalidate();
+        },
+      );
+      shownSize = readout('size');
+      shownCost = readout('cost');
+      world.onFrame(({ delta }) => {
+        since += delta;
+        if (since < 8) return;
+        since = 0;
+        mixer.playMontage(clips.wave, { blendIn: 0.3, blendOut: 0.4 });
+      });
+      addEventListener('pagehide', () => world.dispose(), { once: true });
+    </script>
+  </body>
+</html>

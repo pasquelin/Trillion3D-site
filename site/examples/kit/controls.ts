@@ -1,7 +1,5 @@
 import { hideable, overlay } from './overlay.ts'
 import { perFrame } from './perFrame.ts'
-import { stats } from './stats.ts'
-import type { StatsWorld } from './statsLines.ts'
 import { exampleWord, kitWord, labelOf } from './words.ts'
 
 // The declared settings and their values are the bench kit's (`bench/kit/index.ts`): one home.
@@ -140,17 +138,14 @@ type OnChange<Specs> = (values: ControlValues<Specs>, key?: keyof ControlValues<
 /**
  * A settings panel in the top-right corner of the example, one row per declared control. The
  * returned object holds the live values; `onChange(values, key)` runs once at start, with no
- * key, then after every change. Given the example's world (after `onChange`, or in its place),
- * it also starts the stats corner (`stats.ts`). The page hosting the example shows or hides both
- * by posting `{ type: 'trillion3d:controls', visible }`; standalone, they are shown.
+ * key, then after every change. The page hosting the example shows or hides it, and the stats
+ * corner (`stats.ts`), by posting `{ type: 'trillion3d:controls', visible }`; standalone, they
+ * are shown.
  */
 export function controls<const Specs extends Record<string, ControlSpec>>(
   specs: Specs,
-  changeOrWorld?: OnChange<Specs> | StatsWorld,
-  world?: StatsWorld,
+  onChange: OnChange<Specs> = () => {},
 ): ControlValues<Specs> {
-  const onChange: OnChange<Specs> = typeof changeOrWorld === 'function' ? changeOrWorld : () => {}
-  const watched = typeof changeOrWorld === 'function' ? world : changeOrWorld
   const { controls: declared, values } = describe(specs)
   const live = values as ControlValues<Specs>
   const box = document.createElement('details')
@@ -168,7 +163,15 @@ export function controls<const Specs extends Record<string, ControlSpec>>(
   box.append(title, rows)
   overlay().append(box)
   hideable(box)
-  if (watched) stats(watched)
   onChange(live)
   return live
+}
+
+/**
+ * Kept for the pages that call it after `controls`: it draws nothing. The world's view mode, each
+ * named in the page's language (`kit.views`, `kit.viewHints`), and its cut's freeze are chosen in
+ * the stats panel (`stats.ts`), on every example and whatever tab it shows.
+ */
+export function viewModes(world: unknown) {
+  void world
 }

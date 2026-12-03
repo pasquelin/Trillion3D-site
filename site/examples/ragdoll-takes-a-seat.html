@@ -1,0 +1,280 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>It takes a seat</title>
+    <meta name="thumbnail" content="6" />
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #cfd6de;
+      }
+      canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+      }
+      p {
+        position: absolute;
+        bottom: 0;
+        margin: 0.5rem;
+        color: white;
+        font: 12px system-ui;
+      }
+      a {
+        color: inherit;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+    <p>
+      Hero © Alban Pasquelin —
+      <a href="https://polyformproject.org/licenses/noncommercial/1.0.0/">PolyForm Noncommercial 1.0.0</a>.
+    </p>
+    <script type="module">
+      import { RAGDOLL_ACTS, RAGDOLL_STAGING, animation, createWorld, geometry, light, material, math, object, texture, wrap } from '../runtime/engine.js';
+      import { controls, language, onClick, readout, stage, words } from '../runtime/kit.js';
+      const say = words();
+      const number = (value) => value.toLocaleString(language(), { maximumFractionDigits: 0 });
+
+      // One idea: an active ragdoll takes a seat on any body. Asked to ride it (`act('ride')`, an
+      // act of the engine's `RAGDOLL_ACTS`), it lets itself down into the seat — the body's origin —,
+      // its hips and knees folded and its hands on its thighs, borne off its feet: no balance, never
+      // fallen while seated, shaken only by what moves its seat, as braced as asked. Strapped
+      // (`act('belt')`) to its seat or to the world, a lap and a shoulder strap hold its pelvis and
+      // chest; its seat gone, it hangs in its straps. Three seats: a bench (a static body), a cart
+      // that sets off and a lift that goes down from under it (kinematic bodies the page moves).
+
+      const world = createWorld('view', { controls: 'orbit', physics: true });
+      world.exposure = 1;
+      stage(world, { geometry, light, material, math, object, texture, wrap }, { width: 34, depth: 8 });
+      const paint = (color, roughness = 0.7, metalness = 0) => material.meshStandard({ color, roughness, metalness });
+      const put = (mesh, x, y, z, parent) => (mesh.position.set(x, y, z), (mesh.castShadow = true), parent?.add(mesh), mesh);
+
+      // Hero on its idle clip, facing down the room (+x), its get-up clips; its measures
+      // (`ragdoll.measures`, metres): its leg, and how far ahead of its root its soles reach.
+      const X = -10;
+      const model = await world.scene.load('../assets/examples/hero/cache/native/full/manifest.json');
+      const clip = (name) => model.animations.find((each) => each.name === name);
+      animation.createMixer(model).clipAction(clip('idle')).play();
+      model.position.set(X, 0, 0);
+      model.rotation.y = Math.PI / 2;
+      const ragdoll = await model.ragdoll();
+      ragdoll.getUpClips = { faceUp: clip('getUpFaceUp'), faceDown: clip('getUpFaceDown') };
+      const { leg, toe } = ragdoll.measures;
+
+      // A SEAT, sized as the engine's staging sizes its car's (`RAGDOLL_STAGING.car`, in Hero's
+      // legs, at their defaults): its point — the body's origin, what `act('ride')` seats it on — a
+      // calf over the floor and a thigh behind where Hero stands; a cushion a pelvis under it, a back
+      // up to its shoulders, a deck under its feet for a seat that moves. One body of type `type`
+      // (an `object.mesh`, each piece a box of its compound shape); `remake()` makes it afresh.
+      const SIZE = ['floor', 'cushion', 'back', 'edge', 'shoulders', 'thigh'];
+      const s = Object.fromEntries(SIZE.map((key) => [key, RAGDOLL_STAGING.car[key].default * leg]));
+      const PLATE = 0.08;
+      function seat(type, ground, wide, look, deck = 0, under = look) {
+        const parts = [];
+        let root = null;
+        const box = (low, high, colour) => {
+          const size = low.map((v, k) => high[k] - v),
+            at = low.map((v, k) => (v + high[k]) / 2);
+          parts.push({ type: 'box', halfExtents: size.map((side) => side / 2), position: at });
+          // The first piece is the body's own mesh, its origin the seat's point; the others, children.
+          return root ? put(object.mesh(geometry.box(...size), colour), ...at, root) : put(object.mesh(geometry.box(...size).translate(...at), colour), 0, 0, 0);
+        };
+        root = box([-s.back, -s.floor, -wide], [s.edge, -s.cushion, wide], look);
+        box([-s.back - PLATE, -s.floor, -wide], [-s.back, s.shoulders, wide], look);
+        if (deck) box([-s.back - PLATE, -s.floor - deck, -wide], [s.thigh + toe + 0.3, -s.floor, wide], under);
+        const remake = () => {
+          root.position.set(X - s.thigh, ground + s.floor, 0);
+          root.physics = { type, shape: { type: 'compound', parts } };
+        };
+        remake();
+        return { root, ground, remake };
+      }
+      const steel = paint('#8c949c', 0.45, 0.6);
+
+      // The bench: a static body on the floor.
+      const bench = seat('static', 0, 0.75, paint('#9a6b3f', 0.8));
+      // The cart: a kinematic body, its deck 0.3 m up on wheels on two rails (drawn only).
+      const [CART, END] = [0.3, 12];
+      const cart = seat('kinematic', CART, 0.45, paint('#c0392b', 0.5), 0.06, paint('#3a3f46'));
+      const wheel = geometry.cylinder(0.12, 0.12, 0.05, 20).rotateX(Math.PI / 2);
+      for (const k of [0, 1, 2, 3]) put(object.mesh(wheel, paint('#222222')), k < 2 ? -0.1 : s.thigh + 0.2, 0.12 - CART - s.floor, k % 2 ? 0.38 : -0.38, cart.root);
+      const track = [-0.38, 0.38].map((z) => put(object.mesh(geometry.box(END - X + 3, 0.02, 0.05), steel), (X + END) / 2, 0.01, z));
+      track.push(put(object.mesh(geometry.box(0.25, 0.5, 1.2), paint('#e0b21c')), END + 1.5, 0.25, 0));
+      // The lift: a kinematic deck 1.2 m up on its ram (drawn, it sinks into the floor), under a
+      // gantry whose hook Hero's harness is strapped to (`HOOK`, behind and over its seat).
+      const HIGH = 1.2;
+      const lift = seat('kinematic', HIGH, 0.5, steel, 0.08);
+      put(object.mesh(geometry.cylinder(0.1, 0.1, HIGH, 20), steel), s.thigh / 2, -s.floor - HIGH / 2, 0, lift.root);
+      const HOOK = math.vector3(X - s.thigh - 0.35 * leg, HIGH + s.floor + 1.15 * leg, 0);
+      const iron = paint('#3a3633', 0.55, 0.7);
+      const gantry = [-0.95, 0.95].map((z) => put(object.mesh(geometry.box(0.1, HOOK.y + 0.2, 0.1), iron), HOOK.x, (HOOK.y + 0.2) / 2, z));
+      gantry.push(put(object.mesh(geometry.box(0.1, 0.1, 2), iron), HOOK.x, HOOK.y + 0.15, 0));
+      gantry.push(put(object.mesh(geometry.torus(0.05, 0.012, 8, 24), iron), HOOK.x, HOOK.y + 0.05, 0));
+      // What each choice puts in the room; its seat.
+      const SCENERY = { cart: [cart.root, ...track], bench: [bench.root], harness: [lift.root, ...gantry] };
+      const SEATS = { cart, bench, harness: lift };
+
+      // The two straps of the harness, drawn while the belt holds: a cylinder one metre long laid
+      // from the hook to Hero's pelvis and chest, at their capsules' centres.
+      const UP = math.vector3(0, 1, 0);
+      const rod = geometry.cylinder(1, 1, 1, 8);
+      const lay = (mesh, from, to) => {
+        const along = math.vector3().subVectors(to, from);
+        const length = Math.max(along.length(), 1e-4);
+        mesh.position.copy(from).addScaledVector(along, 0.5);
+        mesh.quaternion.setFromUnitVectors(UP, along.multiplyScalar(1 / length));
+        mesh.scale.set(0.015, length, 0.015);
+      };
+      const TIED = [ragdoll.part('pelvis'), ragdoll.part('chest')];
+      const straps = TIED.map(() => Object.assign(put(object.mesh(rod, paint('#e07b22', 0.9)), 0, 0, 0, world.scene), { visible: false }));
+      const centre = (part) => math.vector3().fromArray(ragdoll.asset.parts[part.index].center).applyQuaternion(part.quaternion).add(part.position);
+
+      // Waits `seconds` of the world's time, or until `done` holds: whether the turn is the latest.
+      let turn = 0;
+      const after = (seconds, mine, done = () => false) =>
+        new Promise((resolve) => {
+          let end;
+          const stop = world.onFrame(({ time }) => {
+            end ??= time + seconds;
+            if (mine === turn && time < end && !done()) return;
+            stop();
+            resolve(mine === turn);
+          });
+        });
+
+      // R: Hero stood up again before its seat — its ride and its belt let go of (`act(name,
+      // null)`), the chosen seat put back as a fresh body (the cart at the start of its rails, the
+      // lift up), Hero put at once on its clip on that seat's floor (`'animated'`), then active.
+      let [phase, speed] = ['placing', 0];
+      async function standUp() {
+        const mine = ++turn;
+        phase = 'placing';
+        ragdoll.act('belt', null);
+        ragdoll.act('ride', null);
+        for (const [key, meshes] of Object.entries(SCENERY)) for (const mesh of meshes) key === ui.where ? world.scene.add(mesh) : world.scene.remove(mesh);
+        const { ground, remake } = SEATS[ui.where];
+        remake();
+        model.position.set(X, ground, 0);
+        model.rotation.set(0, Math.PI / 2, 0);
+        ragdoll.mode = 'animated';
+        if (!(await after(0.3, mine))) return false;
+        ragdoll.mode = 'active';
+        if (!(await after(0.5, mine))) return false;
+        phase = 'standing';
+        return true;
+      }
+
+      // Asked to ride its seat's body, as braced as the panel says (the act's own number, 0 to 1).
+      const ride = () => ragdoll.act('ride', { object: SEATS[ui.where].root, value: ui.braced / 100 });
+
+      // Space: it sits — it lets itself down into the seat within `tuning.ride.sit`, else it is
+      // thrown out —; then, in the cart, it is belted to its seat (`act('belt', { object })`) and
+      // the cart sets off; on the lift, its harness is strapped to the hook (`act('belt', { at })`:
+      // to the world) and the lift goes down from under it. Pressed once it is over, again.
+      async function go() {
+        if (!['standing', 'seated', 'stopped', 'lowered', 'missed'].includes(phase)) return;
+        if (phase !== 'standing' && !(await standUp())) return;
+        const mine = turn,
+          where = ui.where;
+        phase = 'sitting';
+        ride();
+        if (!(await after(ragdoll.tuning.ride.sit + 0.5, mine, () => ragdoll.is('seated')))) return;
+        phase = ragdoll.is('seated') ? 'seated' : 'missed';
+        if (phase === 'missed' || where === 'bench') return;
+        phase = 'strapping';
+        ragdoll.act('belt', where === 'cart' ? { object: cart.root } : { at: HOOK });
+        if (!(await after(0.3, mine))) return;
+        [phase, speed] = [where === 'cart' ? 'riding' : 'lowering', 0];
+      }
+
+      // Before each frame, the seats that move, moved by their node: the physics drives a kinematic
+      // body there over a step, and stops it where its node stops; what sits on it is carried by its
+      // contacts and straps alone. The cart gathers speed to 18 km/h, then brakes to stop at the end
+      // of its rails; the lift goes down at 3 m/s until its deck is on the floor.
+      const RUN = { gather: 2.5, top: 5, brake: 5, drop: 3 };
+      const LOW = s.floor + 0.08;
+      world.beforeFrame(({ delta }) => {
+        if (phase === 'riding') {
+          const stopping = END - cart.root.position.x <= (speed * speed) / (2 * RUN.brake);
+          speed = stopping ? Math.max(0, speed - RUN.brake * delta) : Math.min(RUN.top, speed + RUN.gather * delta);
+          if (speed > 0) cart.root.position.x += speed * delta;
+          else phase = 'stopped';
+        } else if (phase === 'lowering') {
+          const y = Math.max(LOW, lift.root.position.y - RUN.drop * delta);
+          if (y < lift.root.position.y) lift.root.position.y = y;
+          else phase = 'lowered';
+        }
+      });
+
+      // The panel: where it sits, and how braced it sits — at first the act's own default.
+      const ui = controls(
+        {
+          where: Object.keys(SCENERY),
+          braced: [0, 100, Math.round(RAGDOLL_ACTS.ride.value.default * 100), 5],
+          go: () => go(),
+          reset: () => standUp(),
+        },
+        (values, key) => {
+          if (key === 'where') {
+            standUp();
+            view();
+          }
+          // Asked again about the same seat, only its number changes: no new seat taken.
+          else if (key === 'braced' && ragdoll.acting('ride')) ride();
+        },
+      );
+      onClick(world.canvas, () => go());
+      addEventListener('keydown', (event) => {
+        if (event.repeat) return;
+        if (event.code === 'Space') {
+          event.preventDefault();
+          go();
+        } else if (event.code === 'KeyR') standUp();
+      });
+
+      // Each frame: the view rides along with the cart; the harness's straps; one line of what it
+      // does, told by its states (`ragdoll.is`): seated in its seat, or out of it — hanging in its
+      // straps, or thrown.
+      const status = readout('status');
+      const SAID = { placing: 'standing', strapping: 'seated', lowering: 'seated', lowered: 'seated' };
+      let cartAt = cart.root.position.x;
+      world.onFrame(() => {
+        const dx = ui.where === 'cart' ? cart.root.position.x - cartAt : 0;
+        cartAt = cart.root.position.x;
+        world.camera.position.x += dx;
+        world.controls.target.x += dx;
+        const strapped = ui.where === 'harness' && ragdoll.acting('belt');
+        straps.forEach((strap, k) => {
+          strap.visible = strapped;
+          if (strapped) lay(strap, HOOK, centre(TIED[k]));
+        });
+        let said = SAID[phase] ?? phase;
+        if (['riding', 'stopped', 'lowering', 'lowered'].includes(phase) && !ragdoll.is('seated')) said = ragdoll.is('hanging') ? 'hanging' : 'thrown';
+        status(say(said, { kmh: number(speed * 3.6) }));
+      });
+
+      // From the side and a little ahead of Hero, at the height of its seat; the cart followed
+      // from where it now stands.
+      function view() {
+        const { ground } = SEATS[ui.where];
+        world.camera.position.set(X + 2.6, ground + 1.6, 4.2);
+        world.controls.target.set(X - 0.2, ground + 0.7, 0);
+        cartAt = cart.root.position.x;
+      }
+      world.controls.minDistance = 2;
+      world.controls.maxDistance = 20;
+      world.controls.maxPolarAngle = Math.PI / 2 - 0.05;
+      addEventListener('pagehide', () => world.dispose(), { once: true });
+
+      // Once by itself, a moment after it stands: it sits in the cart and rides off.
+      const first = standUp();
+      view();
+      if ((await first) && (await after(1.2, turn))) go();
+    </script>
+  </body>
+</html>

@@ -1,0 +1,279 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>A rocket from five tools</title>
+    <meta name="thumbnail" content="7" />
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #a9bccd;
+      }
+      canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+      }
+      body > p {
+        position: absolute;
+        bottom: 0;
+        margin: 0.5rem;
+        color: #1d242c;
+        font: 12px system-ui;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+    <p data-words="credit"></p>
+    <script type="module">
+      import { createWorld, effect, geometry, light, material, math, object, texture, wrap } from '../runtime/engine.js';
+      import { controls, ease, language, mix, onClick, opening, readout, seeded, valueNoise, words } from '../runtime/kit.js';
+
+      const say = words();
+      // ONE ROCKET, FIVE FILES. A toy rocket was modelled once (`scripts/docs/examples/interchange.ts`)
+      // and written five times by script, each in the file another tool keeps a model in: an FBX in
+      // centimetres, a Maya ASCII scene in centimetres, a Blender file standing Z up, an Alembic
+      // archive, and a Unity project whose scene places the FBX and paints it with materials of its
+      // own. The compiler routes each source to the driver of its format (`plugins/scene/route.rs`),
+      // which writes the same thing every time — a glTF scene in metres, Y up — and compiles that as
+      // it compiles any model: run before the page, never in it. The page loads
+      // five compiled models and reads, from each, what its file carried.
+      const world = createWorld('view', { controls: 'orbit' });
+      world.exposure = 1.1;
+      world.scene.sky = { atmosphere: true, sun: false, skyLight: true, clouds: false, heightFog: { baseDensity: 0.004, falloff: 0.05 } };
+      world.effects.add(effect.bloom({ intensity: 0.05 }));
+      const sun = light.directional({ color: '#ffe4c4', intensity: 5.5, castShadow: true, atmosphereSunIndex: 0 });
+      sun.position.set(-6, 7.5, 8);
+      world.scene.add(sun);
+
+      // The five compiled rockets, loaded side by side, each from the cache its file was cooked to
+      // (`node scripts/docs/examples-assets.ts interchange-<format>`). They load before the page adds
+      // meshes of its own.
+      const FILES = ['fbx', 'maya', 'blend', 'alembic', 'unity'];
+      const rockets = await Promise.all(FILES.map((format) => world.scene.load(`../assets/examples/interchange-${format}/cache/native/full/manifest.json`)));
+      // The launch apron: concrete slabs two metres square, their joints and their tones painted
+      // here texel by texel (`texture.data`), a low steel deck banded in worn hazard stripes, and a
+      // pad under each rocket with a ring at its foot that lights up under the rocket the panel reads.
+      // The apron runs two kilometres each way: the height fog has swallowed it well before its edge,
+      // past which the atmosphere's own ground would show as a dark band under the horizon.
+      const next = seeded(7),
+        grain = valueNoise({ math });
+      const SLAB = 256,
+        APRON = 4000;
+      const slabTexels = new Uint8Array(SLAB * 2 * SLAB * 2 * 4);
+      const tones = [0, 1, 2, 3].map(() => 0.9 + next() * 0.16);
+      for (let y = 0; y < SLAB * 2; y++)
+        for (let x = 0; x < SLAB * 2; x++) {
+          const joint = x % SLAB < 3 || y % SLAB < 3;
+          const tone = tones[(y >= SLAB ? 2 : 0) + (x >= SLAB ? 1 : 0)];
+          const speck = 0.94 + 0.08 * grain(x / 9, y / 9) + 0.05 * grain(x / 2.3, y / 2.3, 1);
+          const value = joint ? 58 : 150 * tone * speck;
+          slabTexels.set([value, value * 0.985, value * 0.95, 255], (y * SLAB * 2 + x) * 4);
+        }
+      const slabs = texture.data(slabTexels, SLAB * 2, SLAB * 2, 'rgba');
+      slabs.colorSpace = 'srgb';
+      slabs.wrap = wrap.repeat;
+      slabs.anisotropy = 8;
+      // One texture, four slabs: four metres a repeat.
+      slabs.repeat.set(APRON / 4, APRON / 4);
+      const apron = object.mesh(geometry.box(APRON, 0.2, APRON), material.meshStandard({ map: slabs, roughness: 0.93 }));
+      apron.position.y = -0.1;
+      const deck = object.mesh(geometry.box(6.4, 0.1, 1.5), material.meshStandard({ color: '#3a3f46', metalness: 0.4, roughness: 0.55 }));
+      deck.position.y = 0.05;
+      const STRIPE = 64;
+      const stripeTexels = new Uint8Array(STRIPE * STRIPE * 4);
+      for (let y = 0; y < STRIPE; y++)
+        for (let x = 0; x < STRIPE; x++) {
+          const yellow = (x + y) % STRIPE < STRIPE / 2,
+            wear = 0.82 + 0.18 * grain(x / 5, y / 5, 2);
+          stripeTexels.set(yellow ? [222 * wear, 168 * wear, 36 * wear, 255] : [30, 30, 32, 255], (y * STRIPE + x) * 4);
+        }
+      // A band of stripes along x, one stripe every 20 cm: a box's top runs its u along x
+      // (`geometry.box`), so the texture repeats along the band's length. The two short bands are the
+      // same band turned a quarter, so their stripes run the way the long ones do.
+      const hazard = (length) => {
+        const band = texture.data(stripeTexels, STRIPE, STRIPE, 'rgba');
+        band.colorSpace = 'srgb';
+        band.wrap = wrap.repeat;
+        band.repeat.set(length / 0.2, 1);
+        return material.meshStandard({ map: band, roughness: 0.7 });
+      };
+      for (const [length, x, z, turn] of [[6.6, 0, 0.8, 0], [6.6, 0, -0.8, 0], [1.5, 3.25, 0, Math.PI / 2], [1.5, -3.25, 0, Math.PI / 2]]) {
+        const edge = object.mesh(geometry.box(length, 0.104, 0.1), hazard(length));
+        edge.position.set(x, 0.052, z);
+        edge.rotation.y = turn;
+        world.scene.add(edge);
+      }
+      world.scene.add(apron, deck);
+      const SPACING = 1.2,
+        PAD_TOP = 0.16;
+      const padSteel = material.meshStandard({ color: '#61666d', metalness: 0.7, roughness: 0.38 });
+      const rings = FILES.map((_, k) => {
+        const x = (k - 2) * SPACING;
+        const pad = object.mesh(geometry.cylinder(0.42, 0.44, 0.06, 64), padSteel);
+        pad.position.set(x, 0.13, 0);
+        const ring = object.mesh(geometry.torus(0.45, 0.012, 12, 96), material.meshStandard({ color: '#2a2016', emissive: '#ffb347', emissiveIntensity: 0 }));
+        ring.rotation.x = Math.PI / 2;
+        ring.position.set(x, 0.11, 0);
+        ring.castShadow = false;
+        world.scene.add(pad, ring);
+        rockets[k].position.set(x, PAD_TOP, 0);
+        return ring;
+      });
+
+      world.camera.near = 0.05;
+      world.camera.far = 5000;
+      world.controls.minDistance = 0.8;
+      world.controls.maxDistance = 12;
+      world.controls.maxPolarAngle = Math.PI / 2 - 0.04;
+      // WHAT EACH FILE CARRIED, read from the compiled model, never from the source.
+      // - `model.metadata.scenePlugin`: the driver that read the file and its version — the cache's
+      //   identity follows it. FBX goes through ufbx; Maya ASCII through a reader of the MEL commands
+      //   that describe data (`createNode`, `setAttr`, `connectAttr`, `parent`), none run; a .blend
+      //   through its own `DNA1` block, the structures it says it holds read field by field, by name;
+      //   Alembic through a reader of its Ogawa container; Unity through its YAML, every `.meta`
+      //   indexed by GUID and the model the scene places read by the FBX driver. `metadata` is the
+      //   compiled manifest as its JSON holds it: `scenePlugin` is in it, though `ClusterManifest`
+      //   does not declare it yet (reported).
+      // - `model.skeleton.bones`: the nodes the model holds outside its cells. A compiled model's
+      //   cells place every node that carries a mesh, so what is left are the nodes without one —
+      //   what each conversion kept of the rocket's tree. The FBX and Blender drivers keep only the
+      //   nodes that carry a mesh, each placed in the model on its own: the FBX's groups (`Null`
+      //   nodes) go, and so do Blender's empties, Blender's parts standing under one root the driver
+      //   adds to turn its Z up into Y up. The Maya, Alembic and Unity drivers keep the file's
+      //   transforms: Maya's `transform` tree under a root the driver adds for the centimetre,
+      //   Alembic's every `Xform` above its shape, and Unity the scene's objects — the camera and
+      //   the sun, whose `Camera` and `Light` components are counted and left out, and the rocket's
+      //   instance, its parts under it as the FBX driver flattened them.
+      // - `model.materials`: the paint slots by name — the same five in every copy, Alembic's
+      //   included, whose face sets name a paint and say nothing else of it. How much of each paint
+      //   travelled is what the image shows: a Maya `standardSurface` and Blender's `Principled BSDF`
+      //   give colour, metal and roughness as glTF does; an FBX Phong has no metal, so its chrome
+      //   arrives as white gloss, its roughness read back from the shininess exponent; Alembic's slots
+      //   come in neutral; Unity's `.mat` files replace the FBX's paint slot by slot, and as Unity
+      //   keeps its colours as its inspector shows them (sRGB) while the compiler takes them as
+      //   glTF's linear factors, that copy reads lighter — an engine defect, reported and said in the
+      //   panel.
+      // - The shading: the compiler rebuilds every normal from the triangles that share a vertex
+      //   (`meshBuild.recomputeNormals`, on by default). Alembic writes
+      //   a normal per face corner, and its driver gives each corner a vertex of its own, so no two
+      //   faces share one and that copy comes out faceted — an engine defect, reported and said in
+      //   the panel. The .ma departs from Maya's own writing for the same reason: it writes a normal
+      //   per point where Maya writes one per face corner, and leaves out the `-ch` count Maya puts
+      //   on every face list, which the reader takes for data and so loses every face (both
+      //   reported).
+      // - `model.bounds`: every copy stands 1.32 m tall, whatever unit and up axis its file had.
+      const SOURCES = { fbx: 'rocket.fbx', maya: 'rocket.ma', blend: 'rocket.blend', alembic: 'rocket.abc', unity: 'Assets/Scenes/LaunchPad.unity' };
+      // The nodes without a mesh as a tree: a node and what hangs under it joined by ›, brothers in
+      // brackets, the tops of the tree by commas.
+      const tree = (bones) => {
+        const held = new Set(bones.map((bone) => bone.index));
+        const under = (parent) => bones.filter((bone) => (held.has(bone.parent) ? bone.parent : -1) === parent);
+        const branch = (bone) => {
+          const children = under(bone.index);
+          if (!children.length) return bone.name;
+          return `${bone.name} › ${children.length === 1 ? branch(children[0]) : `[${children.map(branch).join(', ')}]`}`;
+        };
+        return under(-1).map(branch).join(', ');
+      };
+      const facts = rockets.map((rocket, k) => {
+        const { scenePlugin, sourceTriangles } = rocket.metadata;
+        const bones = rocket.skeleton.bones;
+        return {
+          source: SOURCES[FILES[k]],
+          driver: scenePlugin?.name ?? '—',
+          version: scenePlugin?.version ?? '—',
+          nodes: bones.length ? tree(bones) : say('noNode'),
+          slots: rocket.materials.map((slot) => slot.name).join(', '),
+          paint: say(`${FILES[k]}Paint`),
+          shading: say(FILES[k] === 'alembic' ? 'faceted' : 'smooth'),
+          height: `${(rocket.bounds.max.y - rocket.bounds.min.y).toFixed(2)} m`,
+          triangles: (sourceTriangles ?? 0).toLocaleString(language()),
+        };
+      });
+      const READOUTS = ['source', 'driver', 'version', 'nodes', 'slots', 'paint', 'shading', 'height', 'triangles'];
+
+      // THE PANEL: which copy the readouts describe (or click a rocket, or press 1 to 5, ← →), the
+      // view — `clusters` and `triangles` (`world.diagnostic.mode`) show what the compiler cut the
+      // same surfaces into, file by file —, and the turntables, which spin each rocket on its pad.
+      let chosen = 0;
+      const show = {};
+      const ui = controls({ file: FILES, view: ['beauty', 'clusters', 'triangles'], turntables: false }, (values, key) => {
+        world.diagnostic.mode = values.view;
+        if (key === 'file' || key === undefined) choose(FILES.indexOf(values.file), key === 'file');
+        world.invalidate();
+      });
+      for (const key of READOUTS) show[key] = readout(key);
+      choose(chosen, false);
+      function choose(rank, fly) {
+        chosen = rank;
+        const told = facts[rank];
+        for (const key of READOUTS) show[key]?.(told[key]);
+        rings.forEach((ring, k) => (ring.material.emissiveIntensity = k === rank ? 6 : 0));
+        if (fly) glideTo(closeUp(rank));
+        world.invalidate();
+      }
+      // The panel's own list, set as a click or a key picks: it shows what the readouts describe.
+      const fileList = () => {
+        for (const host of document.querySelectorAll('*')) {
+          const found = host.shadowRoot?.querySelector('[data-rows] select');
+          if (found) return found;
+        }
+      };
+      const pick = (rank) => {
+        const list = fileList();
+        if (!list) return choose(rank, true);
+        list.value = FILES[rank];
+        list.dispatchEvent(new Event('change'));
+      };
+      addEventListener('keydown', (event) => {
+        if (event.repeat || event.metaKey || event.ctrlKey) return;
+        const digit = /^Digit([1-5])$/.exec(event.code);
+        if (digit) pick(Number(digit[1]) - 1);
+        else if (event.code === 'ArrowRight') pick((chosen + 1) % FILES.length);
+        else if (event.code === 'ArrowLeft') pick((chosen + FILES.length - 1) % FILES.length);
+      });
+      // A click on a rocket or its pad picks it: the ray meets the scene, and the nearest pad to
+      // the point it met is the rocket's.
+      onClick(world.canvas, async (event) => {
+        const hit = await world.raycast({ x: event.offsetX, y: event.offsetY });
+        if (!hit) return;
+        const rank = Math.round(hit.point.x / SPACING) + 2;
+        if (rank >= 0 && rank < FILES.length && Math.abs(hit.point.z) < 0.9) pick(rank);
+      });
+
+      // THE CAMERA: the opening rises from the middle rocket's nose to the whole row; a pick
+      // glides in on its rocket. A press or a wheel hands the camera back.
+      const OVERVIEW = [-0.35, 1.45, 5.0, 0.05, 0.62, 0];
+      const closeUp = (rank) => {
+        const x = (rank - 2) * SPACING;
+        return [x + 0.85, 1.12, 2.35, x, 0.72, 0];
+      };
+      const here = () => [...world.camera.position.toArray(), ...world.controls.target.toArray()];
+      const place = (view) => {
+        world.camera.position.set(view[0], view[1], view[2]);
+        world.controls.target.set(view[3], view[4], view[5]);
+      };
+      let glide = null;
+      function glideTo(view, seconds = 1.4, from = here()) {
+        glide?.dispose();
+        glide = opening(world, (time) => {
+          const t = ease.inOut(time / seconds);
+          place(mix({ math }, from, view, t));
+          return t < 1;
+        });
+      }
+      glideTo(OVERVIEW, 5, [0.55, 1.05, 1.15, 0, 1.0, 0]);
+
+      world.onFrame(({ delta }) => {
+        if (!ui.turntables) return;
+        for (const rocket of rockets) rocket.rotation.y += Math.min(delta, 0.05) * 0.35;
+        world.invalidate();
+      });
+      addEventListener('pagehide', () => world.dispose(), { once: true });
+    </script>
+  </body>
+</html>
