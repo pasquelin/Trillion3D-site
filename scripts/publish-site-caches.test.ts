@@ -3,6 +3,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
+import { COMPRESSION } from './compress-cache-objects.ts'
 import { cachesKey, releasesToDelete, releaseTag } from './publish-site-caches.ts'
 import type { CookedScene } from './site-caches.ts'
 
@@ -60,6 +61,12 @@ test('the caches key is stable, and moves with the engine pin and with any scene
     three: { ...scene('three'), download: { ...download, sha256: 'd'.repeat(64) } },
   }
   assert.notEqual(cachesKey(downloaded, root), cachesKey(other, root), 'another downloaded source')
+
+  assert.equal(cachesKey(scenes, root, { ...COMPRESSION }), key, 'the brotli settings in use')
+  const quality = { ...COMPRESSION, quality: COMPRESSION.quality - 1 }
+  assert.notEqual(cachesKey(scenes, root, quality), key, 'another brotli quality')
+  const files = { ...COMPRESSION, files: COMPRESSION.files.slice(1) }
+  assert.notEqual(cachesKey(scenes, root, files), key, 'other files compressed')
 })
 
 test("the clean-up keeps the release just published and main's, and deletes every draft", () => {
