@@ -136,7 +136,7 @@ of every scene's sources and options. Whenever the pin, a scene or its options c
 push to `main`, on the Mac with its GPU:
 
 ```sh
-pnpm run publish:caches   # cook, pack, upload under the new key; keep only it and the previous
+pnpm run publish:caches   # cook, pack, upload under the new key; keep only it and origin/main's
 ```
 
 A heavy job: one at a time, under the engine's heavy-step lock. It refuses uncommitted scene
