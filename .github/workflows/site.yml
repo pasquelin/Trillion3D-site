@@ -23,9 +23,9 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-24.04
-    # The scene caches are downloaded, never cooked here: a deploying run builds, compresses and
-    # uploads the site, well under this.
-    timeout-minutes: 30
+    # The scene caches are downloaded, never cooked here. A deploying run builds the site and
+    # brotli-compresses every cache object, gigabytes of them; no run has timed that yet.
+    timeout-minutes: 60
     outputs:
       deploy: ${{ steps.plan.outputs.deploy }}
     steps:
@@ -54,11 +54,21 @@ jobs:
         run: |
           set -o pipefail
           tag=$(node scripts/publish-site-caches.ts --tag)
-          # The archive's parts, `site-caches.tar.zst.aaa`, `.aab`…, in their order.
-          parts=$(gh release view "$tag" --json assets \
-            --jq '.assets[].name | select(startswith("site-caches.tar.zst."))' | sort) || parts=""
+          # The archive's parts, `site-caches.tar.zst.aaa`, `.aab`…, in their order. Only a missing
+          # release asks for the cook; another failure of GitHub is shown as it is.
+          if ! listing=$(gh release view "$tag" --json assets \
+            --jq '.assets[].name | select(startswith("site-caches.tar.zst."))' 2>"$RUNNER_TEMP/view.err"); then
+            if grep -qi 'release not found' "$RUNNER_TEMP/view.err"; then
+              echo "::error::The scene caches for this engine pin and these scenes are not published (release $tag is missing). On a Mac with a GPU, run 'pnpm run publish:caches' on this commit, then run the deploy again."
+            else
+              cat "$RUNNER_TEMP/view.err"
+              echo "::error::Release $tag could not be read; run the deploy again."
+            fi
+            exit 1
+          fi
+          parts=$(sort <<< "$listing")
           if [ -z "$parts" ]; then
-            echo "::error::The scene caches for this engine pin and these scenes are not published (release $tag is missing). On a Mac with a GPU, run 'pnpm run publish:caches' on this commit, then run the deploy again."
+            echo "::error::Release $tag holds no part of the archive."
             exit 1
           fi
           echo "Release $tag:" $parts
