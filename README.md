@@ -122,8 +122,8 @@ ships the built SDK and neither the sources the site bundles nor the compiler's 
 
 `.github/workflows/site.yml` builds the site on every pull request and push to `develop` and `main`. On a push to
 `main`, or a manual run asked to deploy (`gh workflow run site.yml -f deploy=true --ref main`), it
-also downloads the scene caches, builds the published tree (with the audience measurement),
-brotli-compresses the caches' objects, checks the file-count floor, gzips the text files and transfers `dist/site/` with rsync to the web root, leaving `openworld/`
+also downloads the scene caches with their objects' brotli copies, builds the published tree (with the audience measurement),
+checks the file-count floor, fails if a cache object came without its brotli copy, gzips the text files and transfers `dist/site/` with rsync to the web root, leaving `openworld/`
 (pasquelin/Trillion3D-openworld's) and `.well-known/` alone. It then checks that the canonical
 address the page declares, https://www.trillion3d.com/, answers cross-origin isolated
 (`Cross-Origin-Opener-Policy: same-origin`, `Cross-Origin-Embedder-Policy: credentialless`): without
@@ -131,17 +131,22 @@ it `crossOriginIsolated` is false and the physics falls back to one thread.
 
 **The scene caches are never cooked by the deploy.** The HLOD scenes bake their atlases on a GPU,
 which the runner lacks. They are cooked on the maintainer's Mac and published as the assets of a
-prerelease of this repository, `site-caches-<key>`, where the key is the hash of the engine pin and
-of every scene's sources and options. Whenever the pin, a scene or its options change, before the
-push to `main`, on the Mac with its GPU:
+prerelease of this repository, `site-caches-<key>`, where the key is the hash of the engine pin, of
+every scene's sources and options and of the brotli settings (`COMPRESSION`,
+`scripts/compress-cache-objects.ts`). Each cache object goes with its brotli copy, `<object>.br`,
+written on the Mac too: at the top quality, the runner took longer than its job to write them.
+Whenever the pin, a scene, its options or the brotli settings change, before the push to `main`, on
+the Mac with its GPU:
 
 ```sh
-pnpm run publish:caches   # cook, pack, upload under the new key; keep only it and origin/main's
+pnpm run publish:caches   # cook, compress, pack, upload under the new key; keep only it and origin/main's
 ```
 
 A heavy job: one at a time, under the engine's heavy-step lock. It refuses uncommitted scene
 sources, an `.engine/` other than the pin and a missing native compiler, uploads nothing if a cook
-fails, and does nothing when the key is published already. `node scripts/publish-site-caches.ts --key` (or
+fails, and does nothing when the key is published already. It compresses only what has no current
+copy (none, one older than its object, or one written with other settings), a long step after the
+cook of a large scene. `node scripts/publish-site-caches.ts --key` (or
 `--tag`) prints the key (or its release) and cooks nothing. The deploy computes the same key; when
 its release is missing it fails at once with the command to run.
 
