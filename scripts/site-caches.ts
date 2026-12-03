@@ -16,7 +16,7 @@ import {
   statSync,
   writeFileSync,
 } from 'node:fs'
-import { basename, resolve } from 'node:path'
+import { basename, resolve, sep } from 'node:path'
 import { firstNewer } from '#engine/packages/sdk-node/src/compiler/freshness.mts'
 import { resolveHlod } from '#engine/packages/sdk-core/src/contracts/hlodOptions.ts'
 import { materialJob } from '#engine/packages/sdk-core/src/contracts/materialOptions.ts'
@@ -28,10 +28,11 @@ import { HAMLETS_HLOD } from './docs/examples/hamlets.ts'
 import { ISLAND_HLOD, ISLAND_PARTITION } from './docs/examples/island-world.ts'
 import { ROOM_BAKE, ROOM_BAKE_COARSE } from './docs/examples/room-lit-in-advance.ts'
 import { SPARKS_MATERIALS, SPARKS_RESPONSIVE } from './docs/examples/sparks.ts'
-import { MODEL_LIBRARY, placeLibraryFiles } from './docs/examples/library.ts'
+import { libraryFilesOf, MODEL_LIBRARY, placeLibraryFiles } from './docs/examples/library.ts'
 import { modelScenes } from './docs/examples/models.ts'
 import { ROOT } from './engine.ts'
 import { heavyStep } from '#engine/scripts/native/heavy-lock.ts'
+import { gitPathsSync } from '#engine/scripts/git/git-paths.ts'
 import {
   compileFullCache,
   type FullCompile,
@@ -86,7 +87,7 @@ const example = (name: string): CookedScene => ({
 })
 
 /** An NVIDIA ORCA scene (`CREDITS.md`), from its glTF conversion of the release: millions of
- *  triangles admitted in 8 GB on 4 threads, which the deploy's runner holds. */
+ *  triangles admitted in 8 GB on 4 threads. */
 const orca = (name: string, download: Download): CookedScene => ({
   ...example(name),
   source: `../../../../.scenes/${download.file}`,
@@ -175,6 +176,11 @@ export const COOKED_SCENES: Record<string, CookedScene> = {
   },
 }
 
+/** The folder of every cache of `scenes`, under the root: what the build reads
+ *  (`scripts/docs/site.ts`) and the published caches hold (`publish-site-caches.ts`). */
+export const cacheFolders = (scenes = Object.values(COOKED_SCENES)) =>
+  scenes.map((scene) => `${scene.directory}/${cacheOf(scene)}`)
+
 /** The source folder of `scene`, absolute. */
 export const sourceOf = ({ directory }: CookedScene, root = ROOT) =>
   resolve(root, directory, 'source')
@@ -207,12 +213,10 @@ export function isCookedManifest(manifest: string, root = ROOT): boolean {
  *  read, so a file removed or renamed since, which no timestamp shows, makes it stale. */
 const stampPath = (scene: CookedScene, root = ROOT) =>
   resolve(root, scene.directory, cacheOf(scene), 'compiled-with.json')
-const stampOf = (scene: CookedScene, root = ROOT) => {
-  const { source, simplification = 'none', hlod, download } = scene
+/** The fields of the stamp of `scene` but the compiler's hash, `files` naming its sources. */
+const stampFields = (scene: CookedScene, files: readonly string[]) => {
+  const { source, simplification = 'none', hlod } = scene
   const { temporalAntialiasing, responsive, materials, lightmapBake, partition = {} } = scene
-  const files = download
-    ? [download.sha256]
-    : readdirSync(sourceOf(scene, root), { recursive: true }).map(String).sort()
   // The HLOD as the compiler reads it, absent for a scene naming none: its stamp is unchanged.
   const wire = hlod === undefined ? undefined : resolveHlod(hlod)
   // The temporal anti-aliasing options likewise, each absent for a scene naming none.
@@ -221,7 +225,7 @@ const stampOf = (scene: CookedScene, root = ROOT) => {
   const baked = lightmapBakeJob.fields({ lightmapBake })
   // The partition's grids likewise, absent for a scene naming none.
   const grids = partitionJobFields(partition)
-  return JSON.stringify({
+  return {
     source,
     simplification,
     budget: TRIANGLE_BUDGET,
@@ -230,8 +234,41 @@ const stampOf = (scene: CookedScene, root = ROOT) => {
     ...named,
     ...baked,
     ...grids,
-    implementation: compilerIdentity(),
-  })
+  }
+}
+/** Hidden files (`.DS_Store`) are left out, as the model library leaves them: a Finder's on the
+ *  cook's Mac would make a downloaded cache stale in the deploy's checkout. */
+const stampOf = (scene: CookedScene, root = ROOT) => {
+  const files = scene.download
+    ? [scene.download.sha256]
+    : readdirSync(sourceOf(scene, root), { recursive: true })
+        .map(String)
+        .filter((path) => !path.split(sep).some((name) => name.startsWith('.')))
+        .sort()
+  return JSON.stringify({ ...stampFields(scene, files), implementation: compilerIdentity() })
+}
+
+/** What the cache of `scene` is compiled from, the same on every machine: its stamp without the
+ *  compiler's hash, each source file named with the sha256 of its bytes; a downloaded source by its
+ *  declared sha256. The source files are those a clean checkout holds once the library is placed:
+ *  the ones git tracks in the source folder and the model library's it serves (`LIBRARY_FILES`),
+ *  read in the library, so neither a file git ignores nor the placing itself moves it. The key of
+ *  the published caches hashes it (`publish-site-caches.ts`). */
+export function sourcePrint(scene: CookedScene, root = ROOT): string {
+  if (scene.download) return JSON.stringify(stampFields(scene, [scene.download.sha256]))
+  // Asked from the root: a source folder only the library fills is not there before its placing.
+  const folder = `${scene.directory}/source/`,
+    library = resolve(root, MODEL_LIBRARY)
+  const files = new Map(
+    gitPathsSync(['ls-files', '-z', '--', folder], root).map((path) => [
+      path.slice(folder.length),
+      resolve(root, path),
+    ]),
+  )
+  for (const [path, file] of Object.entries(libraryFilesOf(basename(scene.directory), library)))
+    files.set(path, resolve(library, file))
+  const named = [...files.keys()].sort().map((path) => `${path} ${sha256Of(files.get(path)!)}`)
+  return JSON.stringify(stampFields(scene, named))
 }
 
 /** The sha256 of the file at `path`, read a chunk at a time: a source may pass a gigabyte. */
@@ -337,8 +374,9 @@ export function compileSiteCaches(required = true, scenes = Object.values(COOKED
     requireNativeCompiler()
   } catch (error) {
     if (required) throw error
-    const names = stale.map((scene) => `${scene.directory}/${cacheOf(scene)}`).join(', ')
-    console.warn(`Scene caches not compiled (${(error as Error).message}): ${names}.`)
+    console.warn(
+      `Scene caches not compiled (${(error as Error).message}): ${cacheFolders(stale).join(', ')}.`,
+    )
     return
   }
   // Only a real compilation is a heavy step: a fresh check never waits for another worktree's.

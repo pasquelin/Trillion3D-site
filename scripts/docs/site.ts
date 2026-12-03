@@ -9,7 +9,7 @@ import { basename, dirname, extname, relative, resolve } from 'node:path'
 import { API_FILES, API_SOURCES, generateApiFiles } from '../generate-api-reference.ts'
 import { ROOT } from '../engine.ts'
 import { gitPathsSync } from '#engine/scripts/git/git-paths.ts'
-import { cacheOf, COOKED_SCENES, compileSiteCaches } from '../site-caches.ts'
+import { cacheFolders, COOKED_SCENES, compileSiteCaches } from '../site-caches.ts'
 import { MODEL_LIBRARY, PLACED_LIST } from './examples/library.ts'
 import { writtenEntries } from '../../site/app/examples/list.ts'
 import { copyChanged } from './copy-changed.ts'
@@ -120,7 +120,7 @@ export const SITE_STEPS: readonly SiteStep[] = [
     name: 'caches',
     // The model library too: its files are placed in the sources they serve (`LIBRARY_FILES`).
     reads: [...new Set(scenes.map(({ directory }) => `${directory}/source`)), MODEL_LIBRARY],
-    writes: scenes.map((scene) => `${scene.directory}/${cacheOf(scene)}`),
+    writes: cacheFolders(scenes),
     run: () => compileSiteCaches(false),
   },
   {
