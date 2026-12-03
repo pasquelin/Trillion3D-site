@@ -16,7 +16,7 @@ import {
   statSync,
   writeFileSync,
 } from 'node:fs'
-import { basename, relative, resolve } from 'node:path'
+import { basename, resolve } from 'node:path'
 import { firstNewer } from '#engine/packages/sdk-node/src/compiler/freshness.mts'
 import { resolveHlod } from '#engine/packages/sdk-core/src/contracts/hlodOptions.ts'
 import { materialJob } from '#engine/packages/sdk-core/src/contracts/materialOptions.ts'
@@ -28,11 +28,11 @@ import { HAMLETS_HLOD } from './docs/examples/hamlets.ts'
 import { ISLAND_HLOD, ISLAND_PARTITION } from './docs/examples/island-world.ts'
 import { ROOM_BAKE, ROOM_BAKE_COARSE } from './docs/examples/room-lit-in-advance.ts'
 import { SPARKS_MATERIALS, SPARKS_RESPONSIVE } from './docs/examples/sparks.ts'
-import { MODEL_LIBRARY, placeLibraryFiles } from './docs/examples/library.ts'
+import { libraryFilesOf, MODEL_LIBRARY, placeLibraryFiles } from './docs/examples/library.ts'
 import { modelScenes } from './docs/examples/models.ts'
 import { ROOT } from './engine.ts'
 import { heavyStep } from '#engine/scripts/native/heavy-lock.ts'
-import { filesUnder, posixPath } from '#engine/scripts/git/repository-files.ts'
+import { gitPathsSync } from '#engine/scripts/git/git-paths.ts'
 import {
   compileFullCache,
   type FullCompile,
@@ -188,7 +188,7 @@ export const sourceOf = ({ directory }: CookedScene, root = ROOT) =>
 /** Places in the source folder of `scene` the model library's files it serves (`LIBRARY_FILES`),
  *  listed in the scene's git ignore file: before its stamp, its freshness or its cook reads the
  *  folder. */
-export const placeLibrary = (scene: CookedScene) =>
+const placeLibrary = (scene: CookedScene) =>
   placeLibraryFiles(basename(scene.directory), sourceOf(scene), resolve(ROOT, MODEL_LIBRARY))
 
 /** The cooked scene whose cache holds `manifest`, a path under `site/`; none for another file. */
@@ -244,17 +244,22 @@ const stampOf = (scene: CookedScene, root = ROOT) => {
 }
 
 /** What the cache of `scene` is compiled from, the same on every machine: its stamp without the
- *  compiler's hash, each source file named with the sha256 of its bytes, hidden ones (`.DS_Store`)
- *  left out as the model library leaves them; a downloaded source by its declared sha256. The key
- *  of the published caches hashes it (`publish-site-caches.ts`). */
+ *  compiler's hash, each source file named with the sha256 of its bytes; a downloaded source by its
+ *  declared sha256. The source files are those a clean checkout holds once the library is placed:
+ *  the ones git tracks in the source folder and the model library's it serves (`LIBRARY_FILES`),
+ *  read in the library, so neither a file git ignores nor the placing itself moves it. The key of
+ *  the published caches hashes it (`publish-site-caches.ts`). */
 export function sourcePrint(scene: CookedScene, root = ROOT): string {
   if (scene.download) return JSON.stringify(stampFields(scene, [scene.download.sha256]))
-  const folder = sourceOf(scene, root)
-  const files = filesUnder(folder, (_, name) => name.startsWith('.'))
-    .map((path) => posixPath(relative(folder, path)))
-    .sort()
-    .map((path) => `${path} ${sha256Of(resolve(folder, path))}`)
-  return JSON.stringify(stampFields(scene, files))
+  const folder = sourceOf(scene, root),
+    library = resolve(root, MODEL_LIBRARY)
+  const files = new Map(
+    gitPathsSync(['ls-files', '-z'], folder).map((path) => [path, resolve(folder, path)]),
+  )
+  for (const [path, file] of Object.entries(libraryFilesOf(basename(scene.directory), library)))
+    files.set(path, resolve(library, file))
+  const named = [...files.keys()].sort().map((path) => `${path} ${sha256Of(files.get(path)!)}`)
+  return JSON.stringify(stampFields(scene, named))
 }
 
 /** The sha256 of the file at `path`, read a chunk at a time: a source may pass a gigabyte. */

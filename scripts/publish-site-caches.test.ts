@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
@@ -22,6 +23,9 @@ test('the caches key is stable, and moves with the engine pin and with any scene
   source('one', 'geometry.gltf', '{"asset":{}}')
   source('one', 'textures/wall.png', 'pixels')
   source('two', 'geometry.gltf', '{"asset":{"version":"2.0"}}')
+  // The sources a clean checkout holds are those git tracks.
+  execFileSync('git', ['init', '-q'], { cwd: root })
+  execFileSync('git', ['add', 'scenes'], { cwd: root })
   const scene = (name: string): CookedScene => ({
     directory: `scenes/${name}`,
     source: 'source',
@@ -35,7 +39,8 @@ test('the caches key is stable, and moves with the engine pin and with any scene
   assert.equal(releaseTag(key), `site-caches-${key.slice(0, 12)}`)
 
   source('one', '.DS_Store', 'Finder')
-  assert.equal(cachesKey(scenes, root), key, 'a hidden file is not a source')
+  source('one', 'textures/stray.png', 'left over')
+  assert.equal(cachesKey(scenes, root), key, 'a file git does not track is not a source')
 
   pin('b'.repeat(40))
   assert.notEqual(cachesKey(scenes, root), key, 'another engine pin')
