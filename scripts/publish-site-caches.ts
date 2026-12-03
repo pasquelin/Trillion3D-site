@@ -22,9 +22,10 @@ import {
   compileSiteCaches,
   type CookedScene,
   isStale,
-  placeLibrary,
   sourcePrint,
 } from './site-caches.ts'
+import { MODEL_LIBRARY } from './docs/examples/library.ts'
+import { requireNativeCompiler } from './native-compiler.ts'
 
 /** The releases of the published caches, each `RELEASE_PREFIX` and the start of its key. */
 const RELEASE_PREFIX = 'site-caches-'
@@ -59,30 +60,24 @@ export function cachesKey(
 /** The release holding the caches of `key`. */
 export const releaseTag = (key: string) => `${RELEASE_PREFIX}${key.slice(0, 12)}`
 
-/** The key of the caches of this checkout, the model library placed in the sources first, as the
- *  cook and the build place it. */
-function currentKey(): string {
-  for (const scene of Object.values(COOKED_SCENES)) placeLibrary(scene)
-  return cachesKey()
-}
-
 /** Runs `command`, its output shown; throws unless it succeeds. */
 const run = (command: string, args: readonly string[], env?: NodeJS.ProcessEnv) =>
   runChecked(command, args, { cwd: ROOT, stdio: 'inherit', env })
 
-/** Packs `folders`, under the root, into the parts of `ARCHIVE` in `out`: no macOS metadata nor
- *  extended attributes, which the runner's tar does not read. */
+/** Packs `folders`, under the root, into the parts of `ARCHIVE` in `out`, with macOS's bsdtar: no
+ *  AppleDouble `._` files, extended attributes, ACLs nor file flags, which the runner's GNU tar
+ *  would extract as files or warn about. */
 function pack(folders: readonly string[], out: string): string[] {
   run(
     'bash',
     [
       '-c',
-      'set -euo pipefail; out=$1; shift; tar --no-xattrs -cf - "$@" | zstd -T0 -q | split -a 3 -b "$PART_SIZE" - "$out"',
+      'set -euo pipefail; out=$1; shift; bsdtar --no-mac-metadata --no-xattrs --no-acls --no-fflags -cf - "$@" | zstd -T0 -q | split -a 3 -b "$PART_SIZE" - "$out"',
       'pack',
       resolve(out, `${ARCHIVE}.`),
       ...folders,
     ],
-    { ...process.env, COPYFILE_DISABLE: '1', PART_SIZE },
+    { ...process.env, PART_SIZE },
   )
   return readdirSync(out)
     .filter((name) => name.startsWith(`${ARCHIVE}.`))
@@ -93,9 +88,12 @@ function pack(folders: readonly string[], out: string): string[] {
 /** Cooks the stale caches, then publishes them all under their key and deletes the older
  *  releases but the previous one; a failed cook throws before anything is sent. */
 function publish(): void {
-  for (const tool of ['gh', 'zstd'])
+  for (const tool of ['gh', 'zstd', 'bsdtar'])
     if (spawnSync(tool, ['--version'], { stdio: 'ignore' }).status !== 0)
       throw new Error(`${tool} is required to publish the scene caches.`)
+  // Without the compiler a cache cooked by the engine of another pin looks fresh, its stamp read
+  // without the compiler's hash (`isStale`), and would be published under this pin's key.
+  requireNativeCompiler()
   const manifest = manifestOf(ROOT)
   const repository = /github\.com\/([^/]+\/[^/.]+)/.exec(manifest.repository.url)?.[1]
   if (!repository) throw new Error('package.json names no GitHub repository.')
@@ -103,7 +101,10 @@ function publish(): void {
   // Uncommitted sources or options, which the commit pushed will not hold, give the deploy
   // another key.
   const directories = [...new Set(scenes.map(({ directory }) => directory))]
-  const dirty = git(ROOT, 'status', '--porcelain', '--', 'package.json', 'scripts', ...directories)
+  const dirty = git(
+    ...[ROOT, 'status', '--porcelain', '--', 'package.json', 'scripts', MODEL_LIBRARY],
+    ...directories,
+  )
   if (dirty) throw new Error(`Commit the scene sources and scripts first:\n${dirty}`)
 
   const out = resolve(ROOT, '.worktrees/logs', 'site-caches')
@@ -112,7 +113,6 @@ function publish(): void {
   try {
     // The cook and the pack are heavy; the upload, network only, leaves the lock to others.
     const { key, parts } = heavyStep('publish:caches', () => {
-      // The cook places the model library in the sources, which the key reads.
       compileSiteCaches(true)
       const stale = scenes.filter((scene) => isStale(scene))
       if (stale.length)
@@ -132,10 +132,19 @@ function upload(repository: string, commit: string, key: string, parts: readonly
   const tag = releaseTag(key),
     repo = ['--repo', repository]
   console.log(`Scene caches key ${key}, release ${tag}, ${parts.length} parts.`)
-  // Published again from nothing: a release of this key holds the same caches, or the part of them
-  // an interrupted upload left.
-  if (spawnSync('gh', ['release', 'view', tag, ...repo], { stdio: 'ignore' }).status === 0)
-    run('gh', ['release', 'delete', tag, '--yes', '--cleanup-tag', ...repo])
+  // Published again from nothing: a release of this key holds the same caches, or, a draft with no
+  // tag yet, the part of them an interrupted upload left.
+  const draft = spawnSync(
+    'gh',
+    ['release', 'view', tag, '--json', 'isDraft', '--jq', '.isDraft', ...repo],
+    { encoding: 'utf8' },
+  )
+  if (draft.status === 0)
+    run('gh', [
+      ...['release', 'delete', tag, '--yes'],
+      ...(draft.stdout.trim() === 'true' ? [] : ['--cleanup-tag']),
+      ...repo,
+    ])
   // A draft until every part is up: the deploy, which sees no draft, never reads half of it.
   const notes =
     `The scene caches of the site for the engine at ${commit}, ` +
@@ -170,8 +179,8 @@ function upload(repository: string, commit: string, key: string, parts: readonly
 
 if (import.meta.filename === process.argv[1]) {
   const [flag] = process.argv.slice(2)
-  if (flag === '--key') console.log(currentKey())
-  else if (flag === '--tag') console.log(releaseTag(currentKey()))
+  if (flag === '--key') console.log(cachesKey())
+  else if (flag === '--tag') console.log(releaseTag(cachesKey()))
   else if (flag === undefined) publish()
   else throw new Error(`Unknown option ${flag}: --key, --tag or none.`)
 }
