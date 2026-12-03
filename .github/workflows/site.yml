@@ -54,14 +54,19 @@ jobs:
         run: |
           set -o pipefail
           tag=$(node scripts/publish-site-caches.ts --tag)
-          parts=$(gh release view "$tag" --json assets --jq '.assets[].name' | sort) || parts=""
+          # The archive's parts, `site-caches.tar.zst.aaa`, `.aab`…, in their order.
+          parts=$(gh release view "$tag" --json assets \
+            --jq '.assets[].name | select(startswith("site-caches.tar.zst."))' | sort) || parts=""
           if [ -z "$parts" ]; then
             echo "::error::The scene caches for this engine pin and these scenes are not published (release $tag is missing). On a Mac with a GPU, run 'pnpm run publish:caches' on this commit, then run the deploy again."
             exit 1
           fi
           echo "Release $tag:" $parts
-          for part in $parts; do gh release download "$tag" --pattern "$part" --output -; done |
-            zstd -dc | tar -xmf -
+          # A part that fails to download stops the stream, rather than leaving a hole zstd might
+          # only find at the end.
+          for part in $parts; do
+            gh release download "$tag" --pattern "$part" --output - || exit 1
+          done | zstd -dc | tar -xmf -
       # Styles, demo maths, browser engine, workers, portal, API files, scene caches and statics;
       # `--published` adds the audience measurement, which no pull request or local build carries.
       - if: steps.plan.outputs.deploy == 'true'
