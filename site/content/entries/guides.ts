@@ -35,6 +35,24 @@ export const GUIDES: EntryFrame[] = [
     ...GUIDE,
     id: 'entry-points-and-typescript',
   },
+  // What a world waits for: `prepareEngine`, `world.loading` and `world.onLoading`, the
+  // `loadingIndicator` option, the loading words (`LOADING_WORDS`, `setLoadingWords`).
+  {
+    ...GUIDE,
+    id: 'loading',
+  },
+  // Engine modules: `world.modules` (`set`, `clear`, `state`, `list`, the editor's word), who wins,
+  // and the files a host may leave out.
+  {
+    ...GUIDE,
+    id: 'engine-modules',
+  },
+  // Quality presets (`world.quality.preset`, the groups' levels and bounds) and the hardware
+  // benchmark module (`world.quality.benchmark`, `world.quality.hardware`).
+  {
+    ...GUIDE,
+    id: 'quality-presets-and-benchmark',
+  },
   // How a scene is built from the families: geometry, material, object, light, camera,
   // texture/loader, helper, buffer, constants; the API and naming rules.
   {
