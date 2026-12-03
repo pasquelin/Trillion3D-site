@@ -139,8 +139,9 @@ push to `main`, on the Mac with its GPU:
 pnpm run publish:caches   # cook, pack, upload under the new key; keep only it and the previous
 ```
 
-A heavy job: one at a time, under the engine's heavy-step lock; it refuses uncommitted scene
-sources and uploads nothing if a cook fails. `node scripts/publish-site-caches.ts --key` (or
+A heavy job: one at a time, under the engine's heavy-step lock. It refuses uncommitted scene
+sources, an `.engine/` other than the pin and a missing native compiler, uploads nothing if a cook
+fails, and does nothing when the key is published already. `node scripts/publish-site-caches.ts --key` (or
 `--tag`) prints the key (or its release) and cooks nothing. The deploy computes the same key; when
 its release is missing it fails at once with the command to run.
 

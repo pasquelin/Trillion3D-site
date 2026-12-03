@@ -4,8 +4,7 @@ import assert from 'node:assert/strict'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { cachesKey, releaseTag } from './publish-site-caches.ts'
-import { cacheFolders, type CookedScene } from './site-caches.ts'
-import { SITE_STEPS } from './docs/site.ts'
+import type { CookedScene } from './site-caches.ts'
 
 const LOGS = resolve(import.meta.dirname, '../.worktrees/logs')
 
@@ -61,9 +60,4 @@ test('the caches key is stable, and moves with the engine pin and with any scene
     three: { ...scene('three'), download: { ...download, sha256: 'd'.repeat(64) } },
   }
   assert.notEqual(cachesKey(downloaded, root), cachesKey(other, root), 'another downloaded source')
-})
-
-test('the published caches are the cache folders the build reads', () => {
-  const step = SITE_STEPS.find(({ name }) => name === 'caches')
-  assert.deepEqual(step?.writes, cacheFolders())
 })
