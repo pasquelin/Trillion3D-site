@@ -13,7 +13,7 @@ import { axisAngleQuaternion } from '#engine/packages/math/src/quaternion/quater
 import { formatNumber } from '../../demos/kit.ts'
 import { ease, mix } from './opening.ts'
 import { matcapBall } from './painted.ts'
-import { valueNoise } from './random.ts'
+import { latticeHash, tiledNoise, valueNoise } from './random.ts'
 
 type Look = Parameters<typeof matcapBall>[1]
 
@@ -74,6 +74,38 @@ test('valueNoise blends with math.lerp, the formula it wrote before', () => {
   }
   const noise = valueNoise({ math })
   assert.ok(Math.abs(noise(0.3, 0.7, 0.2, 1)) <= 1)
+})
+
+test('latticeHash and tiledNoise give the numbers the pages painted with their own copies', () => {
+  const hash = (i: number, j: number, seed?: number) => {
+    let h = Math.imul(i, 374761393) ^ Math.imul(j, 668265263)
+    if (seed !== undefined) h ^= Math.imul(seed + 1, 1597334677)
+    h = Math.imul(h ^ (h >>> 13), 1274126177)
+    return ((h ^ (h >>> 16)) >>> 0) / 4294967296
+  }
+  const tiled = (x: number, y: number, period: number, seed: number) => {
+    const i = Math.floor(x),
+      j = Math.floor(y),
+      u = ease.smooth(x - i),
+      v = ease.smooth(y - j)
+    const at = (a: number, b: number) =>
+      hash(((a % period) + period) % period, ((b % period) + period) % period, seed)
+    return math.lerp(
+      math.lerp(at(i, j), at(i + 1, j), u),
+      math.lerp(at(i, j + 1), at(i + 1, j + 1), u),
+      v,
+    )
+  }
+  const noise = tiledNoise({ math })
+  for (let i = 1; i <= HALTON_SWEEP; i++) {
+    const [a, b] = [
+      Math.round(haltonSpan(i, 2, -1e6, 1e6)),
+      Math.round(haltonSpan(i, 3, -1e6, 1e6)),
+    ]
+    assert.ok(Object.is(latticeHash(a, b), hash(a, b)), `point ${a} ${b}`)
+    const [x, y, seed] = [haltonSpan(i, 5, -40, 40), haltonSpan(i, 7, -40, 40), i % 7]
+    assert.ok(Object.is(noise(x, y, 16, seed), tiled(x, y, 16, seed)), `sweep ${i}`)
+  }
 })
 
 test("the kit's mix blends by math.lerp, the formula it wrote before, number for number", () => {
