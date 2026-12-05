@@ -1,5 +1,6 @@
 /** A ZIP archive written in one piece: each file deflated (`CompressionStream`, in the page as in
  *  Node), stored when that is no smaller, its date a fixed one. */
+import { crc32 } from '#engine/packages/sdk-core/src/runtime/crc32.ts'
 import { concat, encodeText, littleEndian } from './bytes.ts'
 
 /** A file of the archive: its path in it, `/`-separated, and its bytes. */
@@ -11,20 +12,6 @@ export interface ZipEntry {
 /** 2026-01-01 00:00, as MS-DOS writes a time and a date: every entry's. */
 const DOS_TIME = 0,
   DOS_DATE = ((2026 - 1980) << 9) | (1 << 5) | 1
-
-/** The CRC-32 table of the polynomial ZIP names (0xEDB88320, reflected). */
-const CRC_TABLE = Uint32Array.from({ length: 256 }, (_, n) => {
-  let c = n
-  for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1
-  return c >>> 0
-})
-
-/** The CRC-32 of `bytes`. */
-function crc32(bytes: Uint8Array) {
-  let c = 0xffffffff
-  for (const byte of bytes) c = CRC_TABLE[(c ^ byte) & 0xff] ^ (c >>> 8)
-  return (c ^ 0xffffffff) >>> 0
-}
 
 /** `bytes` deflated, raw, as ZIP's method 8 holds them. */
 async function deflate(bytes: Uint8Array): Promise<Uint8Array> {
