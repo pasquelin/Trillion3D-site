@@ -17,3 +17,10 @@ export const LANGUAGE_META = Object.fromEntries(
     readJsonFolder<{ meta: LanguageMeta }>(new URL('../../i18n/', import.meta.url), /^(.+)\.json$/),
   ).map(([code, { meta }]) => [code, meta]),
 )
+
+/** The languages written right to left, by code: those whose dictionary's `meta.rtl` says so. The
+ *  examples' documents mirror in them (`site/examples/kit/words.ts`) as the portal does
+ *  (`useRoute`). */
+export const RIGHT_TO_LEFT = Object.entries(LANGUAGE_META)
+  .filter(([, { rtl }]) => rtl)
+  .map(([code]) => code)
