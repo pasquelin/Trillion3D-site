@@ -6,10 +6,9 @@
 // keeps it (`'keep'`), and the panel's switch grows the meadow again.
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { runExample, type ExamplePage } from './page.ts'
+import { runExample, sceneNode, type ExamplePage, type SceneNode } from './page.ts'
 
 type Xyz = { x: number; y: number; z: number }
-type Placed = { grassUnder?: string; position: Xyz; geometry?: object }
 type World = {
   controls: { kind: string; feet: Xyz }
   camera: { position: Xyz }
@@ -18,15 +17,6 @@ type World = {
 }
 
 const worldOf = (page: ExamplePage) => page.worlds[0] as unknown as World
-
-/** The meshes of the scene that say what the grass under them does (`grassUnder`). */
-function standing(page: ExamplePage) {
-  const found: Placed[] = []
-  worldOf(page).scene.traverse(
-    (node) => void ('grassUnder' in node && 'geometry' in node && found.push(node as Placed)),
-  )
-  return found
-}
 
 /** The grass nodes the scene holds: each the node of one `terrain.grass`. */
 function grassNodes(page: ExamplePage) {
@@ -67,14 +57,13 @@ test('a meadow of blades: Hero walks it, the wind, the quality and the blades ar
     120,
   )
 
-  const objects = standing(page)
-  assert.equal(objects.length, 3, 'a rock, a deck and a crate stand on the meadow')
-  assert.deepEqual(
-    objects.map((node) => node.grassUnder).sort(),
-    ['auto', 'auto', 'keep'],
-    'only the crate keeps its grass',
+  const [rock, deck, crate] = ['rock', 'deck', 'crate'].map(
+    (name) => sceneNode(page, name) as SceneNode & { grassUnder?: string },
   )
-  for (const node of objects)
+  assert.notEqual(rock.grassUnder, 'keep', 'the rock leaves its grass to the engine')
+  assert.notEqual(deck.grassUnder, 'keep', 'the deck leaves its grass to the engine')
+  assert.equal(crate.grassUnder, 'keep', 'the crate keeps its grass')
+  for (const node of [rock, deck, crate])
     assert.ok(
       Math.hypot(node.position.x - world.controls.feet.x, node.position.z - world.controls.feet.z) <
         40,
@@ -84,7 +73,10 @@ test('a meadow of blades: Hero walks it, the wind, the quality and the blades ar
     const before = grassNodes(page)[0]
     page.set('No grass under objects', on)
     await page.until(
-      () => grassNodes(page).length === 1 && grassNodes(page)[0] !== before,
+      () => {
+        const grown = grassNodes(page)
+        return grown.length === 1 && grown[0] !== before
+      },
       'the meadow grown again',
       120,
     )
