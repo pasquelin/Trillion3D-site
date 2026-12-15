@@ -18,12 +18,16 @@ type World = {
 
 const worldOf = (page: ExamplePage) => page.worlds[0] as unknown as World
 
-/** The grass nodes the scene holds: each the node of one `terrain.grass`. */
-function grassNodes(page: ExamplePage) {
-  const found: object[] = []
-  worldOf(page).scene.traverse((node) => void ('grass' in node && node.grass && found.push(node)))
+/** The scene's nodes that pass `test`. */
+function nodesWhere<Node extends object>(page: ExamplePage, test: (node: object) => boolean) {
+  const found: Node[] = []
+  worldOf(page).scene.traverse((node) => void (test(node) && found.push(node as Node)))
   return found
 }
+
+/** The grass nodes the scene holds: each the node of one `terrain.grass`. */
+const grassNodes = (page: ExamplePage) =>
+  nodesWhere(page, (node) => 'grass' in node && !!node.grass)
 
 test('a meadow of blades: Hero walks it, the wind, the quality and the blades are set', async (t) => {
   const page = await runExample('a-meadow-in-the-wind')
@@ -63,9 +67,9 @@ test('a meadow of blades: Hero walks it, the wind, the quality and the blades ar
   assert.equal(rock.grassUnder, 'auto', 'the rock leaves its grass to the engine')
   assert.equal(deck.grassUnder, 'auto', 'the deck leaves its grass to the engine')
   assert.equal(crate.grassUnder, 'keep', 'the crate keeps its grass')
-  const posts: { grassUnder?: string }[] = []
-  worldOf(page).scene.traverse(
-    (node) => void ('name' in node && node.name === 'deck-post' && posts.push(node)),
+  const posts = nodesWhere<{ grassUnder?: string }>(
+    page,
+    (node) => 'name' in node && node.name === 'deck-post',
   )
   assert.equal(posts.length, 6, 'the deck stands on six posts')
   assert.ok(
@@ -74,8 +78,7 @@ test('a meadow of blades: Hero walks it, the wind, the quality and the blades ar
   )
   for (const node of [rock, deck, crate])
     assert.ok(
-      Math.hypot(node.position.x - world.controls.feet.x, node.position.z - world.controls.feet.z) <
-        40,
+      Math.hypot(node.position.x - start.x, node.position.z - start.z) < 40,
       'near the start',
     )
   for (const on of [false, true]) {
