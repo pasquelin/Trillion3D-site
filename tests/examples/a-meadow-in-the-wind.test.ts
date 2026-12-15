@@ -1,12 +1,15 @@
 // The meadow in its page, on the mock device: Hero is handed to the character once its ground
 // stands and the autopilot walks it; the foliage quality and the wind's sliders write the world's
 // settings; a field of the blades grows a new grass in place of the old; the hour's presets move
-// the sun; the camera's choices hand the view to the free camera and back.
+// the sun; the camera's choices hand the view to the free camera and back; a rock and a deck of
+// planks leave the grass under them to the engine (`grassUnder` left at its `'auto'`), a crate
+// keeps it (`'keep'`), and the panel's switch grows the meadow again.
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { runExample, type ExamplePage } from './page.ts'
 
 type Xyz = { x: number; y: number; z: number }
+type Placed = { grassUnder?: string; position: Xyz; geometry?: object }
 type World = {
   controls: { kind: string; feet: Xyz }
   camera: { position: Xyz }
@@ -15,6 +18,15 @@ type World = {
 }
 
 const worldOf = (page: ExamplePage) => page.worlds[0] as unknown as World
+
+/** The meshes of the scene that say what the grass under them does (`grassUnder`). */
+function standing(page: ExamplePage) {
+  const found: Placed[] = []
+  worldOf(page).scene.traverse(
+    (node) => void ('grassUnder' in node && 'geometry' in node && found.push(node as Placed)),
+  )
+  return found
+}
 
 /** The grass nodes the scene holds: each the node of one `terrain.grass`. */
 function grassNodes(page: ExamplePage) {
@@ -54,6 +66,29 @@ test('a meadow of blades: Hero walks it, the wind, the quality and the blades ar
     'a new meadow in place of the old',
     120,
   )
+
+  const objects = standing(page)
+  assert.equal(objects.length, 3, 'a rock, a deck and a crate stand on the meadow')
+  assert.deepEqual(
+    objects.map((node) => node.grassUnder).sort(),
+    ['auto', 'auto', 'keep'],
+    'only the crate keeps its grass',
+  )
+  for (const node of objects)
+    assert.ok(
+      Math.hypot(node.position.x - world.controls.feet.x, node.position.z - world.controls.feet.z) <
+        40,
+      'near the start',
+    )
+  for (const on of [false, true]) {
+    const before = grassNodes(page)[0]
+    page.set('No grass under objects', on)
+    await page.until(
+      () => grassNodes(page).length === 1 && grassNodes(page)[0] !== before,
+      'the meadow grown again',
+      120,
+    )
+  }
 
   page.press('Noon')
   await page.frames(1)
