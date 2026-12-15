@@ -63,6 +63,15 @@ test('a meadow of blades: Hero walks it, the wind, the quality and the blades ar
   assert.equal(rock.grassUnder, 'auto', 'the rock leaves its grass to the engine')
   assert.equal(deck.grassUnder, 'auto', 'the deck leaves its grass to the engine')
   assert.equal(crate.grassUnder, 'keep', 'the crate keeps its grass')
+  const posts: { grassUnder?: string }[] = []
+  worldOf(page).scene.traverse(
+    (node) => void ('name' in node && node.name === 'deck-post' && posts.push(node)),
+  )
+  assert.equal(posts.length, 6, 'the deck stands on six posts')
+  assert.ok(
+    posts.every((post) => post.grassUnder === 'auto'),
+    'the posts leave their grass to the engine',
+  )
   for (const node of [rock, deck, crate])
     assert.ok(
       Math.hypot(node.position.x - world.controls.feet.x, node.position.z - world.controls.feet.z) <
