@@ -61,6 +61,20 @@ test('a meadow of blades: Hero walks it, the wind, the quality and the blades ar
     120,
   )
 
+  for (const [label, value] of [
+    ['Stays laid (s)', 4],
+    ['Wake gone by (s)', 7],
+    ['Laid down to', 0.5],
+  ] as const) {
+    const before = grassNodes(page)[0]
+    page.set(label, value)
+    await page.until(
+      () => grassNodes(page).length === 1 && grassNodes(page)[0] !== before,
+      `a new meadow for ${label}`,
+      120,
+    )
+  }
+
   const [rock, deck, crate] = ['rock', 'deck', 'crate'].map(
     (name) => sceneNode(page, name) as SceneNode & { grassUnder?: string },
   )
