@@ -1,0 +1,522 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>A meadow in the wind</title>
+    <meta name="thumbnail" content="6" />
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #9fb8d0;
+      }
+      canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+        touch-action: none;
+      }
+      p {
+        position: absolute;
+        bottom: 0;
+        margin: 0.5rem;
+        color: white;
+        font: 12px system-ui;
+      }
+      a {
+        color: inherit;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+    <p>
+      Hero © Alban Pasquelin —
+      <a href="https://polyformproject.org/licenses/noncommercial/1.0.0/">PolyForm Noncommercial 1.0.0</a>.
+    </p>
+    <script type="module">
+      import { animation, createWorld, light, material, math, terrain } from '../runtime/engine.js';
+      import { controls, readout, seeded, words } from '../runtime/kit.js';
+      const say = words();
+
+      // A MEADOW THE GPU GROWS BLADE BY BLADE, AND THE WIND THAT COMBS IT. The engine's grass
+      // (`terrain.grass`) given a variety of `blades` in place of a model: no copy placed on the
+      // CPU, every blade drawn by the GPU from the variety's fields where the terrain's grass layer
+      // is painted — its height, width, shape, colours and the way it takes the light, in real
+      // units —, bent by the world's one wind (`world.wind`). Hero walks through it; the engine
+      // lays the blades down under the character it drives. From the blade at your feet to the
+      // meadow on the horizon, the same blades: past their thinning distances they give way to the
+      // ground they grow on, coloured as they are.
+      const world = createWorld('view', { controls: 'none', physics: true });
+      world.exposure = 1.2;
+      world.camera.far = 6000;
+      // The engine's sky: the air scattering the sun below (its first sun) and its light, with a
+      // thin haze over the low ground that takes the sky's colour in the distance.
+      world.scene.sky = { atmosphere: true, sun: false, skyLight: true, clouds: false, heightFog: { baseDensity: 0.0016, falloff: 0.012 } };
+      const sun = light.directional({ color: '#fff1dc', intensity: 7, mobility: 'movable', castShadow: true, atmosphereSunIndex: 0 });
+      world.scene.add(sun);
+
+      // ── THE LAND: 16 × 16 components of 128 quads a metre apart, two kilometres a side: a broad
+      // meadow in the middle, rolling into higher hills toward the edges.
+      const COMPONENTS = 16,
+        GRAIN = 128,
+        SAMPLES = COMPONENTS * GRAIN + 1,
+        MIDDLE = (SAMPLES - 1) / 2;
+      const next = seeded(7),
+        lattice = Float32Array.from({ length: 256 * 256 }, () => next() * 2 - 1);
+      // Value noise at (x, z), from -1 to 1, and its octaves summed.
+      const noise = (x, z) => {
+        const i = Math.floor(x),
+          j = Math.floor(z),
+          fx = x - i,
+          fz = z - j;
+        const u = fx * fx * (3 - 2 * fx),
+          v = fz * fz * (3 - 2 * fz);
+        const row = (j & 255) << 8,
+          up = ((j + 1) & 255) << 8;
+        const a = lattice[row | (i & 255)],
+          b = lattice[row | ((i + 1) & 255)],
+          c = lattice[up | (i & 255)],
+          d = lattice[up | ((i + 1) & 255)];
+        return a + (b - a) * u + (c - a) * v + (a - b - c + d) * u * v;
+      };
+      const octaves = (x, z, count) => {
+        let sum = 0,
+          amplitude = 0.5;
+        for (let o = 0; o < count; o++) {
+          sum += amplitude * noise(x, z);
+          amplitude *= 0.5;
+          [x, z] = [1.6 * x - 1.2 * z + 17.1, 1.2 * x + 1.6 * z + 3.7];
+        }
+        return sum;
+      };
+      const smooth = (a, b, t) => {
+        const k = Math.min(1, Math.max(0, (t - a) / (b - a)));
+        return k * k * (3 - 2 * k);
+      };
+      const heights = new Float32Array(SAMPLES * SAMPLES);
+      for (let j = 0; j < SAMPLES; j++)
+        for (let i = 0; i < SAMPLES; i++) {
+          const hills = 8 + 70 * smooth(160, 900, Math.hypot(i - MIDDLE, j - MIDDLE));
+          heights[j * SAMPLES + i] = hills * octaves(i / 260, j / 260, 4) + 1.5 * octaves(i / 30 + 9, j / 30 + 4, 2);
+        }
+      const lowest = heights.reduce((low, h) => Math.min(low, h), Infinity);
+      for (let k = 0; k < heights.length; k++) heights[k] += 2 - lowest;
+
+      // Four painted layers: the grass the blades grow on, bare earth (the paths, a few bald
+      // patches), rock where the hills are steep, and `uncut` — painted 1 where the meadow grows
+      // its full height, low where it is mown or trodden: the blades read it as their
+      // `heightLayer`, its weight multiplying their height. It colours nothing.
+      const grassMatter = { name: 'grass', friction: 0.9, restitution: 0.1 };
+      const layers = [
+        { name: 'grass', physicalMaterial: grassMatter },
+        { name: 'earth', physicalMaterial: { name: 'earth', friction: 1.1, restitution: 0.02 } },
+        { name: 'rock', physicalMaterial: { name: 'rock', friction: 0.6, restitution: 0.45 } },
+        { name: 'uncut', physicalMaterial: grassMatter },
+      ];
+      const land = await terrain.create(world, { components: [COMPONENTS, COMPONENTS], grain: GRAIN, heights, layers });
+
+      // The ground: under the grass a dark green the far blades fade into, drifting toward straw
+      // in wide patches; brown earth; grey rock. The `uncut` layer's input is nothing, so it adds
+      // nothing to the mix.
+      const g = material.graph('surface');
+      const speckle = (scale, low, high, levels = 3) => g.noise({ scale, levels, outputMin: low, outputMax: high, turbulence: false });
+      const meadowGround = g.lerp(
+        g.lerp(g.constant(0.035, 0.065, 0.014), g.constant(0.06, 0.1, 0.022), speckle(0.3, 0, 1)),
+        g.constant(0.12, 0.11, 0.045),
+        g.saturate(speckle(0.012, -0.8, 0.6, 2)),
+      );
+      const earth = g.lerp(g.constant(0.09, 0.065, 0.04), g.constant(0.16, 0.12, 0.08), speckle(0.8, 0, 1));
+      const rock = g.multiply(g.constant(0.2, 0.19, 0.17), speckle(0.5, 0.6, 1.3));
+      g.output('baseColor', land.blendLayers(g, [meadowGround, earth, rock, g.constant(0, 0, 0)]));
+      g.output('roughness', land.blendLayers(g, [g.constant(0.95), g.constant(1), g.constant(0.8), g.constant(0)]));
+      land.material = material.meshStandard({ graph: g });
+
+      // The paint, written in bands of 128 rows. Two paths of trodden earth wind across the
+      // middle, their verges trodden short; a round lawn is mown to a tenth of the meadow's height
+      // east of the first; bald patches here and there; rock on the steep slopes.
+      const LAWN = [MIDDLE + 28, MIDDLE - 22],
+        LAWN_RADIUS = 22;
+      const pathAcross = (i, j) => {
+        const along = j - MIDDLE,
+          x = MIDDLE + 40 * Math.sin(along / 70) + 12 * Math.sin(along / 23),
+          slope = (40 / 70) * Math.cos(along / 70) + (12 / 23) * Math.cos(along / 23);
+        return Math.abs(i - x) / Math.hypot(1, slope);
+      };
+      const pathAlong = (i, j) => {
+        const along = i - MIDDLE,
+          z = MIDDLE + 80 + 30 * Math.sin(along / 85),
+          slope = (30 / 85) * Math.cos(along / 85);
+        return Math.abs(j - z) / Math.hypot(1, slope);
+      };
+      const heightAt = (i, j) => heights[Math.min(SAMPLES - 1, Math.max(0, j)) * SAMPLES + Math.min(SAMPLES - 1, Math.max(0, i))];
+      const BAND = 128;
+      for (let z0 = 0; z0 < SAMPLES; z0 += BAND) {
+        const depth = Math.min(BAND, SAMPLES - z0),
+          painted = layers.map(() => new Float32Array(SAMPLES * depth));
+        for (let row = 0; row < depth; row++)
+          for (let i = 0; i < SAMPLES; i++) {
+            const j = z0 + row,
+              k = row * SAMPLES + i;
+            const slope = Math.hypot(heightAt(i + 1, j) - heightAt(i - 1, j), heightAt(i, j + 1) - heightAt(i, j - 1)) / 2;
+            const rocky = smooth(0.6, 0.95, slope);
+            const path = Math.min(pathAcross(i, j), pathAlong(i, j));
+            const bald = 0.85 * smooth(0.36, 0.42, octaves(i / 14 + 31, j / 14 + 5, 2));
+            const bare = (1 - rocky) * Math.max(smooth(1.6, 0.6, path + 0.4 * noise(i / 3, j / 3)), bald);
+            const lawn = smooth(LAWN_RADIUS + 1.5, LAWN_RADIUS - 1.5, Math.hypot(i - LAWN[0], j - LAWN[1]) + 2 * noise(i / 9, j / 9));
+            painted[0][k] = 1 - rocky - bare;
+            painted[1][k] = bare;
+            painted[2][k] = rocky;
+            painted[3][k] = Math.min(0.25 + 0.75 * smooth(1, 4.5, path), 1 - 0.9 * lawn);
+          }
+        painted.forEach((weights, layer) => land.writeWeights(layer, { x: 0, z: z0, width: SAMPLES, depth }, weights));
+      }
+      const groundAt = (x, z) => {
+        const u = Math.min(SAMPLES - 1.001, Math.max(0, x)),
+          v = Math.min(SAMPLES - 1.001, Math.max(0, z));
+        const i = Math.floor(u),
+          j = Math.floor(v),
+          fu = u - i,
+          fv = v - j;
+        return (heightAt(i, j) * (1 - fu) + heightAt(i + 1, j) * fu) * (1 - fv) + (heightAt(i, j + 1) * (1 - fu) + heightAt(i + 1, j + 1) * fu) * fv;
+      };
+
+      // ── THE MEADOW: one variety of blades over the grass layer. The engine's defaults make the
+      // meadow; the page says only what tells this one — a meadow's height, 0.3 to 0.8 m, and the
+      // `uncut` layer shortening it on the lawn and the verges. Every field the panel moves off its
+      // default is given too. A grass keeps its fields frozen: a change grows a new one, the old
+      // let go once it stands. Where the panel starts: the engine's defaults (its colours written
+      // in sRGB, as the panel shows them), the height but the meadow's own.
+      const FIELDS = {
+        heightMin: 0.3, heightMax: 0.8, widthMin: 4, widthMax: 9,
+        tipTaper: 0.8, bend: 0.35, lean: 0.15, twist: 0.2, stiffness: 0.5, clumping: 0.3,
+        swellScale: 25, swellAmount: 0.3,
+        rootColor: '#30501d', tipColor: '#81a03c', dryColor: '#b3a265',
+        dryness: 0.1, drynessVariation: 0.3, colorVariation: 0.15, groundTint: 0.6,
+        roughness: 0.7, transmission: 0.5, opacity: 0.6, shadowDistance: 30,
+        density: 2500, startCullDistance: 60, endCullDistance: 100,
+      };
+      // A colour of the panel ('#rrggbb', sRGB) as the blades take it: linear red, green and blue.
+      const linear = (hex) => [1, 3, 5].map((at) => {
+        const c = parseInt(hex.slice(at, at + 2), 16) / 255;
+        return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+      });
+      const moved = (values, key) => values[key] !== FIELDS[key];
+      const varietyOf = (values) => {
+        const blades = { height: [Math.min(values.heightMin, values.heightMax), Math.max(values.heightMin, values.heightMax)] };
+        if (values.mown) blades.heightLayer = 'uncut';
+        if (moved(values, 'widthMin') || moved(values, 'widthMax'))
+          blades.width = [Math.min(values.widthMin, values.widthMax) / 1000, Math.max(values.widthMin, values.widthMax) / 1000];
+        for (const key of ['tipTaper', 'bend', 'lean', 'twist', 'stiffness', 'clumping', 'dryness', 'drynessVariation', 'colorVariation', 'groundTint', 'roughness', 'transmission', 'opacity', 'shadowDistance'])
+          if (moved(values, key)) blades[key] = values[key];
+        if (moved(values, 'swellScale') || moved(values, 'swellAmount')) blades.heightVariation = { scale: values.swellScale, amount: values.swellAmount };
+        for (const key of ['rootColor', 'tipColor', 'dryColor']) if (moved(values, key)) blades[key] = linear(values[key]);
+        const variety = { blades };
+        if (moved(values, 'density')) variety.density = values.density;
+        if (moved(values, 'startCullDistance') || moved(values, 'endCullDistance')) {
+          variety.startCullDistance = Math.min(values.startCullDistance, values.endCullDistance);
+          variety.endCullDistance = Math.max(values.startCullDistance, values.endCullDistance);
+        }
+        return variety;
+      };
+      let meadow = null,
+        asked = null,
+        growing = false;
+      const grow = async (variety) => {
+        asked = variety;
+        if (growing) return;
+        growing = true;
+        try {
+          while (asked) {
+            const fields = asked;
+            asked = null;
+            const before = meadow;
+            meadow = await terrain.grass(world, land, { layer: 'grass', varieties: [fields] });
+            before?.dispose();
+          }
+        } finally {
+          growing = false;
+        }
+      };
+
+      // ── THE SUN, over a summer day at 45° north: its height and bearing (from north, clockwise)
+      // from the hour. North is −z, east +x.
+      const LATITUDE = math.degToRad(45),
+        DECLINATION = math.degToRad(20);
+      const sunAt = (hour) => {
+        const angle = ((hour - 12) / 12) * Math.PI;
+        const up = Math.asin(Math.sin(LATITUDE) * Math.sin(DECLINATION) + Math.cos(LATITUDE) * Math.cos(DECLINATION) * Math.cos(angle));
+        const bearing = Math.atan2(-Math.sin(angle), Math.tan(DECLINATION) * Math.cos(LATITUDE) - Math.sin(LATITUDE) * Math.cos(angle));
+        return { up, bearing };
+      };
+      const HOURS = { noon: 13, goldenHour: 18.3, sunsetBacklit: 19.15, dawn: 5.2 };
+      let hour = HOURS.goldenHour;
+      const placeSun = () => {
+        const { up, bearing } = sunAt(hour);
+        sun.position.set(Math.cos(up) * Math.sin(bearing) * 100, Math.sin(up) * 100, -Math.cos(up) * Math.cos(bearing) * 100);
+        world.invalidate();
+      };
+      // Where the sun stands on the ground from a point: the way to look for the meadow against it.
+      const towardSun = () => {
+        const { bearing } = sunAt(hour);
+        return [Math.sin(bearing), -Math.cos(bearing)];
+      };
+
+      // ── HERO, the robot of Trillion3D, drawn where the character the engine drives stands
+      // (`world.controls.feet`), turned the way it walks, at its run's pace (2.4 m/s), its idle,
+      // walk and run blended by its speed across the ground.
+      const hero = await world.scene.load('../assets/examples/hero/cache/native/full/manifest.json');
+      const clips = Object.fromEntries(hero.animations.map((clip) => [clip.name, clip]));
+      for (const name of ['idle', 'walk', 'run']) if (!clips[name]) throw new Error(`Hero must keep its ${name}`);
+      const mixer = animation.createMixer(hero);
+      mixer.rootBone = 'Root';
+      // The graph reads the character's body while the engine drives one; under the free camera
+      // Hero stands where it was left, still.
+      const walking = () => world.controls.kind === 'character';
+      const STILL = { x: 0, y: 0, z: 0 };
+      const body = {
+        get velocity() {
+          return walking() ? world.controls.velocity : STILL;
+        },
+        get onGround() {
+          return !walking() || world.controls.onGround;
+        },
+      };
+      const across = () => Math.hypot(body.velocity.x, body.velocity.z);
+      await animation.graph(mixer, {
+        body,
+        parameters: { pace: () => Math.min(1, Math.max(0.3, across() / 0.8)) },
+        states: {
+          idle: { clip: clips.idle },
+          move: { blend: { x: 'speed', samples: [{ clip: clips.walk, x: 0.8 }, { clip: clips.run, x: 2.4 }] }, speedFrom: 'pace', rootMotion: true },
+        },
+        transitions: [
+          { from: 'idle', to: 'move', when: [{ param: 'speed', op: '>', value: 0.2 }], blend: 0.25 },
+          { from: 'move', to: 'idle', when: [{ param: 'speed', op: '<=', value: 0.2 }], blend: 0.25 },
+        ],
+      });
+      // Hero starts in the middle of the meadow; the body is handed to the engine once the ground
+      // under it is solid (a component's collision is built first, over frames).
+      const START = [MIDDLE, MIDDLE];
+      let waiting = true;
+      const feet = math.vector3(START[0], groundAt(...START), START[1]);
+      hero.position.copy(feet);
+      const EYE = 1.6;
+      const heroCamera = () => {
+        world.camera.position.set(feet.x, feet.y + EYE, feet.z);
+        world.controls.kind = 'character';
+        Object.assign(world.controls, { walkSpeed: 2.4, armLength: 4.5, armOffset: [0.5, 0.3, 0], armLag: true, armLagSpeed: 10 });
+        world.controls.input = piloting ? input : null;
+      };
+
+      // The autopilot: a ring of 30 m round the middle, crossing a path, the lawn's edge and the
+      // tall meadow, handed to the character in place of the keys (`world.controls.input`).
+      const input = { wishX: 0, wishZ: 0 };
+      const RING = 30;
+      let piloting = true;
+      const autopilot = () => {
+        piloting = !piloting;
+        if (walking()) world.controls.input = piloting ? input : null;
+      };
+
+      // ── THE CAMERA: Hero on an arm, or free (the engine's flying camera), set down at the
+      // blades' height, at a walker's eyes or high over the meadow, each looking toward the sun —
+      // the meadow against the light —, or swept fast and low round the middle. A pose flown away
+      // from is the free camera's: the panel says so, and the pose can be chosen again.
+      let view = 'hero',
+        posedAt = null;
+      const FLIGHT = { radius: 320, speed: 35, above: 3 };
+      let flown = 0,
+        flightHeight = 0;
+      // Each pose set down from Hero, toward the sun: how far behind, how high over the ground,
+      // and the point looked at — how far ahead, how high.
+      const POSES = { atGrass: [3, 0.15, 10, 0.4], eyeHeight: [6, 1.7, 40, 1], highOver: [140, 90, 60, 0] };
+      const setView = (next) => {
+        view = next;
+        // Hero's body is handed over once its ground is solid (`beforeFrame`).
+        if (next === 'hero') return void (waiting || heroCamera());
+        if (next === 'fastFlight') {
+          world.controls.kind = 'none';
+          flightHeight = groundAt(MIDDLE + Math.cos(flown) * FLIGHT.radius, MIDDLE + Math.sin(flown) * FLIGHT.radius) + FLIGHT.above;
+          return;
+        }
+        world.controls.kind = 'fly';
+        world.controls.movementSpeed = 6;
+        const pose = POSES[next];
+        if (!pose) return;
+        const [sx, sz] = towardSun(),
+          [back, up, ahead, aim] = pose;
+        const along = (d) => [feet.x + sx * d, feet.z + sz * d];
+        const [bx, bz] = along(-back),
+          [ax, az] = along(ahead);
+        world.camera.position.set(bx, groundAt(bx, bz) + up, bz);
+        world.camera.lookAt(ax, groundAt(ax, az) + aim, az);
+        const { x, y, z } = world.camera.position;
+        posedAt = { x, y, z };
+        world.invalidate();
+      };
+      const flownFromPose = () => {
+        const { x, y, z } = world.camera.position;
+        return POSES[view] && Math.hypot(x - posedAt.x, y - posedAt.y, z - posedAt.z) > 0.05;
+      };
+
+      // ── THE PANEL: the camera and the walk, the hour, the wind, the foliage quality, and every
+      // field of the blades. The wind's sliders and the foliage start where the engine stands and
+      // write only once moved.
+      const wind = world.wind;
+      const LEVELS = ['max', 'fine', 'balanced', 'smooth'];
+      const foliageNow = world.quality.get('foliage');
+      const panel = controls(
+        {
+          viewGroup: {
+            camera: ['hero', 'atGrass', 'eyeHeight', 'highOver', 'fastFlight', 'free'],
+            autopilot,
+          },
+          // A preset moves the hour's slider, which moves the sun.
+          lightGroup: {
+            hour: [4.5, 20, hour, 0.05],
+            noon: () => panel.set('hour', HOURS.noon, { onChange: true }),
+            goldenHour: () => panel.set('hour', HOURS.goldenHour, { onChange: true }),
+            sunsetBacklit: () => panel.set('hour', HOURS.sunsetBacklit, { onChange: true }),
+            dawn: () => panel.set('hour', HOURS.dawn, { onChange: true }),
+          },
+          windGroup: {
+            windDirection: [0, 360, wind.windDirection, 1],
+            windSpeed: [0, 20, wind.windSpeed, 0.5],
+            windGustStrength: [0, 1, wind.windGustStrength, 0.05],
+            windGustFrequency: [0, 2, wind.windGustFrequency, 0.05],
+            windScale: [5, 120, wind.windScale, 1],
+          },
+          qualityGroup: {
+            foliage: [foliageNow, ...LEVELS.filter((level) => level !== foliageNow)],
+          },
+          shapeGroup: {
+            heightMin: [0.02, 1.5, FIELDS.heightMin, 0.01],
+            heightMax: [0.02, 1.5, FIELDS.heightMax, 0.01],
+            mown: true,
+            widthMin: [1, 20, FIELDS.widthMin, 0.5],
+            widthMax: [1, 20, FIELDS.widthMax, 0.5],
+            tipTaper: [0, 1, FIELDS.tipTaper, 0.05],
+            bend: [0, 1, FIELDS.bend, 0.05],
+            lean: [0, 1, FIELDS.lean, 0.05],
+            twist: [0, 1, FIELDS.twist, 0.05],
+            stiffness: [0, 1, FIELDS.stiffness, 0.05],
+            clumping: [0, 1, FIELDS.clumping, 0.05],
+            swellScale: [1, 100, FIELDS.swellScale, 1],
+            swellAmount: [0, 1, FIELDS.swellAmount, 0.05],
+          },
+          colourGroup: {
+            rootColor: FIELDS.rootColor,
+            tipColor: FIELDS.tipColor,
+            dryColor: FIELDS.dryColor,
+            dryness: [0, 1, FIELDS.dryness, 0.05],
+            drynessVariation: [0, 1, FIELDS.drynessVariation, 0.05],
+            colorVariation: [0, 1, FIELDS.colorVariation, 0.05],
+            groundTint: [0, 1, FIELDS.groundTint, 0.05],
+          },
+          lightingGroup: {
+            roughness: [0, 1, FIELDS.roughness, 0.05],
+            transmission: [0, 1, FIELDS.transmission, 0.05],
+            opacity: [0, 1, FIELDS.opacity, 0.05],
+            shadowDistance: [0, 100, FIELDS.shadowDistance, 1],
+          },
+          spreadGroup: {
+            density: [250, 50000, FIELDS.density, 250],
+            startCullDistance: [5, 300, FIELDS.startCullDistance, 5],
+            endCullDistance: [5, 300, FIELDS.endCullDistance, 5],
+          },
+        },
+        (values, key) => {
+          if (key === undefined) return void grow(varietyOf(values));
+          if (key === 'camera') setView(values.camera);
+          else if (key === 'hour') setHour(values.hour);
+          else if (key.startsWith('wind')) world.wind = { [key]: values[key] };
+          else if (key === 'foliage') world.quality.set('foliage', values.foliage);
+          else if (key in FIELDS || key === 'mown') grow(varietyOf(values));
+          world.invalidate();
+        },
+      );
+      function setHour(next) {
+        hour = next;
+        placeSun();
+      }
+      placeSun();
+
+      // A walking key takes Hero back from the autopilot; P hands it over again.
+      addEventListener('keydown', (event) => {
+        if (event.repeat || event.metaKey || event.ctrlKey) return;
+        if (/^(Key[WASD]|Arrow)/.test(event.code) && piloting && view === 'hero') autopilot();
+        else if (event.code === 'KeyP') autopilot();
+      });
+
+      // ── EACH FRAME: Hero waits for its ground, then walks; the fast flight sweeps on.
+      world.camera.position.set(feet.x + 4, feet.y + EYE + 1, feet.z + 4);
+      world.camera.lookAt(feet.x, feet.y + 1, feet.z);
+      world.beforeFrame(({ delta }) => {
+        if (waiting) {
+          const cx = Math.floor(START[0] / GRAIN),
+            cz = Math.floor(START[1] / GRAIN);
+          if (land.levelOf(cx, cz) < 0) return;
+          waiting = false;
+          if (view === 'hero') heroCamera();
+        }
+        if (walking() && piloting) {
+          // Toward the ring, and along it anticlockwise.
+          const x = world.controls.feet.x - MIDDLE,
+            z = world.controls.feet.z - MIDDLE,
+            out = Math.hypot(x, z) || 1,
+            pull = (RING - out) / RING;
+          input.wishX = -z / out + (x / out) * pull;
+          input.wishZ = x / out + (z / out) * pull;
+        }
+        if (flownFromPose()) {
+          view = 'free';
+          panel.set('camera', 'free', { onChange: false });
+        }
+        if (view === 'fastFlight') {
+          flown += (FLIGHT.speed * Math.min(delta, 0.1)) / FLIGHT.radius;
+          const x = MIDDLE + Math.cos(flown) * FLIGHT.radius,
+            z = MIDDLE + Math.sin(flown) * FLIGHT.radius;
+          // The height follows the ground a little ahead, smoothed, never under the grass.
+          const ahead = [MIDDLE + Math.cos(flown + 0.08) * FLIGHT.radius, MIDDLE + Math.sin(flown + 0.08) * FLIGHT.radius];
+          const wanted = Math.max(groundAt(x, z), groundAt(...ahead)) + FLIGHT.above;
+          flightHeight += (wanted - flightHeight) * (1 - Math.exp(-4 * delta));
+          flightHeight = Math.max(flightHeight, groundAt(x, z) + 1.2);
+          world.camera.position.set(x, flightHeight, z);
+          world.camera.lookAt(ahead[0], flightHeight - 0.8, ahead[1]);
+          world.invalidate();
+        }
+      });
+
+      // What the page shows: the hour and the sun's height, who walks Hero, and the density the
+      // foliage quality grows the grass at (`world.foliage.grassDensityScale`). The frame rate
+      // and the GPU's time are the stats panel's.
+      const clock = readout('clock'),
+        sunHeight = readout('sunHeight'),
+        walker = readout('walker'),
+        density = readout('grassDensity');
+      // Hero faces +z; it turns toward where it walks, the shorter way, quickly but not at once.
+      let facing = 0;
+      world.onFrame(({ delta }) => {
+        if (walking()) {
+          const at = world.controls.feet,
+            v = world.controls.velocity;
+          feet.set(at.x, at.y, at.z);
+          if (Math.hypot(v.x, v.z) > 0.2) {
+            const turn = Math.atan2(v.x, v.z) - facing;
+            facing += Math.atan2(Math.sin(turn), Math.cos(turn)) * (1 - Math.exp(-12 * delta));
+          }
+          hero.position.copy(feet);
+          hero.rotation.set(0, facing, 0);
+        }
+        const minutes = Math.round(hour * 60);
+        clock(`${Math.floor(minutes / 60)}:${String(minutes % 60).padStart(2, '0')}`);
+        sunHeight(`${math.radToDeg(sunAt(hour).up).toFixed(1)}°`);
+        walker(say(piloting ? 'autopilot' : 'keys'));
+        density(`${Math.round(world.foliage.grassDensityScale * 100)} %`);
+      });
+      addEventListener('pagehide', () => world.dispose(), { once: true });
+    </script>
+  </body>
+</html>
