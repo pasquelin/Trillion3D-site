@@ -170,11 +170,13 @@ function field(
   function drawn(): Field {
     if (control.kind === 'group') {
       // A folding group: its title the summary a click, Enter or Space opens and closes, as tall
-      // as a finger (44 px); its rows a column of their own the bench's play reads as the panel's.
+      // as a finger (44 px) under a finger and as tight as a row under a mouse; its rows a column
+      // of their own the bench's play reads as the panel's.
       const group = document.createElement('details')
       group.toggleAttribute('open', open)
       const title = document.createElement('summary')
-      title.className = 'cursor-pointer select-none py-3.5 text-xs font-semibold'
+      title.className =
+        'cursor-pointer select-none py-1 text-xs font-semibold pointer-coarse:py-3.5'
       title.textContent = control.label
       // A click leaves the keys to the scene; Enter or Space keeps the focus where it is.
       title.addEventListener('click', (event) => {
