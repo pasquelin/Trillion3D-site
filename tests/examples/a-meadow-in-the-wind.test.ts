@@ -60,8 +60,8 @@ test('a meadow of blades: Hero walks it, the wind, the quality and the blades ar
   const [rock, deck, crate] = ['rock', 'deck', 'crate'].map(
     (name) => sceneNode(page, name) as SceneNode & { grassUnder?: string },
   )
-  assert.notEqual(rock.grassUnder, 'keep', 'the rock leaves its grass to the engine')
-  assert.notEqual(deck.grassUnder, 'keep', 'the deck leaves its grass to the engine')
+  assert.equal(rock.grassUnder, 'auto', 'the rock leaves its grass to the engine')
+  assert.equal(deck.grassUnder, 'auto', 'the deck leaves its grass to the engine')
   assert.equal(crate.grassUnder, 'keep', 'the crate keeps its grass')
   for (const node of [rock, deck, crate])
     assert.ok(
