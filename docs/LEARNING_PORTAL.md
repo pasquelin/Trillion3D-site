@@ -54,7 +54,8 @@ asks for before the push to `main` (README, "Deploy").
 3. Add its entry to `site/content/gallery-roadmap.json`, in learning order within its theme; the
    entry statuses are stated in `site/app/examples/list.ts`.
 4. Declare its thumbnail moment, `<meta name="thumbnail" content="3">`; it is captured by hand after the merges
-   (`scripts/docs/examples-thumbnails.ts`, listed by `pnpm run check:thumbnails`).
+   (`scripts/docs/examples-thumbnails.ts`, listed by `pnpm run check:thumbnails`), the PNG and the two
+   WebP copies the pages show beside it, which need `cwebp` (`brew install webp`).
 
 A scene too heavy to cook here lives in https://github.com/pasquelin/Trillion3D-openworld, served
 under `/openworld/`.

@@ -24,19 +24,25 @@ if (root) {
     route.area === 'api'
       ? import('./portal/data.ts')
           .then(({ loadEntries }) => loadEntries(route.locale))
-          // A chunk gone with a deploy: the portal starts anyway, `useEntries` falls back on its own.
-          .catch(() => undefined)
+          // Not read: a chunk gone with a deploy, or the network.
+          .catch(() => null)
       : undefined,
   ])
-  const start: PortalStart = { route, entries }
-  followPortalLinks()
   /* The build wrote this address's page whole (`scripts/docs/pages.ts`): the portal takes it over
      as it stands. A page the build did not write as such (another language's home, a sandbox's
      example named in the query, an address it does not know, an address moved to above) is drawn
      anew. */
   const written = root.dataset.route === routeHref(route)
-  if (written) hydrateRoot(root, <App start={start} />)
-  else {
+  const start: PortalStart = { route, entries: entries ?? undefined }
+  // A written page of the reference whose words did not come stays the page the build wrote, its
+  // links plain ones: the portal would draw it without them, not found.
+  if (entries === null && written) {
+    // Left as written.
+  } else if (written) {
+    followPortalLinks()
+    hydrateRoot(root, <App start={start} />)
+  } else {
+    followPortalLinks()
     // The portal writes this page's own title; the one the build wrote is another page's.
     document.head.querySelector('title')?.remove()
     createRoot(root).render(<App start={start} />)
