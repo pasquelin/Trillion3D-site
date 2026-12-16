@@ -6,7 +6,8 @@ import { compile, type Config } from 'tailwindcss'
 
 const require = createRequire(import.meta.url)
 const SOURCE_EXTENSIONS = new Set(['.html', '.ts', '.tsx'])
-const TOKEN = /[!@A-Za-z0-9_:[\]().,%/#-]+/g
+// A class name as Tailwind reads it, arbitrary variants (`[&_thead]:…`) included.
+const TOKEN = /[!@&A-Za-z0-9_:[\]().,%/#-]+/g
 
 async function sourceFiles(directory: string): Promise<string[]> {
   const entries = await readdir(directory, { withFileTypes: true })
