@@ -1,6 +1,9 @@
 import { readdirSync } from 'node:fs'
 
-const FILES = readdirSync(new URL('../../assets/examples/thumbnails/', import.meta.url))
+// A capture being written, `.<id>.taken.png` (`scripts/docs/examples-thumbnails.ts`), is none.
+const FILES = readdirSync(new URL('../../assets/examples/thumbnails/', import.meta.url)).filter(
+  (file) => !file.startsWith('.'),
+)
 
 /** Captures present in the static thumbnail folder when the portal is built. */
 export const EXAMPLE_THUMBNAILS = FILES.filter((file) => file.endsWith('.png')).map((file) =>
