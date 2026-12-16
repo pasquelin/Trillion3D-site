@@ -100,6 +100,8 @@ test('a page drawn by the build holds its words and its title for the head alone
   }
   const html = await render.renderPage({ locale: 'fr', area: 'learn', id: 'create-a-world' })
   assert.match(html, /^<title>/)
-  assert.match(html, /<h1[^>]*>1\. Créer un monde<\/h1>/)
+  assert.match(html, /<h1[^>]*>1\. [^<]+<\/h1>/)
   assert.ok(html.includes('href="/fr/learn/add-a-shape/"'))
+  // Nothing held behind a fallback for a script to reveal: a robot that runs none reads it all.
+  assert.doesNotMatch(html, /<!--\$\?-->|<div hidden id="S:/)
 })

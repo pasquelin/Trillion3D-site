@@ -11,6 +11,14 @@ interface ControlsMessage {
  * whether reading it failed; each run of the frame numbered, so a restart remounts it; whether
  * the example's controls panel is shown.
  */
+/** The example as its reader wrote it: without the lines the published copy adds for the site
+ *  alone (`scripts/docs/site.ts`), its robots tag and its framed measurement, which a reader who
+ *  copies the code must not carry into a page of their own. */
+const readerSource = (page: string) =>
+  page
+    .replace(/^[ \t]*<meta name="robots" content="noindex, indexifembedded" \/>\n/m, '')
+    .replace(/^[ \t]*<script>if \(self === top\) \{.*<\/script>\n/m, '')
+
 export function useDemo(file: string) {
   const [source, setSource] = useState('')
   const [failed, setFailed] = useState(false)
@@ -24,7 +32,7 @@ export function useDemo(file: string) {
     setFailed(false)
     fetch(file, { signal: request.signal })
       .then((response) => (response.ok ? response.text() : Promise.reject(response.status)))
-      .then(setSource)
+      .then((page) => setSource(readerSource(page)))
       .catch(() => {
         if (!request.signal.aborted) setFailed(true)
       })
