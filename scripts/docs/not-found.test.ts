@@ -14,8 +14,8 @@ test('missing pages keep localized recovery links and mount no canvas', () => {
   for (const locale of ['en', 'fr'] as const) {
     const html = renderToStaticMarkup(createElement(NotFound, { locale }))
     assert.match(html, /<h1[^>]*>/)
-    assert.ok(html.includes(`href="#/${locale}/learn/home"`))
-    assert.ok(html.includes(`href="#/${locale}/examples"`))
+    assert.ok(html.includes(`href="${locale === 'en' ? '/' : `/${locale}/`}"`))
+    assert.ok(html.includes(`href="/${locale}/examples/"`))
     assert.doesNotMatch(html, /<canvas/)
   }
 })

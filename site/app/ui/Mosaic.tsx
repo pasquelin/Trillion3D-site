@@ -3,6 +3,8 @@ interface Tile {
   href: string
   src: string
   label: string
+  /** What the picture shows, for an image search. */
+  alt: string
   /** A flagship, twice as wide and twice as tall as the others. */
   large?: boolean
 }
@@ -13,7 +15,7 @@ interface Tile {
 export function Mosaic({ tiles }: { tiles: Tile[] }) {
   return (
     <div className="grid grid-flow-dense grid-cols-2 gap-1 md:grid-cols-4 xl:grid-cols-6">
-      {tiles.map((tile) => (
+      {tiles.map((tile, index) => (
         <a
           key={tile.id}
           className={`group relative aspect-[16/10] min-w-0 overflow-hidden rounded-field bg-base-300 ${tile.large ? 'col-span-2 row-span-2' : ''}`}
@@ -23,8 +25,13 @@ export function Mosaic({ tiles }: { tiles: Tile[] }) {
           <img
             className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-105"
             src={tile.src}
-            alt=""
-            loading="lazy"
+            // The renders' own size, their room kept before they load; the first, the page's
+            // largest picture, loads at once.
+            width={800}
+            height={500}
+            alt={tile.alt}
+            loading={index === 0 ? 'eager' : 'lazy'}
+            fetchPriority={index === 0 ? 'high' : 'auto'}
           />
           <span className="absolute inset-x-0 bottom-0 bg-linear-to-t from-black/85 to-transparent px-3 pb-2 pt-8 text-sm font-medium text-white">
             <span className="line-clamp-2">{tile.label}</span>
