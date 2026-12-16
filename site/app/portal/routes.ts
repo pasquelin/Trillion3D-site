@@ -109,9 +109,12 @@ export function routeHref(route: PortalRoute) {
   return `/${locale}/${area}/${id ? `${encodeURIComponent(id)}/` : ''}`
 }
 
+/** The area an entry is read in: the lessons' sections in `learn`, every other in `api`. */
+export const entryArea = (entry: PortalEntry) =>
+  LEARN_SECTIONS.includes(entry.section) ? 'learn' : 'api'
+
 export function entryRoute(entry: PortalEntry, locale: Locale) {
-  const area = LEARN_SECTIONS.includes(entry.section) ? 'learn' : 'api'
-  return routeHref({ locale, area, id: entry.id })
+  return routeHref({ locale, area: entryArea(entry), id: entry.id })
 }
 
 export function resolvePage(
@@ -121,7 +124,7 @@ export function resolvePage(
 ): ResolvedPage {
   const { area, id } = route
   const entry = entries.find((candidate) => candidate.id === id)
-  const learnEntry = entry && LEARN_SECTIONS.includes(entry.section)
+  const learnEntry = entry && entryArea(entry) === 'learn'
   if (area === 'learn' && id === 'home') return { kind: 'home' }
   if (area === 'learn' && entry && learnEntry) return { kind: 'entry', entry }
   if (area === 'examples' && !id) return { kind: 'examples' }
