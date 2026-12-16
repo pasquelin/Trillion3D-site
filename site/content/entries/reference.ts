@@ -31,7 +31,9 @@ export const NOTES = new Map<string, EntryNote>(
 /** The API reference: every public export, family member and world member the generator found
  *  (`scripts/generate-api-reference.ts`), each with what its written note adds; the note's words
  *  are the language's, given when the entries are localized. */
-export const REFERENCE: EntryFrame[] = (generated as PortalEntry[]).map((entry) => ({
-  ...entry,
-  ...NOTES.get(entry.id),
-}))
+export const REFERENCE: EntryFrame[] = referenceFrames(generated as PortalEntry[])
+
+/** The frames of the reference `generated` lists (`api.json`), each with its written note. */
+export function referenceFrames(generated: PortalEntry[]): EntryFrame[] {
+  return generated.map((entry) => ({ ...entry, ...NOTES.get(entry.id) }))
+}

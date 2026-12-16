@@ -32,6 +32,9 @@ interface DemoPageProps {
   example?: string
   /** Whether the example has a prompt: every one but the charts section's (`hasPrompt`). */
   prompted?: boolean
+  /** What the page says under the demo, its title as a visible heading among it: the demo then
+   *  leaves room under itself for that heading to show, and the page scrolls to the rest. */
+  about?: ReactNode
 }
 
 /**
@@ -42,7 +45,15 @@ interface DemoPageProps {
  * demo's own controls panel, fullscreen and restart. In the sandbox, the source is edited beside
  * the demo instead — left of it on wide screens, above it on narrow ones — and runs when asked.
  */
-export function DemoPage({ file, title, sandbox, sandboxHref, example, prompted }: DemoPageProps) {
+export function DemoPage({
+  file,
+  title,
+  sandbox,
+  sandboxHref,
+  example,
+  prompted,
+  about,
+}: DemoPageProps) {
   const { locale } = usePortal().route
   const t = useWords(locale)
   const demo = useDemo(file)
@@ -76,125 +87,130 @@ export function DemoPage({ file, title, sandbox, sandboxHref, example, prompted 
     demo.restart()
   }
   return (
-    <section
-      className={
-        editing
-          ? 'grid grid-cols-1 grid-rows-[repeat(2,min(70dvh,40rem))] gap-4 lg:h-full lg:grid-cols-2 lg:grid-rows-1'
-          : 'grid h-full min-h-80 grid-cols-1 grid-rows-1'
-      }
-      data-demo={file}
-    >
-      <h1 className="sr-only">{title}</h1>
-      {editing && (
-        <CodeSurface
-          fill
-          code={edits.code}
-          locale={locale}
-          title={sandbox}
-          actions={
-            <>
-              <Button size="sm" variant="primary" onClick={rerun(edits.run)}>
-                {t('code.run')}
-              </Button>
-              <Button size="sm" onClick={rerun(edits.reset)}>
-                {t('code.reset')}
-              </Button>
-            </>
-          }
-        >
-          <Suspense>
-            <CodeInput value={edits.code} onChange={edits.edit} label={t('code.editor')} />
-          </Suspense>
-        </CodeSurface>
-      )}
-      <RenderFrame
-        fill
-        ref={view}
-        pending={demo.pending}
-        loadingLabel={t('demo.loading')}
-        keyboard={demo.failed ? undefined : { mode: 'load', hint: t('demo.keyboardHint') }}
+    <>
+      <section
+        className={
+          editing
+            ? 'grid grid-cols-1 grid-rows-[repeat(2,min(70dvh,40rem))] gap-4 lg:h-full lg:grid-cols-2 lg:grid-rows-1'
+            : `grid min-h-80 grid-cols-1 grid-rows-1 ${about ? 'h-[calc(100%-5rem)]' : 'h-full'}`
+        }
+        data-demo={file}
       >
-        {/* A failed read says so, and offers to try again; the sandbox runs nothing before the
-            source has arrived. */}
-        {demo.failed ? (
-          <Alert tone="error" role="alert" className="absolute inset-x-4 top-4 z-20">
-            <span>{t('demo.loadFailed')}</span>
-            <Button size="sm" onClick={demo.retry}>
-              {t('demo.retry')}
-            </Button>
-          </Alert>
-        ) : (
-          (!editing || edits.shown) && (
-            <iframe
-              key={demo.run}
-              ref={demo.frame}
-              {...(editing
-                ? {
-                    srcDoc: sandboxDocument(
-                      edits.shown,
-                      new URL(exampleAddress(file, locale), document.baseURI).href,
-                    ),
-                  }
-                : { src: exampleAddress(file, locale) })}
-              title={title}
-              allow="fullscreen"
-              onLoad={() => demo.loaded(demo.run)}
-            />
-          )
+        {!about && <h1 className="sr-only">{title}</h1>}
+        {editing && (
+          <CodeSurface
+            fill
+            code={edits.code}
+            locale={locale}
+            title={sandbox}
+            actions={
+              <>
+                <Button size="sm" variant="primary" onClick={rerun(edits.run)}>
+                  {t('code.run')}
+                </Button>
+                <Button size="sm" onClick={rerun(edits.reset)}>
+                  {t('code.reset')}
+                </Button>
+              </>
+            }
+          >
+            <Suspense>
+              <CodeInput value={edits.code} onChange={edits.edit} label={t('code.editor')} />
+            </Suspense>
+          </CodeSurface>
         )}
-      </RenderFrame>
-      <Fab
-        label={t('demo.actions')}
-        actions={[
-          {
-            id: 'code',
-            icon: 'code' as const,
-            label: t('demo.code'),
-            onClick: () => setReading(true),
-          },
-          ...(example && prompted
-            ? [
-                {
-                  id: 'prompt',
-                  icon: 'prompt' as const,
-                  label: t('demo.prompt'),
-                  onClick: () => setPrompting(true),
-                },
-              ]
-            : []),
-          { id: 'share', icon: 'share' as const, label: t('demo.share'), onClick: share },
-          ...(example
-            ? [
-                {
-                  id: 'download',
-                  icon: 'download' as const,
-                  label: t('demo.download'),
-                  onClick: () => download(example),
-                },
-              ]
-            : []),
-          {
-            id: 'controls',
-            icon: 'controls' as const,
-            label: t('demo.controls'),
-            pressed: demo.controls,
-            onClick: demo.toggleControls,
-          },
-          {
-            id: 'fullscreen',
-            icon: 'fullscreen' as const,
-            label: t('demo.fullscreen'),
-            onClick: () => void view.current?.requestFullscreen().catch(() => {}),
-          },
-          {
-            id: 'restart',
-            icon: 'restart' as const,
-            label: t('demo.restart'),
-            onClick: demo.restart,
-          },
-          // The sandbox has no Code action: its source is on the page already.
-        ].filter(({ id }) => !(editing && id === 'code'))}
-      />
+        <RenderFrame
+          fill
+          ref={view}
+          pending={demo.pending}
+          loadingLabel={t('demo.loading')}
+          keyboard={demo.failed ? undefined : { mode: 'load', hint: t('demo.keyboardHint') }}
+        >
+          {/* A failed read says so, and offers to try again; the sandbox runs nothing before the
+            source has arrived. */}
+          {demo.failed ? (
+            <Alert tone="error" role="alert" className="absolute inset-x-4 top-4 z-20">
+              <span>{t('demo.loadFailed')}</span>
+              <Button size="sm" onClick={demo.retry}>
+                {t('demo.retry')}
+              </Button>
+            </Alert>
+          ) : (
+            (!editing || edits.shown) && (
+              <iframe
+                key={demo.run}
+                ref={demo.frame}
+                {...(editing
+                  ? {
+                      srcDoc: sandboxDocument(
+                        edits.shown,
+                        new URL(exampleAddress(file, locale), document.baseURI).href,
+                      ),
+                    }
+                  : { src: exampleAddress(file, locale) })}
+                title={title}
+                allow="fullscreen"
+                onLoad={() => demo.loaded(demo.run)}
+              />
+            )
+          )}
+        </RenderFrame>
+        <Fab
+          label={t('demo.actions')}
+          actions={[
+            {
+              id: 'code',
+              icon: 'code' as const,
+              label: t('demo.code'),
+              onClick: () => setReading(true),
+            },
+            ...(example && prompted
+              ? [
+                  {
+                    id: 'prompt',
+                    icon: 'prompt' as const,
+                    label: t('demo.prompt'),
+                    onClick: () => setPrompting(true),
+                  },
+                ]
+              : []),
+            { id: 'share', icon: 'share' as const, label: t('demo.share'), onClick: share },
+            ...(example
+              ? [
+                  {
+                    id: 'download',
+                    icon: 'download' as const,
+                    label: t('demo.download'),
+                    onClick: () => download(example),
+                  },
+                ]
+              : []),
+            {
+              id: 'controls',
+              icon: 'controls' as const,
+              label: t('demo.controls'),
+              pressed: demo.controls,
+              onClick: demo.toggleControls,
+            },
+            {
+              id: 'fullscreen',
+              icon: 'fullscreen' as const,
+              label: t('demo.fullscreen'),
+              onClick: () => void view.current?.requestFullscreen().catch(() => {}),
+            },
+            {
+              id: 'restart',
+              icon: 'restart' as const,
+              label: t('demo.restart'),
+              onClick: demo.restart,
+            },
+            // The sandbox has no Code action: its source is on the page already.
+          ].filter(({ id }) => !(editing && id === 'code'))}
+        />
+      </section>
+      {about && <div className="mt-6">{about}</div>}
+      {/* The dialogs and the toast come after what the page says, so its headings read in order:
+          the title first. */}
       <Modal
         open={reading}
         onClose={() => setReading(false)}
@@ -227,6 +243,6 @@ export function DemoPage({ file, title, sandbox, sandboxHref, example, prompted 
         />
       )}
       <Toast message={toast} />
-    </section>
+    </>
   )
 }

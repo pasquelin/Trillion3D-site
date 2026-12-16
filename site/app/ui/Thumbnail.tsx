@@ -1,5 +1,6 @@
 import type { SyntheticEvent } from 'react'
 import { thumbnailSet } from '../examples/list.ts'
+import { RENDER_SIZE } from './Mosaic.tsx'
 
 interface ThumbnailProps {
   href: string
@@ -24,7 +25,8 @@ export function showFallbackImage(
   image.src = src?.endsWith('.webp') ? `${src.slice(0, -'.webp'.length)}.png` : fallbackSrc
 }
 
-/** A render the width of its column at 16:10, loaded when it scrolls near. */
+/** A render the width of its column at 16:10, loaded when it scrolls near; its size given, as
+ *  the mosaic's, so the page holds its place before the picture comes. */
 function Cover({ src, fallbackSrc }: { src: string; fallbackSrc?: string }) {
   const fallback = fallbackSrc
     ? {
@@ -39,6 +41,8 @@ function Cover({ src, fallbackSrc }: { src: string; fallbackSrc?: string }) {
       srcSet={thumbnailSet(src)}
       // The sidebar's column, 18rem.
       sizes="288px"
+      width={RENDER_SIZE.width}
+      height={RENDER_SIZE.height}
       alt=""
       loading="lazy"
       {...fallback}
