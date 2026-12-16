@@ -184,11 +184,10 @@
 
       // ── THE MEADOW: one variety of blades over the grass layer. The engine's defaults make the
       // meadow; the page says only what tells this one — a meadow's height, 0.3 to 0.8 m, and the
-      // `uncut` layer shortening it on the lawn and the verges. Every field the panel moves off its
-      // default is given too. A grass keeps its fields frozen: a change grows a new one, the old
-      // let go once it stands. Where the panel starts: the engine's defaults, read from it
-      // (`terrain.grassBladeDefaults`; the widths in millimetres, the colours in sRGB, as the panel
-      // shows them), the height but the meadow's own.
+      // `uncut` layer shortening it on the lawn and the verges. A field the panel moves changes the
+      // variety live (`meadow.setVariety`): nothing grows again. Where the panel starts: the
+      // engine's defaults, read from it (`terrain.grassBladeDefaults`; the widths in millimetres,
+      // the colours in sRGB, as the panel shows them), the height but the meadow's own.
       const DEFAULTS = terrain.grassBladeDefaults,
         BLADES = DEFAULTS.blades;
       // A linear colour of the engine as the panel shows it: '#rrggbb', sRGB.
@@ -209,46 +208,30 @@
         density: DEFAULTS.density, startCullDistance: DEFAULTS.startCullDistance, endCullDistance: DEFAULTS.endCullDistance,
         clearUnder: DEFAULTS.clearUnderObjects, groundCover: DEFAULTS.groundCover, nearCover: DEFAULTS.nearCover, tuftCards: DEFAULTS.tuftCards,
       };
-      const moved = (values, key) => values[key] !== FIELDS[key];
-      const varietyOf = (values) => {
-        const blades = { height: [Math.min(values.heightMin, values.heightMax), Math.max(values.heightMin, values.heightMax)] };
-        if (values.mown) blades.heightLayer = 'uncut';
-        if (moved(values, 'widthMin') || moved(values, 'widthMax'))
-          blades.width = [Math.min(values.widthMin, values.widthMax) / 1000, Math.max(values.widthMin, values.widthMax) / 1000];
-        for (const key of ['tipTaper', 'bend', 'lean', 'twist', 'stiffness', 'clumping', 'dryness', 'drynessVariation', 'colorVariation', 'groundTint', 'roughness', 'transmission', 'opacity', 'shadowDistance', 'trampleHold', 'trampleDuration', 'trampleDepth'])
-          if (moved(values, key)) blades[key] = values[key];
-        if (moved(values, 'swellScale') || moved(values, 'swellAmount')) blades.heightVariation = { scale: values.swellScale, amount: values.swellAmount };
-        for (const key of ['rootColor', 'tipColor', 'dryColor']) if (moved(values, key)) blades[key] = linear(values[key]);
+      // The fields of the variety itself; every other field of the panel is one of its blades'.
+      const OWN = ['density', 'startCullDistance', 'endCullDistance', 'groundCover', 'nearCover', 'tuftCards'];
+      const ordered = (a, b) => [Math.min(a, b), Math.max(a, b)];
+      // What the panel's setting `key` changes of the variety (`GrassBladesChanges`).
+      const changeOf = (values, key) => {
+        if (key === 'startCullDistance' || key === 'endCullDistance') {
+          const [startCullDistance, endCullDistance] = ordered(values.startCullDistance, values.endCullDistance);
+          return { startCullDistance, endCullDistance };
+        }
+        if (key === 'heightMin' || key === 'heightMax') return { blades: { height: ordered(values.heightMin, values.heightMax) } };
+        if (key === 'widthMin' || key === 'widthMax') return { blades: { width: ordered(values.widthMin, values.widthMax).map((mm) => mm / 1000) } };
+        // Off, the height layer goes back to its default: none.
+        if (key === 'mown') return { blades: { heightLayer: values.mown ? 'uncut' : undefined } };
+        if (key === 'swellScale' || key === 'swellAmount') return { blades: { heightVariation: { scale: values.swellScale, amount: values.swellAmount } } };
+        if (key.endsWith('Color')) return { blades: { [key]: linear(values[key]) } };
         // The variety says whether the objects standing on it clear its blades; each object's
         // `grassUnder` has the last word.
-        const variety = { blades, clearUnderObjects: values.clearUnder };
-        for (const key of ['groundCover', 'nearCover', 'tuftCards']) if (moved(values, key)) variety[key] = values[key];
-        if (moved(values, 'density')) variety.density = values.density;
-        if (moved(values, 'startCullDistance') || moved(values, 'endCullDistance')) {
-          variety.startCullDistance = Math.min(values.startCullDistance, values.endCullDistance);
-          variety.endCullDistance = Math.max(values.startCullDistance, values.endCullDistance);
-        }
-        return variety;
+        if (key === 'clearUnder') return { clearUnderObjects: values.clearUnder };
+        return OWN.includes(key) ? { [key]: values[key] } : { blades: { [key]: values[key] } };
       };
-      let meadow = null,
-        asked = null,
-        growing = false;
-      const grow = async (variety) => {
-        asked = variety;
-        if (growing) return;
-        growing = true;
-        try {
-          while (asked) {
-            const fields = asked;
-            asked = null;
-            const before = meadow;
-            meadow = await terrain.grass(world, land, { layer: 'grass', varieties: [fields] });
-            before?.dispose();
-          }
-        } finally {
-          growing = false;
-        }
-      };
+      const meadow = await terrain.grass(world, land, {
+        layer: 'grass',
+        varieties: [{ blades: { height: [FIELDS.heightMin, FIELDS.heightMax], heightLayer: 'uncut' }, clearUnderObjects: FIELDS.clearUnder }],
+      });
 
       // ── THE SUN, over a summer day at 45° north: its height and bearing (from north, clockwise)
       // from the hour. North is −z, east +x.
@@ -504,12 +487,12 @@
           },
         },
         (values, key) => {
-          if (key === undefined) return void grow(varietyOf(values));
+          if (key === undefined) return;
           if (key === 'camera') setView(values.camera);
           else if (key === 'hour') setHour(values.hour);
           else if (key.startsWith('wind')) world.wind = { [key]: values[key] };
           else if (key === 'foliage') world.quality.set('foliage', values.foliage);
-          else if (key in FIELDS || key === 'mown') grow(varietyOf(values));
+          else if (key in FIELDS || key === 'mown') meadow.setVariety(0, changeOf(values, key));
           world.invalidate();
         },
       );

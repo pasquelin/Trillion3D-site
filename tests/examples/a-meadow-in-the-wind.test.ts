@@ -1,9 +1,10 @@
 // The meadow in its page, on the mock device: Hero is handed to the character once its ground
 // stands and the autopilot walks it; the foliage quality and the wind's sliders write the world's
-// settings; a field of the blades grows a new grass in place of the old; the hour's presets move
-// the sun; the camera's choices hand the view to the free camera and back; a rock and a deck of
-// planks leave the grass under them to the engine (`grassUnder` left at its `'auto'`), a crate
-// keeps it (`'keep'`), and the panel's switch grows the meadow again.
+// settings; a field of the blades changes the meadow live (`setVariety`), nothing grown again; the
+// hour's presets move the sun; the camera's choices hand the view to the free camera and back; a
+// rock and a deck of planks leave the grass under them to the engine (`grassUnder` left at its
+// `'auto'`), a crate keeps it (`'keep'`), and the panel's switch changes the meadow's
+// `clearUnderObjects`.
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { runExample, sceneNode, type ExamplePage, type SceneNode } from './page.ts'
@@ -27,7 +28,10 @@ function nodesWhere<Node extends object>(page: ExamplePage, test: (node: object)
 
 /** The grass nodes the scene holds: each the node of one `terrain.grass`. */
 const grassNodes = (page: ExamplePage) =>
-  nodesWhere(page, (node) => 'grass' in node && !!node.grass)
+  nodesWhere<GrassNode>(page, (node) => 'grass' in node && !!node.grass)
+
+/** A grass's node and the part of its grass the page calls (`TerrainGrass`). */
+type GrassNode = { grass: { setVariety(index: number, changes: object): void } }
 
 test('a meadow of blades: Hero walks it, the wind, the quality and the blades are set', async (t) => {
   const page = await runExample('a-meadow-in-the-wind')
@@ -53,26 +57,21 @@ test('a meadow of blades: Hero walks it, the wind, the quality and the blades ar
   assert.equal(world.wind.windSpeed, 9, "the slider writes the world's wind")
 
   await page.until(() => grassNodes(page).length === 1, 'the meadow grown', 120)
-  const first = grassNodes(page)[0]
-  page.set('Tallest (m)', 1.2)
-  await page.until(
-    () => grassNodes(page).length === 1 && grassNodes(page)[0] !== first,
-    'a new meadow in place of the old',
-    120,
-  )
-
-  for (const [label, value] of [
-    ['Stays laid (s)', 4],
-    ['Wake gone by (s)', 7],
-    ['Laid down to', 0.5],
+  // Each change the page asks of the meadow, heard on its grass.
+  const [meadow] = grassNodes(page),
+    { grass } = meadow!,
+    asked: [number, object][] = []
+  const setVariety = grass.setVariety.bind(grass)
+  grass.setVariety = (index, changes) => (asked.push([index, changes]), setVariety(index, changes))
+  for (const [label, value, changes] of [
+    ['Tallest (m)', 1.2, { blades: { height: [0.3, 1.2] } }],
+    ['Stays laid (s)', 4, { blades: { trampleHold: 4 } }],
+    ['Wake gone by (s)', 7, { blades: { trampleDuration: 7 } }],
+    ['Laid down to', 0.5, { blades: { trampleDepth: 0.5 } }],
+    ['Lawn and paths kept short', false, { blades: { heightLayer: undefined } }],
   ] as const) {
-    const before = grassNodes(page)[0]
     page.set(label, value)
-    await page.until(
-      () => grassNodes(page).length === 1 && grassNodes(page)[0] !== before,
-      `a new meadow for ${label}`,
-      120,
-    )
+    assert.deepEqual(asked.pop(), [0, changes], `${label} changes the meadow live`)
   }
 
   const [rock, deck, crate] = ['rock', 'deck', 'crate'].map(
@@ -96,17 +95,11 @@ test('a meadow of blades: Hero walks it, the wind, the quality and the blades ar
       'near the start',
     )
   for (const on of [false, true]) {
-    const before = grassNodes(page)[0]
     page.set('No grass under objects', on)
-    await page.until(
-      () => {
-        const grown = grassNodes(page)
-        return grown.length === 1 && grown[0] !== before
-      },
-      'the meadow grown again',
-      120,
-    )
+    assert.deepEqual(asked.pop(), [0, { clearUnderObjects: on }], 'the switch changes the meadow')
   }
+  await page.frames(2)
+  assert.deepEqual(grassNodes(page), [meadow], 'nothing grown again')
 
   page.press('Noon')
   await page.frames(1)
