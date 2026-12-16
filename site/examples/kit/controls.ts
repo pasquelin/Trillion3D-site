@@ -54,6 +54,9 @@ type Value = number | string | boolean
 const isSlider = (spec: readonly (number | string)[]): spec is readonly number[] =>
   typeof spec[0] === 'number'
 
+/** A colour as a panel takes it: `'#rrggbb'`. */
+const COLOUR = /^#[0-9a-f]{6}$/i
+
 const isGroup = (spec: PanelSpec): spec is ControlGroup =>
   typeof spec === 'object' && !Array.isArray(spec)
 
@@ -89,7 +92,7 @@ function describe(
     } else if (typeof spec === 'string' && !spec.startsWith('#'))
       controls.push({ kind: 'note', key, label, text: exampleWord(spec, 'controls', key) })
     else if (typeof spec === 'string') {
-      if (!/^#[0-9a-f]{6}$/i.test(spec)) throw new Error(`${key}: a colour is '#rrggbb'`)
+      if (!COLOUR.test(spec)) throw new Error(`${key}: a colour is '#rrggbb'`)
       controls.push({ kind: 'colour', key, label })
       values[key] = spec.toLowerCase()
     } else if (isGroup(spec)) {
@@ -127,9 +130,7 @@ function refused(control: Control, value: unknown): string | null {
   if (control.kind === 'toggle')
     return typeof value === 'boolean' ? null : `${key} is a toggle: true or false`
   if (control.kind === 'colour')
-    return typeof value === 'string' && /^#[0-9a-f]{6}$/i.test(value)
-      ? null
-      : `${key} is a colour: '#rrggbb'`
+    return typeof value === 'string' && COLOUR.test(value) ? null : `${key} is a colour: '#rrggbb'`
   if (control.kind === 'slider')
     return typeof value === 'number' && value >= control.min && value <= control.max
       ? null
@@ -147,6 +148,9 @@ interface Field {
   show?: (value: Value) => void
 }
 
+/** A drawn control as the panel finds it again by its key: what `set` checks, shows and runs. */
+type Drawn = { control: Control; field: Field; run: (now?: boolean) => void }
+
 /** The class of a column of rows, the panel's and each group's. */
 const ROWS = 'flex flex-col gap-2'
 
@@ -154,7 +158,7 @@ function field(
   control: Control,
   values: Record<string, unknown>,
   changed: (key: string) => void,
-  fields: Map<string, { control: Control; field: Field; run: (now?: boolean) => void }>,
+  fields: Map<string, Drawn>,
   open: boolean,
 ): Field {
   const run = perFrame(() => changed(control.key), requestAnimationFrame)
@@ -282,7 +286,7 @@ export function controls<const Specs extends Record<string, PanelSpec>>(
   onChange: OnChange<Specs> = () => {},
 ): PanelValues<Specs> {
   const { controls: declared, values } = describe(specs)
-  const fields = new Map<string, { control: Control; field: Field; run: (now?: boolean) => void }>()
+  const fields = new Map<string, Drawn>()
   const live = values as PanelValues<Specs>
   // Not one of the values: a page that lists them (`Object.keys`) reads its settings alone.
   Object.defineProperty(live, 'set', {
@@ -315,12 +319,12 @@ export function controls<const Specs extends Record<string, PanelSpec>>(
   const rows = document.createElement('div')
   rows.className = `${ROWS} -m-1 min-h-0 overflow-y-auto overscroll-contain p-1`
   rows.dataset.rows = ''
-  let first = true
-  for (const control of declared) {
-    const open = control.kind === 'group' && first
-    if (control.kind === 'group') first = false
-    rows.append(field(control, values, (key) => onChange(live, key as never), fields, open).element)
-  }
+  const firstGroup = declared.find((control) => control.kind === 'group')
+  for (const control of declared)
+    rows.append(
+      field(control, values, (key) => onChange(live, key as never), fields, control === firstGroup)
+        .element,
+    )
   body.append(rows)
   box.append(title, body)
   overlay().append(box)
