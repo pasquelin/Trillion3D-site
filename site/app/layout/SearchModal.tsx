@@ -9,6 +9,7 @@ import { Modal } from '../ui/Modal.tsx'
 import { Note } from '../ui/Text.tsx'
 import { usePortal } from './PortalContext.ts'
 import { clamp } from '#engine/packages/math/src/scalar/reals.ts'
+import { navigate } from '../portal/navigation.ts'
 
 const LIMIT = 50
 
@@ -32,7 +33,7 @@ function SearchPanel({ onClose }: { onClose: () => void }) {
       onClose()
     } else if (event.key === 'Enter' && results[active]) {
       event.preventDefault()
-      location.hash = results[active].href
+      navigate(results[active].href)
       onClose()
     }
   }

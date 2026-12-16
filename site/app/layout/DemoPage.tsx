@@ -10,7 +10,6 @@ import { Modal } from '../ui/Modal.tsx'
 import { PromptModal } from './PromptModal.tsx'
 import { RenderFrame } from '../ui/RenderFrame.tsx'
 import { Toast, useToast } from '../ui/Toast.tsx'
-import { SITE_NAME } from './DocPage.tsx'
 import { usePortal } from './PortalContext.ts'
 import { useDemo } from './useDemo.ts'
 import { sandboxDocument, useSandbox } from './useSandbox.ts'
@@ -85,7 +84,6 @@ export function DemoPage({ file, title, sandbox, sandboxHref, example, prompted 
       }
       data-demo={file}
     >
-      <title>{`${title} · ${SITE_NAME}`}</title>
       <h1 className="sr-only">{title}</h1>
       {editing && (
         <CodeSurface

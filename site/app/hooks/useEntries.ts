@@ -9,9 +9,12 @@ import { writtenEntries } from '../portal/written.ts'
  * `wanted` says so (the API area), or a moment after the first page, so that the search finds
  * the reference too.
  */
-export function useEntries(locale: Locale, wanted: boolean) {
+export function useEntries(locale: Locale, wanted: boolean, every?: PortalEntry[]) {
   const written = useMemo(() => writtenEntries(locale), [locale])
-  const [all, setAll] = useState<{ locale: Locale; entries: PortalEntry[] } | null>(null)
+  // `every`: every entry of `locale`, read already (the build's page, the browser taking it over).
+  const [all, setAll] = useState<{ locale: Locale; entries: PortalEntry[] } | null>(
+    every ? { locale, entries: every } : null,
+  )
   const [asked, setAsked] = useState(false)
   useEffect(() => {
     const timer = setTimeout(() => setAsked(true), 1000)

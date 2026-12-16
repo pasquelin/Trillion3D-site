@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import { onNavigate } from '../portal/navigation.ts'
 
 const FOCUSABLE = 'a, input, button, summary'
 
@@ -11,9 +12,7 @@ export function useDrawer() {
   const [open, setOpen] = useState(false)
   const panel = useRef<HTMLElement | null>(null)
   useEffect(() => {
-    const close = () => setOpen(false)
-    addEventListener('hashchange', close)
-    return () => removeEventListener('hashchange', close)
+    return onNavigate(() => setOpen(false))
   }, [])
   useEffect(() => {
     if (!open) return

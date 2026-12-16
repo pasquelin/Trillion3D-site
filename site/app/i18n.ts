@@ -20,7 +20,7 @@ declare module 'i18next' {
 /**
  * The portal's words, one i18next instance over the dictionaries of `site/i18n/`: English
  * bundled, each other language added once `loadLanguage` has read it. The route
- * (`#/<language>/…`) names the language (`parseRoute`, then `useRoute` switches to it); a route
+ * (`/<language>/…`) names the language (`parseRoute`, then `useRoute` switches to it); a route
  * that names none takes what this detects: the reader's last choice, then the browser, then
  * English. A language the route names is remembered.
  */

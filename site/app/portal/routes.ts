@@ -58,24 +58,55 @@ export const navLinks = (route: PortalRoute) =>
 /** Whether the area has a sidebar on wide screens: the sandbox takes the width. */
 export const hasSidebar = (route: PortalRoute) => route.area !== 'sandbox'
 
+/** The query field naming the example the sandbox starts from: one page per language serves
+ *  every example's sandbox, which is a tool, not a page of its own to list. */
+const SANDBOX_EXAMPLE = 'example'
+
 /**
- * Reads `#/<locale>/<area>/<id>`. A hash without a locale opens the home page in
- * `fallbackLocale`, and so does a retired area in its locale; an unknown area keeps its whole path
- * as the id, which then resolves to no page.
+ * Reads an address `/<locale>/<area>/<id>/`, its query giving the sandbox's example. The root is
+ * the English home (`main.tsx` sends a first visit there to the reader's language); any other
+ * path without a locale opens the home page in `fallbackLocale`, and so does a retired area in its
+ * locale; an unknown area keeps its whole path as the id, which then resolves to no
+ * page.
  */
-export function parseRoute(hash: string, fallbackLocale: Locale = DEFAULT_LANGUAGE): PortalRoute {
-  const parts = String(hash).replace(/^#\/?/, '').split('/').filter(Boolean)
+export function parseRoute(
+  path: string,
+  search = '',
+  fallbackLocale: Locale = DEFAULT_LANGUAGE,
+): PortalRoute {
+  const parts = String(path).split('/').filter(Boolean)
+  if (!parts.length) return { locale: DEFAULT_LANGUAGE, area: 'learn', id: 'home' }
   if (!isLanguage(parts[0])) return { locale: fallbackLocale, area: 'learn', id: 'home' }
   const [locale, area] = parts
   if (!area || area === RETIRED_AREA) return { locale, area: 'learn', id: 'home' }
   if (!isArea(area)) return { locale, area: 'learn', id: decodeId(parts.slice(1).join('/')) }
-  const id = decodeId(parts.slice(2).join('/'))
+  const id =
+    area === 'sandbox'
+      ? (new URLSearchParams(search).get(SANDBOX_EXAMPLE) ?? '')
+      : decodeId(parts.slice(2).join('/'))
   return { locale, area, id: id || (area === 'learn' ? 'home' : '') }
 }
 
+/** The path, from the root, of a former address `#/<locale>/<area>/<id>`, when `hash` is one: a
+ *  link written before the portal had real addresses still lands on its page. */
+export function legacyHashPath(hash: string): string | undefined {
+  if (!/^#\/[^/]/.test(hash)) return undefined
+  const [path, query = ''] = hash.slice(1).split('?')
+  const route = parseRoute(path, query)
+  // The sandbox named its example in the path then.
+  const [, , area, example] = path.split('/')
+  if (area === 'sandbox' && example && !route.id) route.id = decodeId(example)
+  return routeHref(route)
+}
+
+/** The address of `route`, from the root: the English home is the root itself, every other page
+ *  a folder under its language, `/fr/learn/<id>/`; the sandbox names its example in the query. */
 export function routeHref(route: PortalRoute) {
-  const id = route.id ? `/${encodeURIComponent(route.id)}` : ''
-  return `#/${route.locale}/${route.area}${id}`
+  const { locale, area, id } = route
+  if (area === 'learn' && id === 'home') return locale === DEFAULT_LANGUAGE ? '/' : `/${locale}/`
+  if (area === 'sandbox')
+    return `/${locale}/sandbox/${id ? `?${SANDBOX_EXAMPLE}=${encodeURIComponent(id)}` : ''}`
+  return `/${locale}/${area}/${id ? `${encodeURIComponent(id)}/` : ''}`
 }
 
 export function entryRoute(entry: PortalEntry, locale: Locale) {

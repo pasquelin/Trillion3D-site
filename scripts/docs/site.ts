@@ -14,24 +14,24 @@ import { MODEL_LIBRARY, PLACED_LIST } from './examples/library.ts'
 import { writtenEntries } from '../../site/app/examples/list.ts'
 import { copyChanged } from './copy-changed.ts'
 import { buildFlags } from './build-flags.ts'
-import { FRAMED_MEASUREMENT_TAG, withMeasurement } from './measurement.ts'
+import { FRAMED_MEASUREMENT_TAG, inHead, withMeasurement } from './measurement.ts'
 import { buildPortal } from './build-portal.ts'
 import { buildRuntime } from './build-runtime.ts'
 import { buildStyles, STYLE_SOURCES } from './build-styles.ts'
+import { PAGE_ENTRIES, SITE_URL, writePages } from './pages.ts'
 
 export const SITE_OUTPUT = resolve(ROOT, 'dist/site')
 
-/** The one public address of the site: its canonical link and its crawler rules derive from it,
- * and the deployment checks the address the built page declares. */
-const SITE_URL = 'https://www.trillion3d.com/'
-
 /** What the site serves as is: examples, assets, data, and the icon every page gets. */
 const STATIC_ENTRIES = ['examples', 'assets', 'data', 'favicon.ico']
-/** The pages the portal replaced, each moved to its route: an old link still lands on it. */
-const REDIRECTS: Record<string, string> = { 'report.html': '#/en/learn/home' }
-/** What the build writes at the root from `SITE_URL`: the portal page, the crawler rules and the
- *  redirects. */
-const METADATA_ENTRIES = ['index.html', 'robots.txt', ...Object.keys(REDIRECTS)]
+/** The pages the portal replaced, each moved to its address: an old link still lands on it. */
+const REDIRECTS: Record<string, string> = { 'report.html': '/' }
+/** What the build writes at the root beside the statics: the redirects, and the portal's pages
+ *  with the crawler files (`pages.ts`). */
+const ROOT_ENTRIES = [...Object.keys(REDIRECTS), ...PAGE_ENTRIES]
+/** A search engine's rule for an example's own page: the example is indexed as part of the
+ *  portal's page that frames it (`/<locale>/examples/<id>/`), never as a bare page of its own. */
+const EXAMPLE_ROBOTS = '<meta name="robots" content="noindex, indexifembedded" />'
 /** Source modules living beside the statics (the examples' kit) are not served. */
 const SOURCE_EXTENSIONS = new Set(['.ts', '.tsx'])
 /** The examples served from another source than their address (`RoadmapEntry.source`): the
@@ -83,7 +83,8 @@ async function copyTree(
      change made there. An unpublished one is copied as is; the size check of `copyChanged` tells
      it apart from a published copy left by an earlier build, which the tag makes longer. */
   if (published && extname(source) === '.html') {
-    await writeFile(target, withMeasurement(await readFile(source, 'utf8'), FRAMED_MEASUREMENT_TAG))
+    const page = withMeasurement(await readFile(source, 'utf8'), FRAMED_MEASUREMENT_TAG)
+    await writeFile(target, inHead(page, EXAMPLE_ROBOTS))
     return
   }
   copyChanged(source, target)
@@ -152,38 +153,35 @@ export const SITE_STEPS: readonly SiteStep[] = [
   { name: 'flags', reads: [], folder: 'flags', run: (_, flags) => buildFlags(flags) },
   {
     name: 'statics',
-    reads: [...STATIC_ENTRIES, 'index.html'].map((name) => `site/${name}`),
+    reads: STATIC_ENTRIES.map((name) => `site/${name}`),
     run: (root, out, published) => copyStatics(resolve(root, 'site'), out, published),
+  },
+  // Every page of the portal, in every language, from the portal's own sources.
+  {
+    name: 'pages',
+    reads: ['site/app', 'site/content', 'site/i18n', 'site/examples/i18n'],
+    run: (root, out, published) => writePages(root, out, published),
   },
 ]
 
 /** The folders of `out` the build products are written in. */
 const BUILT_FOLDERS = SITE_STEPS.flatMap(({ folder }) => folder ?? [])
 
-/** Writes the portal page with its canonical link, and crawler rules that allow everything. The
- * portal routes by hash, so the root is the only address a crawler can list: no sitemap. */
-async function writeMetadata(source: string, out: string, published: boolean) {
-  const page = await readFile(resolve(source, 'index.html'), 'utf8')
-  const canonical = `    <link rel="canonical" href="${SITE_URL}" />\n  </head>`
-  const written = page.replace(/[ \t]*<\/head>/, canonical)
-  if (written === page) throw new Error('site/index.html has no </head>')
-  /* The measurement is applied here too: this function rewrites the page from its SOURCE, after
-     `copyTree` has copied it, so the most visited page of the site would otherwise be the only
-     one published without it. */
-  await writeFile(resolve(out, 'index.html'), published ? withMeasurement(written) : written)
-  await writeFile(resolve(out, 'robots.txt'), 'User-agent: *\nAllow: /\n')
-  for (const [page, route] of Object.entries(REDIRECTS))
+/** Writes the redirects of the pages the portal replaced. */
+async function writeRedirects(out: string) {
+  for (const [page, href] of Object.entries(REDIRECTS))
     await writeFile(
       resolve(out, page),
       `<!doctype html>\n<meta charset="utf-8" />\n<title>Trillion3D</title>\n` +
-        `<link rel="canonical" href="${SITE_URL}${route}" />\n` +
-        `<meta http-equiv="refresh" content="0; url=./${route}" />\n` +
-        `<a href="./${route}">${SITE_URL}${route}</a>\n`,
+        `<link rel="canonical" href="${SITE_URL}${href}" />\n` +
+        `<meta http-equiv="refresh" content="0; url=${href}" />\n` +
+        `<a href="${href}">${SITE_URL}${href}</a>\n`,
     )
 }
 
 /** Copies the served statics of the site `source` tree into `out`, sources excluded, and writes
- * the root pages the site address shapes; `published`, with the audience measurement. */
+ * the redirects; `published`, with the audience measurement. The portal's pages are the next
+ * step's, kept by the prune. */
 async function copyStatics(source: string, out: string, published = false) {
   await mkdir(out, { recursive: true })
   const copied = new Set(SERVED_COPIES.map((page) => resolve(source, page.source)))
@@ -193,8 +191,8 @@ async function copyStatics(source: string, out: string, published = false) {
   // Each copy once its folder is copied, which spares them from the prune.
   for (const page of SERVED_COPIES)
     await copyTree(resolve(source, page.source), resolve(out, page.file), published)
-  await writeMetadata(source, out, published)
-  await prune(out, [...STATIC_ENTRIES, ...METADATA_ENTRIES, ...BUILT_FOLDERS])
+  await writeRedirects(out)
+  await prune(out, [...STATIC_ENTRIES, ...ROOT_ENTRIES, ...BUILT_FOLDERS])
 }
 
 /** Builds the site from `root` into `out`, every step unless `steps` names some; only the
