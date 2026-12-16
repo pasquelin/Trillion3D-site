@@ -2,13 +2,14 @@ import { lazy, Suspense, useEffect, useMemo } from 'react'
 import { Entry } from './Entry.tsx'
 import { Chapter } from './course/Chapter.tsx'
 import { writtenExampleIds } from './examples/list.ts'
-import { resolvePage } from './portal/routes.ts'
+import { resolvePage, routeHref } from './portal/routes.ts'
 import { ApiIndex } from './portal/ApiIndex.tsx'
 import { NotFound } from './portal/NotFound.tsx'
 import { Home } from './portal/Home.tsx'
 import { canonicalEntryId } from './portal/entryLinks.ts'
 import { pageTitle } from './portal/meta.ts'
 import { useEntries } from './hooks/useEntries.ts'
+import { usePageHead } from './hooks/usePageHead.ts'
 import { useRoute } from './hooks/useRoute.ts'
 import { PortalContext } from './layout/PortalContext.ts'
 import { Shell } from './layout/Shell.tsx'
@@ -69,6 +70,7 @@ export function App({ start = {} }: { start?: PortalStart }) {
     () => resolvePage(portal.route, entries, writtenExampleIds),
     [portal.route, entries],
   )
+  usePageHead(routeHref(portal.route))
   return (
     <PortalContext value={portal}>
       {/* One title for every page, written whole by the build and kept by the portal; none while
