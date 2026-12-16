@@ -1,7 +1,7 @@
 # Learning portal maintenance
 
-The learning portal, https://www.trillion3d.com, is a React application with hash routes
-(`#/<locale>/...`), written in TypeScript under `site/` and built into `dist/site/`, which git
+The learning portal, https://www.trillion3d.com, is a React application whose every page is a real
+address (`/<locale>/<area>/<id>/`, the English home at the root), written in TypeScript under `site/` and built into `dist/site/`, which git
 ignores, against the Trillion3D engine at the commit `package.json` pins (`trillion3d.commit`),
 checked out under `.engine/` by `pnpm run engine` ([README](../README.md#the-engine)). This page is
 a map: each rule lives in the header of the file named, which is the contract.
@@ -17,7 +17,11 @@ a map: each rule lives in the header of the file named, which is the contract.
 ## Build and preview
 
 1. `pnpm build:docs` (`scripts/docs/build.ts`) writes `dist/site/`; every consumer builds the same
-   tree through `buildSite()` in `scripts/docs/site.ts`.
+   tree through `buildSite()` in `scripts/docs/site.ts`. Its last step (`scripts/docs/pages.ts`)
+   writes every page of every language at its address, with its title, description, canonical
+   address, other languages, social card and structured data, and the sitemaps, `robots.txt` and
+   `llms.txt`. The published build (`--published`) draws the portal in each page, in workers; a
+   local build writes the heads alone, and the portal draws the page when it runs.
 2. `pnpm docs:serve` (`scripts/docs/serve.ts`) builds, then serves `dist/site/` on
    `http://127.0.0.1:4177` (`PORT` overrides).
 3. `pnpm docs:dev` (`scripts/docs/dev.ts`) serves the same tree, rebuilds what a change under

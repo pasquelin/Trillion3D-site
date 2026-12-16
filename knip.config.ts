@@ -6,6 +6,8 @@ import type { KnipConfig } from 'knip'
 const config: KnipConfig = {
   entry: [
     'site/app/main.tsx',
+    // Compiled by its path for the build's pages (`scripts/docs/pages.ts`).
+    'site/app/prerender.tsx',
     'site/examples/engine.ts',
     'site/examples/tools.ts',
     'site/examples/kit/index.ts',

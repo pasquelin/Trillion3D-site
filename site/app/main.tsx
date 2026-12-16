@@ -35,5 +35,9 @@ if (root) {
      example named in the query, an address it does not know) is drawn anew. */
   const written = root.dataset.route === routeHref(route) && !legacy && !welcomed
   if (written) hydrateRoot(root, <App start={start} />)
-  else createRoot(root).render(<App start={start} />)
+  else {
+    // The portal writes this page's own title; the one the build wrote is another page's.
+    document.head.querySelector('title')?.remove()
+    createRoot(root).render(<App start={start} />)
+  }
 }
