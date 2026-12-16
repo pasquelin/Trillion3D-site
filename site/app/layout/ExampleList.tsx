@@ -22,7 +22,7 @@ export function ExampleList({ groups }: { groups: ExampleGroup[] }) {
     <div className="grid grid-cols-1 gap-6">
       {groups.map((group) => (
         <section key={group.id} className="grid grid-cols-1 gap-3">
-          <h2 className="text-xs font-bold uppercase tracking-widest opacity-60">{group.title}</h2>
+          <h2 className="text-xs font-bold uppercase tracking-widest opacity-80">{group.title}</h2>
           <ul className="grid grid-cols-1 gap-3">
             {group.items.map((item) => (
               <li key={item.key}>
