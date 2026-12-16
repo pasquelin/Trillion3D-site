@@ -44,14 +44,14 @@ test('a sidebar is an accordion that opens on the group holding the current page
   )
   assert.equal((home.match(/<details[^>]* open=""/g) ?? []).length, 1)
   assert.match(home, /^<ul[^>]*><li[^>]*><details[^>]* open=""/)
-  assert.match(html, /class="flex min-w-0 menu-active" href="#\/en\/api\/multiplyMatrix4"/)
+  assert.match(html, /class="flex min-w-0 menu-active" href="\/en\/api\/multiplyMatrix4\/"/)
 })
 
 test('one sidebar item at most is current, whatever the route', () => {
   const entries = entriesIn('en')
   const ids = new Set(
     apiMenu(entries, { locale: 'en', area: 'api', id: '' }).flatMap((group) =>
-      group.items.map(({ href }) => decodeURIComponent(href.split('/').pop()!)),
+      group.items.map(({ href }) => decodeURIComponent(href.split('/').at(-2)!)),
     ),
   )
   for (const id of ids) {
