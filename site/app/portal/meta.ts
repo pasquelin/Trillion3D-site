@@ -148,6 +148,8 @@ const FRAME_ORDER = [[1], [2], [0], [1, 2], [0, 2], [0, 1], [0, 1, 2]]
  * bring it within `locale`'s bounds (`descriptionBounds`), one sentence of `text` given up when
  * no frame fits after them all. Whole sentences only: a description never stops in a word, nor
  * ends in an ellipsis.
+ *
+ * @public Read by its test alone, which compiles this file by its path.
  */
 export function fitDescription(text: string, frames: readonly string[], locale: Locale): string {
   const { min, cut, max } = descriptionBounds(locale)
@@ -181,7 +183,9 @@ function cutTitle(title: string) {
 }
 
 /** The first of `forms` that fits a search result's title, the last one cut at a word when none
- *  does. */
+ *  does.
+ *
+ *  @public Read by its test alone, which compiles this file by its path. */
 export function fitTitle(forms: readonly string[]): string {
   return forms.find((form) => lengthOf(form) <= TITLE_LENGTH) ?? cutTitle(forms.at(-1)!)
 }
