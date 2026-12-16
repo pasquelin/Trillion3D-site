@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process'
-import { mkdir, readFile } from 'node:fs/promises'
+import { mkdir, readFile, rename } from 'node:fs/promises'
 import { promisify } from 'node:util'
 import { resolve } from 'node:path'
 import { launchChrome } from '../chrome.ts'
@@ -9,16 +9,23 @@ import { pageSource, readyEntries, SMALL_THUMBNAIL_WIDTH } from '../../site/app/
 
 const encode = promisify(execFile)
 
-/** The WebP copies of the capture `png`: the size taken, and half of it for a small screen. */
-async function writeWebp(png: string) {
-  const base = png.slice(0, -'.png'.length)
+/** Puts the capture `taken` at `base`.png with its WebP copies, the size taken and half of it for
+ *  a small screen: all three written aside first, then moved in together, so a failed encoding
+ *  never leaves a new PNG beside the copies of the old one. */
+async function placeCapture(taken: string, base: string) {
   const options = ['-quiet', '-q', '80', '-m', '6', '-sharp_yuv']
   const small = String(SMALL_THUMBNAIL_WIDTH)
+  const files = [
+    [taken, `${base}.png`],
+    [`${taken}.webp`, `${base}.webp`],
+    [`${taken}-${small}.webp`, `${base}-${small}.webp`],
+  ]
   // A height of 0 keeps the capture's proportions.
   await Promise.all([
-    encode('cwebp', [...options, png, '-o', `${base}.webp`]),
-    encode('cwebp', [...options, '-resize', small, '0', png, '-o', `${base}-${small}.webp`]),
+    encode('cwebp', [...options, taken, '-o', files[1][0]]),
+    encode('cwebp', [...options, '-resize', small, '0', taken, '-o', files[2][0]]),
   ])
+  for (const [from, to] of files) await rename(from, to)
 }
 
 /**
@@ -50,9 +57,9 @@ try {
       throw new Error(`${entry.id}: ${errors.join('; ') || 'blank'}`)
     const html = await readFile(resolve(site, pageSource(entry)), 'utf8')
     await page.waitForTimeout(thumbnailDelay(html) * 1000)
-    const png = resolve(out, `${entry.id}.png`)
-    await page.locator('canvas#view').screenshot({ path: png, style: RENDER_ONLY })
-    await writeWebp(png)
+    const taken = resolve(out, `.${entry.id}.taken.png`)
+    await page.locator('canvas#view').screenshot({ path: taken, style: RENDER_ONLY })
+    await placeCapture(taken, resolve(out, entry.id))
     await page.close()
     console.log(entry.id)
   }

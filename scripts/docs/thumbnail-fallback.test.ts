@@ -21,13 +21,16 @@ function image(attributes: Record<string, string>) {
   }
 }
 
-test('a missing capture gives way to the placeholder, its other widths with it', () => {
+test('a capture that does not show gives way to its PNG, then to the placeholder, its widths with it', () => {
   const picture = image({
     src: './assets/examples/thumbnails/a.webp',
     srcset:
       './assets/examples/thumbnails/a-400.webp 400w, ./assets/examples/thumbnails/a.webp 800w',
     sizes: '50vw',
   })
+  // A browser without WebP gets the capture in PNG first, the placeholder after.
+  showFallbackImage(picture, './placeholder.svg')
+  assert.deepEqual(picture.attributes, { src: './assets/examples/thumbnails/a.png' })
   showFallbackImage(picture, './placeholder.svg')
   assert.deepEqual(picture.attributes, { src: './placeholder.svg' })
   // The placeholder failing too is left alone, never retried.
