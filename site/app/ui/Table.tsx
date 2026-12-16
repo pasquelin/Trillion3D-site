@@ -10,6 +10,10 @@ interface TableProps {
   className?: string
 }
 
+/** Column heads a little stronger than DaisyUI's (60 % of the text colour, 4.1:1 on a striped
+ *  row): 4.5:1 at least, the contrast small text needs (WCAG 1.4.3). */
+const HEAD = '[&_thead]:text-base-content/80'
+
 /** Shared, horizontally scrollable DaisyUI table; striping is consistent across the site. */
 export function Table({
   children,
@@ -21,7 +25,7 @@ export function Table({
   if (compact) {
     return (
       <div className="overflow-x-auto">
-        <table className="table table-xs w-auto">{children}</table>
+        <table className={`table table-xs w-auto ${HEAD}`}>{children}</table>
       </div>
     )
   }
@@ -33,7 +37,7 @@ export function Table({
       tabIndex={label ? 0 : undefined}
     >
       <table
-        className={`table table-zebra w-full tabular-nums [&_small]:block [&_small]:text-base-content/70 ${wide ? '[&_th]:min-w-56 [&_td]:min-w-56 [&_td]:max-w-96 [&_td]:break-words [&_th]:whitespace-normal' : ''} ${className}`}
+        className={`table table-zebra w-full tabular-nums ${HEAD} [&_small]:block [&_small]:text-base-content/70 ${wide ? '[&_th]:min-w-56 [&_td]:min-w-56 [&_td]:max-w-96 [&_td]:break-words [&_th]:whitespace-normal' : ''} ${className}`}
       >
         {children}
       </table>
