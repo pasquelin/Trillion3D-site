@@ -52,6 +52,7 @@ export function Home({ locale }: { locale: Locale }) {
           href: routeHref({ locale, area: 'examples', id: entry.id }),
           src: thumbnailOf(entry.id),
           label: exampleTitle(entry.id, locale),
+          alt: t('seo.imageAlt', { title: exampleTitle(entry.id, locale) }),
           large,
         }))}
       />

@@ -7,11 +7,13 @@ import { ApiIndex } from './portal/ApiIndex.tsx'
 import { NotFound } from './portal/NotFound.tsx'
 import { Home } from './portal/Home.tsx'
 import { canonicalEntryId } from './portal/entryLinks.ts'
+import { pageTitle } from './portal/meta.ts'
 import { useEntries } from './hooks/useEntries.ts'
 import { useRoute } from './hooks/useRoute.ts'
 import { PortalContext } from './layout/PortalContext.ts'
 import { Shell } from './layout/Shell.tsx'
 import type { PortalRoute, ResolvedPage } from './portal/routes.ts'
+import type { PortalEntry } from '../content/model.ts'
 
 // The areas a route may never visit load on demand: the examples, the sandbox and its code editor,
 // the migration guide — none of them on the home page.
@@ -44,13 +46,21 @@ function Page({ page, route }: { page: ResolvedPage; route: PortalRoute }) {
   return <NotFound locale={locale} />
 }
 
-export function App() {
-  const route = useRoute()
+/** What a page starts from when it is not read from the browser: the route and the entries the
+ *  build renders a page with (`scripts/docs/pages.ts`), and those the browser read before taking
+ *  that page over. */
+export interface PortalStart {
+  route?: PortalRoute
+  entries?: PortalEntry[]
+}
+
+export function App({ start = {} }: { start?: PortalStart }) {
+  const route = useRoute(start.route)
   useEffect(() => {
     const timer = setTimeout(() => void preloadAreas(), 1000)
     return () => clearTimeout(timer)
   }, [])
-  const { entries, complete } = useEntries(route.locale, route.area === 'api')
+  const { entries, complete } = useEntries(route.locale, route.area === 'api', start.entries)
   const portal = useMemo(() => {
     const id = route.area === 'api' ? canonicalEntryId(entries, route.id) : route.id
     return { route: { ...route, id }, entries }
@@ -61,6 +71,9 @@ export function App() {
   )
   return (
     <PortalContext value={portal}>
+      {/* One title for every page, written whole by the build and kept by the portal; none while
+          the reference is still read, its page not known yet. */}
+      {(route.area !== 'api' || complete) && <title>{pageTitle(page, portal.route.locale)}</title>}
       <Shell>
         {/* One boundary per area, whose chunk loads once; the page is keyed by its route, so
             the page that leaves is unmounted and a new one starts from its own state. */}

@@ -127,7 +127,7 @@ test('the course is twelve chapters in every language, each linking the next', (
     chapters.forEach((chapter, index) => {
       assert.match(chapter.title ?? '', new RegExp(`^${index + 1}\\. `))
       const next = chapters[index + 1]
-      const target = next ? `#/${locale}/learn/${next.id}` : `#/${locale}/examples`
+      const target = next ? `/${locale}/learn/${next.id}/` : `/${locale}/examples/`
       assert.equal(chapter.chapter?.next.href, target, chapter.id)
       assert.ok(chapter.chapter.code.length > 0 && chapter.chapter.steps.length > 0, chapter.id)
       assert.doesNotMatch(chapter.description, /<code>/, chapter.id)
@@ -151,7 +151,7 @@ test('the header offers every language, each a link to the same page in it', asy
     assert.match(
       html,
       new RegExp(
-        `<a href="#/${code}/learn/home" hrefLang="${hreflang}"[^>]*><img[^>]*src="./flags/${flag}.svg" alt=""[^>]*/><span class="truncate">${name}</span>`,
+        `<a href="${code === 'en' ? '/' : `/${code}/`}" hrefLang="${hreflang}"[^>]*><img[^>]*src="./flags/${flag}.svg" alt=""[^>]*/><span class="truncate">${name}</span>`,
       ),
     )
   assert.match(html, /aria-current="page"[^>]*><img[^>]*\/><span class="truncate">English</)

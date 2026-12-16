@@ -22,14 +22,8 @@ async function sourceFiles(directory: string): Promise<string[]> {
   return files.flat()
 }
 
-/** The sources, under the root, scanned for class names: a folder's HTML and TypeScript files. */
-export const STYLE_SOURCES = [
-  'site/index.html',
-  'site/app',
-  'site/content',
-  'site/demos',
-  'site/examples/kit',
-]
+/** The sources, under the root, scanned for class names: a folder's HTML and TypeScript files; the pages' own markup is the portal's (`pages.ts`). */
+export const STYLE_SOURCES = ['site/app', 'site/content', 'site/demos', 'site/examples/kit']
 
 async function collectCandidates(root: string): Promise<string[]> {
   const files = await Promise.all(

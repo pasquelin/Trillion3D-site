@@ -1,3 +1,5 @@
+import { useWords } from '../i18n.ts'
+import { usePortal } from '../layout/PortalContext.ts'
 import { Badge } from '../ui/Badge.tsx'
 import { showFallbackImage } from '../ui/Thumbnail.tsx'
 import { examplePlaceholder } from './list.ts'
@@ -11,10 +13,15 @@ interface ExampleCardProps {
   state?: string
 }
 
+/** The size of an example's captured render (`scripts/docs/examples-thumbnails.ts`): the
+ *  picture's room is kept before it loads. */
+const RENDER_SIZE = { width: 800, height: 500 }
+
 /** A written example as the home's mosaic draws a tile: its render at 16:10, growing a little
  * under the pointer, its parked state (if any) in a corner — its theme is the section's heading —
  * and its title at the bottom over a dark gradient; the whole tile opens the example. */
 export function ExampleCard({ title, href, thumbnail, state }: ExampleCardProps) {
+  const t = useWords(usePortal().route.locale)
   return (
     <a
       className="group relative block aspect-[16/10] min-w-0 overflow-hidden rounded-box bg-base-300 focus-visible:outline-2 focus-visible:outline-primary"
@@ -26,7 +33,10 @@ export function ExampleCard({ title, href, thumbnail, state }: ExampleCardProps)
         loading="lazy"
         decoding="async"
         src={thumbnail}
-        alt=""
+        width={RENDER_SIZE.width}
+        height={RENDER_SIZE.height}
+        // What the picture is, for an image search; the title under it names the example.
+        alt={t('seo.imageAlt', { title })}
         onError={(event) => showFallbackImage(event.currentTarget, examplePlaceholder)}
       />
       {state && (
