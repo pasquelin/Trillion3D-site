@@ -50,10 +50,15 @@ function adoptHead(document: Document, written: string) {
  * its address is right as it comes; a click inside the portal changes the page without loading a
  * document, and left alone the head would still describe the first one (its canonical address,
  * its description, its languages). The new page's own head is read from the server, the same
- * lines a crawler reads there, never rebuilt here.
+ * lines a crawler reads there, never rebuilt here. So is the first page's when the document
+ * came with another's.
  */
 export function usePageHead(href: string) {
-  const opened = useRef(href)
+  // The page whose head the document came with: the address's own when the build wrote it, else
+  // another's (a home moved to the reader's language, a former address), read at once.
+  const opened = useRef(
+    typeof document === 'undefined' ? href : document.getElementById('portal')?.dataset.route,
+  )
   useEffect(() => {
     if (href === opened.current) return
     opened.current = ''

@@ -2,7 +2,7 @@ import { useId, useMemo, useState } from 'react'
 import type { KeyboardEvent } from 'react'
 import { useWords } from '../i18n.ts'
 import { search } from '../portal/search.ts'
-import { searchIndex } from '../portal/searchIndex.ts'
+import { useSearchIndex } from '../hooks/useSearchIndex.ts'
 import { Badge } from '../ui/Badge.tsx'
 import { SearchInput } from '../ui/Input.tsx'
 import { Modal } from '../ui/Modal.tsx'
@@ -21,7 +21,7 @@ function SearchPanel({ onClose }: { onClose: () => void }) {
   const [query, setQuery] = useState('')
   const [active, setActive] = useState(0)
   const list = useId()
-  const index = useMemo(() => searchIndex(entries, locale), [entries, locale])
+  const index = useSearchIndex(entries, locale)
   const results = useMemo(() => search(index, query).slice(0, LIMIT), [index, query])
   const keydown = (event: KeyboardEvent<HTMLInputElement>) => {
     const step = { ArrowDown: 1, ArrowUp: -1 }[event.key]

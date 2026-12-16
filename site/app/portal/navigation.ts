@@ -25,6 +25,34 @@ export function onNavigate(listener: () => void) {
   }
 }
 
+/** What `load` gives for `key`, asked for once and the same promise kept, so that a component can
+ *  wait for it with `use`; it never rejects. Undefined when it could not be read: the read stays
+ *  failed on the page that asked for it — a component waiting for it would otherwise ask again at
+ *  every render — and is asked for again on the next page, or once the network is back. The
+ *  build, with no page to move to, keeps the failure: its page is written without what failed. */
+export function readOncePerPage<K, T>(
+  cache: Map<K, Promise<T | undefined>>,
+  key: K,
+  load: () => Promise<T>,
+): Promise<T | undefined> {
+  let value = cache.get(key)
+  if (!value) {
+    value = load().catch(() => {
+      if (typeof addEventListener !== 'function') return undefined
+      const forget = () => {
+        cache.delete(key)
+        stop()
+        removeEventListener('online', forget)
+      }
+      const stop = onNavigate(forget)
+      addEventListener('online', forget)
+      return undefined
+    })
+    cache.set(key, value)
+  }
+  return value
+}
+
 /** Opens a click on a link to another page of the portal in place: every page is a real address,
  *  written whole by the build for whoever arrives on it, and the portal draws the next one itself.
  *  A link that opens elsewhere (a modifier key, a target, a download), leaves the portal or only

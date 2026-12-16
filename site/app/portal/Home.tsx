@@ -1,7 +1,7 @@
 import { useWords } from '../i18n.ts'
 import type { Locale } from '../../content/locale.ts'
 import { exampleTitle, mosaicEntries, thumbnailOf } from '../examples/list.ts'
-import { DocPage, SITE_NAME } from '../layout/DocPage.tsx'
+import { DocPage } from '../layout/DocPage.tsx'
 import { Alert } from '../ui/Alert.tsx'
 import { Badge } from '../ui/Badge.tsx'
 import { Actions, LinkButton } from '../ui/Button.tsx'
@@ -17,7 +17,7 @@ export function Home({ locale }: { locale: Locale }) {
   const t = useWords(locale)
   return (
     <DocPage
-      title={SITE_NAME}
+      title={t('seo.homeHeading')}
       lead={t('home.title')}
       inlineActions
       actions={

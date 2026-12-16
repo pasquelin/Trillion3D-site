@@ -1,40 +1,42 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useState, useSyncExternalStore } from 'react'
+import { onProse, proseOf } from '../../content/i18n/dictionary.ts'
+import { withProse } from '../../content/i18n/entries.ts'
 import type { Locale } from '../../content/locale.ts'
 import type { PortalEntry } from '../../content/model.ts'
+import { loadReference, onReference, referenceOf } from '../portal/reference.ts'
 import { writtenEntries } from '../portal/written.ts'
 
 /**
- * The entries in `locale`: the written ones at once, every entry — the generated API reference
- * with them, in the language's translation — once their chunks have loaded. It loads when
- * `wanted` says so (the API area), or a moment after the first page, so that the search finds
- * the reference too.
+ * The entries in `locale`: the written ones, then, in the API area (`wanted`), the reference's once
+ * its names are read — each page of it read whole, every other entry by its name (`referenceOf`). A route reads what its page
+ * draws before it is shown (`loadRoute`): a lesson's prose, the reference's names and its entry.
+ * The API area reads the names itself when no route did. `every`: every entry of `locale`,
+ * whole, that the build draws a page of the reference from.
  */
 export function useEntries(locale: Locale, wanted: boolean, every?: PortalEntry[]) {
-  const written = useMemo(() => writtenEntries(locale), [locale])
-  // `every`: every entry of `locale`, read already (the build's page, the browser taking it over).
-  const [all, setAll] = useState<{ locale: Locale; entries: PortalEntry[] } | null>(
-    every ? { locale, entries: every } : null,
-  )
-  const [asked, setAsked] = useState(false)
+  const proseNow = () => proseOf(locale)
+  const prose = useSyncExternalStore(onProse, proseNow, proseNow)
+  const referenceNow = () => referenceOf(locale)
+  const reference = useSyncExternalStore(onReference, referenceNow, referenceNow)
+  const written = useMemo(() => withProse(writtenEntries(locale), prose), [locale, prose])
+  const [start] = useState(() => every && { locale, entries: every })
+  const whole = start?.locale === locale ? start.entries : undefined
+  // A reference that could not be read ends the wait on the written entries, never a spinner.
+  const [failed, setFailed] = useState<Locale | null>(null)
   useEffect(() => {
-    const timer = setTimeout(() => setAsked(true), 1000)
-    return () => clearTimeout(timer)
-  }, [])
-  const load = wanted || asked
-  useEffect(() => {
-    if (!load) return
+    if (!wanted || whole || reference) return
     let live = true
-    // A chunk that cannot be fetched ends the wait on the written entries, never a spinner.
-    void import('../portal/data.ts')
-      .then(({ loadEntries }) => loadEntries(locale))
-      .catch(() => writtenEntries(locale))
-      .then((entries) => {
-        if (live) setAll({ locale, entries })
-      })
+    void loadReference(locale).then((read) => {
+      if (live && !read) setFailed(locale)
+    })
     return () => {
       live = false
     }
-  }, [load, locale])
-  const ready = all?.locale === locale
-  return { entries: ready ? all.entries : written, complete: ready }
+  }, [wanted, whole, reference, locale])
+  const entries = useMemo(() => {
+    if (whole) return withProse(whole, prose)
+    // Only a page of the reference draws them: another page is the same whatever was read.
+    return wanted && reference ? [...written, ...reference] : written
+  }, [whole, prose, wanted, reference, written])
+  return { entries, complete: Boolean(whole || reference) || failed === locale }
 }

@@ -5,6 +5,7 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { loadReactComponents } from './render-react.ts'
 import { entriesIn, loadEntries } from '../../site/app/portal/data.ts'
 import { apiIndex, apiMenu, learnMenu } from '../../site/app/layout/menus.ts'
+import { entryArea, entryRoute } from '../../site/app/portal/routes.ts'
 import type { SidebarMenu as SidebarMenuComponent } from '../../site/app/layout/SidebarMenu.tsx'
 
 test('the API index documents each symbol with its own sentence, and lists no guide', async () => {
@@ -61,6 +62,32 @@ test('one sidebar item at most is current, whatever the route', () => {
     ]) {
       const active = menu.flatMap((group) => group.items).filter((item) => item.active)
       assert.ok(active.length <= 1, `${id}: ${active.map(({ label }) => label).join(', ')}`)
+    }
+  }
+})
+
+test('every menu item opens a written page, and a lesson titled by one word opens its lesson', async () => {
+  for (const locale of ['en', 'de'] as const) {
+    const entries = await loadEntries(locale)
+    // The pages the build writes for the entries: each at its own id, in its own area.
+    const written = new Set(entries.map((entry) => entryRoute(entry, locale)))
+    const lessons = entries.filter((entry) => entryArea(entry) === 'learn')
+    const oneWord = lessons.filter((entry) => /^[A-Za-z_$][\w$]*$/.test(entry.title ?? ''))
+    assert.ok(oneWord.length > 0, `${locale}: no lesson titled by one word to prove the case`)
+    for (const route of [
+      { locale, area: 'learn' as const, id: 'home' },
+      { locale, area: 'api' as const, id: '' },
+    ]) {
+      const items = [...learnMenu(entries, route), ...apiMenu(entries, route)].flatMap(
+        (group) => group.items,
+      )
+      for (const { label, href } of items)
+        assert.ok(written.has(href), `${locale}: "${label}" links to ${href}, which is not written`)
+      for (const lesson of oneWord) {
+        const links = items.filter(({ key }) => key.startsWith(`${lesson.id}:`))
+        assert.ok(links.length > 0, `${locale}: ${lesson.id} is not in the menu`)
+        for (const { href } of links) assert.equal(href, `/${locale}/learn/${lesson.id}/`)
+      }
     }
   }
 })

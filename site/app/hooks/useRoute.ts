@@ -1,6 +1,6 @@
 import { startTransition, useEffect, useState } from 'react'
 import { dictionaryOf } from '../../content/i18n/dictionary.ts'
-import { detectedLanguage, i18n, loadLanguage } from '../i18n.ts'
+import { detectedLanguage, i18n, loadRoute } from '../i18n.ts'
 import { onNavigate } from '../portal/navigation.ts'
 import { parseRoute } from '../portal/routes.ts'
 import type { PortalRoute } from '../portal/routes.ts'
@@ -8,22 +8,39 @@ import type { PortalRoute } from '../portal/routes.ts'
 /** The route the address names now: a route with no language takes the detected one. */
 export const currentRoute = () => parseRoute(location.pathname, location.search, detectedLanguage())
 
-/** The route the address names, followed as it changes once its language is read — the page on
- *  screen stays until then —, and the route's language becomes the reader's remembered choice.
- *  The first route's language is read before the portal renders (`main.tsx`). */
+/** The route the address names, followed as it changes once what its page draws is read
+ *  (`loadRoute`) — the page on screen stays until then —, and the route's language becomes the
+ *  reader's remembered choice. The first route's is read before the portal renders (`main.tsx`). */
 export function useRoute(initial?: PortalRoute) {
   const [route, setRoute] = useState(() => initial ?? currentRoute())
   useEffect(() => {
     let latest = 0
+    // The reload waiting for the network, for the last page that could not be read: dropped when
+    // the reader moves on.
+    const reload = () => location.reload()
     const update = () => {
+      removeEventListener('online', reload)
       const next = currentRoute()
       const ticket = ++latest
-      void loadLanguage(next.locale).then(() => {
+      void loadRoute(next).then((prose) => {
+        if (ticket !== latest) return
+        // A page whose words could not be fetched — a lesson's prose, the reference's names or
+        // entry — is read whole from the server, which wrote it: at once when a deploy took the
+        // chunk away, once the network is back when it is the network that failed, the page on
+        // screen staying meanwhile.
+        if (!prose) {
+          if (navigator.onLine) location.reload()
+          else addEventListener('online', reload, { once: true })
+        }
         // A transition: the page on screen stays until the next one is ready, never a spinner.
-        if (ticket === latest) startTransition(() => setRoute(next))
+        else startTransition(() => setRoute(next))
       })
     }
-    return onNavigate(update)
+    const stop = onNavigate(update)
+    return () => {
+      stop()
+      removeEventListener('online', reload)
+    }
   }, [])
   useEffect(() => {
     void i18n.changeLanguage(route.locale)
