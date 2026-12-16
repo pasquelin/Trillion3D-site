@@ -10,16 +10,18 @@ interface ThumbnailProps {
   active?: boolean
 }
 
-/** Replaces a missing capture once, leaving the shared placeholder failure inert; its other
- *  widths go with it, since a browser picks from `srcset` before it reads `src`. */
+/** Replaces a picture that does not show: a WebP capture by its PNG, for a browser that reads no
+ *  WebP, then a missing capture by the shared placeholder, whose own failure is left inert. Its
+ *  other widths go with it, since a browser picks from `srcset` before it reads `src`. */
 export function showFallbackImage(
   image: Pick<HTMLImageElement, 'getAttribute' | 'removeAttribute' | 'src'>,
   fallbackSrc: string,
 ) {
-  if (image.getAttribute('src') === fallbackSrc) return
+  const src = image.getAttribute('src')
+  if (src === fallbackSrc) return
   image.removeAttribute('srcset')
   image.removeAttribute('sizes')
-  image.src = fallbackSrc
+  image.src = src?.endsWith('.webp') ? `${src.slice(0, -'.webp'.length)}.png` : fallbackSrc
 }
 
 /** A render the width of its column at 16:10, loaded when it scrolls near. */

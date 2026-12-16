@@ -1,4 +1,5 @@
-import { thumbnailSet } from '../examples/list.ts'
+import { examplePlaceholder, thumbnailSet } from '../examples/list.ts'
+import { showFallbackImage } from './Thumbnail.tsx'
 
 /** The size of an example's captured render (`scripts/docs/examples-thumbnails.ts`): the
  *  picture's room is kept before it loads. */
@@ -43,6 +44,7 @@ export function Mosaic({ tiles }: { tiles: Tile[] }) {
             width={RENDER_SIZE.width}
             height={RENDER_SIZE.height}
             alt={tile.alt}
+            onError={(event) => showFallbackImage(event.currentTarget, examplePlaceholder)}
             loading={index === 0 ? 'eager' : 'lazy'}
             fetchPriority={index === 0 ? 'high' : 'auto'}
           />
