@@ -69,6 +69,8 @@ test('a meadow of blades: Hero walks it, the wind, the quality and the blades ar
     ['Wake gone by (s)', 7, { blades: { trampleDuration: 7 } }],
     ['Laid down to', 0.5, { blades: { trampleDepth: 0.5 } }],
     ['Lawn and paths kept short', false, { blades: { heightLayer: undefined } }],
+    // A start past the end goes as it is: the engine cuts the blades sharp at the end.
+    ['Thinning from (m)', 250, { startCullDistance: 250 }],
   ] as const) {
     page.set(label, value)
     assert.deepEqual(asked.pop(), [0, changes], `${label} changes the meadow live`)
