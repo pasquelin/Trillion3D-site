@@ -1,6 +1,7 @@
 import { useWords } from '../i18n.ts'
 import { usePortal } from '../layout/PortalContext.ts'
 import { Badge } from '../ui/Badge.tsx'
+import { RENDER_SIZE } from '../ui/Mosaic.tsx'
 import { showFallbackImage } from '../ui/Thumbnail.tsx'
 import { examplePlaceholder } from './list.ts'
 
@@ -12,10 +13,6 @@ interface ExampleCardProps {
   /** A compact state/capability label for a written example parked on the engine. */
   state?: string
 }
-
-/** The size of an example's captured render (`scripts/docs/examples-thumbnails.ts`): the
- *  picture's room is kept before it loads. */
-const RENDER_SIZE = { width: 800, height: 500 }
 
 /** A written example as the home's mosaic draws a tile: its render at 16:10, growing a little
  * under the pointer, its parked state (if any) in a corner — its theme is the section's heading —

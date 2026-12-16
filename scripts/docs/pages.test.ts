@@ -5,14 +5,13 @@ import { mkdtemp, readdir, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, relative } from 'node:path'
 import test from 'node:test'
-import { ROOT } from '../engine.ts'
 import { SITE_URL, writePages } from './pages.ts'
 import { loadReactComponents } from './render-react.ts'
 import { LANGUAGES } from '../../site/content/i18n/dictionary.ts'
 
 const out = await mkdtemp(join(tmpdir(), 'trillion3d-pages-'))
 test.after(() => rm(out, { recursive: true, force: true }))
-await writePages(ROOT, out, false)
+await writePages(out, false)
 const read = (path: string) => readFile(join(out, path), 'utf8')
 
 /** Every page file written, by its address. */
@@ -46,6 +45,10 @@ test('the home is the root, with everything a search engine and a social network
   for (const tag of ['og:title', 'og:description', 'og:image', 'og:image:alt', 'og:url'])
     assert.match(html, new RegExp(`property="${tag}" content="[^"]+"`), tag)
   assert.match(html, /name="twitter:card" content="summary_large_image"/)
+  assert.match(
+    html,
+    /name="google-site-verification" content="8APyLu4uZCdr8eCbgAxMeR-VIzHgOegXcSaiC4cXOoE"/,
+  )
   const data = JSON.parse(attribute(html, /<script type="application\/ld\+json">(.*?)<\/script>/)!)
   const types = data['@graph'].map((node: { '@type': string }) => node['@type'])
   assert.deepEqual(types, ['Organization', 'WebSite', 'SoftwareApplication', 'WebPage'])

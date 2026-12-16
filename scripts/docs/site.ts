@@ -18,7 +18,7 @@ import { FRAMED_MEASUREMENT_TAG, inHead, withMeasurement } from './measurement.t
 import { buildPortal } from './build-portal.ts'
 import { buildRuntime } from './build-runtime.ts'
 import { buildStyles, STYLE_SOURCES } from './build-styles.ts'
-import { PAGE_ENTRIES, SITE_URL, writePages } from './pages.ts'
+import { PAGE_ENTRIES, redirect, writePages } from './pages.ts'
 
 export const SITE_OUTPUT = resolve(ROOT, 'dist/site')
 
@@ -159,8 +159,8 @@ export const SITE_STEPS: readonly SiteStep[] = [
   // Every page of the portal, in every language, from the portal's own sources.
   {
     name: 'pages',
-    reads: ['site/app', 'site/content', 'site/i18n', 'site/examples/i18n'],
-    run: (root, out, published) => writePages(root, out, published),
+    reads: [ENGINE_PACKAGES, 'site'],
+    run: (_, out, published) => writePages(out, published),
   },
 ]
 
@@ -170,13 +170,7 @@ const BUILT_FOLDERS = SITE_STEPS.flatMap(({ folder }) => folder ?? [])
 /** Writes the redirects of the pages the portal replaced. */
 async function writeRedirects(out: string) {
   for (const [page, href] of Object.entries(REDIRECTS))
-    await writeFile(
-      resolve(out, page),
-      `<!doctype html>\n<meta charset="utf-8" />\n<title>Trillion3D</title>\n` +
-        `<link rel="canonical" href="${SITE_URL}${href}" />\n` +
-        `<meta http-equiv="refresh" content="0; url=${href}" />\n` +
-        `<a href="${href}">${SITE_URL}${href}</a>\n`,
-    )
+    await writeFile(resolve(out, page), redirect(href))
 }
 
 /** Copies the served statics of the site `source` tree into `out`, sources excluded, and writes
