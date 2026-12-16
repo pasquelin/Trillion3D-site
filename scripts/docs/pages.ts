@@ -493,19 +493,30 @@ async function drawInWorkers(out: string, codes: string[], hrefs: Map<string, Se
   const shares = Array.from({ length: Math.min(WORKERS, codes.length) }, (_, worker) =>
     codes.filter((_, index) => index % WORKERS === worker),
   )
-  await Promise.all(
-    shares.map(
-      (share) =>
-        new Promise<void>((done, fail) => {
-          const work: PagesWork = { out, codes: share, hrefs: addresses }
-          new Worker(new URL(import.meta.url), { workerData: work })
-            .once('error', fail)
-            .once('exit', (code) =>
-              code === 0 ? done() : fail(new Error(`A page worker stopped: ${code}`)),
-            )
-        }),
-    ),
+  const workers = shares.map(
+    (share) =>
+      new Worker(new URL(import.meta.url), {
+        workerData: { out, codes: share, hrefs: addresses } satisfies PagesWork,
+      }),
   )
+  try {
+    await Promise.all(
+      workers.map(
+        (worker) =>
+          new Promise<void>((done, fail) => {
+            worker
+              .once('error', fail)
+              .once('exit', (code) =>
+                code === 0 ? done() : fail(new Error(`A page worker stopped: ${code}`)),
+              )
+          }),
+      ),
+    )
+  } catch (error) {
+    // One page that fails stops the build at once, not after the other languages are written.
+    await Promise.all(workers.map((worker) => worker.terminate()))
+    throw error
+  }
 }
 
 /**
