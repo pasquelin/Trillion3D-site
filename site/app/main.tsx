@@ -22,7 +22,10 @@ if (root) {
   const [, entries] = await Promise.all([
     loadLanguage(route.locale),
     route.area === 'api'
-      ? import('./portal/data.ts').then(({ loadEntries }) => loadEntries(route.locale))
+      ? import('./portal/data.ts')
+          .then(({ loadEntries }) => loadEntries(route.locale))
+          // A chunk gone with a deploy: the portal starts anyway, `useEntries` falls back on its own.
+          .catch(() => undefined)
       : undefined,
   ])
   const start: PortalStart = { route, entries }

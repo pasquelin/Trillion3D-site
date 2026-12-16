@@ -21,7 +21,11 @@ export { loadPrompts } from '../content/i18n/prompts.ts'
 /** The HTML of the page at `route`, as the portal draws it once every lazy area has loaded;
  *  `entries`, every entry of the route's language, on a page of the reference. */
 export async function renderPage(route: PortalRoute, entries?: PortalEntry[]): Promise<string> {
-  const { prelude } = await prerenderToNodeStream(<App start={{ route, entries }} />)
+  const { prelude } = await prerenderToNodeStream(<App start={{ route, entries }} />, {
+    // Every boundary inline, never held back behind a fallback for a script to reveal: a robot that
+    // runs no script reads the whole page.
+    progressiveChunkSize: Infinity,
+  })
   const chunks: Buffer[] = []
   for await (const chunk of prelude.pipe(new PassThrough())) chunks.push(chunk as Buffer)
   return Buffer.concat(chunks).toString('utf8')
