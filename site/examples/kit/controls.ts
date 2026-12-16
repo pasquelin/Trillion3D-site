@@ -96,6 +96,8 @@ function field(control: Control, values: Record<string, unknown>, changed: () =>
   row.append(name)
   if (control.kind === 'choice') {
     const select = document.createElement('select')
+    // Named by its setting: a field the browser can tell apart from the others (autofill).
+    select.name = control.key
     select.className = 'select select-xs min-w-0 flex-1'
     select.append(...control.options.map((option, at) => new Option(control.shown[at], option)))
     select.onchange = () => {
@@ -106,6 +108,7 @@ function field(control: Control, values: Record<string, unknown>, changed: () =>
     return row
   }
   const input = document.createElement('input')
+  input.name = control.key
   row.append(input)
   if (control.kind === 'toggle') {
     input.type = 'checkbox'
