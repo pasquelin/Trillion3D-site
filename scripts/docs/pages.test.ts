@@ -73,7 +73,8 @@ test('the sitemaps list every page written, no more, and the crawler rules name 
   // Compared without case: a few reference entries differ by it alone (`Camera`, `camera`), two
   // pages on the published server, one folder on a disk that folds case (a Mac's).
   const fold = (href: string) => href.toLowerCase()
-  const written = new Set((await addresses()).filter((href) => href !== '/en/').map(fold))
+  const redirects = new Set(['/en/', ...LANGUAGES.map(({ code }) => `/${code}/learn/`)])
+  const written = new Set((await addresses()).filter((href) => !redirects.has(href)).map(fold))
   const index = await read('sitemap.xml')
   const listed = new Set<string>()
   for (const { code } of LANGUAGES) {
@@ -92,6 +93,8 @@ test('the sitemaps list every page written, no more, and the crawler rules name 
   assert.match(await read('robots.txt'), new RegExp(`^Sitemap: ${SITE_URL}/sitemap.xml$`, 'm'))
   // The English home under its language sends to the root.
   assert.match(await read('en/index.html'), /url=\//)
+  // The guide's folder sends to its language's home, which is the guide's.
+  assert.match(await read('fr/learn/index.html'), /url=\/fr\//)
 })
 
 test('a page drawn by the build holds its words and its title for the head alone', async () => {

@@ -3,7 +3,7 @@ import { usePortal } from '../layout/PortalContext.ts'
 import { Badge } from '../ui/Badge.tsx'
 import { RENDER_SIZE } from '../ui/Mosaic.tsx'
 import { showFallbackImage } from '../ui/Thumbnail.tsx'
-import { examplePlaceholder } from './list.ts'
+import { examplePlaceholder, thumbnailSet } from './list.ts'
 
 interface ExampleCardProps {
   title: string
@@ -30,6 +30,9 @@ export function ExampleCard({ title, href, thumbnail, state }: ExampleCardProps)
         loading="lazy"
         decoding="async"
         src={thumbnail}
+        srcSet={thumbnailSet(thumbnail)}
+        // Two columns of the page's width on a phone, three from `md`, four from `xl`.
+        sizes="(min-width: 1280px) 25vw, (min-width: 768px) 33vw, 50vw"
         width={RENDER_SIZE.width}
         height={RENDER_SIZE.height}
         // What the picture is, for an image search; the title under it names the example.

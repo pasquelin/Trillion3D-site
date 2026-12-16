@@ -2,7 +2,7 @@ import roadmap from '../../content/gallery-roadmap.json' with { type: 'json' }
 import { dictionaryOf, wordFor } from '../../content/i18n/dictionary.ts'
 import type { Locale } from '../../content/locale.ts'
 import { CHART_IDS } from './charts.inline.ts'
-import { EXAMPLE_THUMBNAILS } from './thumbnails.inline.ts'
+import { EXAMPLE_THUMBNAILS, WEBP_THUMBNAILS } from './thumbnails.inline.ts'
 
 /** One entry of the gallery roadmap. A ready example has a file and no status. One still to write
  *  is `buildable`, or `needs-engine` with the feature it lacks. One written against the intended
@@ -117,7 +117,26 @@ export const mosaicEntries = [
 
 export const examplePlaceholder = './assets/example-in-progress.svg'
 const capturedExamples = new Set(EXAMPLE_THUMBNAILS)
+const webpExamples = new Set(WEBP_THUMBNAILS)
 
-/** The example's captured render when present at build time, otherwise the shared placeholder. */
-export const thumbnailOf = (id: string) =>
-  capturedExamples.has(id) ? `./assets/examples/thumbnails/${id}.png` : examplePlaceholder
+const THUMBNAILS = './assets/examples/thumbnails'
+/** The width of a capture's half-size WebP copy, named by it: `<id>-400.webp`. */
+export const SMALL_THUMBNAIL_WIDTH = 400
+
+/** The capture of `id` in `extension`, else the shared placeholder. */
+const captureOf = (id: string, extension: string) =>
+  capturedExamples.has(id) ? `${THUMBNAILS}/${id}.${extension}` : examplePlaceholder
+
+/** The example's captured render when present at build time, otherwise the shared placeholder:
+ *  in WebP, a tenth of the capture's weight, with a half-size copy beside it (`thumbnailSet`). */
+export const thumbnailOf = (id: string) => captureOf(id, webpExamples.has(id) ? 'webp' : 'png')
+
+/** The capture as taken, in PNG: the picture a social network or an image search is given. */
+export const shareThumbnailOf = (id: string) => captureOf(id, 'png')
+
+/** The widths a picture of `thumbnailOf` is written at, for `srcset`; none for the placeholder,
+ *  a drawing that has one size for all. */
+export const thumbnailSet = (src: string) =>
+  src.startsWith(`${THUMBNAILS}/`) && src.endsWith('.webp')
+    ? `${src.slice(0, -'.webp'.length)}-${SMALL_THUMBNAIL_WIDTH}.webp ${SMALL_THUMBNAIL_WIDTH}w, ${src} 800w`
+    : undefined
