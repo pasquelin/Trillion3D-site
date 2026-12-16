@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { loadReactComponents } from '../../../scripts/docs/render-react.ts'
 import type { PortalEntry } from '../../content/model.ts'
+import FRENCH from '../../i18n/fr.json' with { type: 'json' }
 import { descriptionBounds, lengthOf } from './searchLimits.ts'
 
 const meta = (await loadReactComponents(
@@ -78,13 +79,10 @@ test('a description too short is completed by whole framing sentences, within 12
 })
 
 test('French reads its own stops and frames', () => {
-  const frames = [
-    '',
-    'Comprenez comment le moteur fonctionne et comment l’utiliser.',
-    'Trillion3D est un moteur 3D WebGPU.',
-  ]
-  const text =
-    'Le son dans un monde : l’auditeur, les sons placés sur des nœuds et leur atténuation'
+  // The French words of the site: a lesson's title and the frames of the guides.
+  const { seo, written } = FRENCH
+  const frames = ['', seo.guideFrame, seo.engineSentence]
+  const text = `${written['sound-in-a-world'].title} : ${seo.guideFrame.slice(0, -1).toLowerCase()}`
   const description = fitDescription(text, frames, 'fr')
   assert.ok(description.startsWith(`${text}.`), description)
   assert.ok(lengthOf(description) >= 120 && lengthOf(description) <= 158, description)
