@@ -1,3 +1,5 @@
+import { thumbnailSet } from '../examples/list.ts'
+
 /** The size of an example's captured render (`scripts/docs/examples-thumbnails.ts`): the
  *  picture's room is kept before it loads. */
 export const RENDER_SIZE = { width: 800, height: 500 }
@@ -29,6 +31,13 @@ export function Mosaic({ tiles }: { tiles: Tile[] }) {
           <img
             className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-105"
             src={tile.src}
+            srcSet={thumbnailSet(tile.src)}
+            // The tile's share of the screen: two columns, four from `md`, six from `xl`.
+            sizes={
+              tile.large
+                ? '(min-width: 1280px) 33vw, (min-width: 768px) 50vw, 100vw'
+                : '(min-width: 1280px) 17vw, (min-width: 768px) 25vw, 50vw'
+            }
             // The renders' own size, their room kept before they load; the first, the page's
             // largest picture, loads at once.
             width={RENDER_SIZE.width}

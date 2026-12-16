@@ -6,6 +6,7 @@
  * then takes it over (`site/app/main.tsx`). Beside them: the sitemaps that list every page with its
  * languages and pictures, the crawler rules and the summary for AI assistants.
  */
+import { once } from 'node:events'
 import { mkdir, writeFile } from 'node:fs/promises'
 import { availableParallelism } from 'node:os'
 import { dirname, resolve } from 'node:path'
@@ -82,7 +83,7 @@ function pagesOf(render: Prerender, locale: string, entries: PortalEntry[]): Pag
 
 /** The picture shared for `page`, absolute: an example's render, else the site's. */
 function imageOf(render: Prerender, page: ResolvedPage) {
-  const own = page.kind === 'example' ? render.thumbnailOf(page.id) : undefined
+  const own = page.kind === 'example' ? render.shareThumbnailOf(page.id) : undefined
   if (own && own !== render.examplePlaceholder)
     return { url: SITE_URL + own.replace(/^\.?\/?/, '/'), ...render.RENDER_SIZE }
   return { url: SITE_URL + SITE_IMAGE.path, width: SITE_IMAGE.width, height: SITE_IMAGE.height }
@@ -501,15 +502,11 @@ async function drawInWorkers(out: string, codes: string[], hrefs: Map<string, Se
   )
   try {
     await Promise.all(
-      workers.map(
-        (worker) =>
-          new Promise<void>((done, fail) => {
-            worker
-              .once('error', fail)
-              .once('exit', (code) =>
-                code === 0 ? done() : fail(new Error(`A page worker stopped: ${code}`)),
-              )
-          }),
+      workers.map((worker) =>
+        // `once` rejects on the worker's `error` event by itself.
+        once(worker, 'exit').then(([code]) => {
+          if (code !== 0) throw new Error(`A page worker stopped: ${code}`)
+        }),
       ),
     )
   } catch (error) {
@@ -551,6 +548,16 @@ export async function writePages(out: string, published: boolean) {
   await writeFile(resolve(out, 'llms.txt'), llmsText(render, byLanguage.get('en')!.pages))
   // The English home lives at the root: its address under the language sends there.
   await writeFile(fileOf(out, '/en/'), redirect('/'))
+  // The guide has no index of its own: its home is the language's. Without these the server
+  // answers a folder it may not list, `/fr/learn/`, with a 403.
+  await Promise.all(
+    codes.map((locale) =>
+      writeFile(
+        fileOf(out, `/${locale}/learn/`),
+        redirect(render.routeHref({ locale, area: 'learn', id: 'home' })),
+      ),
+    ),
+  )
   // The page for an address the site does not have, kept out of every index; the portal draws
   // it for the address asked.
   const missing: Page = {

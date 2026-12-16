@@ -1,4 +1,5 @@
 import type { SyntheticEvent } from 'react'
+import { thumbnailSet } from '../examples/list.ts'
 
 interface ThumbnailProps {
   href: string
@@ -9,12 +10,16 @@ interface ThumbnailProps {
   active?: boolean
 }
 
-/** Replaces a missing capture once, leaving the shared placeholder failure inert. */
+/** Replaces a missing capture once, leaving the shared placeholder failure inert; its other
+ *  widths go with it, since a browser picks from `srcset` before it reads `src`. */
 export function showFallbackImage(
-  image: Pick<HTMLImageElement, 'getAttribute' | 'src'>,
+  image: Pick<HTMLImageElement, 'getAttribute' | 'removeAttribute' | 'src'>,
   fallbackSrc: string,
 ) {
-  if (image.getAttribute('src') !== fallbackSrc) image.src = fallbackSrc
+  if (image.getAttribute('src') === fallbackSrc) return
+  image.removeAttribute('srcset')
+  image.removeAttribute('sizes')
+  image.src = fallbackSrc
 }
 
 /** A render the width of its column at 16:10, loaded when it scrolls near. */
@@ -29,6 +34,9 @@ function Cover({ src, fallbackSrc }: { src: string; fallbackSrc?: string }) {
     <img
       className="aspect-[16/10] w-full rounded-lg bg-base-300 object-cover"
       src={src}
+      srcSet={thumbnailSet(src)}
+      // The sidebar's column, 18rem.
+      sizes="288px"
       alt=""
       loading="lazy"
       {...fallback}
