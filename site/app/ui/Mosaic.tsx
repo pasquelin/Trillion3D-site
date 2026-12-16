@@ -1,3 +1,7 @@
+/** The size of an example's captured render (`scripts/docs/examples-thumbnails.ts`): the
+ *  picture's room is kept before it loads. */
+export const RENDER_SIZE = { width: 800, height: 500 }
+
 interface Tile {
   id: string
   href: string
@@ -27,8 +31,8 @@ export function Mosaic({ tiles }: { tiles: Tile[] }) {
             src={tile.src}
             // The renders' own size, their room kept before they load; the first, the page's
             // largest picture, loads at once.
-            width={800}
-            height={500}
+            width={RENDER_SIZE.width}
+            height={RENDER_SIZE.height}
             alt={tile.alt}
             loading={index === 0 ? 'eager' : 'lazy'}
             fetchPriority={index === 0 ? 'high' : 'auto'}

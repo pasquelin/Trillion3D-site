@@ -3,7 +3,7 @@ import type { Locale } from '../../content/locale.ts'
 import { entryRest, entrySummary } from '../../content/model.ts'
 import { exampleTitle } from '../examples/list.ts'
 import { SITE_NAME } from '../layout/DocPage.tsx'
-import { LEARN_SECTIONS } from './routes.ts'
+import { entryArea } from './routes.ts'
 import type { ResolvedPage } from './routes.ts'
 
 /** The longest description a search engine shows whole, in characters. */
@@ -35,8 +35,7 @@ function clip(text: string) {
 }
 
 /** Whether a page belongs to the lessons rather than to the reference. */
-const isLesson = (page: ResolvedPage) =>
-  page.kind === 'entry' && LEARN_SECTIONS.includes(page.entry.section)
+const isLesson = (page: ResolvedPage) => page.kind === 'entry' && entryArea(page.entry) === 'learn'
 
 /** The page's own name, before the words that frame it for a search: an entry's title, an
  *  example's, an area's. */

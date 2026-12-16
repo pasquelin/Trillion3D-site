@@ -11,10 +11,12 @@ import type { PortalRoute } from './portal/routes.ts'
 
 export { loadEntries } from './portal/data.ts'
 export { pageDescription, pageName, pageTitle } from './portal/meta.ts'
-export { writtenEntries } from './portal/written.ts'
-export { LEARN_SECTIONS, resolvePage, routeHref } from './portal/routes.ts'
-export { hasPrompt, thumbnailOf, writtenEntries as exampleEntries } from './examples/list.ts'
+export { entryArea, resolvePage, routeHref } from './portal/routes.ts'
+export { examplePlaceholder, thumbnailOf, writtenExampleIds } from './examples/list.ts'
+export { THEME_SCRIPT } from './hooks/useTheme.ts'
+export { RENDER_SIZE } from './ui/Mosaic.tsx'
 export { dictionaryOf, LANGUAGES } from '../content/i18n/dictionary.ts'
+export { loadPrompts } from '../content/i18n/prompts.ts'
 
 /** The HTML of the page at `route`, as the portal draws it once every lazy area has loaded;
  *  `entries`, every entry of the route's language, on a page of the reference. */

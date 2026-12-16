@@ -6,7 +6,7 @@
  * then takes it over (`site/app/main.tsx`). Beside them: the sitemaps that list every page with its
  * languages and pictures, the crawler rules and the summary for AI assistants.
  */
-import { mkdir, readFile, writeFile } from 'node:fs/promises'
+import { mkdir, writeFile } from 'node:fs/promises'
 import { availableParallelism } from 'node:os'
 import { dirname, resolve } from 'node:path'
 import { isMainThread, Worker, workerData } from 'node:worker_threads'
@@ -21,6 +21,8 @@ import type { PortalRoute, ResolvedPage } from '../../site/app/portal/routes.ts'
 export const SITE_URL = 'https://www.trillion3d.com'
 /** The engine's public repository: the organisation's other face, for structured data. */
 const REPOSITORY = 'https://github.com/pasquelin/Trillion3D'
+/** Google Search Console's proof that the site is ours: it reads it on the home page, written on every page. */
+const GOOGLE_SITE_VERIFICATION = '8APyLu4uZCdr8eCbgAxMeR-VIzHgOegXcSaiC4cXOoE'
 
 /** The picture shared for a page without one of its own: a world the engine drew, its size. */
 const SITE_IMAGE = {
@@ -28,47 +30,13 @@ const SITE_IMAGE = {
   width: 1600,
   height: 1040,
 }
-/** The size of an example's captured render (`scripts/docs/examples-thumbnails.ts`). */
-const THUMBNAIL = { width: 800, height: 500 }
-/** The picture the examples' placeholder is: a drawing, never shared. */
-const PLACEHOLDER = 'example-in-progress.svg'
-
-/** The theme read before the first paint, as `useTheme` reads it: no light flash in the dark. */
-const THEME_SCRIPT =
-  "<script>try{var t=localStorage.getItem('trillion3d-docs-theme');" +
-  "t=t?(t==='dark'?'dim':t):matchMedia('(prefers-color-scheme: dark)').matches?'dim':'light';" +
-  'document.documentElement.dataset.theme=t}catch(e){}</script>'
 
 /** The words a crawler reads in a page: every page indexed and followed, its pictures large. */
 const INDEXED = 'index, follow, max-image-preview:large, max-snippet:-1, max-video-preview:-1'
 
-interface Language {
-  code: string
-  hreflang: string
-  flag: string
-  rtl: boolean
-}
-
 /** The renderer the build compiles from the portal's own sources (`site/app/prerender.tsx`). */
-interface Prerender {
-  renderPage(route: PortalRoute, entries?: PortalEntry[]): Promise<string>
-  loadEntries(locale: string): Promise<PortalEntry[]>
-  resolvePage(route: PortalRoute, entries: PortalEntry[], exampleIds?: string[]): ResolvedPage
-  routeHref(route: PortalRoute): string
-  pageName(page: ResolvedPage, locale: string): string
-  pageTitle(page: ResolvedPage, locale: string): string
-  pageDescription(page: ResolvedPage, locale: string, prompt?: string): string
-  thumbnailOf(id: string): string
-  hasPrompt(entry: { theme: string }): boolean
-  exampleEntries: { id: string; theme: string; file: string }[]
-  dictionaryOf(locale: string): {
-    seo: Record<string, string>
-    nav: Record<string, string>
-    meta: { name: string }
-  }
-  LANGUAGES: Language[]
-  LEARN_SECTIONS: string[]
-}
+type Prerender = typeof import('../../site/app/prerender.tsx')
+type Language = Prerender['LANGUAGES'][number]
 
 /** One page to write: its route, what it resolves to, and the address it is served at. */
 interface Page {
@@ -92,12 +60,12 @@ const ogLocale = ({ code, flag }: Language) => `${code.split('-')[0]}_${flag.toU
 /** Every page of `locale`: the home, the lessons, the reference and its index, the examples and
  *  their gallery, the sandbox. */
 function pagesOf(render: Prerender, locale: string, entries: PortalEntry[]): Page[] {
-  const exampleIds = render.exampleEntries.map(({ id }) => id)
+  const exampleIds = render.writtenExampleIds
   const routes: PortalRoute[] = [
     { locale, area: 'learn', id: 'home' },
     ...entries.map((entry): PortalRoute => ({
       locale,
-      area: render.LEARN_SECTIONS.includes(entry.section) ? 'learn' : 'api',
+      area: render.entryArea(entry),
       id: entry.id,
     })),
     { locale, area: 'api', id: '' },
@@ -115,8 +83,8 @@ function pagesOf(render: Prerender, locale: string, entries: PortalEntry[]): Pag
 /** The picture shared for `page`, absolute: an example's render, else the site's. */
 function imageOf(render: Prerender, page: ResolvedPage) {
   const own = page.kind === 'example' ? render.thumbnailOf(page.id) : undefined
-  if (own && !own.endsWith(PLACEHOLDER))
-    return { url: SITE_URL + own.replace(/^\.?\/?/, '/'), ...THUMBNAIL }
+  if (own && own !== render.examplePlaceholder)
+    return { url: SITE_URL + own.replace(/^\.?\/?/, '/'), ...render.RENDER_SIZE }
   return { url: SITE_URL + SITE_IMAGE.path, width: SITE_IMAGE.width, height: SITE_IMAGE.height }
 }
 
@@ -137,7 +105,7 @@ function structuredData(
   render: Prerender,
   item: Page,
   meta: { title: string; description: string; url: string; image: string; language: Language },
-  allPages: Page[],
+  pages: Page[],
 ) {
   const { route, page } = item
   const home = `${SITE_URL}${render.routeHref({ locale: route.locale, area: 'learn', id: 'home' })}`
@@ -191,9 +159,7 @@ function structuredData(
     })
   else if (page.kind === 'examples' || page.kind === 'api-index') {
     const area = page.kind === 'examples' ? 'examples' : 'api'
-    const listed = allPages.filter(
-      (other) => other.route.locale === route.locale && other.route.area === area && other.route.id,
-    )
+    const listed = pages.filter((other) => other.route.area === area && other.route.id)
     graph.push({
       '@type': 'CollectionPage',
       ...common,
@@ -238,6 +204,19 @@ function structuredData(
   return { '@context': 'https://schema.org', '@graph': graph }
 }
 
+/** The same page in each language that has it, and the English one for any other reader
+ *  (`x-default`): the head's links and the sitemap's, which a search engine wants identical. */
+function alternatesOf(render: Prerender, route: PortalRoute, hrefs: Map<string, Set<string>>) {
+  const alternates = render.LANGUAGES.flatMap((language) => {
+    const href = render.routeHref({ ...route, locale: language.code })
+    return hrefs.get(language.code)?.has(href)
+      ? [{ language, hreflang: language.hreflang, href }]
+      : []
+  })
+  const english = alternates.find(({ language }) => language.code === 'en')
+  return english ? [...alternates, { ...english, hreflang: 'x-default' }] : alternates
+}
+
 /** The page's `<head>`: its words for a search result, its other languages, its card for a
  *  social network, its structured data, then the portal's styles and script. */
 function head(
@@ -246,7 +225,7 @@ function head(
   title: string,
   prompt: string | undefined,
   hrefs: Map<string, Set<string>>,
-  allPages: Page[],
+  pages: Page[],
 ) {
   const { route, page, href } = item
   const language = render.LANGUAGES.find(({ code }) => code === route.locale)!
@@ -258,13 +237,7 @@ function head(
   const imageAlt =
     page.kind === 'example' ? seo.imageAlt.replace('{{title}}', name) : seo.siteImageAlt
   const robots = page.kind === 'not-found' ? 'noindex, follow' : INDEXED
-  // The same page in each language that has it, and the English one for any other reader.
-  const alternates = render.LANGUAGES.flatMap((other) => {
-    const otherHref = render.routeHref({ ...route, locale: other.code })
-    return hrefs.get(other.code)?.has(otherHref) ? [{ other, href: otherHref }] : []
-  })
-  const english = alternates.find(({ other }) => other.code === 'en')
-  const attribute = (text: string) => escapeHtml(text)
+  const alternates = alternatesOf(render, route, hrefs)
   const lines = [
     '<meta charset="utf-8" />',
     // Every page is a folder deep under its language; the portal's own paths (flags, pictures,
@@ -272,56 +245,53 @@ function head(
     '<base href="/" />',
     '<meta name="viewport" content="width=device-width, initial-scale=1" />',
     '<meta name="theme-color" content="#07111f" />',
-    THEME_SCRIPT,
+    render.THEME_SCRIPT,
     `<title>${escapeHtml(title)}</title>`,
-    `<meta name="description" content="${attribute(description)}" />`,
+    `<meta name="description" content="${escapeHtml(description)}" />`,
     `<meta name="robots" content="${robots}" />`,
     // The page for an unknown address names no address of its own.
     ...(page.kind === 'not-found' ? [] : [`<link rel="canonical" href="${url}" />`]),
     ...alternates.map(
-      ({ other, href: otherHref }) =>
-        `<link rel="alternate" hreflang="${other.hreflang}" href="${SITE_URL}${otherHref}" />`,
+      (alternate) =>
+        `<link rel="alternate" hreflang="${alternate.hreflang}" href="${SITE_URL}${alternate.href}" />`,
     ),
-    ...(english
-      ? [`<link rel="alternate" hreflang="x-default" href="${SITE_URL}${english.href}" />`]
-      : []),
     `<link rel="sitemap" type="application/xml" href="/sitemap.xml" />`,
     `<meta property="og:site_name" content="Trillion3D" />`,
     `<meta property="og:type" content="${page.kind === 'entry' ? 'article' : 'website'}" />`,
-    `<meta property="og:title" content="${attribute(title)}" />`,
-    `<meta property="og:description" content="${attribute(description)}" />`,
+    `<meta property="og:title" content="${escapeHtml(title)}" />`,
+    `<meta property="og:description" content="${escapeHtml(description)}" />`,
     `<meta property="og:url" content="${url}" />`,
     `<meta property="og:locale" content="${ogLocale(language)}" />`,
     ...alternates
-      .filter(({ other }) => other.code !== route.locale)
-      .map(({ other }) => `<meta property="og:locale:alternate" content="${ogLocale(other)}" />`),
+      .filter((alternate) => alternate.hreflang !== 'x-default')
+      .filter((alternate) => alternate.language.code !== route.locale)
+      .map(
+        ({ language: other }) =>
+          `<meta property="og:locale:alternate" content="${ogLocale(other)}" />`,
+      ),
     `<meta property="og:image" content="${image.url}" />`,
     `<meta property="og:image:secure_url" content="${image.url}" />`,
     `<meta property="og:image:type" content="image/png" />`,
     `<meta property="og:image:width" content="${image.width}" />`,
     `<meta property="og:image:height" content="${image.height}" />`,
-    `<meta property="og:image:alt" content="${attribute(imageAlt)}" />`,
+    `<meta property="og:image:alt" content="${escapeHtml(imageAlt)}" />`,
     `<meta name="twitter:card" content="summary_large_image" />`,
-    `<meta name="twitter:title" content="${attribute(title)}" />`,
-    `<meta name="twitter:description" content="${attribute(description)}" />`,
+    `<meta name="twitter:title" content="${escapeHtml(title)}" />`,
+    `<meta name="twitter:description" content="${escapeHtml(description)}" />`,
     `<meta name="twitter:image" content="${image.url}" />`,
-    `<meta name="twitter:image:alt" content="${attribute(imageAlt)}" />`,
+    `<meta name="twitter:image:alt" content="${escapeHtml(imageAlt)}" />`,
     `<meta name="application-name" content="Trillion3D" />`,
+    `<meta name="google-site-verification" content="${GOOGLE_SITE_VERIFICATION}" />`,
     `<meta name="apple-mobile-web-app-title" content="Trillion3D" />`,
     '<link rel="icon" href="/favicon.ico" />',
     '<link rel="stylesheet" href="/css/site.css" />',
     '<link rel="modulepreload" href="/runtime/portal.js" />',
     `<script type="application/ld+json">${scriptJson(
-      structuredData(
-        render,
-        item,
-        { title, description, url, image: image.url, language },
-        allPages,
-      ),
+      structuredData(render, item, { title, description, url, image: image.url, language }, pages),
     )}</script>`,
     '<script type="module" src="/runtime/portal.js"></script>',
   ]
-  return { lines, description, image, imageAlt, language }
+  return { lines, image, language, alternates }
 }
 
 /** The page's whole document: its head, then the portal as the build drew it, marked with the
@@ -408,9 +378,8 @@ const ROBOTS = [
 
 /** The site in a few lines for an AI assistant (llms.txt): what Trillion3D is, then where its
  *  lessons, its reference and its examples are, in English. */
-function llmsText(render: Prerender, pages: Page[]) {
+function llmsText(render: Prerender, english: Page[]) {
   const seo = render.dictionaryOf('en').seo
-  const english = pages.filter(({ route }) => route.locale === 'en')
   const link = ({ page, href }: Page) =>
     `- [${render.pageName(page, 'en')}](${SITE_URL}${href}): ${render.pageDescription(page, 'en')}`
   const lessons = english.filter(
@@ -450,74 +419,55 @@ export const PAGE_ENTRIES = [
 ]
 
 /** A page that only sends its reader to `href`, the canonical address of what it names. */
-const redirect = (href: string) =>
+export const redirect = (href: string) =>
   `<!doctype html>\n<meta charset="utf-8" />\n<title>Trillion3D</title>\n` +
   `<link rel="canonical" href="${SITE_URL}${href}" />\n` +
   `<meta http-equiv="refresh" content="0; url=${href}" />\n` +
   `<a href="${href}">${SITE_URL}${href}</a>\n`
 
-/** Every page of every language, and each language's addresses: what a page's other languages
- *  and the galleries' lists are read from. */
-async function collect(render: Prerender) {
+/** The pages of each language of `codes`, with the entries they are drawn from. */
+async function collect(render: Prerender, codes: string[]) {
   const byLanguage = new Map<string, { entries: PortalEntry[]; pages: Page[] }>()
-  for (const { code } of render.LANGUAGES) {
+  for (const code of codes) {
     const entries = await render.loadEntries(code)
     byLanguage.set(code, { entries, pages: pagesOf(render, code, entries) })
   }
-  const allPages = [...byLanguage.values()].flatMap(({ pages }) => pages)
-  const hrefs = new Map(
-    [...byLanguage].map(([code, { pages }]) => [code, new Set(pages.map(({ href }) => href))]),
-  )
-  return { byLanguage, allPages, hrefs }
+  return byLanguage
 }
-
-type Collected = Awaited<ReturnType<typeof collect>>
 
 /** The portal's renderer, compiled from its sources. */
 const loadRender = async () =>
   (await loadReactComponents('site/app/prerender.tsx')) as unknown as Prerender
 
-/** Writes the pages of the language `code` and its sitemap. `drawn`, each page holds the portal as
- *  it draws it; otherwise its head alone, which every crawler reads, and the portal draws the page
- *  when it runs. */
+/** Writes the pages of the language `code` and its sitemap; `hrefs`, every language's addresses,
+ *  what a page's other languages are read from. `published`, each page holds the portal as it
+ *  draws it, with the audience measurement; otherwise its head alone, which every crawler reads,
+ *  and the portal draws the page when it runs. */
 async function writeLanguage(
   render: Prerender,
-  { byLanguage, allPages, hrefs }: Collected,
   code: string,
-  root: string,
+  { entries, pages }: { entries: PortalEntry[]; pages: Page[] },
+  hrefs: Map<string, Set<string>>,
   out: string,
   published: boolean,
-  drawn: boolean,
 ) {
-  const { entries, pages } = byLanguage.get(code)!
-  const prompts = JSON.parse(
-    await readFile(resolve(root, `site/content/prompts/${code}.json`), 'utf8'),
-  ) as Record<string, string>
+  const prompts = await render.loadPrompts(code)
   const listed = []
   for (const item of pages) {
     const { route, page, href } = item
     const title = render.pageTitle(page, code)
-    const { early, body } = drawn
+    const { early, body } = published
       ? splitHead(await render.renderPage(route, route.area === 'api' ? entries : undefined))
       : { early: [], body: '' }
     const prompt = page.kind === 'example' ? prompts[page.id] : undefined
-    const { lines, image, language } = head(render, item, title, prompt, hrefs, allPages)
-    const written = document([...lines, ...early], language, drawn ? href : '', body)
+    const { lines, image, language, alternates } = head(render, item, title, prompt, hrefs, pages)
+    const written = document([...lines, ...early], language, published ? href : '', body)
     const file = fileOf(out, href)
     await mkdir(dirname(file), { recursive: true })
     await writeFile(file, published ? withMeasurement(written) : written)
-    const english = render.routeHref({ ...route, locale: 'en' })
     listed.push({
       href,
-      alternates: [
-        ...render.LANGUAGES.flatMap((other) => {
-          const otherHref = render.routeHref({ ...route, locale: other.code })
-          return hrefs.get(other.code)?.has(otherHref)
-            ? [{ hreflang: other.hreflang, href: otherHref }]
-            : []
-        }),
-        ...(hrefs.get('en')?.has(english) ? [{ hreflang: 'x-default', href: english }] : []),
-      ],
+      alternates,
       image:
         page.kind === 'example' || page.kind === 'home'
           ? { url: image.url, title: render.pageName(page, code) }
@@ -527,19 +477,19 @@ async function writeLanguage(
   await writeFile(resolve(out, `sitemap-${code}.xml`), sitemapOf(listed))
 }
 
-/** What a worker is given: the languages it writes, and where. */
+/** What a worker is given: the languages it writes, where, and every language's addresses. */
 interface PagesWork {
-  root: string
   out: string
-  published: boolean
   codes: string[]
+  hrefs: [string, string[]][]
 }
 
 /** The most workers that draw pages at once: the processor's cores but one, the build's own. */
 const WORKERS = clampLowWins(availableParallelism() - 1, 1, 8)
 
 /** Draws the pages of every language with `WORKERS` workers, the languages dealt between them. */
-async function drawInWorkers(root: string, out: string, published: boolean, codes: string[]) {
+async function drawInWorkers(out: string, codes: string[], hrefs: Map<string, Set<string>>) {
+  const addresses = [...hrefs].map(([code, set]): [string, string[]] => [code, [...set]])
   const shares = Array.from({ length: Math.min(WORKERS, codes.length) }, (_, worker) =>
     codes.filter((_, index) => index % WORKERS === worker),
   )
@@ -547,7 +497,7 @@ async function drawInWorkers(root: string, out: string, published: boolean, code
     shares.map(
       (share) =>
         new Promise<void>((done, fail) => {
-          const work: PagesWork = { root, out, published, codes: share }
+          const work: PagesWork = { out, codes: share, hrefs: addresses }
           new Worker(new URL(import.meta.url), { workerData: work })
             .once('error', fail)
             .once('exit', (code) =>
@@ -564,13 +514,18 @@ async function drawInWorkers(root: string, out: string, published: boolean, code
  * measurement and the portal drawn in it, by workers — the deployed site. A local build writes
  * each page's head alone, at once: the portal draws it when it runs.
  */
-export async function writePages(root: string, out: string, published: boolean) {
+export async function writePages(out: string, published: boolean) {
   const render = await loadRender()
-  const collected = await collect(render)
   const codes = render.LANGUAGES.map(({ code }) => code)
-  if (published) await drawInWorkers(root, out, published, codes)
+  const byLanguage = await collect(render, codes)
+  const hrefs = new Map(
+    [...byLanguage].map(([code, { pages }]) => [code, new Set(pages.map(({ href }) => href))]),
+  )
+  if (published) await drawInWorkers(out, codes, hrefs)
   else
-    for (const code of codes) await writeLanguage(render, collected, code, root, out, false, false)
+    await Promise.all(
+      codes.map((code) => writeLanguage(render, code, byLanguage.get(code)!, hrefs, out, false)),
+    )
   await writeFile(
     resolve(out, 'sitemap.xml'),
     [
@@ -582,7 +537,7 @@ export async function writePages(root: string, out: string, published: boolean) 
     ].join('\n'),
   )
   await writeFile(resolve(out, 'robots.txt'), ROBOTS)
-  await writeFile(resolve(out, 'llms.txt'), llmsText(render, collected.allPages))
+  await writeFile(resolve(out, 'llms.txt'), llmsText(render, byLanguage.get('en')!.pages))
   // The English home lives at the root: its address under the language sends there.
   await writeFile(fileOf(out, '/en/'), redirect('/'))
   // The page for an address the site does not have, kept out of every index; the portal draws
@@ -600,8 +555,10 @@ export async function writePages(root: string, out: string, published: boolean) 
 
 // A worker of `drawInWorkers`: its languages' pages, drawn.
 if (!isMainThread && (workerData as PagesWork | undefined)?.codes) {
-  const { root, out, published, codes } = workerData as PagesWork
+  const { out, codes, hrefs } = workerData as PagesWork
   const render = await loadRender()
-  const collected = await collect(render)
-  for (const code of codes) await writeLanguage(render, collected, code, root, out, published, true)
+  const byLanguage = await collect(render, codes)
+  const addresses = new Map(hrefs.map(([code, list]) => [code, new Set(list)]))
+  for (const code of codes)
+    await writeLanguage(render, code, byLanguage.get(code)!, addresses, out, true)
 }

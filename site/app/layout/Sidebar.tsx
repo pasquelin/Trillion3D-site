@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { startTransition, useEffect, useState } from 'react'
 import type { RefObject } from 'react'
 import { useWords } from '../i18n.ts'
 import { hasSidebar } from '../portal/routes.ts'
@@ -78,8 +78,9 @@ export function Sidebar({ open, panel, onClose }: SidebarProps) {
   const t = useWords(route.locale)
   // Whether the portal runs: the long menus are whole from then on (`firstGroups`).
   const [settled, setSettled] = useState(false)
+  // A transition: the whole reference menu yields to the reader's first input.
   useEffect(() => {
-    setSettled(true)
+    startTransition(() => setSettled(true))
   }, [])
   // The current page's entry comes into view, in the sidebar's own scroll only.
   useEffect(() => {
