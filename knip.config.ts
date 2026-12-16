@@ -24,7 +24,8 @@ const config: KnipConfig = {
     'scripts/prove-install-page.ts',
   ],
   project: ['site/**/*.{ts,tsx}', 'scripts/**/*.ts', 'tests/**/*.ts', '*.ts'],
-  ignore: ['.engine/**'],
+  // Other sessions' worktrees hold their own engine checkout and their own copy of this one.
+  ignore: ['.engine/**', '.worktrees/**'],
   // A type shared by the declarations of its own file is part of that file's contract.
   ignoreExportsUsedInFile: { interface: true, type: true },
   // DaisyUI is loaded by Tailwind; the build copies SVG files of flag-icons by path
