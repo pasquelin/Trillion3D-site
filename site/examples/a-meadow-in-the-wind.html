@@ -136,19 +136,24 @@
       const g = material.graph('surface');
       const speckle = (scale, low, high, levels = 3) => g.noise({ scale, levels, outputMin: low, outputMax: high, turbulence: false });
       const at = g.componentMask(g.worldPosition(), 'rb');
-      // Two readings of one soil: every `size` metres, and every 2.71 × `size` turned by about 37°.
-      const near = (size) => g.multiply(at, 1 / size);
-      const turned = (size) => g.multiply(g.appendVector(g.add(g.multiply(g.componentMask(at, 'r'), 0.8), g.multiply(g.componentMask(at, 'g'), 0.6)), g.subtract(g.multiply(g.componentMask(at, 'g'), 0.8), g.multiply(g.componentMask(at, 'r'), 0.6))), 1 / (size * 2.71));
-      const mixTwo = speckle(0.05, -0.2, 1.2, 2);
-      const read = (soilOf, map, size, mask) => g.lerp(g.channel(g.textureSample(soilOf[map], { uv: near(size) }), mask), g.channel(g.textureSample(soilOf[map], { uv: turned(size) }), mask), g.saturate(mixTwo));
-      const SIZE = { turf: 4, dry: 3.5, gravel: 2.5 };
+      // The same ground turned by about 37° (the rotator held at one angle: its time 1, its speed the angle).
+      const atTurned = g.rotator({ coordinate: at, time: g.constant(1), speed: -Math.asin(0.6), centerX: 0, centerY: 0 });
+      const mixTwo = g.saturate(speckle(0.05, -0.2, 1.2, 2));
+      // One soil read twice, every `size` metres and every 2.71 × `size` turned, its colour and its
+      // roughness on the same two coordinates.
+      const soilAt = ({ colour, rough }, size) => {
+        const uvs = [g.multiply(at, 1 / size), g.multiply(atTurned, 1 / (size * 2.71))];
+        const read = (map, mask) => g.lerp(...uvs.map((uv) => g.channel(g.textureSample(map, { uv }), mask)), mixTwo);
+        return { colour: read(colour, 'rgb'), rough: read(rough, 'r') };
+      };
+      const [turfAt, dryAt, gravelAt] = [soilAt(turf, 4), soilAt(dryTurf, 3.5), soilAt(gravel, 2.5)];
       const dryness = g.saturate(speckle(0.012, -0.8, 0.6, 2));
-      const meadowGround = g.lerp(read(turf, 'colour', SIZE.turf, 'rgb'), read(dryTurf, 'colour', SIZE.dry, 'rgb'), dryness);
-      const earth = read(gravel, 'colour', SIZE.gravel, 'rgb');
+      const meadowGround = g.lerp(turfAt.colour, dryAt.colour, dryness);
+      const earth = gravelAt.colour;
       const rock = g.multiply(g.desaturation(earth, 0.7), 0.9);
       g.output('baseColor', land.blendLayers(g, [meadowGround, earth, rock]));
-      const meadowRough = g.lerp(read(turf, 'rough', SIZE.turf, 'r'), read(dryTurf, 'rough', SIZE.dry, 'r'), dryness);
-      const earthRough = read(gravel, 'rough', SIZE.gravel, 'r');
+      const meadowRough = g.lerp(turfAt.rough, dryAt.rough, dryness);
+      const earthRough = gravelAt.rough;
       const matte = (r) => g.add(g.multiply(r, 0.15), 0.85);
       g.output('roughness', land.blendLayers(g, [matte(meadowRough), matte(earthRough), matte(g.multiply(earthRough, 0.85))]));
       land.material = material.meshStandard({ graph: g });
@@ -201,10 +206,11 @@
 
       // ── THE MEADOW: one variety of blades over the grass layer. The engine's defaults make the
       // meadow; the page says only what tells this one — a meadow's height, 0.3 to 0.8 m, and the
-      // `uncut` layer shortening it on the lawn and the verges. A field the panel moves changes the
-      // variety live (`meadow.setVariety`): nothing grows again. Where the panel starts: the
-      // engine's defaults, read from it (`terrain.grassBladeDefaults`; the widths in millimetres,
-      // the colours in sRGB, as the panel shows them), the height but the meadow's own.
+      // `uncut` layer shortening it on the lawn and the verges; its greens darker, its blades less
+      // dry and denser. A field the panel moves changes the variety live (`meadow.setVariety`):
+      // nothing grows again. Where the panel starts: the engine's defaults, read from it
+      // (`terrain.grassBladeDefaults`; the widths in millimetres, the colours in sRGB, as the panel
+      // shows them), but the meadow's own fields.
       const DEFAULTS = terrain.grassBladeDefaults,
         BLADES = DEFAULTS.blades;
       // A linear colour of the engine as the panel shows it: '#rrggbb', sRGB.
