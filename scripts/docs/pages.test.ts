@@ -154,6 +154,13 @@ test('the site and the engine are the same nodes on every home, in English, with
   // Free for non-commercial use only (its license): no price is declared.
   assert.equal(engine.offers, undefined)
   assert.equal(engine.license, 'https://polyformproject.org/licenses/noncommercial/1.0.0')
+  // The engine is the author's, the same person as on the author's own site.
+  const author = { '@id': 'https://www.pasquelin.com/#person' }
+  assert.equal((organization.founder as { '@id': string })['@id'], author['@id'])
+  assert.deepEqual(
+    [engine.author, engine.creator, engine.copyrightHolder],
+    [author, author, author],
+  )
   for (const html of homes) assert.doesNotMatch(html, /aggregateRating|"review"/)
   // The logo is the file the site serves, square, at the size it says.
   const logo = await readFile(join(import.meta.dirname, '../../site/assets/brand/logo-512.png'))
