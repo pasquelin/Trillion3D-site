@@ -13,7 +13,8 @@ if (root) {
   const legacy = legacyHashPath(location.hash)
   if (legacy) history.replaceState(null, '', legacy)
   // The root is the English home and stays so, whatever the reader reads: a reader detected to
-  // read another language is offered that one's home, never sent there (`LanguageOffer`). The
+  // read another language is offered that one's home, never sent there (`LanguageOffer`); one
+  // who picked another language by hand was sent before this ran (`ROOT_LANGUAGE_SCRIPT`). The
   // detection is read before the route's language becomes i18next's.
   const detected = detectedLanguage()
   const route = currentRoute()
