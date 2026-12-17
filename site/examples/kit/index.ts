@@ -52,16 +52,8 @@ export { leafTexture, matcapBall } from './painted.ts'
 export { circling, ease, flights, mix, opening } from './opening.ts'
 export { physicsReadouts } from './physicsReadouts.ts'
 export { perFrame } from './perFrame.ts'
-export {
-  canvasRay,
-  hover,
-  latestOnly,
-  onClick,
-  onPress,
-  pointerOnPlane,
-  pointerRay,
-} from './pointer.ts'
-export { seeded, sineHash, valueNoise } from './random.ts'
+export { hover, latestOnly, onClick, onPress, pointerOnPlane, pointerRay } from './pointer.ts'
+export { latticeHash, seeded, sineHash, tiledNoise, valueNoise } from './random.ts'
 export { stage } from './stage.ts'
 export { readout } from './readout.ts'
 export { vehicles } from './vehicles.ts'
