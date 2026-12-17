@@ -2,6 +2,7 @@ import type { Locale } from '../../content/locale.ts'
 import { useWords } from '../i18n.ts'
 import { DemoPage } from '../layout/DemoPage.tsx'
 import { exampleTitle, writtenEntries } from '../examples/list.ts'
+import { navigate } from '../portal/navigation.ts'
 import { routeHref } from '../portal/routes.ts'
 import { Select } from '../ui/Input.tsx'
 
@@ -22,7 +23,7 @@ export function Sandbox({ id, locale }: { id: string; locale: Locale }) {
           aria-label={t('sandbox.start')}
           value={entry.id}
           onChange={(event) => {
-            location.hash = routeHref({ locale, area: 'sandbox', id: event.target.value })
+            navigate(routeHref({ locale, area: 'sandbox', id: event.target.value }))
           }}
         >
           {writtenEntries.map((example) => (
