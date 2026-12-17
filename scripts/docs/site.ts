@@ -222,8 +222,9 @@ export async function buildSteps(root: string, out: string, published: boolean, 
     throw new Error(`no step ${missing.join(', ')} in the build's code now: restart docs:dev`)
   const started = new Set<ChildProcess>()
   // Named once spawned: the channel tells of a process before its file is set.
-  const note = ({ process: child }: { process: ChildProcess }) => void started.add(child)
-  subscribe('child_process', note as (message: unknown) => void)
+  const note = (message: unknown) =>
+    void started.add((message as { process: ChildProcess }).process)
+  subscribe('child_process', note)
   try {
     await buildSite(
       root,
@@ -232,7 +233,7 @@ export async function buildSteps(root: string, out: string, published: boolean, 
       SITE_STEPS.filter(({ name }) => names.includes(name)),
     )
   } finally {
-    unsubscribe('child_process', note as (message: unknown) => void)
+    unsubscribe('child_process', note)
     // esbuild lets its process go from the event loop (`unref`): held again, its exit is heard.
     const exits = [...started]
       .filter(
