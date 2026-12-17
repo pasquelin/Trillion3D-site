@@ -111,7 +111,8 @@ test('a meadow of blades: Hero walks it, the wind, the quality and the blades ar
   assert.equal(world.controls.kind, 'fly', 'the free camera among the blades')
   page.set('Camera', 'fastFlight')
   await page.frames(2)
-  const from = { ...world.camera.position }
+  // Read by name: a vector's x, y and z are its class's, which a spread leaves behind.
+  const from = { x: world.camera.position.x, z: world.camera.position.z }
   await page.frames(60)
   const flown = Math.hypot(world.camera.position.x - from.x, world.camera.position.z - from.z)
   assert.ok(flown > 20, `the fast flight sweeps on (${flown.toFixed(1)} m in 60 frames)`)
