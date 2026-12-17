@@ -138,7 +138,8 @@ it as a user would read their own file.
 
 `compressed-mesh-input/source/` holds Marble Bust 01 by Rico Cilliers
 ([Poly Haven](https://polyhaven.com/a/marble_bust_01), CC0, 1k textures), the mesh of
-`models/marble-bust/` in one glTF three ways: its original floats (`plain.bin`, the same bytes),
+`models/marble-bust/` in one glTF three ways: its original floats (`plain.bin`, the library's
+`marble_bust_01.bin`, placed there with its three textures by `LIBRARY_FILES`),
 `KHR_draco_mesh_compression` (`draco.bin`, draco-core 2.1.0) and `EXT_meshopt_compression` with
 `KHR_mesh_quantization` normals and texture coordinates (`meshopt.bin`, meshoptimizer 0.25). It is
 cooked from `COMMITTED_SOURCES`.
