@@ -9,6 +9,9 @@ interface LinkDropdownItem {
   current: boolean
   /** A picture before the label: a language's flag. */
   icon?: ReactNode
+  /** The language the link picks by hand, kept as the reader's choice as it is followed
+   *  (`CHOSEN_LANGUAGE_SCRIPT`). */
+  chooses?: string
 }
 
 interface LinkDropdownProps {
@@ -46,6 +49,7 @@ export function LinkDropdown({ children, label, items, className = '' }: LinkDro
               hrefLang={item.hrefLang}
               aria-current={item.current ? 'page' : undefined}
               className={`min-w-0 flex-nowrap ${item.current ? 'menu-active' : ''}`}
+              data-chosen-language={item.chooses}
               onClick={close}
             >
               {item.icon}

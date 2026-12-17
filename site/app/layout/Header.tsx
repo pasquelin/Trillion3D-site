@@ -55,6 +55,7 @@ export function Header({ drawerOpen, onMenu, onSearch }: HeaderProps) {
     current: code === locale,
     // The name follows the flag: the flag says nothing more to assistive technology.
     icon: <Flag region={flag} label="" />,
+    chooses: code,
   }))
   const current = LANGUAGES.find(({ code }) => code === locale)!
   return (
