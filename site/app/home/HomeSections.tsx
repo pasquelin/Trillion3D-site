@@ -7,7 +7,7 @@ import { useWords } from '../i18n.ts'
 import { EDITOR_URL, routeHref } from '../portal/routes.ts'
 import { LinkButton } from '../ui/Button.tsx'
 import { CodeBlock } from '../ui/CodeBlock.tsx'
-import { useCopy } from '../ui/CodeSurface.tsx'
+import { writeClipboard } from '../ui/CodeSurface.tsx'
 import { Icon } from '../ui/Icon.tsx'
 import type { IconName } from '../ui/Icon.tsx'
 import { Inline } from '../ui/Prose.tsx'
@@ -18,6 +18,7 @@ import {
   API_ENTRIES,
   EDITOR_PREVIEWS,
   FIRST_SCENE,
+  LESSON_COLUMNS,
   lessonsOf,
   lessonVisibility,
   NPM_COMMAND,
@@ -186,7 +187,7 @@ export function HomeLessons({ locale }: { locale: Locale }) {
         </MoreLink>
       }
     >
-      <ul className="grid grid-cols-1 gap-3 @xl:grid-cols-2 @xl:gap-5 @4xl:grid-cols-3 @[75rem]:grid-cols-4 @[94rem]:grid-cols-5 @[112rem]:grid-cols-6">
+      <ul className={`grid gap-3 @xl:gap-5 ${LESSON_COLUMNS}`}>
         {lessons.map((lesson, index) => (
           <li key={lesson.id} className={`min-w-0 ${lessonVisibility(index, lessons.length)}`}>
             <a
@@ -240,19 +241,22 @@ export function HomeExamples({ locale }: { locale: Locale }) {
 /** A small button that copies `text` — its icon alone, then a tick and the word for a moment. */
 function CopyButton({ text, locale }: { text: string; locale: Locale }) {
   const t = useWords(locale)
-  const [, copy] = useCopy(locale)
   // The last click's outcome, shown for two seconds: every click gives its own.
   const [outcome, setOutcome] = useState<'copied' | 'failed' | ''>('')
   const timer = useRef<ReturnType<typeof setTimeout>>(undefined)
   useEffect(() => {
     return () => clearTimeout(timer.current)
   }, [])
+  const flash = (now: 'copied' | 'failed') => {
+    clearTimeout(timer.current)
+    setOutcome(now)
+    timer.current = setTimeout(() => setOutcome(''), 2000)
+  }
   const click = () =>
-    copy(text, t('code.copied')).then((copied) => {
-      clearTimeout(timer.current)
-      setOutcome(copied ? 'copied' : 'failed')
-      timer.current = setTimeout(() => setOutcome(''), 2000)
-    })
+    writeClipboard(text).then(
+      () => flash('copied'),
+      () => flash('failed'),
+    )
   const copied = outcome === 'copied'
   const shown = copied ? `${t('code.copied')} ✓` : outcome && t('code.copyFailed')
   return (
