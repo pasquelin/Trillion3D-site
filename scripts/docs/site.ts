@@ -4,6 +4,9 @@
  * Every consumer — `build:docs`, `docs:serve`, the browser proofs, the site deployment — builds
  * the same tree from the same function; nothing under `site/` is a build product.
  */
+import type { ChildProcess } from 'node:child_process'
+import { subscribe, unsubscribe } from 'node:diagnostics_channel'
+import { once } from 'node:events'
 import { mkdir, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises'
 import { basename, dirname, extname, relative, resolve } from 'node:path'
 import { stop } from 'esbuild'
@@ -208,14 +211,19 @@ export async function buildSite(
 
 /** `buildSite` of the steps `names` names, in the build's order (`SITE_STEPS`). A name the
  *  build's code no longer has (a step renamed while `docs:dev` runs) fails the build rather than
- *  build nothing; esbuild's service is stopped before the worker closes, which alone can collect
- *  its process.
+ *  build nothing. esbuild's service is stopped, and its process waited for, before the worker
+ *  closes: only the worker that started it can collect it, and `stop` does not wait — left to a
+ *  closed worker, each rebuild would leave one process behind for as long as `docs:dev` runs.
  *
  *  @public Called by its name, in the worker of `buildSiteAfresh`. */
 export async function buildSteps(root: string, out: string, published: boolean, names: string[]) {
   const missing = names.filter((name) => !SITE_STEPS.some((step) => step.name === name))
   if (missing.length)
     throw new Error(`no step ${missing.join(', ')} in the build's code now: restart docs:dev`)
+  const started = new Set<ChildProcess>()
+  // Named once spawned: the channel tells of a process before its file is set.
+  const note = ({ process: child }: { process: ChildProcess }) => void started.add(child)
+  subscribe('child_process', note as (message: unknown) => void)
   try {
     await buildSite(
       root,
@@ -224,7 +232,18 @@ export async function buildSteps(root: string, out: string, published: boolean, 
       SITE_STEPS.filter(({ name }) => names.includes(name)),
     )
   } finally {
+    unsubscribe('child_process', note as (message: unknown) => void)
+    // esbuild lets its process go from the event loop (`unref`): held again, its exit is heard.
+    const exits = [...started]
+      .filter(
+        (child) =>
+          child.spawnfile.includes('esbuild') &&
+          child.exitCode === null &&
+          child.signalCode === null,
+      )
+      .map((child) => (child.ref(), once(child, 'exit')))
     await stop()
+    await Promise.all(exits)
   }
 }
 
