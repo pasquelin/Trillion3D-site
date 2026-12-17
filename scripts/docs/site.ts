@@ -13,7 +13,7 @@ import { cacheFolders, COOKED_SCENES, compileSiteCaches } from '../site-caches.t
 import { MODEL_LIBRARY, PLACED_LIST } from './examples/library.ts'
 import { writtenEntries } from '../../site/app/examples/list.ts'
 import { copyChanged } from './copy-changed.ts'
-import { freshWorker } from './fresh-worker.ts'
+import { callAfresh } from './fresh-worker.ts'
 import { buildFlags } from './build-flags.ts'
 import { FRAMED_MEASUREMENT_TAG, inHead, withMeasurement } from './measurement.ts'
 import { buildPortal } from './build-portal.ts'
@@ -225,18 +225,14 @@ export async function buildSiteAfresh(
   published = false,
   steps = SITE_STEPS,
 ) {
-  const worker = freshWorker(new URL(import.meta.url))
-  try {
-    await worker.call(
-      'buildSteps',
-      root,
-      out,
-      published,
-      steps.map(({ name }) => name),
-    )
-  } finally {
-    await worker.close()
-  }
+  await callAfresh(
+    new URL(import.meta.url),
+    'buildSteps',
+    root,
+    out,
+    published,
+    steps.map(({ name }) => name),
+  )
 }
 
 /** The files of the built site git tracks: always none, since CI builds it from the sources. */

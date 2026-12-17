@@ -50,6 +50,16 @@ export function freshWorker(module: URL) {
   }
 }
 
+/** `name` of `module` called once, with `args`, in a `freshWorker` closed with the call. */
+export async function callAfresh<T>(module: URL, name: string, ...args: unknown[]) {
+  const worker = freshWorker(module)
+  try {
+    return await worker.call<T>(name, ...args)
+  } finally {
+    await worker.close()
+  }
+}
+
 // The worker of `freshWorker`: its module imported, each function asked called, its value sent
 // back. No top-level `await`: the module imported most often imports this one, still loading.
 if (!isMainThread && (workerData as FreshWork | undefined)?.freshModule) {
