@@ -1,7 +1,10 @@
 import { startTransition, useEffect, useState } from 'react'
 import type { RefObject } from 'react'
+import { DEFAULT_LANGUAGE } from '../../content/i18n/dictionary.ts'
 import { useWords } from '../i18n.ts'
 import { hasSidebar } from '../portal/routes.ts'
+import { Icon } from '../ui/Icon.tsx'
+import type { IconName } from '../ui/Icon.tsx'
 import { SearchInput } from '../ui/Input.tsx'
 import { Note } from '../ui/Text.tsx'
 import { PrimaryNavigation } from './Header.tsx'
@@ -64,6 +67,75 @@ function AreaMenu({ settled }: { settled: boolean }) {
   return <SidebarMenu groups={learnMenu(entries, route)} />
 }
 
+/** The author's other places, under every menu: the author's site, GitHub and other product. */
+const AUTHOR_SITE = 'https://www.pasquelin.com/'
+const AUTHOR_GITHUB = 'https://github.com/pasquelin'
+const STUDIO_SITE = 'https://www.aidesktopstudio.com/'
+
+/** One place of the author's in the sidebar's foot: its icon, its name, a line under it. */
+function FootLink({
+  href,
+  icon,
+  name,
+  note,
+  rel,
+}: {
+  href: string
+  icon: IconName
+  name: string
+  note: string
+  rel?: string
+}) {
+  return (
+    <li>
+      <a
+        href={href}
+        rel={rel}
+        className="flex items-center gap-3 rounded-field px-2 py-1.5 hover:bg-base-300 focus-visible:bg-base-300"
+      >
+        <Icon name={icon} className="h-4 w-4 text-base-content/70" />
+        <span className="min-w-0">
+          <span className="block truncate text-sm font-medium text-base-content">{name}</span>
+          <span className="block text-xs text-base-content/70">{note}</span>
+        </span>
+      </a>
+    </li>
+  )
+}
+
+/** The foot of the sidebar, held at its bottom: who made the engine and the author's other
+ *  places — the author's site, GitHub, AI Desktop Studio —, each in the reader's language where
+ *  that site has it. */
+function SidebarFoot() {
+  const { locale } = usePortal().route
+  const t = useWords(locale)
+  const studioPath = locale === DEFAULT_LANGUAGE ? '' : `${locale}/`
+  return (
+    <nav
+      aria-label={t('sidebar.elsewhere')}
+      data-sidebar-foot
+      className="sticky -bottom-4 -mx-4 mt-auto -mb-4 border-t border-base-300 bg-base-200 px-2 py-2"
+    >
+      <ul className="grid gap-0.5">
+        <FootLink
+          href={`${AUTHOR_SITE}${locale === 'fr' ? 'fr' : 'en'}/`}
+          rel="author"
+          icon="person"
+          name="Alban Pasquelin"
+          note={t('sidebar.author')}
+        />
+        <FootLink href={AUTHOR_GITHUB} icon="github" name="GitHub" note="github.com/pasquelin" />
+        <FootLink
+          href={`${STUDIO_SITE}${studioPath}`}
+          icon="sparkles"
+          name="AI Desktop Studio"
+          note={t('sidebar.studio')}
+        />
+      </ul>
+    </nav>
+  )
+}
+
 interface SidebarProps {
   open: boolean
   panel: RefObject<HTMLElement | null>
@@ -89,7 +161,9 @@ export function Sidebar({ open, panel, onClose }: SidebarProps) {
     if (!aside || !current) return
     const box = aside.getBoundingClientRect()
     const item = current.getBoundingClientRect()
-    if (item.top < box.top || item.bottom > box.bottom)
+    // The foot held at the sidebar's bottom covers its last lines.
+    const foot = aside.querySelector('[data-sidebar-foot]')?.getBoundingClientRect().height ?? 0
+    if (item.top < box.top || item.bottom > box.bottom - foot)
       aside.scrollTop += item.top - box.top - box.height / 3
   }, [panel, route, settled])
   return (
@@ -103,10 +177,11 @@ export function Sidebar({ open, panel, onClose }: SidebarProps) {
         onClick={(event) => {
           if ((event.target as HTMLElement).closest('a')) onClose()
         }}
-        className={`fixed bottom-0 start-0 top-16 z-50 w-[min(20rem,88vw)] overflow-x-hidden overflow-y-auto bg-base-200 p-4 shadow-xl transition-transform lg:static lg:z-auto lg:h-full lg:w-auto lg:translate-x-0 lg:shadow-none lg:visible ${open ? 'translate-x-0' : 'max-lg:invisible max-lg:-translate-x-full max-lg:rtl:translate-x-full'}`}
+        className={`fixed bottom-0 start-0 top-16 z-50 flex w-[min(20rem,88vw)] flex-col overflow-x-hidden overflow-y-auto bg-base-200 p-4 shadow-xl transition-transform lg:static lg:z-auto lg:h-full lg:w-auto lg:translate-x-0 lg:shadow-none lg:visible ${open ? 'translate-x-0' : 'max-lg:invisible max-lg:-translate-x-full max-lg:rtl:translate-x-full'}`}
       >
         <PrimaryNavigation drawer />
         <AreaMenu key={route.area} settled={settled} />
+        <SidebarFoot />
       </aside>
       {open && (
         <button

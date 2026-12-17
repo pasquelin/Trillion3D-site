@@ -231,6 +231,18 @@ function imageOf(render: Prerender, page: ResolvedPage) {
   }
 }
 
+/** The engine's author, the same node as on the author's own site (`https://www.pasquelin.com/`):
+ *  whole here, since a search engine does not follow an `@id` to another domain, with the same
+ *  values wherever it is written. */
+const AUTHOR = {
+  '@type': 'Person',
+  '@id': 'https://www.pasquelin.com/#person',
+  name: 'Alban Pasquelin',
+  url: 'https://www.pasquelin.com/fr/',
+  sameAs: ['https://github.com/pasquelin', 'https://www.linkedin.com/in/alban-pasquelin/'],
+}
+const BY_AUTHOR = { '@id': AUTHOR['@id'] }
+
 /** The organisation every page is published by, on every page with the same values. */
 const ORGANIZATION = {
   '@type': 'Organization',
@@ -239,6 +251,7 @@ const ORGANIZATION = {
   url: `${SITE_URL}/`,
   logo: LOGO,
   sameAs: [REPOSITORY],
+  founder: AUTHOR,
 }
 const BY_ORGANIZATION = { '@id': ORGANIZATION['@id'] }
 const WEBSITE = { '@id': `${SITE_URL}/#website` }
@@ -272,8 +285,16 @@ function siteNodes(render: Prerender) {
       programmingLanguage: 'TypeScript',
       runtimePlatform: 'WebGPU',
       license: LICENSE,
-      author: BY_ORGANIZATION,
+      author: BY_AUTHOR,
+      creator: BY_AUTHOR,
+      copyrightHolder: BY_AUTHOR,
       publisher: BY_ORGANIZATION,
+      // The author's own page about the engine.
+      subjectOf: {
+        '@type': 'WebPage',
+        url: 'https://www.pasquelin.com/en/projects/trillion3d/',
+        inLanguage: 'en',
+      },
     },
   ]
 }
@@ -455,7 +476,10 @@ function head(
     '<base href="/" />',
     '<meta name="viewport" content="width=device-width, initial-scale=1" />',
     '<meta name="theme-color" content="#07111f" />',
+    // First, so a reader sent to the language they chose runs nothing else of this page.
+    ...(href === '/' ? [render.ROOT_LANGUAGE_SCRIPT] : []),
     render.THEME_SCRIPT,
+    render.CHOSEN_LANGUAGE_SCRIPT,
     `<title>${escapeHtml(title)}</title>`,
     `<meta name="description" content="${escapeHtml(description)}" />`,
     `<meta name="robots" content="${robots}" />`,

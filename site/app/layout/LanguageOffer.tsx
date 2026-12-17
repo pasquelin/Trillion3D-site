@@ -28,7 +28,8 @@ const answer = (locale: Locale) => {
 /**
  * The offer the English home makes a reader detected to read `locale`: in that language, that the
  * site exists in it, a link to the same page in it, a button that closes the offer. The root is
- * never left on the reader's behalf, so a search engine reads it in English; the reader decides.
+ * left only for a language the reader picked by hand (`ROOT_LANGUAGE_SCRIPT`), so a search engine
+ * reads it in English; the reader decides.
  * Followed or closed, the offer is not made again. It floats over the top of the page, under the header, laid out
  * once the portal runs: nothing the build wrote moves under it.
  */
@@ -58,6 +59,7 @@ export function LanguageOffer({ locale }: { locale: Locale }) {
           className="link link-primary font-semibold"
           href={routeHref({ ...route, locale })}
           hrefLang={language.hreflang}
+          data-chosen-language={locale}
           onClick={() => answer(locale)}
         >
           {language.offerLink}

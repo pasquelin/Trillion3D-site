@@ -7,6 +7,7 @@ import { mkdtemp, readdir, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, relative } from 'node:path'
 import test from 'node:test'
+import { runInNewContext } from 'node:vm'
 import type { Metafile } from 'esbuild'
 import {
   contentHash,
@@ -83,6 +84,50 @@ test('the home is the root, with everything a search engine and a social network
   assert.deepEqual(typesOf(html), ['Organization', 'WebSite', 'SoftwareSourceCode', 'WebPage'])
 })
 
+test('the root sends a reader who picked another language by hand to its home, no one else', async () => {
+  const script = attribute(await read('index.html'), /<script>(try\{var l=[^<]*)<\/script>/)
+  assert.ok(script, 'the root runs the choice of language in its head')
+  const replaced = (saved: string | null) => {
+    let to: string | undefined
+    const location = { search: '?a=1', hash: '#b', replace: (href: string) => (to = href) }
+    const page = { style: { display: '' } }
+    const getItem = (key: string) => (key === 'trillion3d.chosenLanguage' ? saved : 'fr')
+    runInNewContext(script, {
+      localStorage: { getItem },
+      location,
+      document: { documentElement: page },
+    })
+    // Sent away, the English page is hidden meanwhile; kept, it shows.
+    assert.equal(page.style.display, to ? 'none' : '')
+    return to
+  }
+  assert.equal(replaced('fr'), '/fr/?a=1#b')
+  assert.equal(replaced(null), undefined)
+  assert.equal(replaced('en'), undefined)
+  assert.equal(replaced('xx'), undefined)
+  // Only the root: an address that names its language keeps it.
+  assert.doesNotMatch(await read('fr/index.html'), /try\{var l=/)
+})
+
+test('a link that picks a language keeps it as it is followed, on every page', async () => {
+  const html = await read('fr/learn/create-a-world/index.html')
+  const script = attribute(html, /<script>(\(function\(\)\{function k[^<]*)<\/script>/)
+  assert.ok(script, 'every page keeps the language a link picks')
+  const kept = new Map<string, string>()
+  const listeners: ((event: unknown) => void)[] = []
+  runInNewContext(script, {
+    localStorage: { setItem: (key: string, value: string) => kept.set(key, value) },
+    addEventListener: (_: string, listener: (event: unknown) => void) => listeners.push(listener),
+  })
+  const link = (chosen: string | null) => ({
+    target: { closest: () => (chosen ? { getAttribute: () => chosen } : null) },
+  })
+  for (const listener of listeners) listener(link(null))
+  assert.equal(kept.size, 0)
+  listeners[0](link('fr'))
+  assert.equal(kept.get('trillion3d.chosenLanguage'), 'fr')
+})
+
 test('the site and the engine are the same nodes on every home, in English, with no rating', async () => {
   const homes = await Promise.all(
     LANGUAGES.map(({ code }) => read(code === 'en' ? 'index.html' : `${code}/index.html`)),
@@ -109,6 +154,13 @@ test('the site and the engine are the same nodes on every home, in English, with
   // Free for non-commercial use only (its license): no price is declared.
   assert.equal(engine.offers, undefined)
   assert.equal(engine.license, 'https://polyformproject.org/licenses/noncommercial/1.0.0')
+  // The engine is the author's, the same person as on the author's own site.
+  const author = { '@id': 'https://www.pasquelin.com/#person' }
+  assert.equal((organization.founder as { '@id': string })['@id'], author['@id'])
+  assert.deepEqual(
+    [engine.author, engine.creator, engine.copyrightHolder],
+    [author, author, author],
+  )
   for (const html of homes) assert.doesNotMatch(html, /aggregateRating|"review"/)
   // The logo is the file the site serves, square, at the size it says.
   const logo = await readFile(join(import.meta.dirname, '../../site/assets/brand/logo-512.png'))

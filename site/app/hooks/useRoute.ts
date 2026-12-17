@@ -1,6 +1,6 @@
 import { startTransition, useEffect, useRef, useState } from 'react'
 import { dictionaryOf } from '../../content/i18n/dictionary.ts'
-import { detectedLanguage, i18n, loadRoute, rememberLanguage } from '../i18n.ts'
+import { chosenHome, detectedLanguage, i18n, loadRoute, rememberLanguage } from '../i18n.ts'
 import { onNavigate } from '../portal/navigation.ts'
 import { parseRoute, routeHref } from '../portal/routes.ts'
 import type { PortalRoute } from '../portal/routes.ts'
@@ -22,8 +22,13 @@ export function useRoute(initial?: PortalRoute) {
     // The reload waiting for the network, for the last page that could not be read: dropped when
     // the reader moves on.
     const reload = () => location.reload()
-    const update = () => {
+    const update = (event?: Event) => {
       removeEventListener('online', reload)
+      // The root opens the home of a language picked by hand, as it does on a page load; never
+      // on the way back, which returns to the page the reader left, as the browser's cache does.
+      const home =
+        location.pathname === '/' && event?.type !== 'popstate' ? chosenHome() : undefined
+      if (home) history.replaceState(history.state, '', home + location.search + location.hash)
       const next = currentRoute()
       const ticket = ++latest
       void loadRoute(next).then((prose) => {
