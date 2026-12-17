@@ -102,7 +102,7 @@ try {
   const { filename: archive } = packArchive(run, pnpm, root, fixture)
   // The platform packages' pnpm `overrides`, one `"name": "file:archive"` line each under an
   // `overrides:` header (that exact text of `packPlatformPackages`), are npm's too.
-  const [, ...lines] = packPlatformPackages({ root, fixture, run, pnpm, binary }).trim().split('\n')
+  const [, ...lines] = packPlatformPackages({ root, fixture, run, binary }).trim().split('\n')
   const overrides = JSON.parse(`{${lines.join(',')}}`) as Record<string, string>
   const app = join(fixture, 'app')
   mkdirSync(join(app, 'public'), { recursive: true })
