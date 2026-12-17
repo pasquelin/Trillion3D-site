@@ -206,9 +206,10 @@ export async function buildSite(
   }
 }
 
-/** `buildSite` of the steps `names` names, in their order. A name the build's code no longer has
- *  (a step renamed while `docs:dev` runs) fails the build rather than build nothing; esbuild's
- *  service is stopped before the worker closes, which alone can collect its process.
+/** `buildSite` of the steps `names` names, in the build's order (`SITE_STEPS`). A name the
+ *  build's code no longer has (a step renamed while `docs:dev` runs) fails the build rather than
+ *  build nothing; esbuild's service is stopped before the worker closes, which alone can collect
+ *  its process.
  *
  *  @public Called by its name, in the worker of `buildSiteAfresh`. */
 export async function buildSteps(root: string, out: string, published: boolean, names: string[]) {
