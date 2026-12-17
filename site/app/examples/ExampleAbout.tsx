@@ -1,17 +1,17 @@
 import { Suspense, use } from 'react'
+import type { ReactNode } from 'react'
 import { lessonsLinking } from '../../content/i18n/dictionary.ts'
 import type { Locale } from '../../content/locale.ts'
 import { useWords } from '../i18n.ts'
-import { DocPage } from '../layout/DocPage.tsx'
+import { usePageTabs } from '../layout/PageTabs.tsx'
 import { usePortal } from '../layout/PortalContext.ts'
 import { readOncePerPage } from '../portal/navigation.ts'
 import { entryArea, routeHref } from '../portal/routes.ts'
-import { Collapse } from '../ui/Collapse.tsx'
 import { Inline } from '../ui/Prose.tsx'
 import { Section, TextLink } from '../ui/Text.tsx'
 import { API_NAMES, EXAMPLE_APIS } from './apis.inline.ts'
-import { pageSource, themeTitle } from './list.ts'
-import { loadPrompt } from './prompt.ts'
+import { hasPrompt, pageSource, themeTitle } from './list.ts'
+import { loadChartWords, loadPrompt } from './prompt.ts'
 
 /** The paragraphs of a prompt: blank lines part them. */
 const paragraphsOf = (text: string) => text.split(/\n\s*\n/).filter((part) => part.trim())
@@ -64,6 +64,28 @@ function PromptDetails({ id, locale }: { id: string; locale: Locale }) {
         {rest.map((text, index) => (
           <PromptBlock key={index} text={text} />
         ))}
+      </div>
+    </Section>
+  )
+}
+
+/** A chart's words in `locale` (`loadChartWords`), read as a prompt is. */
+const useChartWords = (id: string, locale: Locale) => use(loadChartWords(locale, id))
+
+/** What a chart shows: its page's lead, as a prompt's first paragraph is an example's. */
+function ChartLead({ id, locale }: { id: string; locale: Locale }) {
+  const words = useChartWords(id, locale)
+  return words ? <p>{words.shows}</p> : null
+}
+
+/** What a chart's right image looks like: what to check in it. */
+function ChartDetails({ id, locale }: { id: string; locale: Locale }) {
+  const words = useChartWords(id, locale)
+  if (!words) return null
+  return (
+    <Section title={words.rightLabel}>
+      <div className="trillion3d-prose">
+        <p>{words.right}</p>
       </div>
     </Section>
   )
@@ -148,42 +170,99 @@ function SourceCode({ file, label }: { file: string; label: string }) {
   )
 }
 
+/** The source, shown open in its tab: a reader may still fold it. */
+function SourcePanel({ file, label }: { file: string; label: string }) {
+  return (
+    <details open className="collapse collapse-arrow min-w-0 border border-base-300 bg-base-200">
+      <summary className="collapse-title font-semibold">{label}</summary>
+      <div className="collapse-content min-w-0">
+        <Suspense>
+          <SourceCode file={file} label={label} />
+        </Suspense>
+      </div>
+    </details>
+  )
+}
+
 /**
- * What an example's page says under its scene, written whole by the build for a reader and a
- * search engine: its title, its prompt — what it shows, then how it is made —, the reference's
- * pages its code calls, the lessons that teach it, and its source, folded.
+ * An example's page, written whole by the build for a reader and a search engine: its title on a
+ * row with its tabs — the demo, how it is made, its code —, the first paragraph of its prompt under
+ * the title, then the tab shown. The demo's tab fits the screen under the title row; the others
+ * hold the rest of the prompt, the reference's pages its code calls, the lessons that teach it,
+ * and its source. Every tab is in the page; the ones not shown are hidden.
  */
-export function ExampleAbout({
+export function ExampleView({
   entry,
   title,
   locale,
+  demo,
 }: {
   entry: { id: string; theme: string; file: string; source?: string }
   title: string
   locale: Locale
+  demo: ReactNode
 }) {
   const t = useWords(locale)
   const { id } = entry
+  // An example says what it shows and how it is made in its prompt; a chart, which has none, in
+  // its own words.
+  const prompted = hasPrompt(entry)
+  const Lead = prompted ? PromptLead : ChartLead
+  const Details = prompted ? PromptDetails : ChartDetails
+  const tabs = usePageTabs(
+    [
+      { id: 'demo', label: t('examplePage.tabDemo'), panel: demo },
+      {
+        id: 'how',
+        label: t('examplePage.tabHow'),
+        panel: (
+          <div className="grid max-w-5xl gap-8 pb-8">
+            <Suspense>
+              <Details id={id} locale={locale} />
+            </Suspense>
+            <ApiUsed id={id} locale={locale} />
+            <Lessons id={id} locale={locale} />
+          </div>
+        ),
+      },
+      {
+        id: 'code',
+        label: t('examplePage.tabCode'),
+        panel: <SourcePanel file={pageSource(entry)} label={t('examplePage.source')} />,
+      },
+    ],
+    t('examplePage.tabs'),
+    'example-tab',
+  )
   return (
-    <DocPage
-      eyebrow={themeTitle(entry.theme, locale)}
-      title={title}
-      lead={
-        <Suspense>
-          <PromptLead id={id} locale={locale} />
-        </Suspense>
-      }
-    >
-      <Suspense>
-        <PromptDetails id={id} locale={locale} />
-      </Suspense>
-      <ApiUsed id={id} locale={locale} />
-      <Lessons id={id} locale={locale} />
-      <Collapse title={t('examplePage.source')}>
-        <Suspense>
-          <SourceCode file={pageSource(entry)} label={t('examplePage.source')} />
-        </Suspense>
-      </Collapse>
-    </DocPage>
+    <div className="grid min-h-[calc(100dvh-6rem)] grid-cols-1 grid-rows-[auto_minmax(20rem,1fr)] gap-4 sm:min-h-[calc(100dvh-7rem)]">
+      {/* The trail, then the title with the tabs on its line — under it when the two do not fit
+          — then the lead across the whole width. */}
+      <header className="grid min-w-0 gap-2">
+        <p className="text-sm font-semibold text-base-content/80">
+          <a className="link link-hover" href={routeHref({ locale, area: 'examples', id: '' })}>
+            {t('nav.examples')}
+          </a>
+          <span aria-hidden="true" className="mx-2">
+            ›
+          </span>
+          {themeTitle(entry.theme, locale)}
+        </p>
+        <div className="flex flex-wrap items-center justify-between gap-x-8 gap-y-3">
+          <h1
+            className={`min-w-0 flex-[1_1_20rem] text-heading font-bold text-balance break-words ${title.length > 44 ? 'text-xl md:text-2xl 2xl:text-3xl' : 'text-2xl md:text-3xl'}`}
+          >
+            {title}
+          </h1>
+          {tabs.bar}
+        </div>
+        <div className="leading-relaxed text-pretty text-base-content/80 [&_p]:m-0">
+          <Suspense>
+            <Lead id={id} locale={locale} />
+          </Suspense>
+        </div>
+      </header>
+      {tabs.panels}
+    </div>
   )
 }

@@ -16,6 +16,7 @@ import { Card } from './ui/Card.tsx'
 import { Alert } from './ui/Alert.tsx'
 import { Inline, Prose } from './ui/Prose.tsx'
 import { Members, Parameters, Returns } from './EntryFields.tsx'
+import { LONG_TYPE } from './ui/Table.tsx'
 import { Note, Paragraph, TextLink } from './ui/Text.tsx'
 import type { DemoDef } from '../demos/kit.ts'
 import type { Locale } from '../content/locale.ts'
@@ -78,6 +79,7 @@ export function Entry({ entry, locale }: { entry: PortalEntry; locale: Locale })
   const rest = entryRest(entry)
   const guide = LEARN_SECTIONS.includes(entry.section)
   const details = <Details rest={rest} html={entry.html} />
+  const longSignature = (entry.signature?.length ?? 0) > LONG_TYPE
   return (
     <DocPage
       eyebrow={kindName(entry.kind, locale)}
@@ -94,7 +96,13 @@ export function Entry({ entry, locale }: { entry: PortalEntry; locale: Locale })
       )}
       {guide && details}
       {entry.signature && (
-        <CodeBlock code={entry.signature} locale={locale} label={t('entry.signature')} />
+        <div
+          className={longSignature ? 'max-h-96 overflow-y-auto' : undefined}
+          // Focusable when it scrolls, so a keyboard can scroll it too.
+          tabIndex={longSignature ? 0 : undefined}
+        >
+          <CodeBlock code={entry.signature} locale={locale} label={t('entry.signature')} />
+        </div>
       )}
       <Parameters entry={entry} locale={locale} />
       <Returns entry={entry} locale={locale} />

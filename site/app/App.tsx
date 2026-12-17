@@ -12,8 +12,10 @@ import { useEntries } from './hooks/useEntries.ts'
 import { usePageHead } from './hooks/usePageHead.ts'
 import { useRoute } from './hooks/useRoute.ts'
 import { PortalContext } from './layout/PortalContext.ts'
+import { LanguageOffer } from './layout/LanguageOffer.tsx'
 import { Shell } from './layout/Shell.tsx'
 import type { PortalRoute, ResolvedPage } from './portal/routes.ts'
+import type { Locale } from '../content/locale.ts'
 import type { PortalEntry } from '../content/model.ts'
 
 // The areas a route may never visit load on demand: the examples, the sandbox and its code editor,
@@ -53,6 +55,9 @@ function Page({ page, route }: { page: ResolvedPage; route: PortalRoute }) {
 export interface PortalStart {
   route?: PortalRoute
   entries?: PortalEntry[]
+  /** The language the reader was detected to read, when it is not the English home's they landed
+   *  on: the home offers it (`LanguageOffer`). */
+  offer?: Locale
 }
 
 export function App({ start = {} }: { start?: PortalStart }) {
@@ -90,6 +95,7 @@ export function App({ start = {} }: { start?: PortalStart }) {
           )}
         </Suspense>
       </Shell>
+      {start.offer && <LanguageOffer locale={start.offer} />}
     </PortalContext>
   )
 }

@@ -11,6 +11,11 @@ interface LanguageMeta {
   /** The ISO 3166 region code of the flag the selector shows beside it (`scripts/docs/build-flags.ts`). */
   flag: string
   rtl: boolean
+  /** The banner the English home shows a reader whose language this is: that the site exists in
+   *  it, the link to the same page in it, the name of the button that closes the banner. */
+  offer: string
+  offerLink: string
+  offerClose: string
 }
 
 /** A language's dictionary: its `meta`, then the portal's words by namespace, English the model. */

@@ -54,7 +54,7 @@ export function ExampleCard({ title, href, thumbnail, state }: ExampleCardProps)
 /** The title at the bottom of a tile, over a dark gradient. */
 function TileTitle({ title }: { title: string }) {
   return (
-    <span className="absolute inset-x-0 bottom-0 bg-linear-to-t from-black/85 to-transparent px-3 pb-2 pt-8 text-sm font-medium text-white">
+    <span className="absolute inset-x-0 bottom-0 bg-linear-to-t from-(--caption)/85 to-transparent px-3 pb-2 pt-8 text-sm font-medium text-(--caption-ink)">
       <span className="line-clamp-2">{title}</span>
     </span>
   )

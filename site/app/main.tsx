@@ -12,20 +12,22 @@ if (root) {
   // A former address, `#/<locale>/<area>/<id>`, becomes the page's own.
   const legacy = legacyHashPath(location.hash)
   if (legacy) history.replaceState(null, '', legacy)
-  // The root is the English home; a first visit there in another language opens that one's home.
+  // The root is the English home and stays so, whatever the reader reads: a reader detected to
+  // read another language is offered that one's home, never sent there (`LanguageOffer`). The
+  // detection is read before the route's language becomes i18next's.
   const detected = detectedLanguage()
-  if (location.pathname === '/' && !legacy && detected !== DEFAULT_LANGUAGE)
-    history.replaceState(null, '', routeHref({ locale: detected, area: 'learn', id: 'home' }))
   const route = currentRoute()
   // The first page renders in its language: its words are read first, with a lesson's prose on a
   // page of the lessons, and the names of the reference and its entry on a page of the reference.
   const ready = await loadRoute(route)
   /* The build wrote this address's page whole (`scripts/docs/pages.ts`): the portal takes it over
-     as it stands. A page the build did not write as such (another language's home, a sandbox's
-     example named in the query, an address it does not know, an address moved to above) is drawn
-     anew. */
+     as it stands. A page the build did not write as such (a sandbox's example named in the
+     query, an address it does not know, a former address moved to above) is drawn anew. */
   const written = root.dataset.route === routeHref(route)
-  const start: PortalStart = { route }
+  const start: PortalStart = {
+    route,
+    offer: location.pathname === '/' && detected !== DEFAULT_LANGUAGE ? detected : undefined,
+  }
   // A written page whose words did not come — a lesson's prose, the reference's names or entry —
   // stays the page the build wrote, its links plain ones: the portal would draw it without them,
   // not found or empty.

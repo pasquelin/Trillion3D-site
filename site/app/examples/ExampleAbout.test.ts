@@ -72,6 +72,14 @@ for (const [locale, prompts] of [
   })
 }
 
+test('the page of an example and the examples index open on their title: no heading before the h1', async () => {
+  for (const id of ['a-first-world', '']) {
+    const html = await render.renderPage({ locale: 'fr', area: 'examples', id })
+    assert.ok(html.includes('aria-labelledby="example-theme-'), 'the sidebar lists the themes')
+    assert.equal(/<h[1-6][\s>]/.exec(html)?.[0], '<h1 ', id || 'index')
+  }
+})
+
 test("a chart's page, which has no prompt, still writes its title and its source", async () => {
   const html = await render.renderPage({ locale: 'en', area: 'examples', id: 'cube' })
   assert.equal([...html.matchAll(/<h1[^>]*>/g)].length, 1)

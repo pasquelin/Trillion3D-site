@@ -55,7 +55,7 @@ function adoptHead(document: Document, written: string) {
  */
 export function usePageHead(href: string) {
   // The page whose head the document came with: the address's own when the build wrote it, else
-  // another's (a home moved to the reader's language, a former address), read at once.
+  // another's (a former address moved to its page), read at once.
   const opened = useRef(
     typeof document === 'undefined' ? href : document.getElementById('portal')?.dataset.route,
   )
