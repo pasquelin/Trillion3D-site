@@ -129,3 +129,45 @@ test('two reference entries opening alike are told apart by the second one’s o
   assert.ok(second.startsWith('scene.probe(): '), second)
   assert.ok(lengthOf(second) <= descriptionBounds('en').max)
 })
+
+test('a reference description names no source file nor private member, its bounds kept', () => {
+  const entry = (id: string, summary: string): PortalEntry => ({
+    id,
+    title: id,
+    section: 'object',
+    kind: 'Type',
+    description: '',
+    summary,
+  })
+  const sorted = pageDescription(
+    {
+      kind: 'entry',
+      entry: entry(
+        'EvictionOrder',
+        'The order pages leave memory in, sorted on the GPU (`../../../gpu/sort/sortWgsl.ts`), the least seen first. Its rules are those of `packages/math/src/geometry/frustum/frustum.ts`. A page in sight is never evicted before one out of it.',
+      ),
+    },
+    'en',
+  )
+  assert.doesNotMatch(sorted, /\.ts\b|\/|\(\s*\)/)
+  assert.match(
+    sorted,
+    /^The order pages leave memory in, sorted on the GPU, the least seen first\./,
+  )
+  assert.match(sorted, /A page in sight is never evicted/)
+  const life = pageDescription(
+    {
+      kind: 'entry',
+      entry: entry(
+        'AudioLife',
+        'How long a sound lives once it plays. It is held by WorldListener._life until it ends.',
+      ),
+    },
+    'en',
+  )
+  assert.doesNotMatch(life, /_life/)
+  for (const description of [sorted, life]) {
+    const { min, max } = descriptionBounds('en')
+    assert.ok(lengthOf(description) >= min && lengthOf(description) <= max, description)
+  }
+})

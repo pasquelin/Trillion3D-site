@@ -53,9 +53,13 @@ export const apiMenu = (entries: PortalEntry[], route: PortalRoute) =>
   entryGroups(entries, route, false)
 
 const SYMBOL = /^[A-Za-z_$][\w$.]*(\(\))?$/
+/** What a title may add after a symbol to tell it from another of its name: `Side (engine
+ *  contract)`. */
+const QUALIFIER = / \([^()]*\)$/
 
 /** The API reference's index: one item per entry that names symbols — its names and its own
- * first sentence —, family by family; an entry titled by a sentence is a guide, and stays out. */
+ * first sentence —, family by family; an entry titled by a sentence is a guide, and stays out. A
+ * symbol told apart by a word in brackets is still a symbol. */
 export function apiIndex(entries: PortalEntry[], route: PortalRoute) {
   return SECTIONS.filter((id) => !LEARN_SECTIONS.includes(id))
     .map((section) => ({
@@ -64,7 +68,9 @@ export function apiIndex(entries: PortalEntry[], route: PortalRoute) {
       items: entries
         .filter((entry) => entry.section === section)
         .filter((entry) =>
-          (entry.title || entry.id).split(' · ').every((name) => SYMBOL.test(name)),
+          (entry.title || entry.id)
+            .split(' · ')
+            .every((name) => SYMBOL.test(name.replace(QUALIFIER, ''))),
         )
         .map((entry) => ({
           id: entry.id,

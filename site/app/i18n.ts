@@ -26,9 +26,14 @@ declare module 'i18next' {
  * read on its own, for its page (`loadProse`). The route
  * (`/<language>/…`) names the language (`parseRoute`, then `useRoute` switches to it); a route
  * that names none takes what this detects: the reader's last choice, then the browser, then
- * English. A language the route names is remembered.
+ * English. A language the route names is remembered (`rememberLanguage`), but the English home's
+ * when the reader lands on it: the root is English by its address, not by a choice, and offers
+ * the detected language instead (`LanguageOffer`).
  */
 export const i18n = i18next.createInstance()
+
+/** Where the reader's choice of language is kept. */
+const LANGUAGE_KEY = 'trillion3d.language'
 
 /** A browser's language as the portal's: its own dictionary, else its language's (`fr-CA` → `fr`),
  *  so a preferred regional variant outranks a less preferred language given exactly. */
@@ -43,10 +48,21 @@ void i18n.use(LanguageDetector).init({
   detection: {
     order: ['localStorage', 'navigator'],
     convertDetectedLanguage: nearestLanguage,
-    lookupLocalStorage: 'trillion3d.language',
-    caches: ['localStorage'],
+    lookupLocalStorage: LANGUAGE_KEY,
+    // Remembered by `rememberLanguage`, not on every change of language.
+    caches: [],
   },
 })
+
+/** Remembers `locale` as the reader's choice, the first the detection reads. A browser that keeps
+ *  nothing (a private window, storage refused) keeps nothing. */
+export function rememberLanguage(locale: Locale) {
+  try {
+    localStorage.setItem(LANGUAGE_KEY, locale)
+  } catch {
+    // Not remembered: the next visit detects again.
+  }
+}
 
 /** The language detected for a route that names none: one the portal has, else English. */
 export const detectedLanguage = (): Locale =>

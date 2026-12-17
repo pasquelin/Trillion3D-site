@@ -24,14 +24,20 @@ import type { PortalEntry } from '../../site/content/model.ts'
 import type { Prompts } from '../../site/content/i18n/prompts.ts'
 import { pageSource, writtenEntries } from '../../site/app/examples/list.ts'
 import type { PortalRoute, ResolvedPage } from '../../site/app/portal/routes.ts'
-import { descriptionBounds, lengthOf, TITLE_LENGTH } from '../../site/app/portal/searchLimits.ts'
+import {
+  descriptionBounds,
+  lengthOf,
+  PRIVATE_MEMBER,
+  SOURCE_PATH,
+  TITLE_LENGTH,
+} from '../../site/app/portal/searchLimits.ts'
 
 /** The one public address of the site, every absolute link's start. */
 export const SITE_URL = 'https://www.trillion3d.com'
 /** The engine's public repository: the organisation's other face, for structured data. */
 const REPOSITORY = 'https://github.com/pasquelin/Trillion3D'
 /** The engine's licence (`.engine/LICENSE`): free for any noncommercial use. */
-const LICENSE = 'https://polyformproject.org/licenses/noncommercial/1.0.0/'
+const LICENSE = 'https://polyformproject.org/licenses/noncommercial/1.0.0'
 /** Google Search Console's proof that the site is ours: it reads it on the home page, written on every page. */
 const GOOGLE_SITE_VERIFICATION = '8APyLu4uZCdr8eCbgAxMeR-VIzHgOegXcSaiC4cXOoE'
 /** The repository's root, which the sources and the register of dates are read under. */
@@ -429,7 +435,7 @@ function head(
   item: Page,
   words: { title: string; description: string; indexed: boolean; dated?: Dated },
   context: Pick<Context, 'indexed' | 'preload'>,
-  pages: Page[],
+  indexedPages: Page[],
 ) {
   const { route, page, href } = item
   const { title, description, indexed, dated } = words
@@ -487,13 +493,22 @@ function head(
     `<meta name="application-name" content="Trillion3D" />`,
     `<meta name="google-site-verification" content="${GOOGLE_SITE_VERIFICATION}" />`,
     `<meta name="apple-mobile-web-app-title" content="Trillion3D" />`,
-    '<link rel="icon" href="/favicon.ico" />',
+    // The mark at 16, 32 and 48 px (a search result asks for 48 at least), the same drawn at any
+    // size, and the square a phone puts on its home screen.
+    '<link rel="icon" href="/favicon.ico" sizes="16x16 32x32 48x48" />',
+    '<link rel="icon" type="image/svg+xml" href="/assets/brand/logo.svg" />',
+    '<link rel="apple-touch-icon" href="/assets/brand/apple-touch-icon.png" />',
     '<link rel="stylesheet" href="/css/site.css" />',
     // The portal and every module it imports before it runs, fetched at once rather than one
     // after the other as each is read.
     ...context.preload.map((file) => `<link rel="modulepreload" href="/runtime/${file}" />`),
     `<script type="application/ld+json">${scriptJson(
-      structuredData(render, item, { title, description, url, image, language, dated }, pages),
+      structuredData(
+        render,
+        item,
+        { title, description, url, image, language, dated },
+        indexedPages,
+      ),
     )}</script>`,
     '<script type="module" src="/runtime/portal.js"></script>',
   ]
@@ -598,7 +613,10 @@ function llmsText(render: Prerender, code: string, pages: Page[], root: boolean)
     '',
     `> ${words.seo.homeDescription}`,
     '',
-    `Source: ${REPOSITORY}. Every page exists in ${render.LANGUAGES.length} languages; the sitemap lists them: ${SITE_URL}/sitemap.xml.`,
+    words.seo.llmsSource
+      .replace('{{repository}}', REPOSITORY)
+      .replace('{{count}}', String(render.LANGUAGES.length))
+      .replace('{{sitemap}}', `${SITE_URL}/sitemap.xml`),
     '',
     `## ${words.nav.learn}`,
     '',
@@ -655,8 +673,8 @@ const loadRender = async () =>
   (await loadReactComponents('site/app/prerender.tsx')) as unknown as Prerender
 
 /** What breaks the rules of a search result's words, page by page: a title over `TITLE_LENGTH`, a
- *  description outside its range or ending on an ellipsis, a title or a description another page
- *  of the language has too. Lengths are characters of the text, not of its HTML. */
+ *  description outside its range, ending on an ellipsis or naming a source file or a private
+ *  member, a title or a description another page of the language has too. Lengths are characters of the text, not of its HTML. */
 export function metaFaults(
   pages: { href: string; locale: string; title: string; description: string }[],
 ) {
@@ -671,6 +689,8 @@ export function metaFaults(
         `${href}: description of ${lengthOf(description)} characters, outside ${min}–${max}`,
       )
     if (/(?:…|\.\.\.)\s*$/.test(description)) faults.push(`${href}: description ends on "…"`)
+    if (SOURCE_PATH.test(description)) faults.push(`${href}: description names a source file`)
+    if (PRIVATE_MEMBER.test(description)) faults.push(`${href}: description names a private member`)
     for (const [kind, text] of [
       ['title', title],
       ['description', description],
@@ -698,6 +718,8 @@ async function writeLanguage(
 ) {
   const prompts = await render.loadPrompts(code)
   const indexedHere = context.indexed.get(code)!
+  // A collection lists the pages a search engine may index, never one kept out (`isThin`).
+  const indexedPages = pages.filter(({ href }) => indexedHere.has(href))
   const listed = []
   const dates: [string, Dated][] = []
   for (const item of pages) {
@@ -724,7 +746,7 @@ async function writeLanguage(
       item,
       { title, description, indexed, dated },
       context,
-      pages,
+      indexedPages,
     )
     const written = document([...lines, ...early], language, published ? href : '', body)
     const file = fileOf(out, href)

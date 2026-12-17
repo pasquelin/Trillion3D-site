@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react'
+import { Fragment, type ReactNode } from 'react'
 
 interface TableProps {
   children: ReactNode
@@ -45,6 +45,37 @@ export function Table({
   )
 }
 
+/** A field's name, which may only break after one of its dots: `options.hiz.hizTrace?` keeps
+ *  each of its words whole, and its column stays as narrow as its longest word rather than its
+ *  longest path, which would push what the field does out of sight. */
+function FieldName({ name }: { name: string }) {
+  // A method's name carries its parameters' types, which can run long too.
+  if (name.length > LONG_TYPE) return <LongCode text={name} />
+  const parts = name.split('.')
+  // A name has no space: the line may break only at the <wbr> after each dot.
+  return parts.map((part, index) => (
+    <Fragment key={index}>
+      {index > 0 && '.'}
+      {index > 0 && <wbr />}
+      {part}
+    </Fragment>
+  ))
+}
+
+/** A type or a name past this many characters scrolls in a box of its own, whole, rather than
+ *  filling the page: some anonymous shapes are spelt out over thousands of characters. */
+export const LONG_TYPE = 600
+
+/** `text` whole, in a box that scrolls past a few lines. */
+export function LongCode({ text }: { text: string }) {
+  return (
+    // Focusable, so a keyboard can scroll it too.
+    <code tabIndex={0} className="block max-h-48 overflow-y-auto whitespace-pre-wrap">
+      {text}
+    </code>
+  )
+}
+
 /** A table of named fields — a parameter, a member, a value — under its column heads: the name
  * in code on one line, then what the other columns say of it. */
 export function FieldTable({
@@ -70,10 +101,14 @@ export function FieldTable({
               <td
                 key={index}
                 className={
-                  index === 0 ? 'align-top font-mono font-semibold whitespace-nowrap' : 'align-top'
+                  index === 0
+                    ? 'align-top font-mono font-semibold'
+                    : index === row.cells.length - 1
+                      ? 'align-top min-w-64'
+                      : 'align-top [overflow-wrap:anywhere]'
                 }
               >
-                {cell}
+                {index === 0 && typeof cell === 'string' ? <FieldName name={cell} /> : cell}
               </td>
             ))}
           </tr>

@@ -18,7 +18,14 @@ test('the API index documents each symbol with its own sentence, and lists no gu
     }).flatMap((group) => group.items)
     const summaries = items.map(({ summary }) => summary)
     assert.equal(new Set(summaries).size, summaries.length, `${locale}: a summary is shared`)
-    for (const { label } of items) assert.doesNotMatch(label, /\w \w/, `${locale}: ${label}`)
+    // A symbol told apart from another of its name by a word in brackets is one still.
+    for (const { label } of items)
+      assert.doesNotMatch(label.replace(/ \([^()]*\)$/, ''), /\w \w/, `${locale}: ${label}`)
+    // Every page of the reference in the index is linked from it.
+    assert.ok(
+      items.some(({ id }) => id === 'Side-common'),
+      `${locale}: Side-common`,
+    )
   }
 })
 

@@ -1,8 +1,8 @@
-import { startTransition, useEffect, useState } from 'react'
+import { startTransition, useEffect, useRef, useState } from 'react'
 import { dictionaryOf } from '../../content/i18n/dictionary.ts'
-import { detectedLanguage, i18n, loadRoute } from '../i18n.ts'
+import { detectedLanguage, i18n, loadRoute, rememberLanguage } from '../i18n.ts'
 import { onNavigate } from '../portal/navigation.ts'
-import { parseRoute } from '../portal/routes.ts'
+import { parseRoute, routeHref } from '../portal/routes.ts'
 import type { PortalRoute } from '../portal/routes.ts'
 
 /** The route the address names now: a route with no language takes the detected one. */
@@ -10,9 +10,13 @@ export const currentRoute = () => parseRoute(location.pathname, location.search,
 
 /** The route the address names, followed as it changes once what its page draws is read
  *  (`loadRoute`) — the page on screen stays until then —, and the route's language becomes the
- *  reader's remembered choice. The first route's is read before the portal renders (`main.tsx`). */
+ *  reader's remembered choice, but the root's when the reader lands on it. The first route's is
+ *  read before the portal renders (`main.tsx`). */
 export function useRoute(initial?: PortalRoute) {
   const [route, setRoute] = useState(() => initial ?? currentRoute())
+  // Landing on the root is no choice of language: it is the English home by its address. Going
+  // to it from another page is one.
+  const landedOnRoot = useRef(routeHref(route) === '/')
   useEffect(() => {
     let latest = 0
     // The reload waiting for the network, for the last page that could not be read: dropped when
@@ -44,6 +48,8 @@ export function useRoute(initial?: PortalRoute) {
   }, [])
   useEffect(() => {
     void i18n.changeLanguage(route.locale)
+    if (landedOnRoot.current) landedOnRoot.current = false
+    else rememberLanguage(route.locale)
     const { hreflang, rtl } = dictionaryOf(route.locale).meta
     document.documentElement.lang = hreflang
     document.documentElement.dir = rtl ? 'rtl' : 'ltr'

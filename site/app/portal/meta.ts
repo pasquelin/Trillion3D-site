@@ -5,7 +5,13 @@ import { exampleTitle } from '../examples/list.ts'
 import { SITE_NAME } from '../layout/DocPage.tsx'
 import { entryArea } from './routes.ts'
 import type { ResolvedPage } from './routes.ts'
-import { descriptionBounds, lengthOf, TITLE_LENGTH } from './searchLimits.ts'
+import {
+  descriptionBounds,
+  lengthOf,
+  PRIVATE_MEMBER,
+  SOURCE_PATH,
+  TITLE_LENGTH,
+} from './searchLimits.ts'
 
 /** `{{title}}` in a word of the `seo` section, filled. */
 const fill = (word: string, title: string) => word.replace('{{title}}', title)
@@ -122,6 +128,23 @@ function headOf(sentence: string, locale: Locale, max: number): string | undefin
 /** What joins two sentences of `locale`: nothing in Chinese and Japanese, a space elsewhere. */
 const joinIn = (locale: Locale, parts: string[]) =>
   parts.filter(Boolean).join(FULL_WIDTH_STOPS.has(locale) ? '' : ' ')
+
+/** An aside in brackets, none inside it. */
+const ASIDE = /\s*[(（][^()（）]*[)）]/gu
+
+/** Whether `text` names a source file or a private member (`SOURCE_PATH`, `PRIVATE_MEMBER`). */
+const namesInternals = (text: string) => SOURCE_PATH.test(text) || PRIVATE_MEMBER.test(text)
+
+/** `text` without what speaks to the engine's authors: an aside naming a source file or a
+ *  private member goes, then any sentence still naming one. */
+function withoutInternals(text: string, locale: Locale): string {
+  if (!namesInternals(text)) return text
+  const asides = text.replace(ASIDE, (aside) => (namesInternals(aside) ? '' : aside))
+  return joinIn(
+    locale,
+    sentencesOf(asides).filter((sentence) => !namesInternals(sentence)),
+  )
+}
 
 /** The ways `text` may open a description within `max` characters, longest first: its first
  *  sentences, as many as fit, then fewer; when even the first is longer, its longest head that
@@ -246,7 +269,10 @@ export function pageDescription(page: ResolvedPage, locale: Locale, prompt?: str
   const seo = dictionaryOf(locale).seo
   const name = pageName(page, locale)
   if (page.kind === 'entry') {
-    const text = plainText(`${entrySummary(page.entry)} ${entryRest(page.entry)}`)
+    const text = withoutInternals(
+      plainText(`${entrySummary(page.entry)} ${entryRest(page.entry)}`),
+      locale,
+    )
     const lesson = isLesson(page)
     const frames = lesson
       ? [fill(seo.guideDescription, name), seo.guideFrame, seo.engineSentence]
