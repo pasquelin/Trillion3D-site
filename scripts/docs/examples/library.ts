@@ -20,6 +20,12 @@ const LIBRARY_FILES: Readonly<Record<string, string | Readonly<Record<string, st
     'textures/marble_bust_01_rough_1k.jpg': 'marble-bust/textures/marble_bust_01_rough_1k.jpg',
   },
   'marble-bust': 'marble-bust/',
+  'compressed-mesh-input': {
+    'plain.bin': 'marble-bust/marble_bust_01.bin',
+    'textures/marble_bust_01_diff_1k.jpg': 'marble-bust/textures/marble_bust_01_diff_1k.jpg',
+    'textures/marble_bust_01_nor_gl_1k.jpg': 'marble-bust/textures/marble_bust_01_nor_gl_1k.jpg',
+    'textures/marble_bust_01_rough_1k.jpg': 'marble-bust/textures/marble_bust_01_rough_1k.jpg',
+  },
   'street-corner': {
     'lantaarn.mtl': 'lantern/lantaarn.mtl',
     'lantaarn.png': 'lantern/lantaarn.png',
