@@ -9,14 +9,20 @@ import { Button } from './Button.tsx'
 export const writeClipboard = async (text: string) => navigator.clipboard.writeText(text)
 
 /** Copying to the clipboard, and its outcome for a status line: `copied` once the text is copied,
- *  or the failure. */
+ *  or the failure. Each copy also resolves to its own outcome, `true` once copied. */
 export function useCopy(locale: Locale) {
   const [status, setStatus] = useState('')
   const t = useWords(locale)
   const copy = (text: string, copied: string) =>
     writeClipboard(text).then(
-      () => setStatus(copied),
-      () => setStatus(t('code.copyFailed')),
+      () => {
+        setStatus(copied)
+        return true
+      },
+      () => {
+        setStatus(t('code.copyFailed'))
+        return false
+      },
     )
   return [status, copy] as const
 }

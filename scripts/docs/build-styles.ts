@@ -6,7 +6,8 @@ import { compile, type Config } from 'tailwindcss'
 
 const require = createRequire(import.meta.url)
 const SOURCE_EXTENSIONS = new Set(['.html', '.ts', '.tsx'])
-const TOKEN = /[!@A-Za-z0-9_:[\]().,%/#-]+/g
+// A class name as Tailwind reads it, arbitrary variants (`[&_thead]:…`) included.
+const TOKEN = /[!@&A-Za-z0-9_:[\]().,%/#-]+/g
 
 async function sourceFiles(directory: string): Promise<string[]> {
   const entries = await readdir(directory, { withFileTypes: true })
@@ -22,14 +23,8 @@ async function sourceFiles(directory: string): Promise<string[]> {
   return files.flat()
 }
 
-/** The sources, under the root, scanned for class names: a folder's HTML and TypeScript files. */
-export const STYLE_SOURCES = [
-  'site/index.html',
-  'site/app',
-  'site/content',
-  'site/demos',
-  'site/examples/kit',
-]
+/** The sources, under the root, scanned for class names: a folder's HTML and TypeScript files; the pages' own markup is the portal's (`pages.ts`). */
+export const STYLE_SOURCES = ['site/app', 'site/content', 'site/demos', 'site/examples/kit']
 
 async function collectCandidates(root: string): Promise<string[]> {
   const files = await Promise.all(
