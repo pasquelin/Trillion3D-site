@@ -20,6 +20,8 @@ const RELOAD_SCRIPT = `<script>if (self === top) new EventSource('${RELOAD_EVENT
 /** The folders followed, under the root: the engine and its charts, the site and its examples. A
  *  chart added or taken away changes the list of pages, which is read once: a restart shows it. */
 const FOLLOWED = [ENGINE_PACKAGES, ENGINE_KIT, 'site']
+/** The build's own code, under the root: a running server keeps the code it started with. */
+const BUILD_SCRIPTS = 'scripts'
 /** The engine's checkout, under the root: its own ignore rules name what of it is a product. */
 const ENGINE_FOLDER = '.engine/'
 
@@ -82,7 +84,8 @@ export async function followSite(root: string, out: string, port = 0) {
       // What git ignores is never read by the build or written by it: dependencies, products,
       // the API files and the scene caches, so a rebuild does not restart itself.
       const ignored = ignoredUnder(root, fresh)
-      const paths = [...failed, ...fresh.filter((path) => !ignored.has(path))]
+      // A set: a failure after a failure keeps each path once, never a list that grows each time.
+      const paths = [...new Set([...failed, ...fresh.filter((path) => !ignored.has(path))])]
       const steps = stepsReading(paths)
       if (!steps.length) continue
       try {
@@ -106,6 +109,18 @@ export async function followSite(root: string, out: string, port = 0) {
       if (!name) return
       changed.add(`${folder}/${name.split(sep).join('/')}`)
       building ??= rebuild()
+    }),
+  )
+  // Node never loads a module again: a change of the build's code (a merge, a checkout) is not
+  // built with until a restart, and a build the new sources no longer fit fails until then.
+  let stale = false
+  watchers.push(
+    watch(resolve(root, BUILD_SCRIPTS), { recursive: true }, (_, name) => {
+      if (stale || !name?.endsWith('.ts') || name.endsWith('.test.ts')) return
+      stale = true
+      console.warn(
+        `docs:dev: the build's code changed (${BUILD_SCRIPTS}/${name.split(sep).join('/')}): restart docs:dev to build with it`,
+      )
     }),
   )
   /** Stops following and closes the server, the open pages' streams with it. */
