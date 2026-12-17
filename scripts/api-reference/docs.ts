@@ -70,6 +70,26 @@ function ownerLine(symbol: ts.Symbol, owner: ts.Symbol, checker: ts.TypeChecker)
   return line ? line.slice(prefix.length).trim() : ''
 }
 
+/**
+ * What a member says where the engine's type leaves it no comment of its own — built from another
+ * (an intersection with an `Omit`), or a field of a small record the type's own comment describes
+ * whole: `Owner.member`, the words of the engine's comment on the field or the type.
+ */
+const WRITTEN_MEMBERS: Readonly<Record<string, string>> = {
+  'GrassBladeDefaults.blades':
+    'Every field of the blades the GPU draws at its default, but `heightLayer`, which has none: their shape, their colours and how they take the light.',
+  'GrassBladesChanges.blades':
+    'The blades the GPU draws, changed one of their fields at a time: a field left out keeps its value, one given as `undefined` goes back to its default.',
+  'PusherOptions.radius':
+    "The pusher's radius, in the world's metres, required: above 0 and at most `MAX_PUSHER_RADIUS` (8 m), else refused by name (`INVALID_GRASS`).",
+  'StandIn.seat':
+    "The mesh's seat as it stands now, `undefined` while it holds none: a seat a move replaces is never kept.",
+  'StandInSeat.batch':
+    'The batch the mesh sits in: its placement rows, `null` or left out while it has none.',
+  'StandInSeat.row':
+    "The row the mesh holds in its batch's placement rows, below 0 while it holds none.",
+}
+
 /** The `@param` lines of `source`, by parameter name. */
 function paramsOf(source: ts.Symbol, checker: ts.TypeChecker): [string, string][] {
   return source
@@ -104,7 +124,11 @@ export function readDoc(symbol: ts.Symbol, checker: ts.TypeChecker, owner?: ts.S
     .map((source) => ts.displayPartsToString(source.getDocumentationComment(checker)).trim())
     .find(Boolean)
   return {
-    text: text?.replace(/\s*\n\s*/g, ' ') ?? (owner ? ownerLine(symbol, owner, checker) : ''),
+    text:
+      text?.replace(/\s*\n\s*/g, ' ') ??
+      (owner
+        ? (WRITTEN_MEMBERS[`${owner.name}.${symbol.name}`] ?? ownerLine(symbol, owner, checker))
+        : ''),
     params,
     ...(codes.length ? { codes } : {}),
     returns: tag('returns'),
