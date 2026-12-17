@@ -1,8 +1,8 @@
 import { createHash } from 'node:crypto'
 import { pathToFileURL } from 'node:url'
-import { isMainThread, parentPort, Worker, workerData } from 'node:worker_threads'
 import type { Plugin } from 'esbuild'
 import { partValue } from '../../site/content/lazyPart.ts'
+import { freshWorker } from './fresh-worker.ts'
 
 /** The import path of a part, by the hash of its module. */
 const PART_PATH = /^inline-part:([0-9a-f]+)$/
@@ -17,8 +17,10 @@ interface Inlined {
   parts: [string, string][]
 }
 
-/** The exports of the `.inline.ts` module at `path`, run now, as JavaScript (`Inlined`). */
-async function inline(path: string): Promise<Inlined> {
+/** The exports of the `.inline.ts` module at `path`, run now, as JavaScript (`Inlined`).
+ *
+ *  @public Called by its name, in the build's worker (`freshWorker`). */
+export async function inline(path: string): Promise<Inlined> {
   const parts = new Map<string, string>()
   /** `value` as JavaScript: its JSON, each part in it an `import()` of the part's module. */
   const code = (value: unknown): string =>
@@ -41,63 +43,6 @@ async function inline(path: string): Promise<Inlined> {
   }
 }
 
-/** What the main thread asks a worker of `inlineWorker`, and what it answers. */
-type Asked = { id: number; path: string }
-type Answered = { id: number } & ({ inlined: Inlined } | { error: string })
-
-/**
- * A worker that runs the `.inline.ts` modules of one build, each in its own fresh module cache.
- * Node never forgets a module it imported: a long-lived builder (`docs:dev`) that imported each
- * module again on every build, to see a file added since, kept every copy and the languages,
- * prompts and reference each read, until its heap ran out. The worker ends with its build, and
- * every module it imported with it.
- */
-function inlineWorker() {
-  const worker = new Worker(new URL(import.meta.url), { workerData: { inlineModules: true } })
-  const pending = new Map<
-    number,
-    { resolve: (inlined: Inlined) => void; reject: (error: Error) => void }
-  >()
-  let next = 0
-  let failure: Error | undefined
-  const fail = (error: Error) => {
-    failure = error
-    for (const { reject } of pending.values()) reject(error)
-    pending.clear()
-  }
-  worker.on('message', (answer: Answered) => {
-    const asked = pending.get(answer.id)
-    pending.delete(answer.id)
-    if ('inlined' in answer) asked?.resolve(answer.inlined)
-    else asked?.reject(new Error(answer.error))
-  })
-  worker.on('error', fail)
-  worker.on('exit', (code) => fail(new Error(`The inline modules' worker exited with ${code}`)))
-  return {
-    inline: (path: string) =>
-      new Promise<Inlined>((resolve, reject) => {
-        if (failure) return reject(failure)
-        const id = next++
-        pending.set(id, { resolve, reject })
-        worker.postMessage({ id, path } satisfies Asked)
-      }),
-    close: () => worker.terminate(),
-  }
-}
-
-// The worker of `inlineWorker`: each module asked, run and given back as JavaScript.
-if (!isMainThread && (workerData as { inlineModules?: boolean } | undefined)?.inlineModules)
-  parentPort!.on('message', ({ id, path }: Asked) => {
-    inline(path).then(
-      (inlined) => parentPort!.postMessage({ id, inlined } satisfies Answered),
-      (error: unknown) =>
-        parentPort!.postMessage({
-          id,
-          error: String((error as Error)?.stack ?? error),
-        } satisfies Answered),
-    )
-  })
-
 /**
  * A `.inline.ts` module of the site reads files at load — the languages of `site/i18n/` — so a
  * language is added by adding its file. The bundle
@@ -105,17 +50,20 @@ if (!isMainThread && (workerData as { inlineModules?: boolean } | undefined)?.in
  * the JSON they hold. A part in them (`site/content/lazyPart.ts`) becomes a module of its own, its
  * value as JSON, and the part the `import()` that reads it: a chunk fetched on demand. A part's
  * module is named by the hash of its code, so the same build gives the same chunks. Each build
- * runs its modules afresh, in a worker of its own (`inlineWorker`), so a rebuild sees a file
- * added since the last one.
+ * runs its modules afresh, in a worker of its own (`freshWorker`), so a rebuild sees a file
+ * added since the last one, and keeps none of them after.
  */
 export const inlineModules: Plugin = {
   name: 'inline-modules',
   setup(bundler) {
     // The code of each part met in this build, by its hash.
     const parts = new Map<string, string>()
-    let worker: ReturnType<typeof inlineWorker> | undefined
+    let worker: ReturnType<typeof freshWorker> | undefined
     bundler.onLoad({ filter: /\.inline\.ts$/ }, async ({ path }) => {
-      const inlined = await (worker ??= inlineWorker()).inline(path)
+      const inlined = await (worker ??= freshWorker(new URL(import.meta.url))).call<Inlined>(
+        'inline',
+        path,
+      )
       for (const [hash, contents] of inlined.parts) parts.set(hash, contents)
       return { contents: inlined.contents, loader: 'js' }
     })
