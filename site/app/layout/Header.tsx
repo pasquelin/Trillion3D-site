@@ -85,7 +85,8 @@ export function Header({ drawerOpen, onMenu, onSearch }: HeaderProps) {
           <path d="M12 21.5 32 33v22L12 43.5Z" fill="#5b8def" />
           <path d="M52 21.5 32 33v22l20-11.5Z" fill="#33498a" />
         </svg>
-        <span className="hidden sm:inline">Trillion3D</span>
+        {/* Out of sight on a phone, the name still names the link for a screen reader. */}
+        <span className="sr-only sm:not-sr-only">Trillion3D</span>
       </a>
       <PrimaryNavigation />
       <div className="ms-auto flex items-center gap-2">
