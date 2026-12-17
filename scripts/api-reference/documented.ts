@@ -15,7 +15,7 @@ export function documented(
 ): PortalEntry {
   const summary = entrySummary({ description: doc.text })
   const returned = signature?.getReturnType()
-  const said = returned ? shapes.text(returned, signature?.declaration, false) : 'void'
+  const said = returned ? shapes.text(returned, signature?.declaration) : 'void'
   const parameters = signature ? shapes.parameters(signature, doc) : []
   const { members, ...fields } = entry
   return {

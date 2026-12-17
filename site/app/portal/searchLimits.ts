@@ -17,3 +17,10 @@ export const descriptionBounds = (locale: Locale | string) =>
 
 /** Characters, as a reader counts them: one per code point, not per UTF-16 unit. */
 export const lengthOf = (text: string) => [...text].length
+
+/** A path to one of the engine's source files, `packages/math/src/…/frustum.ts`, `sortWgsl.ts`,
+ *  `mathMatrix4*.ts`: a word for its authors, never for a search result. */
+export const SOURCE_PATH = /(?:[\w*.-]+\/)*[\w*-]+(?:\.[\w*-]+)*\.(?:ts|tsx|wgsl)\b/u
+
+/** A private member, `WorldListener._life` or `_life`: not part of the public reference. */
+export const PRIVATE_MEMBER = /(?:^|[^\w$])_[A-Za-z]\w*/u

@@ -64,7 +64,7 @@ const SANDBOX_EXAMPLE = 'example'
 
 /**
  * Reads an address `/<locale>/<area>/<id>/`, its query giving the sandbox's example. The root is
- * the English home (`main.tsx` sends a first visit there to the reader's language); any other
+ * the English home, whatever the reader's language (`LanguageOffer` offers theirs); any other
  * path without a locale opens the home page in `fallbackLocale`, and so does a retired area in its
  * locale; an unknown area keeps its whole path as the id, which then resolves to no
  * page.

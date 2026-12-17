@@ -108,7 +108,7 @@ test('the site and the engine are the same nodes on every home, in English, with
   assert.equal(engine.runtimePlatform, 'WebGPU')
   // Free for non-commercial use only (its license): no price is declared.
   assert.equal(engine.offers, undefined)
-  assert.equal(engine.license, 'https://polyformproject.org/licenses/noncommercial/1.0.0/')
+  assert.equal(engine.license, 'https://polyformproject.org/licenses/noncommercial/1.0.0')
   for (const html of homes) assert.doesNotMatch(html, /aggregateRating|"review"/)
   // The logo is the file the site serves, square, at the size it says.
   const logo = await readFile(join(import.meta.dirname, '../../site/assets/brand/logo-512.png'))
@@ -290,6 +290,8 @@ test('the words of a search result are judged by their characters, in each langu
     page('/d/', 'D', ok),
     page('/ko/a/', '제목', '가'.repeat(120), 'ko'),
     page('/fr/a/', 'B', ok, 'fr'),
+    page('/e/', 'E', `${'E'.repeat(110)} (\`../../gpu/sort/sortWgsl.ts\`).`),
+    page('/f/', 'F', `${'F'.repeat(110)} WorldListener._life.`),
   ])
   assert.deepEqual(faults, [
     '/a/: title of 61 characters, over 60',
@@ -298,6 +300,8 @@ test('the words of a search result are judged by their characters, in each langu
     '/c/: same title as /b/',
     '/d/: same description as /c/',
     '/ko/a/: description of 120 characters, outside 50–80',
+    '/e/: description names a source file',
+    '/f/: description names a private member',
   ])
 })
 

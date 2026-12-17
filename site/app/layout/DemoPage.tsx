@@ -1,4 +1,4 @@
-import { lazy, Suspense, useRef, useState } from 'react'
+import { lazy, Suspense, useContext, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import { exampleAddress, useWords } from '../i18n.ts'
 import { Alert } from '../ui/Alert.tsx'
@@ -7,6 +7,7 @@ import { CodeBlock } from '../ui/CodeBlock.tsx'
 import { CodeSurface, writeClipboard } from '../ui/CodeSurface.tsx'
 import { Fab } from '../ui/Fab.tsx'
 import { Modal } from '../ui/Modal.tsx'
+import { TabPanelState } from './PageTabs.tsx'
 import { PromptModal } from './PromptModal.tsx'
 import { RenderFrame } from '../ui/RenderFrame.tsx'
 import { Toast, useToast } from '../ui/Toast.tsx'
@@ -32,9 +33,9 @@ interface DemoPageProps {
   example?: string
   /** Whether the example has a prompt: every one but the charts section's (`hasPrompt`). */
   prompted?: boolean
-  /** What the page says under the demo, its title as a visible heading among it: the demo then
-   *  leaves room under itself for that heading to show, and the page scrolls to the rest. */
-  about?: ReactNode
+  /** Whether the page heads the demo with its own title (an example's tabs): the demo then fills
+   *  the room it is given rather than the content area, and names no hidden heading. */
+  titled?: boolean
 }
 
 /**
@@ -52,11 +53,13 @@ export function DemoPage({
   sandboxHref,
   example,
   prompted,
-  about,
+  titled = false,
 }: DemoPageProps) {
   const { locale } = usePortal().route
   const t = useWords(locale)
-  const demo = useDemo(file)
+  // In a page's tab, the frame waits for the tab's first showing, and draws only while shown.
+  const panel = useContext(TabPanelState)
+  const demo = useDemo(file, panel.shown)
   const edits = useSandbox(file, demo.source)
   const [reading, setReading] = useState(false)
   const [prompting, setPrompting] = useState(false)
@@ -92,11 +95,11 @@ export function DemoPage({
         className={
           editing
             ? 'grid grid-cols-1 grid-rows-[repeat(2,min(70dvh,40rem))] gap-4 lg:h-full lg:grid-cols-2 lg:grid-rows-1'
-            : `grid min-h-80 grid-cols-1 grid-rows-1 ${about ? 'h-[calc(100%-5rem)]' : 'h-full'}`
+            : 'grid h-full min-h-80 grid-cols-1 grid-rows-1'
         }
         data-demo={file}
       >
-        {!about && <h1 className="sr-only">{title}</h1>}
+        {!titled && <h1 className="sr-only">{title}</h1>}
         {editing && (
           <CodeSurface
             fill
@@ -136,6 +139,7 @@ export function DemoPage({
               </Button>
             </Alert>
           ) : (
+            panel.opened &&
             (!editing || edits.shown) && (
               <iframe
                 key={demo.run}
@@ -147,7 +151,11 @@ export function DemoPage({
                         new URL(exampleAddress(file, locale), document.baseURI).href,
                       ),
                     }
-                  : { src: exampleAddress(file, locale) })}
+                  : {
+                      // Under the example's title and tabs, which say what a chart shows, its
+                      // banner stays hidden (`examples/charts/chart.html`).
+                      src: `${exampleAddress(file, locale)}${titled ? '&banner=0' : ''}`,
+                    })}
                 title={title}
                 allow="fullscreen"
                 onLoad={() => demo.loaded(demo.run)}
@@ -208,9 +216,7 @@ export function DemoPage({
           ].filter(({ id }) => !(editing && id === 'code'))}
         />
       </section>
-      {about && <div className="mt-6">{about}</div>}
-      {/* The dialogs and the toast come after what the page says, so its headings read in order:
-          the title first. */}
+      {/* The dialogs and the toast come after the demo, so the page's headings read in order. */}
       <Modal
         open={reading}
         onClose={() => setReading(false)}

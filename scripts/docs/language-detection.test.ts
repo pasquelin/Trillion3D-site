@@ -1,23 +1,22 @@
 // The portal's language: the route names it, and a route that names none takes the detected one,
 // in order the reader's last choice, the browser, then English; the root is the English home,
-// which a first visit leaves for the detected language's (`main.tsx`). The detector reads the browser's
-// globals, so they are stood in before the portal's i18n module loads.
+// which never sends its reader away: it offers the detected language (`main.tsx`,
+// `LanguageOffer`). The detector reads the browser's globals, so they are stood in before the
+// portal's i18n module loads.
 import assert from 'node:assert/strict'
 import test from 'node:test'
 
 const storage = new Map<string, string>()
-Object.assign(globalThis, {
-  window: {
-    localStorage: {
-      getItem: (key: string) => storage.get(key) ?? null,
-      setItem: (key: string, value: string) => storage.set(key, value),
-      removeItem: (key: string) => storage.delete(key),
-    },
-  },
-})
+const localStorage = {
+  getItem: (key: string) => storage.get(key) ?? null,
+  setItem: (key: string, value: string) => storage.set(key, value),
+  removeItem: (key: string) => storage.delete(key),
+}
+Object.assign(globalThis, { localStorage, window: { localStorage } })
 const browser = { languages: ['en-US'] }
 Object.defineProperty(globalThis, 'navigator', { value: browser, configurable: true })
-const { detectedLanguage, i18n, loadLanguage } = await import('../../site/app/i18n.ts')
+const { detectedLanguage, i18n, loadLanguage, rememberLanguage } =
+  await import('../../site/app/i18n.ts')
 const { parseRoute } = await import('../../site/app/portal/routes.ts')
 
 /** The language a visit to `path` settles on, with this remembered choice and browser. */
@@ -36,16 +35,22 @@ test('the route names the language first, then the last choice, then the browser
   assert.equal(await languageOf('/xx/', null, ['xx-XX']), 'en')
 })
 
-test('the root is the English home, whatever the reader was detected to read', async () => {
+test('the root is the English home, whatever the reader was detected to read, which it offers', async () => {
   assert.equal(await languageOf('/', 'fr', ['fr-FR']), 'en')
+  assert.equal(detectedLanguage(), 'fr')
+  assert.equal(await languageOf('/', null, ['de-DE', 'en']), 'en')
+  assert.equal(detectedLanguage(), 'de')
 })
 
-test('a language the route names becomes the remembered choice, its words read first', async () => {
+test('a language is remembered when chosen, not when shown, its words read first', async () => {
   storage.clear()
   assert.equal(i18n.getFixedT('fr')('nav.learn'), 'Learn')
   await loadLanguage('fr')
   await i18n.changeLanguage('fr')
   assert.notEqual(i18n.getFixedT('fr')('nav.learn'), 'Learn')
+  // Landing on the English home shows English and remembers nothing (`useRoute`).
+  assert.equal(storage.get('trillion3d.language'), undefined)
+  rememberLanguage('fr')
   assert.equal(storage.get('trillion3d.language'), 'fr')
 })
 
