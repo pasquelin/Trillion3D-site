@@ -6,6 +6,7 @@
  */
 import { mkdir, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises'
 import { basename, dirname, extname, relative, resolve } from 'node:path'
+import { stop } from 'esbuild'
 import { API_FILES, API_SOURCES, generateApiFiles } from '../generate-api-reference.ts'
 import { ROOT } from '../engine.ts'
 import { gitPathsSync } from '#engine/scripts/git/git-paths.ts'
@@ -13,7 +14,6 @@ import { cacheFolders, COOKED_SCENES, compileSiteCaches } from '../site-caches.t
 import { MODEL_LIBRARY, PLACED_LIST } from './examples/library.ts'
 import { writtenEntries } from '../../site/app/examples/list.ts'
 import { copyChanged } from './copy-changed.ts'
-import { stop } from 'esbuild'
 import { callAfresh } from './fresh-worker.ts'
 import { buildFlags } from './build-flags.ts'
 import { FRAMED_MEASUREMENT_TAG, inHead, withMeasurement } from './measurement.ts'
