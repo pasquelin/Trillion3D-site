@@ -7,8 +7,11 @@ type PointerWorld = Pick<World, 'canvas' | 'camera' | 'viewport'>
 
 /** The camera's world ray through the pointer of `event`, as `world.raycast` aims it: the
  *  engine's own `canvasRay`, read in the main view's rectangle (`world.viewport`) and inside the
- *  black bars of a camera that keeps its shape. */
+ *  black bars of a camera that keeps its shape. `null` while the canvas has no size, as the engine
+ *  refuses to aim then (`RAYCAST_NO_VIEW`): a page hidden or not laid out yet still hears its
+ *  pointer events. */
 export function pointerRay(world: PointerWorld, event: { clientX: number; clientY: number }) {
+  if (!(world.canvas.clientWidth > 0 && world.canvas.clientHeight > 0)) return null
   const box = world.canvas.getBoundingClientRect()
   const at = { x: event.clientX - box.left, y: event.clientY - box.top }
   return canvasRay(world.camera, world.canvas, at, undefined, world.viewport)
@@ -17,14 +20,16 @@ export function pointerRay(world: PointerWorld, event: { clientX: number; client
 /**
  * Where the pointer of `event` meets the level plane `y = height`: the camera's ray through the
  * pointer (`pointerRay`), stopped by the plane. `[x, z]` of the point met, or `null` when the ray
- * runs parallel to the plane or away from it.
+ * runs parallel to the plane or away from it, or while the canvas has no size.
  */
 export function pointerOnPlane(
   world: PointerWorld,
   event: { clientX: number; clientY: number },
   height = 0,
 ): [number, number] | null {
-  const { origin, direction } = pointerRay(world, event)
+  const ray = pointerRay(world, event)
+  if (!ray) return null
+  const { origin, direction } = ray
   const reach = (height - origin.y) / direction.y
   if (!(reach > 0) || !Number.isFinite(reach)) return null
   return [origin.x + direction.x * reach, origin.z + direction.z * reach]
