@@ -1,8 +1,8 @@
 // The portal's language: the route names it, and a route that names none takes the detected one,
 // in order the reader's last choice, the browser, then English; the root is the English home,
-// which never sends its reader away: it offers the detected language (`main.tsx`,
-// `LanguageOffer`). The detector reads the browser's globals, so they are stood in before the
-// portal's i18n module loads.
+// which sends away only a reader who picked another language by hand (`ROOT_LANGUAGE_SCRIPT`,
+// `chosenHome`): it offers the detected language (`main.tsx`, `LanguageOffer`). The detector reads
+// the browser's globals, so they are stood in before the portal's i18n module loads.
 import assert from 'node:assert/strict'
 import test from 'node:test'
 
@@ -15,7 +15,7 @@ const localStorage = {
 Object.assign(globalThis, { localStorage, window: { localStorage } })
 const browser = { languages: ['en-US'] }
 Object.defineProperty(globalThis, 'navigator', { value: browser, configurable: true })
-const { detectedLanguage, i18n, loadLanguage, rememberLanguage } =
+const { chosenHome, detectedLanguage, i18n, loadLanguage, rememberLanguage } =
   await import('../../site/app/i18n.ts')
 const { parseRoute } = await import('../../site/app/portal/routes.ts')
 
@@ -52,6 +52,16 @@ test('a language is remembered when chosen, not when shown, its words read first
   assert.equal(storage.get('trillion3d.language'), undefined)
   rememberLanguage('fr')
   assert.equal(storage.get('trillion3d.language'), 'fr')
+})
+
+test('the root opens the home of a language picked by hand, never of one only shown', () => {
+  storage.clear()
+  rememberLanguage('fr')
+  assert.equal(chosenHome(), undefined)
+  storage.set('trillion3d.chosenLanguage', 'fr')
+  assert.equal(chosenHome(), '/fr/')
+  storage.set('trillion3d.chosenLanguage', 'en')
+  assert.equal(chosenHome(), undefined)
 })
 
 test('a regional dictionary gives its own words, not its language’s or English', () => {

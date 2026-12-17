@@ -94,7 +94,7 @@ export function usePageTabs(tabs: readonly PageTab[], label: string, prefix: str
   const [shown, setShown] = useState(tabs[0].id)
   // The tabs shown since the page ran: what a panel starts only once seen waits for it (a demo's
   // frame), and the build's page, which runs nothing, holds none.
-  const [opened, setOpened] = useState<ReadonlySet<string>>(new Set())
+  const [opened, setOpened] = useState<ReadonlySet<string>>(() => new Set())
   const show = (id: string) => {
     setShown(id)
     setOpened((seen) => (seen.has(id) ? seen : new Set(seen).add(id)))

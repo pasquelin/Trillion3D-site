@@ -45,19 +45,25 @@ export function Table({
   )
 }
 
-/** A field's name, which may only break after one of its dots: `options.hiz.hizTrace?` keeps
- *  each of its words whole, and its column stays as narrow as its longest word rather than its
- *  longest path, which would push what the field does out of sight. */
+/** A field's name, which may only break after one of its dots or between the words of a
+ *  camel-cased part: `options.hiz.hizTrace?` keeps each of its words whole, and its column stays
+ *  as narrow as its longest word rather than its longest path, which would push what the field
+ *  does out of sight. Some options are named in a dozen words, wider than a phone. */
 function FieldName({ name }: { name: string }) {
   // A method's name carries its parameters' types, which can run long too.
   if (name.length > LONG_TYPE) return <LongCode text={name} />
-  const parts = name.split('.')
-  // A name has no space: the line may break only at the <wbr> after each dot.
-  return parts.map((part, index) => (
+  // A name has no space: the line may break only at a <wbr>, after each dot and before each
+  // capital that follows a small letter.
+  return name.split('.').map((part, index) => (
     <Fragment key={index}>
       {index > 0 && '.'}
       {index > 0 && <wbr />}
-      {part}
+      {part.split(/(?<=[a-z0-9])(?=[A-Z])/).map((word, at) => (
+        <Fragment key={at}>
+          {at > 0 && <wbr />}
+          {word}
+        </Fragment>
+      ))}
     </Fragment>
   ))
 }
