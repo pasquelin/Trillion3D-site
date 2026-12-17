@@ -19,16 +19,37 @@ export const EDITOR_PREVIEWS = [
 ]
 
 /** The lessons' grid, step by step: the columns from each width, the rows they show (four on a
- *  phone, three in two columns, then two), and the visibility classes, written whole for the
- *  stylesheet's scan. */
+ *  phone, three in two columns, then two), and the grid's and the visibility classes, written
+ *  whole for the stylesheet's scan. */
 export const LESSON_STEPS = [
-  { columns: 1, rows: 4, show: 'block', hide: 'hidden' },
-  { columns: 2, rows: 3, show: '@xl:block', hide: '@xl:hidden' },
-  { columns: 3, rows: 2, show: '@4xl:block', hide: '@4xl:hidden' },
-  { columns: 4, rows: 2, show: '@[75rem]:block', hide: '@[75rem]:hidden' },
-  { columns: 5, rows: 2, show: '@[94rem]:block', hide: '@[94rem]:hidden' },
-  { columns: 6, rows: 2, show: '@[112rem]:block', hide: '@[112rem]:hidden' },
+  { columns: 1, grid: 'grid-cols-1', rows: 4, show: 'block', hide: 'hidden' },
+  { columns: 2, grid: '@xl:grid-cols-2', rows: 3, show: '@xl:block', hide: '@xl:hidden' },
+  { columns: 3, grid: '@4xl:grid-cols-3', rows: 2, show: '@4xl:block', hide: '@4xl:hidden' },
+  {
+    columns: 4,
+    grid: '@[75rem]:grid-cols-4',
+    rows: 2,
+    show: '@[75rem]:block',
+    hide: '@[75rem]:hidden',
+  },
+  {
+    columns: 5,
+    grid: '@[94rem]:grid-cols-5',
+    rows: 2,
+    show: '@[94rem]:block',
+    hide: '@[94rem]:hidden',
+  },
+  {
+    columns: 6,
+    grid: '@[112rem]:grid-cols-6',
+    rows: 2,
+    show: '@[112rem]:block',
+    hide: '@[112rem]:hidden',
+  },
 ] as const
+
+/** The grid's columns at every width, from the same steps as the cards shown. */
+export const LESSON_COLUMNS = LESSON_STEPS.map(({ grid }) => grid).join(' ')
 
 /** How many of `count` lessons a step shows: its rows, but only whole ones. */
 const lessonsShown = (count: number, { columns, rows }: (typeof LESSON_STEPS)[number]) =>
@@ -38,13 +59,14 @@ const lessonsShown = (count: number, { columns, rows }: (typeof LESSON_STEPS)[nu
  *  more columns and more cards, never a row with a hole. */
 export function lessonVisibility(index: number, count: number): string {
   const classes: string[] = []
-  let shown: boolean | undefined
+  // A card shows by default: the first step adds a class only to hide it.
+  let shown = true
   for (const step of LESSON_STEPS) {
     const visible = index < lessonsShown(count, step)
     if (visible !== shown) classes.push(visible ? step.show : step.hide)
     shown = visible
   }
-  return classes.filter((name) => name !== 'block').join(' ')
+  return classes.join(' ')
 }
 
 /** The most chapters the home shows, the widest step's two rows: the course's first ones, in

@@ -13,8 +13,9 @@ import { exampleWord } from './words.ts'
  * A game's menu and pause, as every web game has them: the game runs only while the mouse is
  * locked to the canvas. Before the first play the start screen shows the title, the goal, a
  * Play button, the key sheet and the page's options; after Escape, a lost focus, a hidden tab or
- * a frame its host hides (`hostVisibility.ts`), the pause screen offers Resume, Restart and the keys. Paused, the world's controls are off and
- * `running` is false, which the page's frame reads to stop its simulation.
+ * a frame its host hides (`hostVisibility.ts`), the pause screen offers Resume, Restart and the
+ * keys. Paused, the world's controls are off and `running` is false, which the page's frame reads
+ * to stop its simulation.
  *
  * THE LOCK. Play asks for it on the canvas of this document, and the game resumes only once it
  * is granted. A browser refuses it for about a second after the player pressed Escape, and on a
