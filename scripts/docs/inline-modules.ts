@@ -54,17 +54,22 @@ type Answered = { id: number } & ({ inlined: Inlined } | { error: string })
  */
 function inlineWorker() {
   const worker = new Worker(new URL(import.meta.url), { workerData: { inlineModules: true } })
-  const pending = new Map<number, (answer: Answered) => void>()
+  const pending = new Map<
+    number,
+    { resolve: (inlined: Inlined) => void; reject: (error: Error) => void }
+  >()
   let next = 0
   let failure: Error | undefined
   const fail = (error: Error) => {
     failure = error
-    for (const settle of pending.values()) settle({ id: -1, error: String(error.stack ?? error) })
+    for (const { reject } of pending.values()) reject(error)
     pending.clear()
   }
   worker.on('message', (answer: Answered) => {
-    pending.get(answer.id)?.(answer)
+    const asked = pending.get(answer.id)
     pending.delete(answer.id)
+    if ('inlined' in answer) asked?.resolve(answer.inlined)
+    else asked?.reject(new Error(answer.error))
   })
   worker.on('error', fail)
   worker.on('exit', (code) => fail(new Error(`The inline modules' worker exited with ${code}`)))
@@ -73,9 +78,7 @@ function inlineWorker() {
       new Promise<Inlined>((resolve, reject) => {
         if (failure) return reject(failure)
         const id = next++
-        pending.set(id, (answer) =>
-          'inlined' in answer ? resolve(answer.inlined) : reject(new Error(answer.error)),
-        )
+        pending.set(id, { resolve, reject })
         worker.postMessage({ id, path } satisfies Asked)
       }),
     close: () => worker.terminate(),
