@@ -455,7 +455,10 @@ function head(
     '<base href="/" />',
     '<meta name="viewport" content="width=device-width, initial-scale=1" />',
     '<meta name="theme-color" content="#07111f" />',
+    // First, so a reader sent to the language they chose runs nothing else of this page.
+    ...(href === '/' ? [render.ROOT_LANGUAGE_SCRIPT] : []),
     render.THEME_SCRIPT,
+    render.CHOSEN_LANGUAGE_SCRIPT,
     `<title>${escapeHtml(title)}</title>`,
     `<meta name="description" content="${escapeHtml(description)}" />`,
     `<meta name="robots" content="${robots}" />`,

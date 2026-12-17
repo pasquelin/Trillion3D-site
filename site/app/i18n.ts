@@ -28,7 +28,8 @@ declare module 'i18next' {
  * that names none takes what this detects: the reader's last choice, then the browser, then
  * English. A language the route names is remembered (`rememberLanguage`), but the English home's
  * when the reader lands on it: the root is English by its address, not by a choice, and offers
- * the detected language instead (`LanguageOffer`).
+ * the detected language instead (`LanguageOffer`); a reader who picked another language by hand
+ * is sent from the root to that language's home (`ROOT_LANGUAGE_SCRIPT`).
  */
 export const i18n = i18next.createInstance()
 
@@ -53,6 +54,47 @@ void i18n.use(LanguageDetector).init({
     caches: [],
   },
 })
+
+/** Where the language the reader picked by hand is kept: from the menu of languages or the
+ *  English home's offer (`CHOSEN_LANGUAGE_SCRIPT`), never from a page they landed on. */
+const CHOSEN_KEY = 'trillion3d.chosenLanguage'
+
+/** The languages whose home the root sends a reader to: every one but the root's own. */
+const SENT_FROM_ROOT = LANGUAGES.map(({ code }) => code).filter((code) => code !== DEFAULT_LANGUAGE)
+
+/** What the English home runs first in its head: a reader who picked another language by hand is
+ *  sent to that language's home, so the bare address keeps it, and the English page is hidden
+ *  meanwhile, never shown for a moment. A reader who picked none (a search engine, a first visit,
+ *  a reader who only followed a link to a page in another language) stays on the English home,
+ *  which offers the detected language (`LanguageOffer`). Inline, before any module: the portal's
+ *  own way to the root runs `chosenHome` (`useRoute`). */
+export const ROOT_LANGUAGE_SCRIPT =
+  `<script>try{var l=localStorage.getItem('${CHOSEN_KEY}');` +
+  `if(${JSON.stringify(SENT_FROM_ROOT)}.indexOf(l)>=0){` +
+  "document.documentElement.style.display='none';" +
+  "location.replace('/'+l+'/'+location.search+location.hash)}}catch(e){}</script>"
+
+/** The link that picks a language by hand carries it in this attribute: the menu of languages,
+ *  the English home's offer. */
+const CHOSEN_LANGUAGE_ATTRIBUTE = 'data-chosen-language'
+
+/** What every page runs in its head: a link that picks a language keeps it as the reader's
+ *  choice as it is followed, a new tab's too, before the portal runs or when it never does. */
+export const CHOSEN_LANGUAGE_SCRIPT =
+  `<script>(function(){function k(e){var a=e.target.closest&&e.target.closest('a[${CHOSEN_LANGUAGE_ATTRIBUTE}]');` +
+  `if(a)try{localStorage.setItem('${CHOSEN_KEY}',a.getAttribute('${CHOSEN_LANGUAGE_ATTRIBUTE}'))}catch(x){}}` +
+  "addEventListener('click',k,true);addEventListener('auxclick',k,true)})()</script>"
+
+/** The home of the language the reader picked by hand, when the root sends them there: the
+ *  portal's own way to the root does what `ROOT_LANGUAGE_SCRIPT` does for a page load. */
+export function chosenHome(): string | undefined {
+  try {
+    const chosen = localStorage.getItem(CHOSEN_KEY)
+    return chosen !== null && SENT_FROM_ROOT.includes(chosen) ? `/${chosen}/` : undefined
+  } catch {
+    return undefined
+  }
+}
 
 /** Remembers `locale` as the reader's choice, the first the detection reads. A browser that keeps
  *  nothing (a private window, storage refused) keeps nothing. */
