@@ -1,6 +1,6 @@
 import type { LoadingWords } from '#engine/packages/sdk-browser/src/index.ts'
 import type { StatsWords } from '#engine/packages/sdk-core/src/modules/stats/words.ts'
-import { RIGHT_TO_LEFT } from '../../content/i18n/languages.inline.ts'
+import { RIGHT_TO_LEFT } from './rightToLeft.inline.ts'
 
 /**
  * The examples' words, in the reader's language. One dictionary a language,
