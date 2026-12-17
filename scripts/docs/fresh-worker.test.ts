@@ -4,20 +4,13 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import test from 'node:test'
-import { freshWorker } from './fresh-worker.ts'
+import { callAfresh } from './fresh-worker.ts'
 
 /** What a run of the test's source module leaves in the thread that loaded it. */
 const LOADS = '__freshWorkerLoads'
 
 /** One build, as `docs:dev` runs it: `build` of `module` called in a worker of its own. */
-async function build(module: string) {
-  const worker = freshWorker(pathToFileURL(module))
-  try {
-    return await worker.call<string>('build')
-  } finally {
-    await worker.close()
-  }
-}
+const build = (module: string) => callAfresh<string>(pathToFileURL(module), 'build')
 
 test("a source module changed between two builds is read as it is now, never from the builder's cache", async () => {
   const folder = mkdtempSync(join(tmpdir(), 'fresh-worker-'))
