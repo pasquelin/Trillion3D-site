@@ -72,7 +72,7 @@ export async function followSite(root: string, out: string, port = 0) {
 
   let changed = new Set<string>()
   /** The paths of a failed rebuild: their steps run again with the next change. */
-  let failed: string[] = []
+  let failed = new Set<string>()
   let building: Promise<void> | undefined
   /** Runs the steps the changed paths name until no change is left, then reloads the pages. */
   async function rebuild() {
@@ -85,7 +85,7 @@ export async function followSite(root: string, out: string, port = 0) {
       // the API files and the scene caches, so a rebuild does not restart itself.
       const ignored = ignoredUnder(root, fresh)
       // A set: a failure after a failure keeps each path once, never a list that grows each time.
-      const paths = [...new Set([...failed, ...fresh.filter((path) => !ignored.has(path))])]
+      const paths = new Set([...failed, ...fresh.filter((path) => !ignored.has(path))])
       const steps = stepsReading(paths)
       if (!steps.length) continue
       try {
@@ -96,7 +96,7 @@ export async function followSite(root: string, out: string, port = 0) {
         console.error('docs:dev: the rebuild failed, it runs again with the next change:', error)
         continue
       }
-      failed = []
+      failed = new Set()
       console.log(`docs:dev: rebuilt ${steps.map(({ name }) => name).join(', ')}`)
       for (const page of pages) page.write('data: reload\n\n')
     }
