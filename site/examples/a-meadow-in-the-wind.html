@@ -36,7 +36,7 @@
       <a href="https://polyformproject.org/licenses/noncommercial/1.0.0/">PolyForm Noncommercial 1.0.0</a>.
     </p>
     <script type="module">
-      import { animation, createWorld, geometry, light, material, math, object, terrain } from '../runtime/engine.js';
+      import { animation, createWorld, geometry, light, loader, material, math, object, terrain, wrap } from '../runtime/engine.js';
       import { controls, readout, seeded, words } from '../runtime/kit.js';
       const say = words();
 
@@ -48,6 +48,15 @@
       // lays the blades down under the character it drives. From the blade at your feet to the
       // meadow on the horizon, the same blades: past their thinning distances they give way to the
       // ground they grow on, coloured as they are.
+      // The ground's photographs (below), fetched from the start, while the world opens: the land
+      // wears them from its first image.
+      const GROUND = '../assets/examples/a-meadow-in-the-wind/';
+      const soil = async (name) => {
+        const [colour, rough] = await Promise.all([loader.texture(`${GROUND}${name}_diff.jpg`), loader.data(`${GROUND}${name}_rough.jpg`)]);
+        for (const map of [colour, rough]) map.wrap = wrap.repeat;
+        return { colour, rough };
+      };
+      const soils = Promise.all([soil('rocky_terrain_02'), soil('grass_ground'), soil('grass_path_2')]);
       const world = createWorld('view', { controls: 'none', physics: true });
       world.exposure = 1.2;
       world.camera.far = 6000;
@@ -115,22 +124,33 @@
         { name: 'rock', physicalMaterial: { name: 'rock', friction: 0.6, restitution: 0.45 } },
         { name: 'uncut', mask: true },
       ];
+      const [turf, dryTurf, gravel] = await soils;
       const land = await terrain.create(world, { components: [COMPONENTS, COMPONENTS], grain: GRAIN, heights, layers });
 
-      // The ground: under the grass a dark green the far blades fade into, drifting toward straw
-      // in wide patches; brown earth; grey rock. The mask `uncut` takes no input: the mix leaves it
-      // out.
+      // The ground: three photographed soils (CC0, see the credits), each a colour and a
+      // roughness: green turf strewn with stones under the grass, drifting toward dry straw-brown
+      // turf in wide patches; a gravel path for the trodden earth; the same gravel, greyed, on the
+      // steep rock. Each is read twice, at two sizes and turned, in world metres, the two mixed by
+      // a slow noise: the repeat of one photograph is never seen across the meadow. The mask
+      // `uncut` takes no input: the mix leaves it out.
       const g = material.graph('surface');
       const speckle = (scale, low, high, levels = 3) => g.noise({ scale, levels, outputMin: low, outputMax: high, turbulence: false });
-      const meadowGround = g.lerp(
-        g.lerp(g.constant(0.035, 0.065, 0.014), g.constant(0.06, 0.1, 0.022), speckle(0.3, 0, 1)),
-        g.constant(0.12, 0.11, 0.045),
-        g.saturate(speckle(0.012, -0.8, 0.6, 2)),
-      );
-      const earth = g.lerp(g.constant(0.09, 0.065, 0.04), g.constant(0.16, 0.12, 0.08), speckle(0.8, 0, 1));
-      const rock = g.multiply(g.constant(0.2, 0.19, 0.17), speckle(0.5, 0.6, 1.3));
+      const at = g.componentMask(g.worldPosition(), 'rb');
+      // Two readings of one soil: every `size` metres, and every 2.71 × `size` turned by about 37°.
+      const near = (size) => g.multiply(at, 1 / size);
+      const turned = (size) => g.multiply(g.appendVector(g.add(g.multiply(g.componentMask(at, 'r'), 0.8), g.multiply(g.componentMask(at, 'g'), 0.6)), g.subtract(g.multiply(g.componentMask(at, 'g'), 0.8), g.multiply(g.componentMask(at, 'r'), 0.6))), 1 / (size * 2.71));
+      const mixTwo = speckle(0.05, -0.2, 1.2, 2);
+      const read = (soilOf, map, size, mask) => g.lerp(g.channel(g.textureSample(soilOf[map], { uv: near(size) }), mask), g.channel(g.textureSample(soilOf[map], { uv: turned(size) }), mask), g.saturate(mixTwo));
+      const SIZE = { turf: 4, dry: 3.5, gravel: 2.5 };
+      const dryness = g.saturate(speckle(0.012, -0.8, 0.6, 2));
+      const meadowGround = g.lerp(read(turf, 'colour', SIZE.turf, 'rgb'), read(dryTurf, 'colour', SIZE.dry, 'rgb'), dryness);
+      const earth = read(gravel, 'colour', SIZE.gravel, 'rgb');
+      const rock = g.multiply(g.desaturation(earth, 0.7), 0.9);
       g.output('baseColor', land.blendLayers(g, [meadowGround, earth, rock]));
-      g.output('roughness', land.blendLayers(g, [g.constant(0.95), g.constant(1), g.constant(0.8)]));
+      const meadowRough = g.lerp(read(turf, 'rough', SIZE.turf, 'r'), read(dryTurf, 'rough', SIZE.dry, 'r'), dryness);
+      const earthRough = read(gravel, 'rough', SIZE.gravel, 'r');
+      const matte = (r) => g.add(g.multiply(r, 0.15), 0.85);
+      g.output('roughness', land.blendLayers(g, [matte(meadowRough), matte(earthRough), matte(g.multiply(earthRough, 0.85))]));
       land.material = material.meshStandard({ graph: g });
 
       // The paint, written in bands of 128 rows. Two paths of trodden earth wind across the
@@ -198,11 +218,11 @@
         heightMin: 0.3, heightMax: 0.8, widthMin: BLADES.width[0] * 1000, widthMax: BLADES.width[1] * 1000,
         tipTaper: BLADES.tipTaper, bend: BLADES.bend, lean: BLADES.lean, twist: BLADES.twist, stiffness: BLADES.stiffness, clumping: BLADES.clumping,
         swellScale: BLADES.heightVariation.scale, swellAmount: BLADES.heightVariation.amount,
-        rootColor: srgb(BLADES.rootColor), tipColor: srgb(BLADES.tipColor), dryColor: srgb(BLADES.dryColor),
-        dryness: BLADES.dryness, drynessVariation: BLADES.drynessVariation, colorVariation: BLADES.colorVariation, groundTint: BLADES.groundTint,
+        rootColor: srgb([0.012, 0.035, 0.008]), tipColor: srgb([0.07, 0.15, 0.03]), dryColor: srgb(BLADES.dryColor),
+        dryness: 0.04, drynessVariation: 0.15, colorVariation: BLADES.colorVariation, groundTint: BLADES.groundTint,
         roughness: BLADES.roughness, transmission: BLADES.transmission, opacity: BLADES.opacity, shadowDistance: BLADES.shadowDistance,
         trampleHold: BLADES.trampleHold, trampleDuration: BLADES.trampleDuration, trampleDepth: BLADES.trampleDepth,
-        density: DEFAULTS.density, startCullDistance: DEFAULTS.startCullDistance, endCullDistance: DEFAULTS.endCullDistance,
+        density: 20000, startCullDistance: DEFAULTS.startCullDistance, endCullDistance: DEFAULTS.endCullDistance,
         clearUnder: DEFAULTS.clearUnderObjects, groundCover: DEFAULTS.groundCover, nearCover: DEFAULTS.nearCover, tuftCards: DEFAULTS.tuftCards,
       };
       const ordered = (a, b) => [Math.min(a, b), Math.max(a, b)];
@@ -224,7 +244,7 @@
       };
       const meadow = await terrain.grass(world, land, {
         layer: 'grass',
-        varieties: [{ blades: { height: [FIELDS.heightMin, FIELDS.heightMax], heightLayer: 'uncut' }, clearUnderObjects: FIELDS.clearUnder }],
+        varieties: [{ blades: { height: [FIELDS.heightMin, FIELDS.heightMax], heightLayer: 'uncut', rootColor: linear(FIELDS.rootColor), tipColor: linear(FIELDS.tipColor), dryness: FIELDS.dryness, drynessVariation: FIELDS.drynessVariation }, density: FIELDS.density, clearUnderObjects: FIELDS.clearUnder }],
       });
 
       // ── THE SUN, over a summer day at 45° north: its height and bearing (from north, clockwise)
