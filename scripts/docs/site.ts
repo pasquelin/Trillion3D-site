@@ -13,6 +13,7 @@ import { cacheFolders, COOKED_SCENES, compileSiteCaches } from '../site-caches.t
 import { MODEL_LIBRARY, PLACED_LIST } from './examples/library.ts'
 import { writtenEntries } from '../../site/app/examples/list.ts'
 import { copyChanged } from './copy-changed.ts'
+import { stop } from 'esbuild'
 import { callAfresh } from './fresh-worker.ts'
 import { buildFlags } from './build-flags.ts'
 import { FRAMED_MEASUREMENT_TAG, inHead, withMeasurement } from './measurement.ts'
@@ -205,16 +206,26 @@ export async function buildSite(
   }
 }
 
-/** `buildSite` of the steps `names` names, in their order.
+/** `buildSite` of the steps `names` names, in their order. A name the build's code no longer has
+ *  (a step renamed while `docs:dev` runs) fails the build rather than build nothing; esbuild's
+ *  service is stopped before the worker closes, which alone can collect its process.
  *
  *  @public Called by its name, in the worker of `buildSiteAfresh`. */
-export const buildSteps = (root: string, out: string, published: boolean, names: string[]) =>
-  buildSite(
-    root,
-    out,
-    published,
-    SITE_STEPS.filter(({ name }) => names.includes(name)),
-  )
+export async function buildSteps(root: string, out: string, published: boolean, names: string[]) {
+  const missing = names.filter((name) => !SITE_STEPS.some((step) => step.name === name))
+  if (missing.length)
+    throw new Error(`no step ${missing.join(', ')} in the build's code now: restart docs:dev`)
+  try {
+    await buildSite(
+      root,
+      out,
+      published,
+      SITE_STEPS.filter(({ name }) => names.includes(name)),
+    )
+  } finally {
+    await stop()
+  }
+}
 
 /** `buildSite` in a worker of its own, closed with it (`freshWorker`): every module of the build,
  *  `site/`'s sources and `scripts/`' own, read as it is now and none kept after. A long-lived
