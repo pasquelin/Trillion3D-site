@@ -6,7 +6,7 @@ import { resolve, sep } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { createDocsServer, DOCS_PORT } from './serve.ts'
 import { inHead } from './measurement.ts'
-import { buildSite, ENGINE_KIT, ENGINE_PACKAGES, SITE_OUTPUT, SITE_STEPS } from './site.ts'
+import { buildSiteAfresh, ENGINE_KIT, ENGINE_PACKAGES, SITE_OUTPUT, SITE_STEPS } from './site.ts'
 import { ROOT } from '../engine.ts'
 import { ignoredPaths } from '../git-paths.ts'
 import { contentType, listen } from '#engine/scripts/check/static-server.ts'
@@ -20,7 +20,8 @@ const RELOAD_SCRIPT = `<script>if (self === top) new EventSource('${RELOAD_EVENT
 /** The folders followed, under the root: the engine and its charts, the site and its examples. A
  *  chart added or taken away changes the list of pages, which is read once: a restart shows it. */
 const FOLLOWED = [ENGINE_PACKAGES, ENGINE_KIT, 'site']
-/** The build's own code, under the root: a running server keeps the code it started with. */
+/** The build's own code, under the root: each build reads it afresh (`buildSiteAfresh`), but the
+ *  running server keeps the code it started with — its own, and which steps a change runs. */
 const BUILD_SCRIPTS = 'scripts'
 /** The engine's checkout, under the root: its own ignore rules name what of it is a product. */
 const ENGINE_FOLDER = '.engine/'
@@ -89,7 +90,7 @@ export async function followSite(root: string, out: string, port = 0) {
       const steps = stepsReading(paths)
       if (!steps.length) continue
       try {
-        await buildSite(root, out, false, steps)
+        await buildSiteAfresh(root, out, false, steps)
       } catch (error) {
         // A step empties its folder first: the pages are not reloaded onto a half-built tree.
         failed = paths
@@ -111,15 +112,15 @@ export async function followSite(root: string, out: string, port = 0) {
       building ??= rebuild()
     }),
   )
-  // Node never loads a module again: a change of the build's code (a merge, a checkout) is not
-  // built with until a restart, and a build the new sources no longer fit fails until then.
+  // Each build runs in a worker of its own, which reads the build's code as it is now; this
+  // thread keeps what it loaded at start, the server and the list of steps, until a restart.
   let stale = false
   watchers.push(
     watch(resolve(root, BUILD_SCRIPTS), { recursive: true }, (_, name) => {
       if (stale || !name?.endsWith('.ts') || name.endsWith('.test.ts')) return
       stale = true
       console.warn(
-        `docs:dev: the build's code changed (${BUILD_SCRIPTS}/${name.split(sep).join('/')}): restart docs:dev to build with it`,
+        `docs:dev: the build's code changed (${BUILD_SCRIPTS}/${name.split(sep).join('/')}): the next rebuild builds with it, but docs:dev itself runs its old code until a restart`,
       )
     }),
   )
@@ -136,7 +137,7 @@ export async function followSite(root: string, out: string, port = 0) {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  await buildSite()
+  await buildSiteAfresh()
   const { port } = await followSite(ROOT, SITE_OUTPUT, DOCS_PORT)
   console.log(`Learning portal, following its sources: http://127.0.0.1:${port}`)
 }

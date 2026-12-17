@@ -13,6 +13,7 @@ import { cacheFolders, COOKED_SCENES, compileSiteCaches } from '../site-caches.t
 import { MODEL_LIBRARY, PLACED_LIST } from './examples/library.ts'
 import { writtenEntries } from '../../site/app/examples/list.ts'
 import { copyChanged } from './copy-changed.ts'
+import { freshWorker } from './fresh-worker.ts'
 import { buildFlags } from './build-flags.ts'
 import { FRAMED_MEASUREMENT_TAG, inHead, withMeasurement } from './measurement.ts'
 import { buildPortal } from './build-portal.ts'
@@ -149,7 +150,7 @@ export const SITE_STEPS: readonly SiteStep[] = [
       await buildPortal(root, runtime)
     },
   },
-  // No reads: `LANGUAGES` is loaded once per process, so a new language's flag needs a restart.
+  // No reads: a new language's flag is drawn by the next start's first build.
   { name: 'flags', reads: [], folder: 'flags', run: (_, flags) => buildFlags(flags) },
   {
     name: 'statics',
@@ -201,6 +202,40 @@ export async function buildSite(
     const target = folder ? resolve(out, folder) : out
     if (folder) await rm(target, { recursive: true, force: true })
     await run(root, target, published)
+  }
+}
+
+/** `buildSite` of the steps `names` names, in their order.
+ *
+ *  @public Called by its name, in the worker of `buildSiteAfresh`. */
+export const buildSteps = (root: string, out: string, published: boolean, names: string[]) =>
+  buildSite(
+    root,
+    out,
+    published,
+    SITE_STEPS.filter(({ name }) => names.includes(name)),
+  )
+
+/** `buildSite` in a worker of its own, closed with it (`freshWorker`): every module of the build,
+ *  `site/`'s sources and `scripts/`' own, read as it is now and none kept after. A long-lived
+ *  builder (`docs:dev`) builds with it. */
+export async function buildSiteAfresh(
+  root = ROOT,
+  out = SITE_OUTPUT,
+  published = false,
+  steps = SITE_STEPS,
+) {
+  const worker = freshWorker(new URL(import.meta.url))
+  try {
+    await worker.call(
+      'buildSteps',
+      root,
+      out,
+      published,
+      steps.map(({ name }) => name),
+    )
+  } finally {
+    await worker.close()
   }
 }
 
