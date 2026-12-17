@@ -2,7 +2,17 @@ import { useEffect, useState } from 'react'
 
 const KEY = 'trillion3d-docs-theme'
 
+/** `readTheme` as the build's pages run it in their head, before the first paint: no light flash
+ *  in the dark (`scripts/docs/pages.ts`). */
+export const THEME_SCRIPT =
+  `<script>try{var t=localStorage.getItem('${KEY}');` +
+  "t=t?(t==='dark'?'dim':t):matchMedia('(prefers-color-scheme: dark)').matches?'dim':'light';" +
+  'document.documentElement.dataset.theme=t}catch(e){}</script>'
+
 function readTheme(): string {
+  // The build's page (`prerender.tsx`) has no reader: the theme only shapes the switch, and the
+  // page's own script sets the reader's before the first paint.
+  if (typeof window === 'undefined') return 'light'
   try {
     const saved = localStorage.getItem(KEY)
     if (saved) return saved === 'dark' ? 'dim' : saved

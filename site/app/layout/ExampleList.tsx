@@ -16,14 +16,21 @@ export interface ExampleGroup {
 }
 
 /** The Examples sidebar's list: theme by theme, one card per example — its render the width of
- * the sidebar, its title under it on at most two lines, the current one outlined. */
+ * the sidebar, its title under it on at most two lines, the current one outlined. A theme's
+ * title names its list and is no heading: the page's own title, in the main area after the
+ * sidebar, is the document's first. */
 export function ExampleList({ groups }: { groups: ExampleGroup[] }) {
   return (
     <div className="grid grid-cols-1 gap-6">
       {groups.map((group) => (
-        <section key={group.id} className="grid grid-cols-1 gap-3">
-          <h2 className="text-xs font-bold uppercase tracking-widest opacity-60">{group.title}</h2>
-          <ul className="grid grid-cols-1 gap-3">
+        <div key={group.id} className="grid grid-cols-1 gap-3">
+          <p
+            id={`example-theme-${group.id}`}
+            className="text-xs font-bold uppercase tracking-widest opacity-80"
+          >
+            {group.title}
+          </p>
+          <ul aria-labelledby={`example-theme-${group.id}`} className="grid grid-cols-1 gap-3">
             {group.items.map((item) => (
               <li key={item.key}>
                 <Thumbnail
@@ -36,7 +43,7 @@ export function ExampleList({ groups }: { groups: ExampleGroup[] }) {
               </li>
             ))}
           </ul>
-        </section>
+        </div>
       ))}
     </div>
   )

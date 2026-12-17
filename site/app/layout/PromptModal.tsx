@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
-import { loadPrompts } from '../../content/i18n/prompts.ts'
 import type { Locale } from '../../content/locale.ts'
+import { loadPrompt } from '../examples/prompt.ts'
 import { useWords } from '../i18n.ts'
 import { Alert } from '../ui/Alert.tsx'
 import { Button } from '../ui/Button.tsx'
@@ -36,16 +36,16 @@ export function PromptModal({ example, title, locale, open, onClose }: PromptMod
 }
 
 /** The prompt itself, mounted while the modal is open, and again for another example or language:
- *  its language's prompts are read then. */
+ *  its prompt is read then, alone (`loadPrompt`): the page under the demo reads the same one. */
 function PromptText({ example, locale }: { example: string; locale: Locale }) {
   const t = useWords(locale)
-  // Undefined while the prompts are read; null when they could not be, or hold none for `example`.
+  // Undefined while the prompt is read; null when it could not be, or there is none for `example`.
   const [body, setBody] = useState<string | null>()
   const [status, copy] = useCopy(locale)
   useEffect(() => {
     let live = true
-    loadPrompts(locale).then(
-      (prompts) => live && setBody(prompts[example] ?? null),
+    loadPrompt(locale, example).then(
+      (prompt) => live && setBody(prompt ?? null),
       () => live && setBody(null),
     )
     return () => {

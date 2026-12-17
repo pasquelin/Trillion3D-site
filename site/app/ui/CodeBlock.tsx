@@ -44,7 +44,7 @@ export function CodeBlock({
         role="region"
         aria-label={title}
       >
-        <div className="code-lines" dir="ltr">
+        <div className={gaps ? 'code-lines code-lines-aligned' : 'code-lines'} dir="ltr">
           {lines.map((line: string, index: number) => (
             <Fragment key={index}>
               <pre data-prefix={index + 1}>

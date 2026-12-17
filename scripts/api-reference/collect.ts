@@ -46,8 +46,6 @@ function withoutMachinePaths(text: string): string {
 
 const FORMAT =
   ts.TypeFormatFlags.NoTruncation | ts.TypeFormatFlags.UseSingleQuotesForStringLiteralType
-/** The length a shortened type is cut at, the one TypeScript's own truncation aims for. */
-const SHORT = 160
 /** An options object a function takes is listed field by field: `options.renderScale`, … */
 const OPTIONS_TYPE = /(?:Options|Parameters)$/
 
@@ -93,13 +91,11 @@ export class Shapes {
       : this.checker.getDeclaredTypeOfSymbol(symbol)
   }
 
-  /** A type as a reader sees it: by the public name it is exported under, else spelt out (in
-   *  full, or shortened when `full` is false), never through a file path. */
-  text(type: ts.Type, node?: ts.Node, full = true): string {
-    // Spelt in full, file paths removed, then shortened here: TypeScript's own truncation counts
-    // the absolute path of the machine it runs on, so its cut would differ from machine to machine.
-    const text = this.names.get(type) ?? this.unpathed(type, node)
-    return full || text.length <= SHORT ? text : `${text.slice(0, SHORT - 3)}...`
+  /** A type as a reader sees it: by the public name it is exported under, else spelt out in
+   *  full, never through a file path. Never cut here: a long one is folded where it is shown
+   *  (`LONG_TYPE`, `site/app/ui/Table.tsx`), so the reader can still open all of it. */
+  text(type: ts.Type, node?: ts.Node): string {
+    return this.names.get(type) ?? this.unpathed(type, node)
   }
 
   /** The checker's text, kept as it is when it holds no file; else the type by its public name, a
@@ -155,9 +151,9 @@ export class Shapes {
       const type = this.checker.getTypeOfSymbolAtLocation(parameter, declaration ?? node!)
       const shown = optional ? this.checker.getNonNullableType(type) : type
       const name = this.parameterName(parameter, declaration, shown)
-      return `${rest}${name}${optional}: ${this.text(shown, declaration, false)}`
+      return `${rest}${name}${optional}: ${this.text(shown, declaration)}`
     })
-    return `${name}(${parameters.join(', ')}): ${this.text(signature.getReturnType(), node, false)}`
+    return `${name}(${parameters.join(', ')}): ${this.text(signature.getReturnType(), node)}`
   }
 
   /** Every overload of a callable, one line each. */
@@ -185,12 +181,12 @@ export class Shapes {
     const desc = readDoc(member, this.checker, owner).text
     const signature = member.flags & ts.SymbolFlags.Method ? type.getCallSignatures()[0] : null
     if (signature) {
-      const returns = this.text(signature.getReturnType(), node, false)
+      const returns = this.text(signature.getReturnType(), node)
       const call = this.call(member.name, signature)
       return { name: call.slice(0, call.length - returns.length - 2), type: returns, desc }
     }
     const optional = member.flags & ts.SymbolFlags.Optional ? '?' : ''
-    return { name: `${member.name}${optional}`, type: this.text(type, node, false), desc }
+    return { name: `${member.name}${optional}`, type: this.text(type, node), desc }
   }
 
   /** The parameters of a call, an options object spread field by field after its own row. */
@@ -202,7 +198,7 @@ export class Shapes {
       const optional = Boolean(node?.questionToken)
       const own: PortalParameter = {
         name: `${name}${optional ? '?' : ''}`,
-        type: this.text(optional ? this.checker.getNonNullableType(type) : type, node, false),
+        type: this.text(optional ? this.checker.getNonNullableType(type) : type, node),
         ...(node?.initializer ? { default: node.initializer.getText() } : {}),
         desc: doc.params.get(name) ?? '',
       }
@@ -215,7 +211,7 @@ export class Shapes {
         const optionalField = field.flags & ts.SymbolFlags.Optional ? '?' : ''
         return {
           name: `${name}.${field.name}${optionalField}`,
-          type: this.text(this.checker.getNonNullableType(this.typeOf(field)), node, false),
+          type: this.text(this.checker.getNonNullableType(this.typeOf(field)), node),
           ...(fieldDoc.defaultValue ? { default: fieldDoc.defaultValue } : {}),
           desc: fieldDoc.text,
         }

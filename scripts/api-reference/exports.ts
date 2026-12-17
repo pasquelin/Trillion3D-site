@@ -47,7 +47,7 @@ class ReferenceWalk {
         kind: calls.length ? 'Function' : 'Constant',
         title: calls.length ? `${id}()` : id,
         exports: [OWNER_EXPORT[prefix] ?? prefix],
-        signature: calls.join('\n') || `${id}: ${shapes.text(memberType, node, false)}`,
+        signature: calls.join('\n') || `${id}: ${shapes.text(memberType, node)}`,
         members: nested.map((row) => shapes.row(row, member)),
       }
       const doc = shapes.doc(member, owner)
@@ -106,7 +106,7 @@ class ReferenceWalk {
       }
       const family = this.homes.has(id)
       const rows = family ? [] : shapes.inlineMembers(type).map((row) => shapes.row(row, symbol))
-      const shape = rows.length || family ? '' : `: ${shapes.text(type, node, false)}`
+      const shape = rows.length || family ? '' : `: ${shapes.text(type, node)}`
       entry({ kind: 'Constant', title, signature: `const ${name}${shape}`, members: rows })
       if (family) this.memberEntries(name, base, type, symbol)
       return
@@ -151,7 +151,13 @@ export function buildReference(families: ReadonlySet<string>): PortalEntry[] {
       const node = symbol.declarations?.[0]
       const type =
         node && ts.isTypeAliasDeclaration(node) && shapes.checker.getDeclaredTypeOfSymbol(symbol)
-      if (type && type.flags & ts.TypeFlags.Object && !type.aliasSymbol?.declarations?.length)
+      // An intersection too: `World = ReturnType<typeof createWorld>` names what `createWorld`
+      // gives back, which would otherwise be spelt out in full in its signature.
+      if (
+        type &&
+        type.flags & (ts.TypeFlags.Object | ts.TypeFlags.Intersection) &&
+        (!type.aliasSymbol?.declarations?.length || type.aliasSymbol === symbol)
+      )
         shapes.names.set(type, symbol.name)
     }
   // A family is the object the browser entry binds its name to, wherever the engine keeps it.

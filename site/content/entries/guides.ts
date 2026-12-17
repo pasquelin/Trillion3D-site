@@ -461,7 +461,7 @@ export const GUIDES: EntryFrame[] = [
     ...GUIDE,
     id: 'height-fog-part',
   },
-  // Atmosphere part.
+  // Atmosphere: sky, haze and sunlight.
   {
     ...GUIDE,
     id: 'atmosphere-part',
@@ -591,7 +591,7 @@ export const GUIDES: EntryFrame[] = [
     ...GUIDE,
     id: 'density-volumes',
   },
-  // The scattering of the light under a surface (subsurface profile).
+  // Subsurface scattering profile.
   {
     ...GUIDE,
     id: 'subsurface-profile',

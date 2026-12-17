@@ -12,15 +12,20 @@ const PATHS = {
   restart: 'M4 12a8 8 0 1 0 3-6.2M4 4v5h5',
   download: 'M12 4v11m-5-5 5 5 5-5M5 20h14',
   prompt: 'M4 5h16v11H9l-5 4V5Zm4 4h8m-8 3h5',
+  close: 'M6 6l12 12M18 6 6 18',
+  bolt: 'M13 2 4 14h7l-1 8 9-12h-7l1-8Z',
+  people:
+    'M16 19v-1a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v1m7-9a3 3 0 1 0 0-6 3 3 0 0 0 0 6Zm13 9v-1a4 4 0 0 0-3-3.9M16 4.1a3 3 0 0 1 0 5.8',
+  play: 'M7 5v14l11-7Z',
 } as const
 
 export type IconName = keyof typeof PATHS
 
-export function Icon({ name }: { name: IconName }) {
+export function Icon({ name, className = 'h-5 w-5' }: { name: IconName; className?: string }) {
   return (
     <svg
       aria-hidden="true"
-      className="h-5 w-5 shrink-0"
+      className={`shrink-0 ${className}`}
       viewBox="0 0 24 24"
       fill="none"
       stroke="currentColor"
