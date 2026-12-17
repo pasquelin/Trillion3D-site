@@ -1,13 +1,10 @@
 import type { Locale } from '../../content/locale.ts'
 import { courseEntries } from '../../content/course/page.ts'
-import { mosaicEntries, writtenEntries } from '../examples/list.ts'
+import { mosaicEntries } from '../examples/list.ts'
 
-/** The example the home runs live at its top: a city street two kilometres long, walked through,
- *  the engine's streaming at first sight. */
+/** The example at the top of the home, a click from its own page: a city street two kilometres
+ *  long, walked through, the engine's streaming at first sight. */
 export const HERO_EXAMPLE = 'long-district'
-
-/** The hero's page, served by the site. */
-export const heroFile = writtenEntries.find(({ id }) => id === HERO_EXAMPLE)!.file
 
 /** The examples under the editor: each one's scene downloads as a project the editor opens. */
 export const EDITOR_PREVIEWS = [

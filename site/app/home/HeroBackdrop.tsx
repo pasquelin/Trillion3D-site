@@ -16,16 +16,13 @@ async function mayDraw() {
  * The hero's moving background, drawn by the engine itself: a calm gradient of the hero's colour
  * first — all a reader sees without WebGPU, with reduced motion or with data saved —, then once the
  * page has loaded and the browser rests, the engine's backdrop fading in over it, in the theme's
- * colours. It draws only while
- * it shows: off the screen, in a hidden tab or while `paused`, it stops; leaving, it frees the GPU.
+ * colours. It draws only while it shows: off the screen or in a hidden tab, it stops; leaving, it
+ * frees the GPU.
  */
-export function HeroBackdrop({ paused }: { paused: boolean }) {
+export function HeroBackdrop() {
   const canvas = useRef<HTMLCanvasElement | null>(null)
   const bright = useBright()
   const [drawn, setDrawn] = useState(false)
-  const pausedRef = useRef(paused)
-  pausedRef.current = paused
-  const wakeRef = useRef<() => void>(() => undefined)
   useEffect(() => {
     const host = canvas.current
     if (!host) return
@@ -38,7 +35,7 @@ export function HeroBackdrop({ paused }: { paused: boolean }) {
     let shown = false
     const loop = (now: number) => {
       frame = 0
-      if (!backdrop || disposed || !onScreen || document.hidden || pausedRef.current) return
+      if (!backdrop || disposed || !onScreen || document.hidden) return
       const elapsed = last ? (now - last) / 1000 : 0
       if (!last || elapsed >= 1 / FRAME_RATE) {
         seconds += Math.min(elapsed, 0.1)
@@ -52,7 +49,6 @@ export function HeroBackdrop({ paused }: { paused: boolean }) {
       last = 0
       if (!frame) frame = requestAnimationFrame(loop)
     }
-    wakeRef.current = wake
     const watcher = new IntersectionObserver(([entry]) => {
       onScreen = entry.isIntersecting
       wake()
@@ -74,10 +70,6 @@ export function HeroBackdrop({ paused }: { paused: boolean }) {
       setDrawn(false)
     }
   }, [bright])
-  // A pause lifted starts the loop again.
-  useEffect(() => {
-    if (!paused) wakeRef.current()
-  }, [paused])
   return (
     <div aria-hidden="true" className="absolute inset-0 -z-20 overflow-hidden">
       <div className="absolute inset-0 bg-radial-[at_70%_40%] from-primary/15 via-transparent to-transparent" />

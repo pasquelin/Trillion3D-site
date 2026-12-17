@@ -1,5 +1,6 @@
 import { startTransition, useEffect, useState } from 'react'
 import type { RefObject } from 'react'
+import { DEFAULT_LANGUAGE } from '../../content/i18n/dictionary.ts'
 import { useWords } from '../i18n.ts'
 import { hasSidebar } from '../portal/routes.ts'
 import { SearchInput } from '../ui/Input.tsx'
@@ -64,6 +65,49 @@ function AreaMenu({ settled }: { settled: boolean }) {
   return <SidebarMenu groups={learnMenu(entries, route)} />
 }
 
+/** The author's other places, under every menu: the author's site, GitHub and other product. */
+const AUTHOR_SITE = 'https://www.pasquelin.com/'
+const AUTHOR_GITHUB = 'https://github.com/pasquelin'
+const STUDIO_SITE = 'https://www.aidesktopstudio.com/'
+
+/** The foot of the sidebar: who made the engine, with links to the author's site, GitHub and AI
+ *  Desktop Studio, each in the reader's language where that site has it. */
+function SidebarFoot() {
+  const { locale } = usePortal().route
+  const t = useWords(locale)
+  const studioPath = locale === DEFAULT_LANGUAGE ? '' : `${locale}/`
+  return (
+    <nav
+      aria-label={t('sidebar.elsewhere')}
+      className="mt-6 border-t border-base-300 pt-4 text-sm text-base-content/80"
+    >
+      <p>
+        {/* The words end with their own space, or none after a full-width colon. */}
+        {t('sidebar.madeBy')}
+        <a
+          className="link font-semibold"
+          href={`${AUTHOR_SITE}${locale === 'fr' ? 'fr' : 'en'}/`}
+          rel="author"
+        >
+          Alban Pasquelin
+        </a>
+      </p>
+      <ul className="mt-2 grid gap-1">
+        <li>
+          <a className="link" href={AUTHOR_GITHUB}>
+            GitHub
+          </a>
+        </li>
+        <li>
+          <a className="link" href={`${STUDIO_SITE}${studioPath}`}>
+            {t('sidebar.studio')}
+          </a>
+        </li>
+      </ul>
+    </nav>
+  )
+}
+
 interface SidebarProps {
   open: boolean
   panel: RefObject<HTMLElement | null>
@@ -107,6 +151,7 @@ export function Sidebar({ open, panel, onClose }: SidebarProps) {
       >
         <PrimaryNavigation drawer />
         <AreaMenu key={route.area} settled={settled} />
+        <SidebarFoot />
       </aside>
       {open && (
         <button
