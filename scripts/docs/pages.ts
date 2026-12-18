@@ -11,7 +11,7 @@ import { createHash } from 'node:crypto'
 import { once } from 'node:events'
 import { existsSync } from 'node:fs'
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
-import { availableParallelism } from 'node:os'
+import { availableParallelism, totalmem } from 'node:os'
 import { dirname, resolve } from 'node:path'
 import { isMainThread, parentPort, Worker, workerData } from 'node:worker_threads'
 import { loadReactComponents } from './render-react.ts'
@@ -820,8 +820,18 @@ interface PagesWork {
   today: string
 }
 
-/** The most workers that draw pages at once: the processor's cores but one, the build's own. */
-const WORKERS = clampLowWins(availableParallelism() - 1, 1, 8)
+/** The memory a worker drawing pages holds at most: about 3.3 GB measured, one language's pages
+ *  and the register they read. */
+const WORKER_BYTES = 3.5e9
+
+/** The most workers that draw pages at once: the processor's cores but one, the build's own, and
+ *  no more than half the machine's memory holds. The deploy's runner (4 cores, 16 GB) was killed
+ *  with three (run 50332550737, exit 137): it draws with two. */
+const WORKERS = clampLowWins(
+  Math.min(availableParallelism() - 1, Math.floor(totalmem() / 2 / WORKER_BYTES)),
+  1,
+  8,
+)
 
 /** Draws the pages of every language with `WORKERS` workers, the languages dealt between them;
  *  gives back every page's dates. */
