@@ -55,9 +55,6 @@ export function DocPage({
       className={`grid w-full min-w-0 grid-cols-1 gap-8 ${stickyHeader ? '[&_h2]:scroll-mt-40' : ''}`}
       {...props}
     >
-      {typeof title === 'string' && (
-        <title>{title === SITE_NAME ? title : `${title} · ${SITE_NAME}`}</title>
-      )}
       {inlineActions ? (
         <header
           className={`flex flex-wrap items-center justify-between gap-x-6 gap-y-3 ${stickyHeader ? STICKY : ''}`}

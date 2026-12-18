@@ -31,7 +31,8 @@ const look = EditorView.theme({
   '.cm-scroller': { fontFamily: 'var(--font-mono)', fontSize: '0.875rem', scrollbarWidth: 'thin' },
   '.cm-gutters': {
     background: 'var(--color-base-300)',
-    color: 'color-mix(in oklab, var(--color-base-content) 60%, transparent)',
+    // The line numbers at the 4.5:1 contrast of small text, on the dark theme's gutter too.
+    color: 'color-mix(in oklab, var(--color-base-content) 72%, transparent)',
     border: 'none',
   },
   '.cm-activeLine, .cm-activeLineGutter': {
