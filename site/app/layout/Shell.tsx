@@ -33,7 +33,7 @@ export function Shell({ children }: { children: ReactNode }) {
         className="sr-only focus:not-sr-only focus:fixed focus:start-2 focus:top-2 focus:z-[100] focus:rounded-box focus:bg-base-100 focus:p-3"
         href="#main-content"
         onClick={(event) => {
-          // The hash names routes: the link moves the focus instead of the address.
+          // The link moves the focus, which the main area takes only when asked.
           event.preventDefault()
           document.getElementById('main-content')?.focus()
         }}

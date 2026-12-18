@@ -6,7 +6,7 @@
  */
 import { loadDictionary } from '../site/content/i18n/dictionary.ts'
 
-/** The page's entry id, `#/<locale>/learn/install` on the portal. */
+/** The page's entry id, `/<locale>/learn/install/` on the portal. */
 const INSTALL_PAGE = 'install' as const
 
 /** Where the page links a repository file: `blob/<branch>/<path>`. */

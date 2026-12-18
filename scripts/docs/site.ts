@@ -4,8 +4,12 @@
  * Every consumer — `build:docs`, `docs:serve`, the browser proofs, the site deployment — builds
  * the same tree from the same function; nothing under `site/` is a build product.
  */
+import type { ChildProcess } from 'node:child_process'
+import { subscribe, unsubscribe } from 'node:diagnostics_channel'
+import { once } from 'node:events'
 import { mkdir, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises'
 import { basename, dirname, extname, relative, resolve } from 'node:path'
+import { stop } from 'esbuild'
 import { API_FILES, API_SOURCES, generateApiFiles } from '../generate-api-reference.ts'
 import { ROOT } from '../engine.ts'
 import { gitPathsSync } from '#engine/scripts/git/git-paths.ts'
@@ -13,25 +17,26 @@ import { cacheFolders, COOKED_SCENES, compileSiteCaches } from '../site-caches.t
 import { MODEL_LIBRARY, PLACED_LIST } from './examples/library.ts'
 import { writtenEntries } from '../../site/app/examples/list.ts'
 import { copyChanged } from './copy-changed.ts'
+import { callAfresh } from './fresh-worker.ts'
 import { buildFlags } from './build-flags.ts'
-import { FRAMED_MEASUREMENT_TAG, withMeasurement } from './measurement.ts'
+import { FRAMED_MEASUREMENT_TAG, inHead, withMeasurement } from './measurement.ts'
 import { buildPortal } from './build-portal.ts'
 import { buildRuntime } from './build-runtime.ts'
 import { buildStyles, STYLE_SOURCES } from './build-styles.ts'
+import { PAGE_ENTRIES, redirect, writePages } from './pages.ts'
 
 export const SITE_OUTPUT = resolve(ROOT, 'dist/site')
 
-/** The one public address of the site: its canonical link and its crawler rules derive from it,
- * and the deployment checks the address the built page declares. */
-const SITE_URL = 'https://www.trillion3d.com/'
-
 /** What the site serves as is: examples, assets, data, and the icon every page gets. */
 const STATIC_ENTRIES = ['examples', 'assets', 'data', 'favicon.ico']
-/** The pages the portal replaced, each moved to its route: an old link still lands on it. */
-const REDIRECTS: Record<string, string> = { 'report.html': '#/en/learn/home' }
-/** What the build writes at the root from `SITE_URL`: the portal page, the crawler rules and the
- *  redirects. */
-const METADATA_ENTRIES = ['index.html', 'robots.txt', ...Object.keys(REDIRECTS)]
+/** The pages the portal replaced, each moved to its address: an old link still lands on it. */
+const REDIRECTS: Record<string, string> = { 'report.html': '/' }
+/** What the build writes at the root beside the statics: the redirects, and the portal's pages
+ *  with the crawler files (`pages.ts`). */
+const ROOT_ENTRIES = [...Object.keys(REDIRECTS), ...PAGE_ENTRIES]
+/** A search engine's rule for an example's own page: the example is indexed as part of the
+ *  portal's page that frames it (`/<locale>/examples/<id>/`), never as a bare page of its own. */
+const EXAMPLE_ROBOTS = '<meta name="robots" content="noindex, indexifembedded" />'
 /** Source modules living beside the statics (the examples' kit) are not served. */
 const SOURCE_EXTENSIONS = new Set(['.ts', '.tsx'])
 /** The examples served from another source than their address (`RoadmapEntry.source`): the
@@ -83,7 +88,8 @@ async function copyTree(
      change made there. An unpublished one is copied as is; the size check of `copyChanged` tells
      it apart from a published copy left by an earlier build, which the tag makes longer. */
   if (published && extname(source) === '.html') {
-    await writeFile(target, withMeasurement(await readFile(source, 'utf8'), FRAMED_MEASUREMENT_TAG))
+    const page = withMeasurement(await readFile(source, 'utf8'), FRAMED_MEASUREMENT_TAG)
+    await writeFile(target, inHead(page, EXAMPLE_ROBOTS))
     return
   }
   copyChanged(source, target)
@@ -148,42 +154,33 @@ export const SITE_STEPS: readonly SiteStep[] = [
       await buildPortal(root, runtime)
     },
   },
-  // No reads: `LANGUAGES` is loaded once per process, so a new language's flag needs a restart.
+  // No reads: a new language's flag is drawn by the next start's first build.
   { name: 'flags', reads: [], folder: 'flags', run: (_, flags) => buildFlags(flags) },
   {
     name: 'statics',
-    reads: [...STATIC_ENTRIES, 'index.html'].map((name) => `site/${name}`),
+    reads: STATIC_ENTRIES.map((name) => `site/${name}`),
     run: (root, out, published) => copyStatics(resolve(root, 'site'), out, published),
+  },
+  // Every page of the portal, in every language, from the portal's own sources.
+  {
+    name: 'pages',
+    reads: [ENGINE_PACKAGES, 'site'],
+    run: (_, out, published) => writePages(out, published),
   },
 ]
 
 /** The folders of `out` the build products are written in. */
 const BUILT_FOLDERS = SITE_STEPS.flatMap(({ folder }) => folder ?? [])
 
-/** Writes the portal page with its canonical link, and crawler rules that allow everything. The
- * portal routes by hash, so the root is the only address a crawler can list: no sitemap. */
-async function writeMetadata(source: string, out: string, published: boolean) {
-  const page = await readFile(resolve(source, 'index.html'), 'utf8')
-  const canonical = `    <link rel="canonical" href="${SITE_URL}" />\n  </head>`
-  const written = page.replace(/[ \t]*<\/head>/, canonical)
-  if (written === page) throw new Error('site/index.html has no </head>')
-  /* The measurement is applied here too: this function rewrites the page from its SOURCE, after
-     `copyTree` has copied it, so the most visited page of the site would otherwise be the only
-     one published without it. */
-  await writeFile(resolve(out, 'index.html'), published ? withMeasurement(written) : written)
-  await writeFile(resolve(out, 'robots.txt'), 'User-agent: *\nAllow: /\n')
-  for (const [page, route] of Object.entries(REDIRECTS))
-    await writeFile(
-      resolve(out, page),
-      `<!doctype html>\n<meta charset="utf-8" />\n<title>Trillion3D</title>\n` +
-        `<link rel="canonical" href="${SITE_URL}${route}" />\n` +
-        `<meta http-equiv="refresh" content="0; url=./${route}" />\n` +
-        `<a href="./${route}">${SITE_URL}${route}</a>\n`,
-    )
+/** Writes the redirects of the pages the portal replaced. */
+async function writeRedirects(out: string) {
+  for (const [page, href] of Object.entries(REDIRECTS))
+    await writeFile(resolve(out, page), redirect(href))
 }
 
 /** Copies the served statics of the site `source` tree into `out`, sources excluded, and writes
- * the root pages the site address shapes; `published`, with the audience measurement. */
+ * the redirects; `published`, with the audience measurement. The portal's pages are the next
+ * step's, kept by the prune. */
 async function copyStatics(source: string, out: string, published = false) {
   await mkdir(out, { recursive: true })
   const copied = new Set(SERVED_COPIES.map((page) => resolve(source, page.source)))
@@ -193,8 +190,8 @@ async function copyStatics(source: string, out: string, published = false) {
   // Each copy once its folder is copied, which spares them from the prune.
   for (const page of SERVED_COPIES)
     await copyTree(resolve(source, page.source), resolve(out, page.file), published)
-  await writeMetadata(source, out, published)
-  await prune(out, [...STATIC_ENTRIES, ...METADATA_ENTRIES, ...BUILT_FOLDERS])
+  await writeRedirects(out)
+  await prune(out, [...STATIC_ENTRIES, ...ROOT_ENTRIES, ...BUILT_FOLDERS])
 }
 
 /** Builds the site from `root` into `out`, every step unless `steps` names some; only the
@@ -210,6 +207,64 @@ export async function buildSite(
     if (folder) await rm(target, { recursive: true, force: true })
     await run(root, target, published)
   }
+}
+
+/** `buildSite` of the steps `names` names, in the build's order (`SITE_STEPS`). A name the
+ *  build's code no longer has (a step renamed while `docs:dev` runs) fails the build rather than
+ *  build nothing. esbuild's service is stopped, and its process waited for, before the worker
+ *  closes: only the worker that started it can collect it, and `stop` does not wait — left to a
+ *  closed worker, each rebuild would leave one process behind for as long as `docs:dev` runs.
+ *
+ *  @public Called by its name, in the worker of `buildSiteAfresh`. */
+export async function buildSteps(root: string, out: string, published: boolean, names: string[]) {
+  const missing = names.filter((name) => !SITE_STEPS.some((step) => step.name === name))
+  if (missing.length)
+    throw new Error(`no step ${missing.join(', ')} in the build's code now: restart docs:dev`)
+  const started = new Set<ChildProcess>()
+  // Named once spawned: the channel tells of a process before its file is set.
+  const note = (message: unknown) =>
+    void started.add((message as { process: ChildProcess }).process)
+  subscribe('child_process', note)
+  try {
+    await buildSite(
+      root,
+      out,
+      published,
+      SITE_STEPS.filter(({ name }) => names.includes(name)),
+    )
+  } finally {
+    unsubscribe('child_process', note)
+    // esbuild lets its process go from the event loop (`unref`): held again, its exit is heard.
+    const exits = [...started]
+      .filter(
+        (child) =>
+          child.spawnfile.includes('esbuild') &&
+          child.exitCode === null &&
+          child.signalCode === null,
+      )
+      .map((child) => (child.ref(), once(child, 'exit')))
+    await stop()
+    await Promise.all(exits)
+  }
+}
+
+/** `buildSite` in a worker of its own, closed with it (`freshWorker`): every module of the build,
+ *  `site/`'s sources and `scripts/`' own, read as it is now and none kept after. A long-lived
+ *  builder (`docs:dev`) builds with it. */
+export async function buildSiteAfresh(
+  root = ROOT,
+  out = SITE_OUTPUT,
+  published = false,
+  steps = SITE_STEPS,
+) {
+  await callAfresh(
+    new URL(import.meta.url),
+    'buildSteps',
+    root,
+    out,
+    published,
+    steps.map(({ name }) => name),
+  )
 }
 
 /** The files of the built site git tracks: always none, since CI builds it from the sources. */

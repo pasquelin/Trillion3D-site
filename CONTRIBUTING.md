@@ -20,8 +20,9 @@ mission, the image rules and the code rules; this page says what applies here.
 
 - TypeScript everywhere, strict; everything in English. One test per changed behaviour; no dead
   code (`knip`).
-- Every browser is the system Chrome through `launchChrome` (`scripts/chrome.ts`), and only in a
-  script run by hand: no test opens a browser.
+- Every browser opens through `launchChrome` (`scripts/chrome.ts`), and only in a script run by
+  hand: no test opens a browser. Headless it is Playwright's Chrome for Testing
+  (`pnpm exec playwright install chromium`), visible the system Chrome.
 - Built files stay untracked: `dist/`, the scene caches (`compile:caches`), the API files
   (`generate:api`).
 - Personal tools, prompts, indexes and settings stay untracked; nothing in the workflow requires an

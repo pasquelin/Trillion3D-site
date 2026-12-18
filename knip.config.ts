@@ -6,6 +6,8 @@ import type { KnipConfig } from 'knip'
 const config: KnipConfig = {
   entry: [
     'site/app/main.tsx',
+    // Compiled by its path for the build's pages (`scripts/docs/pages.ts`).
+    'site/app/prerender.tsx',
     'site/examples/engine.ts',
     'site/examples/tools.ts',
     'site/examples/kit/index.ts',
@@ -13,16 +15,18 @@ const config: KnipConfig = {
     '**/*.test.ts',
     // Run by hand: the example scenes' sources and thumbnails (`docs/LEARNING_PORTAL.md`), the
     // coastal city's key art, the IES files of a lamp, the first-load measurement of the site and
-    // the Install page walkthrough, a Chrome proof.
+    // the Install page walkthrough, a Chrome proof, and the register's days of first publication.
     'scripts/docs/examples-assets.ts',
     'scripts/docs/examples/ies-profiles.ts',
     'scripts/docs/examples-thumbnails.ts',
     'scripts/docs/coastal-city-key-art.ts',
     'scripts/site-first-load.ts',
     'scripts/prove-install-page.ts',
+    'scripts/docs/published-dates.ts',
   ],
   project: ['site/**/*.{ts,tsx}', 'scripts/**/*.ts', 'tests/**/*.ts', '*.ts'],
-  ignore: ['.engine/**'],
+  // Other sessions' worktrees hold their own engine checkout and their own copy of this one.
+  ignore: ['.engine/**', '.worktrees/**'],
   // A type shared by the declarations of its own file is part of that file's contract.
   ignoreExportsUsedInFile: { interface: true, type: true },
   // DaisyUI is loaded by Tailwind; the build copies SVG files of flag-icons by path

@@ -138,7 +138,8 @@ it as a user would read their own file.
 
 `compressed-mesh-input/source/` holds Marble Bust 01 by Rico Cilliers
 ([Poly Haven](https://polyhaven.com/a/marble_bust_01), CC0, 1k textures), the mesh of
-`models/marble-bust/` in one glTF three ways: its original floats (`plain.bin`, the same bytes),
+`models/marble-bust/` in one glTF three ways: its original floats (`plain.bin`, the library's
+`marble_bust_01.bin`, placed there with its three textures by `LIBRARY_FILES`),
 `KHR_draco_mesh_compression` (`draco.bin`, draco-core 2.1.0) and `EXT_meshopt_compression` with
 `KHR_mesh_quantization` normals and texture coordinates (`meshopt.bin`, meshoptimizer 0.25). It is
 cooked from `COMMITTED_SOURCES`.
@@ -155,3 +156,15 @@ downloads), unchanged, from [Poly Haven](https://polyhaven.com/license), CC0:
 | `harbour.hdr` | [Golden Bay](https://polyhaven.com/a/golden_bay) | Greg Zaal |
 
 `refraction-through-a-cube-map` reads the same three images, as the cube of its sky light.
+
+## Ground photographs
+
+`a-meadow-in-the-wind/` holds three ground textures from [Poly Haven](https://polyhaven.com/license),
+CC0, each its colour (`_diff`, the 2k download recompressed) and its roughness (`_rough`,
+brought down to 1k): the ground of the meadow under its blades.
+
+| Files | Texture | Author |
+| --- | --- | --- |
+| `rocky_terrain_02_*.jpg` | [Rocky Terrain 02](https://polyhaven.com/a/rocky_terrain_02) | Amal Kumar |
+| `grass_ground_*.jpg` | [Grass Ground](https://polyhaven.com/a/grass_ground) | Charlotte Baglioni |
+| `grass_path_2_*.jpg` | [Grass Path 2](https://polyhaven.com/a/grass_path_2) | Rob Tuytel |

@@ -12,7 +12,7 @@ export function ApiIndex() {
   const { route, entries } = usePortal()
   const t = useWords(route.locale)
   return (
-    <DocPage eyebrow={t('nav.api')} title={t('api.title')} lead={t('api.lead')}>
+    <DocPage eyebrow={t('nav.api')} title={t('seo.apiHeading')} lead={t('api.lead')}>
       {apiIndex(entries, route).map((group) => (
         <Card key={group.id} title={group.title}>
           <LinkMenu
