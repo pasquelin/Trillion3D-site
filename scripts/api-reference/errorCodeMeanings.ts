@@ -9,7 +9,7 @@ export const ENGINE_ERROR_CODES: readonly (readonly string[])[] = [
   ],
   ['INVALID_CANVAS_LAYOUT', 'INVALID_VIEWPORT', 'INVALID_PIXEL_RATIO'],
   ['WEBGPU_UNAVAILABLE'],
-  ['RESOURCE_HTTP_ERROR', 'INVALID_JSON_RESPONSE'],
+  ['RESOURCE_HTTP_ERROR', 'RESOURCE_BLOCKED_BY_POLICY', 'INVALID_JSON_RESPONSE'],
   ['INVALID_POINTER', 'CACHE_NOT_READY', 'SCOPE_MISMATCH'],
   ['INVALID_CACHE', 'UNSUPPORTED_FORMAT', 'STALE_CACHE', 'UNSUPPORTED_MODEL_FORMAT'],
   ['INVALID_SCENE_TABLES', 'UNSUPPORTED_SCENE_TABLES', 'PREPARED_SCENE_MISMATCH'],
@@ -76,6 +76,7 @@ export const ENGINE_ERROR_CODES: readonly (readonly string[])[] = [
     'REFERENCE_CAPTURE_BUSY',
     'REFERENCE_TOO_LARGE',
     'REFERENCE_PLANAR_MIRROR',
+    'REFERENCE_SETTINGS_CHANGED',
     'INVALID_REFERENCE',
     'CAPTURE_SIZE',
   ],
@@ -103,6 +104,7 @@ export const ENGINE_ERROR_CODES: readonly (readonly string[])[] = [
     'COMPILER_NO_POINTER',
     'COMPILER_LINE_LIMIT',
     'COMPILER_NOT_READY',
+    'COMPILER_MEMORY',
     'INVALID_OPTIONS',
   ],
 ]
@@ -119,6 +121,8 @@ export const ENGINE_ERROR_MEANINGS: Readonly<Record<string, string>> = {
     'The browser grants no WebGPU adapter or device: the engine draws with WebGPU only, so it cannot draw here.',
   RESOURCE_HTTP_ERROR:
     'A file could not be fetched — asked again first when the failure may pass — or was not what it should be.',
+  RESOURCE_BLOCKED_BY_POLICY:
+    "The page's Content-Security-Policy refuses an address the engine needs, or the code it runs: the message names the directive to edit, or says to serve the engine from an origin the policy allows.",
   INVALID_POINTER: "The compiled model's pointer is broken, unfinished, or of another scope.",
   INVALID_CACHE:
     'The compiled model is damaged, too old, too new or of a format not read yet: compile it again.',
@@ -194,6 +198,8 @@ export const ENGINE_ERROR_MEANINGS: Readonly<Record<string, string>> = {
     'A `world.guides` call would hold more vertices than `GUIDE_VERTEX_CEILING`; nothing of it was added.',
   REFERENCE_SHADOWS_REDUCED:
     'The reference image was refused, and its code names why: the shadows draw coarser than asked (`REFERENCE_SHADOWS_REDUCED`), the view did not hold its image (`REFERENCE_NOT_HELD`), a sample was not drawn, the canvas resized, another capture ran, the device cannot hold the mean, a planar mirror is in view, or an option or the capture size is not usable.',
+  REFERENCE_SETTINGS_CHANGED:
+    'The reference image was refused because the view would draw its samples with the temporal antialiasing on or a render scale other than 1, which the mean of the samples must not carry: `details.setting` names which.',
   INVALID_MODULE_OPTION:
     'A module was set to what it does not take: `true`, `false` or an object of its parts (`INVALID_MODULE_OPTION`). A module needs another that is not registered (`MODULE_MISSING`). A call needs a module (or a part of one) that is switched off, or of a world disposed (`MODULE_OFF`): `details.module` names it, and the message says how to switch it on.',
   INVALID_FIXED_TIME_STEP:
@@ -223,5 +229,7 @@ export const ENGINE_ERROR_MEANINGS: Readonly<Record<string, string>> = {
     'The compiler printed a line longer than its protocol allows (4 MiB), so the run was stopped: a fault of the compiler.',
   COMPILER_NOT_READY:
     'The compiler answered a job with a result that is not ready and names no error: the events of the run tell what went wrong.',
+  COMPILER_MEMORY:
+    'The compile spent the memory `ramBudgetMb` gives the compiler, and the job stopped: give it a larger budget, or a smaller job.',
   INVALID_OPTIONS: 'The main file is not among the files, or the compiler refused the options.',
 }

@@ -3,9 +3,10 @@ import type { Locale } from '../content/locale.ts'
 import type { PortalEntry } from '../content/model.ts'
 import { Card } from './ui/Card.tsx'
 import { Inline } from './ui/Prose.tsx'
-import { FieldTable } from './ui/Table.tsx'
+import { FieldTable, LONG_TYPE, LongCode } from './ui/Table.tsx'
 
-const code = (text: string | undefined) => (text ? <code>{text}</code> : null)
+const code = (text: string | undefined) =>
+  !text ? null : text.length > LONG_TYPE ? <LongCode text={text} /> : <code>{text}</code>
 
 /** What a function takes: one row per parameter, its type, its default and what it does. */
 export function Parameters({ entry, locale }: { entry: PortalEntry; locale: Locale }) {
