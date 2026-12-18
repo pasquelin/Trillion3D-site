@@ -65,7 +65,7 @@ export function Range({ className = '', ...props }: ComponentPropsWithoutRef<'in
 }
 
 /** A DaisyUI search field: the magnifier inside the `input` label, then the field, then an
- * optional key hint. */
+ * optional key hint. Named `search` unless told otherwise, so that the browser tells it apart. */
 export function SearchInput({
   hint,
   size = 'md',
@@ -77,7 +77,13 @@ export function SearchInput({
   return (
     <label className={`input w-full ${size === 'lg' ? 'input-lg' : 'input-md'} ${QUIET_FOCUS}`}>
       <Icon name="search" />
-      <input type="search" className={`grow ${QUIET_FOCUS}`} autoComplete="off" {...props} />
+      <input
+        type="search"
+        name="search"
+        className={`grow ${QUIET_FOCUS}`}
+        autoComplete="off"
+        {...props}
+      />
       {hint && <kbd className="kbd kbd-sm">{hint}</kbd>}
     </label>
   )

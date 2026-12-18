@@ -1,26 +1,82 @@
+import { createHash } from 'node:crypto'
 import { pathToFileURL } from 'node:url'
 import type { Plugin } from 'esbuild'
+import { partValue } from '../../site/content/lazyPart.ts'
+import { freshWorker } from './fresh-worker.ts'
+
+/** The import path of a part, by the hash of its module. */
+const PART_PATH = /^inline-part:([0-9a-f]+)$/
+/** What stands for a part in a value's JSON until the part's `import()` replaces it. */
+const PART_MARK = '\u0000inline-part:'
+/** That mark as JSON writes it, a string of its own. */
+const PART_IN_JSON = /"\\u0000inline-part:([0-9a-f]+)"/g
+
+/** A module as the bundle holds it: the code of its exports, and the parts they name by hash. */
+interface Inlined {
+  contents: string
+  parts: [string, string][]
+}
+
+/** The exports of the `.inline.ts` module at `path`, run now, as JavaScript (`Inlined`).
+ *
+ *  @public Called by its name, in the build's worker (`freshWorker`). */
+export async function inline(path: string): Promise<Inlined> {
+  const parts = new Map<string, string>()
+  /** `value` as JavaScript: its JSON, each part in it an `import()` of the part's module. */
+  const code = (value: unknown): string =>
+    String(
+      JSON.stringify(value, (_key, held: unknown) => {
+        const part = partValue(held)
+        if (!part) return held
+        const contents = `export default ${code(part.value)};`
+        const hash = createHash('sha256').update(contents).digest('hex').slice(0, 20)
+        parts.set(hash, contents)
+        return PART_MARK + hash
+      }),
+    ).replace(PART_IN_JSON, (_mark, hash: string) => `() => import("inline-part:${hash}")`)
+  const exports: Record<string, unknown> = await import(pathToFileURL(path).href)
+  return {
+    contents: Object.entries(exports)
+      .map(([name, value]) => `export const ${name} = ${code(value)};`)
+      .join('\n'),
+    parts: [...parts],
+  }
+}
 
 /**
  * A `.inline.ts` module of the site reads files at load — the languages of `site/i18n/` — so a
  * language is added by adding its file. The bundle
  * never ships that reading: this plugin runs the module at build time and bundles its exports as
- * the JSON they hold.
+ * the JSON they hold. A part in them (`site/content/lazyPart.ts`) becomes a module of its own, its
+ * value as JSON, and the part the `import()` that reads it: a chunk fetched on demand. A part's
+ * module is named by the hash of its code, so the same build gives the same chunks. Each build
+ * runs its modules afresh, in a worker of its own (`freshWorker`), so a rebuild sees a file
+ * added since the last one, and keeps none of them after.
  */
 export const inlineModules: Plugin = {
   name: 'inline-modules',
   setup(bundler) {
+    // The code of each part met in this build, by its hash.
+    const parts = new Map<string, string>()
+    let worker: ReturnType<typeof freshWorker> | undefined
     bundler.onLoad({ filter: /\.inline\.ts$/ }, async ({ path }) => {
-      // A fresh copy on every build, so a rebuild sees a file added since the last one.
-      const exports: Record<string, unknown> = await import(
-        `${pathToFileURL(path).href}?build=${Date.now()}`
+      const inlined = await (worker ??= freshWorker(new URL(import.meta.url))).call<Inlined>(
+        'inline',
+        path,
       )
-      return {
-        contents: Object.entries(exports)
-          .map(([name, value]) => `export const ${name} = ${JSON.stringify(value)};`)
-          .join('\n'),
-        loader: 'js',
-      }
+      for (const [hash, contents] of inlined.parts) parts.set(hash, contents)
+      return { contents: inlined.contents, loader: 'js' }
+    })
+    bundler.onEnd(async () => {
+      await worker?.close()
+      worker = undefined
+    })
+    bundler.onResolve({ filter: PART_PATH }, ({ path }) => ({ path, namespace: 'inline-part' }))
+    bundler.onLoad({ filter: /.*/, namespace: 'inline-part' }, ({ path }) => {
+      const contents = parts.get(PART_PATH.exec(path)![1])
+      return contents === undefined
+        ? { errors: [{ text: `${path}: no inline module of this build holds this part` }] }
+        : { contents, loader: 'js' }
     })
   },
 }

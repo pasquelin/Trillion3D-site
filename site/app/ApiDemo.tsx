@@ -94,7 +94,7 @@ function DemoView({ view, locale }: { view: DemoViewItem; locale: Locale }) {
     body = (
       <>
         <Matrix view={view} />
-        {view.note && <p className="text-xs opacity-60">{text(view.note, locale)}</p>}
+        {view.note && <p className="text-xs opacity-80">{text(view.note, locale)}</p>}
       </>
     )
   } else if (view.kind === 'values') {

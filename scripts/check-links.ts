@@ -6,10 +6,16 @@ import { decodeLinkComponent as decode } from '../site/content/uri.ts'
 // heading anchor or an explicit id/name. Runtime routes (/api/...) are
 // reported separately, never checked. Same behavior as the retired
 // scripts/check-links.py, so `pnpm run check:links` needs no Python.
+// With `--site [dir]` it checks the built site instead (`dist/site/` by default, after
+// `pnpm run build:docs`): every internal href of every written HTML page must name a file of the
+// output, or a folder holding an `index.html` — what a crawler reaching the link gets. A local
+// build writes each page's head alone, so its links are checked there; the published build's
+// whole pages are checked by the site workflow.
 import { repositoryFiles } from '#engine/scripts/git/repository-files.ts'
 import { readdirSync, readFileSync, statSync } from 'node:fs'
 import { dirname, extname, join, relative, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
+import { SITE_URL } from './docs/pages.ts'
 
 const sdkRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const excludedDirs = new Set(['.git', '.idea', 'node_modules', 'dist', 'target', 'tests/assets'])
@@ -155,7 +161,89 @@ export function checkLinks(root: string): CheckLinksResult {
   return { localFileLinks: local.length, errors: bad, runtimeRoutesNotChecked: runtime }
 }
 
+type SiteLinkError = [page: string, href: string]
+
+interface CheckSiteLinksResult {
+  pages: number
+  internalLinks: number
+  errors: SiteLinkError[]
+}
+
+/** Every HTML file under `dir`, recursively. */
+function htmlFiles(dir: string): string[] {
+  return readdirSync(dir, { withFileTypes: true, recursive: true })
+    .filter((entry) => entry.isFile() && entry.name.endsWith('.html'))
+    .map((entry) => join(entry.parentPath, entry.name))
+}
+
+/** The characters an attribute value escapes, read back. */
+const unescapeAttribute = (value: string) =>
+  value
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;|&apos;/g, "'")
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&amp;/g, '&')
+
+/** Every internal href of the HTML pages under `out`, the built site, checked against the files
+ *  written there: a path from the root or a relative one, or an absolute address on the site's own
+ *  origin. A path names a file, or a folder served by its `index.html`. */
+export function checkSiteLinks(out: string, origin = SITE_URL): CheckSiteLinksResult {
+  const root = resolve(out)
+  const siteOrigin = new URL(origin).origin
+  const served = new Map<string, boolean>()
+  const isServed = (path: string) => {
+    let known = served.get(path)
+    if (known === undefined) {
+      const file = resolve(root, `.${path}`)
+      known =
+        (file === root || file.startsWith(root + '/')) &&
+        (path.endsWith('/')
+          ? exists(join(file, 'index.html'))
+          : statSync(file, { throwIfNoEntry: false })?.isDirectory() === false ||
+            exists(join(file, 'index.html')))
+      served.set(path, known)
+    }
+    return known
+  }
+  const pages = htmlFiles(root)
+  const errors: SiteLinkError[] = []
+  let internalLinks = 0
+  for (const file of pages) {
+    const address = `/${relative(root, file).split('\\').join('/')}`
+    const base = new URL(address, origin)
+    for (const [, quoted, bare] of readFileSync(file, 'utf8').matchAll(
+      /\shref\s*=\s*(?:"([^"]*)"|'([^']*)')/gi,
+    )) {
+      const href = unescapeAttribute((quoted ?? bare).trim())
+      if (!href || href.startsWith('#')) continue
+      let url: URL
+      try {
+        url = new URL(href, base)
+      } catch {
+        errors.push([address, href])
+        continue
+      }
+      if (url.origin !== siteOrigin) continue
+      internalLinks++
+      if (!isServed(decode(url.pathname))) errors.push([address, href])
+    }
+  }
+  return { pages: pages.length, internalLinks, errors }
+}
+
 function main(): void {
+  const site = process.argv.indexOf('--site')
+  if (site !== -1) {
+    const out = process.argv[site + 1] ?? join(sdkRoot, 'dist', 'site')
+    const result = checkSiteLinks(out)
+    const shown = result.errors.slice(0, 200)
+    console.log(
+      JSON.stringify({ ...result, errors: shown, errorCount: result.errors.length }, null, 2),
+    )
+    process.exitCode = result.errors.length ? 1 : 0
+    return
+  }
   const result = checkLinks(sdkRoot)
   console.log(JSON.stringify(result, null, 2))
   process.exitCode = result.errors.length ? 1 : 0
