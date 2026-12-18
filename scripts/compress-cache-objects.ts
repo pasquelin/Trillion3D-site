@@ -77,7 +77,9 @@ export async function compressCacheFolders(folders: readonly string[]) {
       const fresh =
         !gone.has(copy) &&
         listed.has(copy) &&
-        Math.floor(statSync(copy).mtimeMs) >= Math.floor(statSync(file).mtimeMs)
+        // A date set by `utimes` goes through seconds as a float: read back, it may lie a millisecond
+        // under its object's (run 50353365923), so a copy within one is its object's.
+        statSync(copy).mtimeMs >= statSync(file).mtimeMs - 1
       if (fresh) kept++
       else queue.push(file)
     }
