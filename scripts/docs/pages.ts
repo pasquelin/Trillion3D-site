@@ -820,15 +820,20 @@ interface PagesWork {
   today: string
 }
 
-/** The memory a worker drawing pages holds at most: about 3.3 GB measured, one language's pages
- *  and the register they read. */
+/** The memory a worker drawing pages holds at most: about 3 GB measured, the portal's renderer
+ *  and one language's pages. */
 const WORKER_BYTES = 3.5e9
 
+/** The memory the build holds besides its page workers: about 4 GB measured, every language's
+ *  entries and what the steps before the pages keep. */
+const BUILD_BYTES = 4e9
+
 /** The most workers that draw pages at once: the processor's cores but one, the build's own, and
- *  no more than half the machine's memory holds. The deploy's runner (4 cores, 16 GB) was killed
- *  with three (run 50332550737, exit 137): it draws with two. */
+ *  no more than half the machine's memory holds once the build's own is counted. The deploy's
+ *  runner (4 cores, 16 GB) was killed with three (run 50332550737) and with two (run
+ *  50345363471): it draws with one. */
 const WORKERS = clampLowWins(
-  Math.min(availableParallelism() - 1, Math.floor(totalmem() / 2 / WORKER_BYTES)),
+  Math.min(availableParallelism() - 1, Math.floor((totalmem() / 2 - BUILD_BYTES) / WORKER_BYTES)),
   1,
   8,
 )
@@ -1018,15 +1023,16 @@ export async function writePages(out: string, published: boolean) {
 if (!isMainThread && (workerData as PagesWork | undefined)?.codes) {
   const { out, codes, indexed, preload, register, today } = workerData as PagesWork
   const render = await loadRender()
-  const byLanguage = await collect(render, codes)
   const context: Context = {
     indexed: new Map(indexed.map(([code, list]) => [code, new Set(list)])),
     preload,
     register,
     today,
   }
-  for (const code of codes)
-    parentPort!.postMessage(
-      await writeLanguage(render, code, byLanguage.get(code)!, context, out, true),
-    )
+  // One language read at a time, and let go once written: a worker holding all its languages'
+  // entries at once took about 3.3 GB, and the deploy's runner was killed (run 50345363471).
+  for (const code of codes) {
+    const language = (await collect(render, [code])).get(code)!
+    parentPort!.postMessage(await writeLanguage(render, code, language, context, out, true))
+  }
 }
