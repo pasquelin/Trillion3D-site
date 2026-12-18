@@ -1,9 +1,5 @@
-// The few maths forms the site uses that the engine's maths core does not publish: the site's own,
+// The one maths form the site uses that the engine's maths core does not publish: the site's own,
 // written once here.
-
-/** The smoothstep polynomial `t * t * (3 - 2 * t)` of `t` in `[0, 1]`: 0 and 1 at the ends, flat at
- *  both. Not clamped: `smoothstep(saturate(t))` holds a `t` out of the interval. */
-export const smoothstep = (t: number) => t * t * (3 - 2 * t)
 
 /** Brings the vector at `at` to unit length by division, in place and returned: each component is
  *  divided by `length`, which the caller measures (the documents whose published bits hold the

@@ -15,7 +15,7 @@ import { createDocsServer } from './docs/serve.ts'
 import { listen } from '#engine/scripts/check/static-server.ts'
 import { SITE_OUTPUT } from './docs/site.ts'
 
-const DEFAULT_ROUTES = ['#/en/learn/home', '#/en/examples/observatory-streamed']
+const DEFAULT_ROUTES = ['', 'en/examples/observatory-streamed/']
 const SUMMARY_KEYS = ['domContentLoaded', 'settled', 'requests', 'bytes'] as const
 
 interface LoadSample {

@@ -396,6 +396,13 @@ export const GUIDES: EntryFrame[] = [
     ...GUIDE,
     id: 'terrain-and-its-layers',
   },
+  // Grass on a terrain: `terrain.grass`, varieties of `blades` the GPU sows, the blades' fields in
+  // real units, thinning by distance, ground and near cover, tufts, the world's wind, blades laid
+  // down by what passes, `grassUnder`, shadows, the foliage settings, `setVariety`.
+  {
+    ...GUIDE,
+    id: 'grass-on-a-terrain',
+  },
   // Guides: lines, points and helpers over the image.
   {
     ...GUIDE,
@@ -454,7 +461,7 @@ export const GUIDES: EntryFrame[] = [
     ...GUIDE,
     id: 'height-fog-part',
   },
-  // Atmosphere part.
+  // Atmosphere: sky, haze and sunlight.
   {
     ...GUIDE,
     id: 'atmosphere-part',
@@ -584,7 +591,7 @@ export const GUIDES: EntryFrame[] = [
     ...GUIDE,
     id: 'density-volumes',
   },
-  // The scattering of the light under a surface (subsurface profile).
+  // Subsurface scattering profile.
   {
     ...GUIDE,
     id: 'subsurface-profile',

@@ -19,7 +19,7 @@ export function courseEntries(locale: Locale): PortalEntry[] {
   const { words, chapters } = dictionaryOf(locale).course
   const texts: Record<string, ChapterText> = chapters
   const link = (caption: string, chapter: string) => ({
-    href: `#/${locale}/learn/${chapter}`,
+    href: `/${locale}/learn/${chapter}/`,
     caption,
     title: texts[chapter].title,
   })
@@ -30,7 +30,7 @@ export function courseEntries(locale: Locale): PortalEntry[] {
     const previous = before && link(words.previous, before.id)
     const next = after
       ? link(words.next, after.id)
-      : { href: `#/${locale}/examples`, caption: words.end }
+      : { href: `/${locale}/examples/`, caption: words.end }
     return {
       id,
       section: 'course',

@@ -1,4 +1,5 @@
 import type { PortalEntry } from '../../content/model.ts'
+import { entryArea } from './routes.ts'
 
 export interface EntryLinkItem {
   entry: PortalEntry
@@ -16,7 +17,11 @@ function isIdentifier(label: string): boolean {
   return /^[A-Za-z_$][\w$]*$/.test(symbolOf(label))
 }
 
+/** An entry's links, one per label of its title. A reference entry titled by several symbols
+ *  (`a · b`) names each by its own id; a lesson's title is words in its language, never a symbol,
+ *  so every label of a lesson keeps the lesson's own id. */
 function entryLinks(entry: PortalEntry): EntryLinkItem[] {
+  const symbols = entryArea(entry) === 'api'
   const labels = (entry.title || entry.id).split(/\s*·\s*/).filter(Boolean)
   const primaryIndex = Math.max(
     0,
@@ -25,7 +30,7 @@ function entryLinks(entry: PortalEntry): EntryLinkItem[] {
   return labels.map((label, index) => ({
     entry,
     key: `${entry.id}:${symbolOf(label)}`,
-    id: isIdentifier(label) ? symbolOf(label) : entry.id,
+    id: symbols && isIdentifier(label) ? symbolOf(label) : entry.id,
     label,
     primary: index === primaryIndex,
   }))
