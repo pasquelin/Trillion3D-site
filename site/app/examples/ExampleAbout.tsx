@@ -216,7 +216,7 @@ export function ExampleView({
         id: 'how',
         label: t('examplePage.tabHow'),
         panel: (
-          <div className="grid min-w-0 gap-8 pb-8 [&_p]:max-w-[80ch]">
+          <div className="grid min-w-0 gap-8 pb-8">
             <Suspense>
               <Details id={id} locale={locale} />
             </Suspense>
