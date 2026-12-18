@@ -1,4 +1,5 @@
 import { useEffect } from 'react'
+import { navigate } from '../portal/navigation.ts'
 import { typing } from './typing.ts'
 
 /** Whether `target` scrolls sideways itself, as a code block with a long line: its arrows are
@@ -25,7 +26,7 @@ export function usePagerKeys(previous: string | undefined, next: string | undefi
         event.key === 'ArrowLeft' ? previous : event.key === 'ArrowRight' ? next : undefined
       if (!target) return
       event.preventDefault()
-      location.assign(target)
+      navigate(target)
     }
     addEventListener('keydown', keydown)
     return () => removeEventListener('keydown', keydown)

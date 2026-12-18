@@ -1,5 +1,6 @@
 import type { LoadingWords } from '#engine/packages/sdk-browser/src/index.ts'
 import type { StatsWords } from '#engine/packages/sdk-core/src/modules/stats/words.ts'
+import { RIGHT_TO_LEFT } from './rightToLeft.inline.ts'
 
 /**
  * The examples' words, in the reader's language. One dictionary a language,
@@ -16,9 +17,6 @@ import type { StatsWords } from '#engine/packages/sdk-core/src/modules/stats/wor
 export interface WordTree {
   [key: string]: string | WordTree
 }
-
-/** Languages written right to left: their example documents mirror. */
-const RIGHT_TO_LEFT = new Set(['ar', 'fa', 'he', 'ur'])
 
 let tree: WordTree = {}
 let code = 'en'
@@ -146,5 +144,5 @@ export async function loadWords(doc: Document) {
   for (const element of doc.querySelectorAll<HTMLElement>('[data-words]'))
     element.textContent = say(element.dataset.words ?? '')
   doc.documentElement.lang = code
-  doc.documentElement.dir = RIGHT_TO_LEFT.has(code) ? 'rtl' : 'ltr'
+  doc.documentElement.dir = RIGHT_TO_LEFT.includes(code) ? 'rtl' : 'ltr'
 }

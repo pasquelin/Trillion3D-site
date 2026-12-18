@@ -1,0 +1,618 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>A meadow in the wind</title>
+    <meta name="thumbnail" content="6" />
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #9fb8d0;
+      }
+      canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+        touch-action: none;
+      }
+      p {
+        position: absolute;
+        bottom: 0;
+        margin: 0.5rem;
+        color: white;
+        font: 12px system-ui;
+      }
+      a {
+        color: inherit;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+    <p>
+      Hero © Alban Pasquelin —
+      <a href="https://polyformproject.org/licenses/noncommercial/1.0.0/">PolyForm Noncommercial 1.0.0</a>.
+      Ground: Amal Kumar, Charlotte Baglioni, Rob Tuytel — <a href="https://polyhaven.com/textures">Poly Haven</a>, CC0.
+    </p>
+    <script type="module">
+      import { animation, createWorld, geometry, light, loader, material, math, object, terrain } from '../runtime/engine.js';
+      import { controls, readout, seeded, words } from '../runtime/kit.js';
+      const say = words();
+
+      // A MEADOW THE GPU GROWS BLADE BY BLADE, AND THE WIND THAT COMBS IT. The engine's grass
+      // (`terrain.grass`) given a variety of `blades` in place of a model: no copy placed on the
+      // CPU, every blade drawn by the GPU from the variety's fields where the terrain's grass layer
+      // is painted — its height, width, shape, colours and the way it takes the light, in real
+      // units —, bent by the world's one wind (`world.wind`). Hero walks through it; the engine
+      // lays the blades down under the character it drives. From the blade at your feet to the
+      // meadow on the horizon, the same blades: past their thinning distances they give way to the
+      // ground they grow on, coloured as they are.
+      // The ground's photographs (below), fetched from the start, while the world opens: the land
+      // wears them from its first image.
+      const GROUND = '../assets/examples/a-meadow-in-the-wind/';
+      const soil = async (name) => {
+        const [colour, rough] = await Promise.all([loader.texture(`${GROUND}${name}_diff.jpg`), loader.data(`${GROUND}${name}_rough.jpg`)]);
+        return { colour, rough };
+      };
+      const soils = Promise.all([soil('rocky_terrain_02'), soil('grass_ground'), soil('grass_path_2')]);
+      const world = createWorld('view', { controls: 'none', physics: true });
+      world.exposure = 1.2;
+      world.camera.far = 6000;
+      // The engine's sky: the air scattering the sun below (its first sun) and its light, with a
+      // thin haze over the low ground that takes the sky's colour in the distance.
+      world.scene.sky = { atmosphere: true, sun: false, skyLight: true, clouds: false, heightFog: { baseDensity: 0.0016, falloff: 0.012 } };
+      const sun = light.directional({ color: '#fff1dc', intensity: 7, mobility: 'movable', castShadow: true, atmosphereSunIndex: 0 });
+      world.scene.add(sun);
+
+      // ── THE LAND: 16 × 16 components of 128 quads a metre apart, two kilometres a side: a broad
+      // meadow in the middle, rolling into higher hills toward the edges.
+      const COMPONENTS = 16,
+        GRAIN = 128,
+        SAMPLES = COMPONENTS * GRAIN + 1,
+        MIDDLE = (SAMPLES - 1) / 2;
+      const next = seeded(7),
+        lattice = Float32Array.from({ length: 256 * 256 }, () => next() * 2 - 1);
+      // Value noise at (x, z), from -1 to 1, and its octaves summed.
+      const noise = (x, z) => {
+        const i = Math.floor(x),
+          j = Math.floor(z),
+          fx = x - i,
+          fz = z - j;
+        const u = fx * fx * (3 - 2 * fx),
+          v = fz * fz * (3 - 2 * fz);
+        const row = (j & 255) << 8,
+          up = ((j + 1) & 255) << 8;
+        const a = lattice[row | (i & 255)],
+          b = lattice[row | ((i + 1) & 255)],
+          c = lattice[up | (i & 255)],
+          d = lattice[up | ((i + 1) & 255)];
+        return a + (b - a) * u + (c - a) * v + (a - b - c + d) * u * v;
+      };
+      const octaves = (x, z, count) => {
+        let sum = 0,
+          amplitude = 0.5;
+        for (let o = 0; o < count; o++) {
+          sum += amplitude * noise(x, z);
+          amplitude *= 0.5;
+          [x, z] = [1.6 * x - 1.2 * z + 17.1, 1.2 * x + 1.6 * z + 3.7];
+        }
+        return sum;
+      };
+      const smooth = (a, b, t) => {
+        const k = Math.min(1, Math.max(0, (t - a) / (b - a)));
+        return k * k * (3 - 2 * k);
+      };
+      const heights = new Float32Array(SAMPLES * SAMPLES);
+      for (let j = 0; j < SAMPLES; j++)
+        for (let i = 0; i < SAMPLES; i++) {
+          const hills = 8 + 70 * smooth(160, 900, Math.hypot(i - MIDDLE, j - MIDDLE));
+          heights[j * SAMPLES + i] = hills * octaves(i / 260, j / 260, 4) + 1.5 * octaves(i / 30 + 9, j / 30 + 4, 2);
+        }
+      const lowest = heights.reduce((low, h) => Math.min(low, h), Infinity);
+      for (let k = 0; k < heights.length; k++) heights[k] += 2 - lowest;
+
+      // Four painted layers: the grass the blades grow on, bare earth (the paths, a few bald
+      // patches), rock where the hills are steep, and `uncut` — painted 1 where the meadow grows
+      // its full height, low where it is mown or trodden: the blades read it as their
+      // `heightLayer`, its weight multiplying their height. A mask (`mask: true`): never drawn, it
+      // colours nothing and is never what the ground is made of.
+      const layers = [
+        { name: 'grass', physicalMaterial: { name: 'grass', friction: 0.9, restitution: 0.1 } },
+        { name: 'earth', physicalMaterial: { name: 'earth', friction: 1.1, restitution: 0.02 } },
+        { name: 'rock', physicalMaterial: { name: 'rock', friction: 0.6, restitution: 0.45 } },
+        { name: 'uncut', mask: true },
+      ];
+      const [[turf, dryTurf, gravel], land] = await Promise.all([soils, terrain.create(world, { components: [COMPONENTS, COMPONENTS], grain: GRAIN, heights, layers })]);
+
+      // The ground: three photographed soils (CC0, see the credits), each a colour and a
+      // roughness: green turf strewn with stones under the grass, drifting toward dry straw-brown
+      // turf in wide patches; a gravel path for the trodden earth; the same gravel, greyed, on the
+      // steep rock. Each is read twice, at two sizes and turned, in world metres, the two mixed by
+      // a slow noise: the repeat of one photograph is never seen across the meadow. The mask
+      // `uncut` takes no input: the mix leaves it out.
+      const g = material.graph('surface');
+      const speckle = (scale, low, high, levels = 3) => g.noise({ scale, levels, outputMin: low, outputMax: high, turbulence: false });
+      const at = g.componentMask(g.worldPosition(), 'rb');
+      // The same ground turned by about 37° (the rotator held at one angle: its time 1, its speed the angle).
+      const atTurned = g.rotator({ coordinate: at, time: g.constant(1), speed: -Math.asin(0.6), centerX: 0, centerY: 0 });
+      const mixTwo = g.saturate(speckle(0.05, -0.2, 1.2, 2));
+      // One soil read twice, every `size` metres and every 2.71 × `size` turned, its colour and its
+      // roughness on the same two coordinates.
+      const soilAt = ({ colour, rough }, size) => {
+        const uvs = [g.multiply(at, 1 / size), g.multiply(atTurned, 1 / (size * 2.71))];
+        const read = (map, mask) => g.lerp(...uvs.map((uv) => g.channel(g.textureSample(map, { uv }), mask)), mixTwo);
+        return { colour: read(colour, 'rgb'), rough: read(rough, 'r') };
+      };
+      const [turfAt, dryAt, gravelAt] = [soilAt(turf, 4), soilAt(dryTurf, 3.5), soilAt(gravel, 2.5)];
+      const dryness = g.saturate(speckle(0.012, -0.8, 0.6, 2));
+      const meadowGround = g.lerp(turfAt.colour, dryAt.colour, dryness);
+      const earth = gravelAt.colour;
+      const rock = g.multiply(g.desaturation(earth, 0.7), 0.9);
+      g.output('baseColor', land.blendLayers(g, [meadowGround, earth, rock]));
+      const meadowRough = g.lerp(turfAt.rough, dryAt.rough, dryness);
+      const earthRough = gravelAt.rough;
+      const matte = (r) => g.add(g.multiply(r, 0.15), 0.85);
+      g.output('roughness', land.blendLayers(g, [matte(meadowRough), matte(earthRough), matte(g.multiply(earthRough, 0.85))]));
+      land.material = material.meshStandard({ graph: g });
+
+      // The paint, written in bands of 128 rows. Two paths of trodden earth wind across the
+      // middle, their verges trodden short; a round lawn is mown to a tenth of the meadow's height
+      // east of the first; bald patches here and there; rock on the steep slopes.
+      const LAWN = [MIDDLE + 28, MIDDLE - 22],
+        LAWN_RADIUS = 22;
+      const pathAcross = (i, j) => {
+        const along = j - MIDDLE,
+          x = MIDDLE + 40 * Math.sin(along / 70) + 12 * Math.sin(along / 23),
+          slope = (40 / 70) * Math.cos(along / 70) + (12 / 23) * Math.cos(along / 23);
+        return Math.abs(i - x) / Math.hypot(1, slope);
+      };
+      const pathAlong = (i, j) => {
+        const along = i - MIDDLE,
+          z = MIDDLE + 80 + 30 * Math.sin(along / 85),
+          slope = (30 / 85) * Math.cos(along / 85);
+        return Math.abs(j - z) / Math.hypot(1, slope);
+      };
+      // The page's own height at sample (i, j), the edge's past the edge: the slope the paint reads.
+      const sampleAt = (i, j) => heights[Math.min(SAMPLES - 1, Math.max(0, j)) * SAMPLES + Math.min(SAMPLES - 1, Math.max(0, i))];
+      const BAND = 128;
+      for (let z0 = 0; z0 < SAMPLES; z0 += BAND) {
+        const depth = Math.min(BAND, SAMPLES - z0),
+          painted = layers.map(() => new Float32Array(SAMPLES * depth));
+        for (let row = 0; row < depth; row++)
+          for (let i = 0; i < SAMPLES; i++) {
+            const j = z0 + row,
+              k = row * SAMPLES + i;
+            const slope = Math.hypot(sampleAt(i + 1, j) - sampleAt(i - 1, j), sampleAt(i, j + 1) - sampleAt(i, j - 1)) / 2;
+            const rocky = smooth(0.6, 0.95, slope);
+            const path = Math.min(pathAcross(i, j), pathAlong(i, j));
+            const bald = 0.85 * smooth(0.36, 0.42, octaves(i / 14 + 31, j / 14 + 5, 2));
+            const bare = (1 - rocky) * Math.max(smooth(1.6, 0.6, path + 0.4 * noise(i / 3, j / 3)), bald);
+            const lawn = smooth(LAWN_RADIUS + 1.5, LAWN_RADIUS - 1.5, Math.hypot(i - LAWN[0], j - LAWN[1]) + 2 * noise(i / 9, j / 9));
+            painted[0][k] = 1 - rocky - bare;
+            painted[1][k] = bare;
+            painted[2][k] = rocky;
+            painted[3][k] = Math.min(0.25 + 0.75 * smooth(1, 4.5, path), 1 - 0.9 * lawn);
+          }
+        painted.forEach((weights, layer) => land.writeWeights(layer, { x: 0, z: z0, width: SAMPLES, depth }, weights));
+      }
+      // The ground under world (x, z), as the terrain draws it and Hero stands on it
+      // (`land.heightAt`); past the land's edge — a pose set down from Hero walked there —, the
+      // edge's.
+      const EDGE = SAMPLES - 1;
+      const groundAt = (x, z) => land.heightAt(Math.min(EDGE, Math.max(0, x)), Math.min(EDGE, Math.max(0, z)));
+
+      // ── THE MEADOW: one variety of blades over the grass layer. The engine's defaults make the
+      // meadow; the page says only what tells this one — a meadow's height, 0.3 to 0.8 m, and the
+      // `uncut` layer shortening it on the lawn and the verges; its greens darker, its blades less
+      // dry and denser. A field the panel moves changes the variety live (`meadow.setVariety`):
+      // nothing grows again. Where the panel starts: the engine's defaults, read from it
+      // (`terrain.grassBladeDefaults`; the widths in millimetres, the colours in sRGB, as the panel
+      // shows them), but the meadow's own fields.
+      const DEFAULTS = terrain.grassBladeDefaults,
+        BLADES = DEFAULTS.blades;
+      // A linear colour of the engine as the panel shows it: '#rrggbb', sRGB.
+      const srgb = (rgb) => `#${rgb.map((c) => Math.round(255 * (c <= 0.0031308 ? 12.92 * c : 1.055 * c ** (1 / 2.4) - 0.055)).toString(16).padStart(2, '0')).join('')}`;
+      // A colour of the panel ('#rrggbb', sRGB) as the blades take it: linear red, green and blue.
+      const linear = (hex) => [1, 3, 5].map((at) => {
+        const c = parseInt(hex.slice(at, at + 2), 16) / 255;
+        return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+      });
+      const FIELDS = {
+        heightMin: 0.3, heightMax: 0.8, widthMin: BLADES.width[0] * 1000, widthMax: BLADES.width[1] * 1000,
+        tipTaper: BLADES.tipTaper, bend: BLADES.bend, lean: BLADES.lean, twist: BLADES.twist, stiffness: BLADES.stiffness, clumping: BLADES.clumping,
+        swellScale: BLADES.heightVariation.scale, swellAmount: BLADES.heightVariation.amount,
+        rootColor: srgb([0.012, 0.035, 0.008]), tipColor: srgb([0.07, 0.15, 0.03]), dryColor: srgb(BLADES.dryColor),
+        dryness: 0.05, drynessVariation: 0.15, colorVariation: BLADES.colorVariation, groundTint: BLADES.groundTint,
+        roughness: BLADES.roughness, transmission: BLADES.transmission, opacity: BLADES.opacity, shadowDistance: BLADES.shadowDistance,
+        trampleHold: BLADES.trampleHold, trampleDuration: BLADES.trampleDuration, trampleDepth: BLADES.trampleDepth,
+        density: 20000, startCullDistance: DEFAULTS.startCullDistance, endCullDistance: DEFAULTS.endCullDistance,
+        clearUnder: DEFAULTS.clearUnderObjects, groundCover: DEFAULTS.groundCover, nearCover: DEFAULTS.nearCover, tuftCards: DEFAULTS.tuftCards,
+      };
+      const ordered = (a, b) => [Math.min(a, b), Math.max(a, b)];
+      // What the panel's setting `key` changes of the variety (`GrassBladesChanges`). The thinning
+      // distances go as they are: a start past the end, the engine cuts the blades sharp there.
+      const changeOf = (values, key) => {
+        if (key === 'heightMin' || key === 'heightMax') return { blades: { height: ordered(values.heightMin, values.heightMax) } };
+        if (key === 'widthMin' || key === 'widthMax') return { blades: { width: ordered(values.widthMin, values.widthMax).map((mm) => mm / 1000) } };
+        // Off, the height layer goes back to its default: none.
+        if (key === 'mown') return { blades: { heightLayer: values.mown ? 'uncut' : undefined } };
+        if (key === 'swellScale' || key === 'swellAmount') return { blades: { heightVariation: { scale: values.swellScale, amount: values.swellAmount } } };
+        if (key.endsWith('Color')) return { blades: { [key]: linear(values[key]) } };
+        // The variety says whether the objects standing on it clear its blades; each object's
+        // `grassUnder` has the last word.
+        if (key === 'clearUnder') return { clearUnderObjects: values.clearUnder };
+        // A field of the variety itself is one of the engine's defaults beside `blades`; every
+        // other field of the panel is one of its blades'.
+        return key in DEFAULTS ? { [key]: values[key] } : { blades: { [key]: values[key] } };
+      };
+      const meadow = await terrain.grass(world, land, {
+        layer: 'grass',
+        varieties: [{ blades: { height: [FIELDS.heightMin, FIELDS.heightMax], heightLayer: 'uncut', rootColor: linear(FIELDS.rootColor), tipColor: linear(FIELDS.tipColor), dryness: FIELDS.dryness, drynessVariation: FIELDS.drynessVariation }, density: FIELDS.density, clearUnderObjects: FIELDS.clearUnder }],
+      });
+
+      // ── THE SUN, over a summer day at 45° north: its height and bearing (from north, clockwise)
+      // from the hour. North is −z, east +x.
+      const LATITUDE = math.degToRad(45),
+        DECLINATION = math.degToRad(20);
+      const sunAt = (hour) => {
+        const angle = ((hour - 12) / 12) * Math.PI;
+        const up = Math.asin(Math.sin(LATITUDE) * Math.sin(DECLINATION) + Math.cos(LATITUDE) * Math.cos(DECLINATION) * Math.cos(angle));
+        const bearing = Math.atan2(-Math.sin(angle), Math.tan(DECLINATION) * Math.cos(LATITUDE) - Math.sin(LATITUDE) * Math.cos(angle));
+        return { up, bearing };
+      };
+      const HOURS = { noon: 13, goldenHour: 18.3, sunsetBacklit: 19.15, dawn: 5.2 };
+      let hour = HOURS.goldenHour;
+      const placeSun = () => {
+        const { up, bearing } = sunAt(hour);
+        sun.position.set(Math.cos(up) * Math.sin(bearing) * 100, Math.sin(up) * 100, -Math.cos(up) * Math.cos(bearing) * 100);
+        world.invalidate();
+      };
+      // Where the sun stands on the ground from a point: the way to look for the meadow against it.
+      const towardSun = () => {
+        const { bearing } = sunAt(hour);
+        return [Math.sin(bearing), -Math.cos(bearing)];
+      };
+
+      // ── HERO, the robot of Trillion3D, drawn where the character the engine drives stands
+      // (`world.controls.feet`), turned the way it walks, at its run's pace (2.4 m/s), its idle,
+      // walk and run blended by its speed across the ground.
+      const hero = await world.scene.load('../assets/examples/hero/cache/native/full/manifest.json');
+      const clips = Object.fromEntries(hero.animations.map((clip) => [clip.name, clip]));
+      for (const name of ['idle', 'walk', 'run']) if (!clips[name]) throw new Error(`Hero must keep its ${name}`);
+      const mixer = animation.createMixer(hero);
+      mixer.rootBone = 'Root';
+      // The graph reads the character's body while the engine drives one; under the free camera
+      // Hero stands where it was left, still.
+      const walking = () => world.controls.kind === 'character';
+      const STILL = { x: 0, y: 0, z: 0 };
+      const body = {
+        get velocity() {
+          return walking() ? world.controls.velocity : STILL;
+        },
+        get onGround() {
+          return !walking() || world.controls.onGround;
+        },
+      };
+      const across = () => Math.hypot(body.velocity.x, body.velocity.z);
+      await animation.graph(mixer, {
+        body,
+        parameters: { pace: () => Math.min(1, Math.max(0.3, across() / 0.8)) },
+        states: {
+          idle: { clip: clips.idle },
+          move: { blend: { x: 'speed', samples: [{ clip: clips.walk, x: 0.8 }, { clip: clips.run, x: 2.4 }] }, speedFrom: 'pace', rootMotion: true },
+        },
+        transitions: [
+          { from: 'idle', to: 'move', when: [{ param: 'speed', op: '>', value: 0.2 }], blend: 0.25 },
+          { from: 'move', to: 'idle', when: [{ param: 'speed', op: '<=', value: 0.2 }], blend: 0.25 },
+        ],
+      });
+      // Hero starts in the middle of the meadow; the body is handed to the engine once the ground
+      // under it is solid (`land.solidAt`: a component's collision is built first, over frames).
+      const START = [MIDDLE, MIDDLE];
+      let waiting = true;
+      const feet = math.vector3(START[0], groundAt(...START), START[1]);
+      hero.position.copy(feet);
+
+      // ── THREE FIXED OBJECTS north-west of the start (north is -z), straight ahead of the first
+      // camera, which looks that way from 4 m east and 4 m south of Hero. Each stands within 12°
+      // of its axis, none in front of another: the rock 5.7° to one side at 14 m, the deck 4.8°
+      // to the other at 17 m, the crate 11.3° at 29 m, behind the deck and level with it, so a
+      // phone held upright still frames them and each can be seen. They are static bodies:
+      // Hero walks round them, and the autopilot's spiral keeps 4 m from them. The ground under
+      // the deck falls about 1 in 10, under the rock and the crate it is gentler. The crate
+      // stands in the meadow at full height, 4.9 m from the nearest path; the path that runs
+      // along the camera's view leaves no room for the rock and the deck but on it. A rock and a
+      // plank deck on posts, whose `grassUnder` stays at its default (`'auto'`) — a fixed, opaque
+      // object clears the blades under it while the variety says `clearUnderObjects` —, and a
+      // crate set `'keep'`, low enough for the blades to grow round it and past its top.
+      const placed = (name, mesh, dx, dz, lift = 0) => {
+        mesh.name = name;
+        mesh.physics = 'static';
+        mesh.position.set(START[0] + dx, groundAt(START[0] + dx, START[1] + dz) + lift, START[1] + dz);
+        world.scene.add(mesh);
+        return mesh;
+      };
+      const boulder = placed('rock', object.mesh(geometry.sphere(1, 24, 16), material.meshStandard({ color: '#77746d', roughness: 0.95 })), -7, -5, 0.1);
+      boulder.scale.set(1.5, 0.9, 1.2);
+      boulder.rotation.y = 0.6;
+      // The deck stands on posts, as one does on a slope: its floor level, its underside `clear`
+      // over the highest ground under it, a post at each corner and the middle of each long side
+      // down to the ground at its own point, `sink` into it.
+      const DECK = { dx: -7, dz: -9, turn: -0.3, half: [2.5, 1.75], floor: 0.16, post: 0.12, clear: 0.1, sink: 0.15 };
+      const cos = Math.cos(DECK.turn),
+        sin = Math.sin(DECK.turn);
+      // A point of the deck, `a` and `b` from -1 to 1 along its length and width: its offset from
+      // the start and the ground there.
+      const onDeck = (a, b) => {
+        const dx = DECK.dx + a * DECK.half[0] * cos + b * DECK.half[1] * sin,
+          dz = DECK.dz - a * DECK.half[0] * sin + b * DECK.half[1] * cos;
+        return [dx, groundAt(START[0] + dx, START[1] + dz), dz];
+      };
+      let highest = -Infinity;
+      for (let a = -1; a <= 1; a += 0.25)
+        for (let b = -1; b <= 1; b += 0.25) highest = Math.max(highest, onDeck(a, b)[1]);
+      const underside = highest + DECK.clear;
+      const planks = material.meshStandard({ color: '#8a6238', roughness: 0.85 });
+      const deck = placed('deck', object.mesh(geometry.box(2 * DECK.half[0], DECK.floor, 2 * DECK.half[1]), planks), DECK.dx, DECK.dz);
+      deck.position.y = underside + DECK.floor / 2;
+      deck.rotation.y = DECK.turn;
+      // Each post's middle 0.1 m in from the deck's edges.
+      const inA = 1 - 0.1 / DECK.half[0],
+        inB = 1 - 0.1 / DECK.half[1];
+      for (const a of [-inA, 0, inA])
+        for (const b of [-inB, inB]) {
+          const [dx, ground, dz] = onDeck(a, b),
+            height = underside - ground + DECK.sink;
+          placed('deck-post', object.mesh(geometry.box(DECK.post, height, DECK.post), planks), dx, dz, height / 2 - DECK.sink).rotation.y = DECK.turn;
+        }
+      const crate = placed('crate', object.mesh(geometry.box(0.6, 0.45, 0.6), material.meshStandard({ color: '#b98a4e', roughness: 0.8 })), -12, -20, 0.2);
+      crate.grassUnder = 'keep';
+      const EYE = 1.6;
+      const heroCamera = () => {
+        world.camera.position.set(feet.x, feet.y + EYE, feet.z);
+        world.controls.kind = 'character';
+        Object.assign(world.controls, { walkSpeed: 2.4, armLength: 4.5, armOffset: [0.5, 0.3, 0], armLag: true, armLagSpeed: 10 });
+        world.controls.input = piloting ? input : null;
+      };
+
+      // The autopilot: a ring of 30 m round the middle, crossing a path, the lawn's edge and the
+      // tall meadow, handed to the character in place of the keys (`world.controls.input`). At the
+      // middle the spiral has no direction, so it leaves toward the north, and the spiral it draws
+      // from there keeps 4 m from the rock, the deck and the crate.
+      const input = { wishX: 0, wishZ: 0 };
+      const RING = 30;
+      let piloting = true;
+      const autopilot = () => {
+        piloting = !piloting;
+        if (walking()) world.controls.input = piloting ? input : null;
+      };
+
+      // ── THE CAMERA: Hero on an arm, or free (the engine's flying camera), set down at the
+      // blades' height, at a walker's eyes or high over the meadow, each looking toward the sun —
+      // the meadow against the light —, or swept fast and low round the middle. A pose flown away
+      // from is the free camera's: the panel says so, and the pose can be chosen again.
+      let view = 'hero',
+        posedAt = null;
+      const FLIGHT = { radius: 320, speed: 35, above: 3 };
+      let flown = 0,
+        flightHeight = 0;
+      // Each pose set down from Hero, toward the sun: how far behind, how high over the ground,
+      // and the point looked at — how far ahead, how high.
+      const POSES = { atGrass: [3, 0.15, 10, 0.4], eyeHeight: [6, 1.7, 40, 1], highOver: [140, 90, 60, 0] };
+      const setView = (next) => {
+        view = next;
+        // Hero's body is handed over once its ground is solid (`land.solidAt`).
+        if (next === 'hero') return void (waiting || heroCamera());
+        if (next === 'fastFlight') {
+          world.controls.kind = 'none';
+          flightHeight = groundAt(MIDDLE + Math.cos(flown) * FLIGHT.radius, MIDDLE + Math.sin(flown) * FLIGHT.radius) + FLIGHT.above;
+          return;
+        }
+        world.controls.kind = 'fly';
+        world.controls.movementSpeed = 6;
+        const pose = POSES[next];
+        if (!pose) return;
+        const [sx, sz] = towardSun(),
+          [back, up, ahead, aim] = pose;
+        const along = (d) => [feet.x + sx * d, feet.z + sz * d];
+        const [bx, bz] = along(-back),
+          [ax, az] = along(ahead);
+        world.camera.position.set(bx, groundAt(bx, bz) + up, bz);
+        world.camera.lookAt(ax, groundAt(ax, az) + aim, az);
+        const { x, y, z } = world.camera.position;
+        posedAt = { x, y, z };
+        world.invalidate();
+      };
+      const flownFromPose = () => {
+        const { x, y, z } = world.camera.position;
+        return POSES[view] && Math.hypot(x - posedAt.x, y - posedAt.y, z - posedAt.z) > 0.05;
+      };
+
+      // ── THE PANEL: the camera and the walk, the hour, the wind, the foliage quality, and every
+      // field of the blades. The wind's sliders and the foliage start where the engine stands and
+      // write only once moved.
+      const wind = world.wind;
+      const LEVELS = ['max', 'fine', 'balanced', 'smooth'];
+      const foliageNow = world.quality.get('foliage');
+      const panel = controls(
+        {
+          viewGroup: {
+            camera: ['hero', 'atGrass', 'eyeHeight', 'highOver', 'fastFlight', 'free'],
+            autopilot,
+          },
+          // A preset moves the hour's slider, which moves the sun.
+          lightGroup: {
+            hour: [4.5, 20, hour, 0.05],
+            noon: () => panel.set('hour', HOURS.noon, { onChange: true }),
+            goldenHour: () => panel.set('hour', HOURS.goldenHour, { onChange: true }),
+            sunsetBacklit: () => panel.set('hour', HOURS.sunsetBacklit, { onChange: true }),
+            dawn: () => panel.set('hour', HOURS.dawn, { onChange: true }),
+          },
+          windGroup: {
+            windDirection: [0, 360, wind.windDirection, 1],
+            windSpeed: [0, 20, wind.windSpeed, 0.5],
+            windGustStrength: [0, 1, wind.windGustStrength, 0.05],
+            windGustFrequency: [0, 2, wind.windGustFrequency, 0.05],
+            windScale: [5, 120, wind.windScale, 1],
+          },
+          qualityGroup: {
+            foliage: [foliageNow, ...LEVELS.filter((level) => level !== foliageNow)],
+          },
+          shapeGroup: {
+            heightMin: [0.02, 1.5, FIELDS.heightMin, 0.01],
+            heightMax: [0.02, 1.5, FIELDS.heightMax, 0.01],
+            mown: true,
+            widthMin: [1, 20, FIELDS.widthMin, 0.5],
+            widthMax: [1, 20, FIELDS.widthMax, 0.5],
+            tipTaper: [0, 1, FIELDS.tipTaper, 0.05],
+            bend: [0, 1, FIELDS.bend, 0.05],
+            lean: [0, 1, FIELDS.lean, 0.05],
+            twist: [0, 1, FIELDS.twist, 0.05],
+            stiffness: [0, 1, FIELDS.stiffness, 0.05],
+            clumping: [0, 1, FIELDS.clumping, 0.05],
+            swellScale: [1, 100, FIELDS.swellScale, 1],
+            swellAmount: [0, 1, FIELDS.swellAmount, 0.05],
+          },
+          colourGroup: {
+            rootColor: FIELDS.rootColor,
+            tipColor: FIELDS.tipColor,
+            dryColor: FIELDS.dryColor,
+            dryness: [0, 1, FIELDS.dryness, 0.05],
+            drynessVariation: [0, 1, FIELDS.drynessVariation, 0.05],
+            colorVariation: [0, 1, FIELDS.colorVariation, 0.05],
+            groundTint: [0, 1, FIELDS.groundTint, 0.05],
+          },
+          lightingGroup: {
+            roughness: [0, 1, FIELDS.roughness, 0.05],
+            transmission: [0, 1, FIELDS.transmission, 0.05],
+            opacity: [0, 1, FIELDS.opacity, 0.05],
+            shadowDistance: [0, 100, FIELDS.shadowDistance, 1],
+          },
+          trampleGroup: {
+            trampleHold: [0, 8, FIELDS.trampleHold, 0.1],
+            trampleDuration: [0, 8, FIELDS.trampleDuration, 0.1],
+            trampleDepth: [0, 1, FIELDS.trampleDepth, 0.05],
+          },
+          spreadGroup: {
+            clearUnder: FIELDS.clearUnder,
+            groundCover: [0, 1, FIELDS.groundCover, 0.05],
+            nearCover: [0, 1, FIELDS.nearCover, 0.05],
+            tuftCards: FIELDS.tuftCards,
+            density: [250, 50000, FIELDS.density, 250],
+            startCullDistance: [5, 300, FIELDS.startCullDistance, 5],
+            endCullDistance: [5, 300, FIELDS.endCullDistance, 5],
+          },
+        },
+        (values, key) => {
+          if (key === undefined) return;
+          if (key === 'camera') setView(values.camera);
+          else if (key === 'hour') setHour(values.hour);
+          else if (key.startsWith('wind')) world.wind = { [key]: values[key] };
+          else if (key === 'foliage') world.quality.set('foliage', values.foliage);
+          else if (key in FIELDS || key === 'mown') meadow.setVariety(0, changeOf(values, key));
+          world.invalidate();
+        },
+      );
+      function setHour(next) {
+        hour = next;
+        placeSun();
+      }
+      placeSun();
+
+      // A walking key takes Hero back from the autopilot; P hands it over again.
+      addEventListener('keydown', (event) => {
+        if (event.repeat || event.metaKey || event.ctrlKey) return;
+        if (/^(Key[WASD]|Arrow)/.test(event.code) && piloting && view === 'hero') autopilot();
+        else if (event.code === 'KeyP') autopilot();
+      });
+
+      world.camera.position.set(feet.x + 4, feet.y + EYE + 1, feet.z + 4);
+      world.camera.lookAt(feet.x, feet.y + 1, feet.z);
+      let leaving = false;
+      // START is on the land and its collision is on: refused only where the world is let go before
+      // its ground is solid, as the page leaves.
+      land.solidAt(...START).then(
+        () => {
+          waiting = false;
+          if (view === 'hero') heroCamera();
+        },
+        (error) => {
+          if (!leaving) throw error;
+        },
+      );
+
+      // ── EACH FRAME: Hero walks; the fast flight sweeps on.
+      world.beforeFrame(({ delta }) => {
+        if (walking() && piloting) {
+          // Toward the ring, and along it anticlockwise.
+          const x = world.controls.feet.x - MIDDLE,
+            z = world.controls.feet.z - MIDDLE,
+            out = Math.hypot(x, z);
+          if (out < 2) {
+            input.wishX = 0;
+            input.wishZ = -1;
+          } else {
+            const pull = (RING - out) / RING;
+            input.wishX = -z / out + (x / out) * pull;
+            input.wishZ = x / out + (z / out) * pull;
+          }
+        }
+        if (flownFromPose()) {
+          view = 'free';
+          panel.set('camera', 'free', { onChange: false });
+        }
+        if (view === 'fastFlight') {
+          flown += (FLIGHT.speed * Math.min(delta, 0.1)) / FLIGHT.radius;
+          const x = MIDDLE + Math.cos(flown) * FLIGHT.radius,
+            z = MIDDLE + Math.sin(flown) * FLIGHT.radius;
+          // The height follows the ground a little ahead, smoothed, never under the grass.
+          const ahead = [MIDDLE + Math.cos(flown + 0.08) * FLIGHT.radius, MIDDLE + Math.sin(flown + 0.08) * FLIGHT.radius];
+          const wanted = Math.max(groundAt(x, z), groundAt(...ahead)) + FLIGHT.above;
+          flightHeight += (wanted - flightHeight) * (1 - Math.exp(-4 * delta));
+          flightHeight = Math.max(flightHeight, groundAt(x, z) + 1.2);
+          world.camera.position.set(x, flightHeight, z);
+          world.camera.lookAt(ahead[0], flightHeight - 0.8, ahead[1]);
+          world.invalidate();
+        }
+      });
+
+      // What the page shows: the hour and the sun's height, who walks Hero, and the density the
+      // foliage quality grows the grass at (`world.foliage.grassDensityScale`). The frame rate
+      // and the GPU's time are the stats panel's.
+      const clock = readout('clock'),
+        sunHeight = readout('sunHeight'),
+        walker = readout('walker'),
+        density = readout('grassDensity');
+      // Hero faces +z; it turns toward where it walks, the shorter way, quickly but not at once.
+      let facing = 0;
+      world.onFrame(({ delta }) => {
+        if (walking()) {
+          const at = world.controls.feet,
+            v = world.controls.velocity;
+          feet.set(at.x, at.y, at.z);
+          if (Math.hypot(v.x, v.z) > 0.2) {
+            const turn = Math.atan2(v.x, v.z) - facing;
+            facing += Math.atan2(Math.sin(turn), Math.cos(turn)) * (1 - Math.exp(-12 * delta));
+          }
+          hero.position.copy(feet);
+          hero.rotation.set(0, facing, 0);
+        }
+        const minutes = Math.round(hour * 60);
+        clock(`${Math.floor(minutes / 60)}:${String(minutes % 60).padStart(2, '0')}`);
+        sunHeight(`${math.radToDeg(sunAt(hour).up).toFixed(1)}°`);
+        walker(say(piloting ? 'autopilot' : 'keys'));
+        density(`${Math.round(world.foliage.grassDensityScale * 100)} %`);
+      });
+      addEventListener(
+        'pagehide',
+        () => {
+          leaving = true;
+          world.dispose();
+        },
+        { once: true },
+      );
+    </script>
+  </body>
+</html>

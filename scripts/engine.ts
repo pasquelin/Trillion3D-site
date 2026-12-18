@@ -60,6 +60,8 @@ const SPARSE = [
   'bench/dawn/machine',
   'bench/dawn/passes',
   'tests/kit',
+  // The shader runner's single-precision fixture reads the GPU tests' f32 vector maths.
+  'tests/gpu/math',
 ]
 
 /** The submodule the native compiler links. */

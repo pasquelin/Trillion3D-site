@@ -14,13 +14,15 @@
  * pictures painted pixel by pixel (`painted.ts`). The
  * engine's instruments are the stats panel's (`stats.ts`): its `why` tab, opened on the engine
  * workbench page (`workbench`) and on any example asked `?workbench`. The page's scene goes to
- * the hosting page as glTF when it asks, for an editor project (`projectExport.ts`).
+ * the hosting page as glTF when it asks, for an editor project (`projectExport.ts`); a frame its
+ * host hides draws nothing, as a hidden document (`hostVisibility.ts`).
  */
 import { setLoadingWords } from '#engine/packages/sdk-browser/src/session/world/loading/pageWords.ts'
 import { announceWhatToDo } from './banner.ts'
 import { watchFailures } from './failure.ts'
 import { statsOnPageWorlds, workbenchOnPageWorlds } from './stats.ts'
 import { loadingWords, loadWords } from './words.ts'
+import './hostVisibility.ts'
 import './projectExport.ts'
 
 watchFailures()
@@ -50,16 +52,8 @@ export { leafTexture, matcapBall } from './painted.ts'
 export { circling, ease, flights, mix, opening } from './opening.ts'
 export { physicsReadouts } from './physicsReadouts.ts'
 export { perFrame } from './perFrame.ts'
-export {
-  canvasRay,
-  hover,
-  latestOnly,
-  onClick,
-  onPress,
-  pointerOnPlane,
-  pointerRay,
-} from './pointer.ts'
-export { seeded, sineHash, valueNoise } from './random.ts'
+export { hover, latestOnly, onClick, onPress, pointerOnPlane, pointerRay } from './pointer.ts'
+export { latticeHash, seeded, sineHash, tiledNoise, valueNoise } from './random.ts'
 export { stage } from './stage.ts'
 export { readout } from './readout.ts'
 export { vehicles } from './vehicles.ts'

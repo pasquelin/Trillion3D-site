@@ -18,7 +18,8 @@
 
 ## What it is
 
-https://www.trillion3d.com: a React portal with hash routes (`#/<locale>/...`) that teaches the
+https://www.trillion3d.com: a React portal, every page a real address written whole in every
+language (`/<locale>/...`), that teaches the
 engine, documents its whole public API (generated from the engine's declarations) and frames one
 standalone page per example, each drawn live by the engine in the browser. Every word is translated; the examples' scenes are compiled into Trillion3D caches by
 the engine's native compiler.

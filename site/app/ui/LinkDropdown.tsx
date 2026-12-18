@@ -9,6 +9,9 @@ interface LinkDropdownItem {
   current: boolean
   /** A picture before the label: a language's flag. */
   icon?: ReactNode
+  /** The language the link picks by hand, kept as the reader's choice as it is followed
+   *  (`CHOSEN_LANGUAGE_SCRIPT`). */
+  chooses?: string
 }
 
 interface LinkDropdownProps {
@@ -32,9 +35,11 @@ export function LinkDropdown({ children, label, items, className = '' }: LinkDro
     <details ref={menu} className="dropdown dropdown-end">
       <summary
         className={`btn btn-ghost btn-md list-none [&::-webkit-details-marker]:hidden ${className}`}
-        aria-label={label}
       >
         {children}
+        {/* After what it shows, never in its place: the name a screen reader says starts with the
+            words a sighted reader sees (WCAG 2.5.3, label in name). */}
+        <span className="sr-only">{label}</span>
       </summary>
       <ul className="menu dropdown-content z-50 mt-2 w-48 max-w-[80vw] rounded-box border border-base-300 bg-base-200 text-base-content shadow-lg">
         {items.map((item) => (
@@ -44,6 +49,7 @@ export function LinkDropdown({ children, label, items, className = '' }: LinkDro
               hrefLang={item.hrefLang}
               aria-current={item.current ? 'page' : undefined}
               className={`min-w-0 flex-nowrap ${item.current ? 'menu-active' : ''}`}
+              data-chosen-language={item.chooses}
               onClick={close}
             >
               {item.icon}
