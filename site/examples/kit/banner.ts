@@ -17,10 +17,13 @@ import { exampleId, exampleWord } from './words.ts'
 const ANNOUNCEMENT_MS = 5000
 let said: string | undefined
 let card: HTMLElement | undefined
+let box: HTMLElement
 let button: HTMLButtonElement
 let heading: HTMLElement
 let text: HTMLElement
 let details: HTMLElement
+let spoken: HTMLElement
+let waits = false
 let timer: ReturnType<typeof setTimeout> | undefined
 
 /** Opens or folds the card of words, and tells the button which. */
@@ -35,9 +38,11 @@ function banner(): HTMLElement {
   if (card) return card
   card = document.createElement('div')
   card.className = 'pointer-events-none absolute inset-x-3 top-3 flex flex-col items-center'
+  // One box under the pointer from the button down to the card: no gap where hovering ends.
+  box = document.createElement('div')
+  box.className = 'pointer-events-auto flex flex-col items-center gap-1'
   const head = document.createElement('div')
-  head.className =
-    'pointer-events-auto flex items-center gap-2 rounded-box bg-base-300/80 py-1 ps-1 pe-3'
+  head.className = 'flex items-center gap-2 rounded-box bg-base-300/80 py-1 ps-1 pe-3'
   button = document.createElement('button')
   button.type = 'button'
   button.className = 'btn btn-sm btn-circle btn-info font-serif italic'
@@ -47,13 +52,13 @@ function banner(): HTMLElement {
   head.append(button, heading)
   details = document.createElement('div')
   details.id = 'example-banner-words'
-  details.className = 'pointer-events-auto alert alert-soft alert-info mt-1 max-w-md py-2 text-sm'
-  details.role = 'status'
+  details.className = 'alert alert-soft alert-info max-w-md py-2 text-sm'
   text = document.createElement('span')
   const words = document.createElement('p')
   words.append(text)
   const waiting = waitingLine(exampleId())
   if (waiting) {
+    waits = true
     const link = document.createElement('a')
     link.className = 'link block'
     link.href = waiting.href
@@ -63,28 +68,40 @@ function banner(): HTMLElement {
     words.append(link)
   }
   details.append(words)
+  // A screen reader hears every announcement here, card open or folded.
+  spoken = document.createElement('span')
+  spoken.className = 'sr-only'
+  spoken.role = 'status'
   button.setAttribute('aria-controls', details.id)
   setOpen(false)
   // The pointer and the keyboard reach the same card; a tap on a touch screen is the click.
   head.addEventListener('pointerenter', (event) => {
     if (event.pointerType === 'mouse') setOpen(true)
   })
-  card.addEventListener('pointerleave', (event) => {
-    if (event.pointerType === 'mouse' && !card?.matches(':focus-within')) setOpen(false)
+  box.addEventListener('pointerleave', (event) => {
+    if (event.pointerType === 'mouse' && !box.matches(':focus-within')) setOpen(false)
   })
+  // A press in the card keeps the focus where it is, so its link is reached before a fold.
+  details.addEventListener('mousedown', (event) => event.preventDefault())
   // A press focuses the button, and focus opens the card: the press reads the state before that.
-  let openBeforePress: boolean | undefined
-  button.addEventListener('pointerdown', () => (openBeforePress = !details.hidden))
+  let press: { mouse: boolean; open: boolean } | undefined
+  button.addEventListener('pointerdown', (event) => {
+    press = { mouse: event.pointerType === 'mouse', open: !details.hidden }
+  })
   button.addEventListener('focus', () => setOpen(true))
-  button.addEventListener('blur', () => setOpen(false))
+  box.addEventListener('focusout', (event) => {
+    if (!box.contains(event.relatedTarget as Node | null) && !box.matches(':hover')) setOpen(false)
+  })
   button.addEventListener('click', () => {
-    setOpen(openBeforePress === undefined ? true : !openBeforePress)
-    openBeforePress = undefined
+    // The mouse has opened the card on hover: its click keeps it open. A tap or a key toggles.
+    setOpen(press ? press.mouse || !press.open : details.hidden)
+    press = undefined
   })
   card.addEventListener('keydown', (event) => {
     if (event.key === 'Escape') setOpen(false)
   })
-  card.append(head, details)
+  box.append(head, details)
+  card.append(box, spoken)
   hideable(card)
   return card
 }
@@ -105,10 +122,14 @@ export function announce(title: string, line = '') {
   heading.hidden = !shownTitle
   button.ariaLabel = shownTitle || 'i'
   text.textContent = shownLine
+  spoken.textContent = [shownTitle, shownLine].filter(Boolean).join('. ')
   overlay().append(shown)
-  if (!backToWhatToDo) {
+  // A title alone opens no empty card; the reader under the pointer or the focus keeps it open.
+  if (!backToWhatToDo && (shownLine || waits)) {
     setOpen(true)
-    timer = setTimeout(() => setOpen(false), ANNOUNCEMENT_MS)
+    timer = setTimeout(() => {
+      if (!box.matches(':hover, :focus-within')) setOpen(false)
+    }, ANNOUNCEMENT_MS)
   }
 }
 
