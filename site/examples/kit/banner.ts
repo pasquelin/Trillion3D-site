@@ -64,10 +64,13 @@ function liveRegion() {
 function banner() {
   if (heading) return
   const card = document.createElement('div')
-  card.className = 'pointer-events-none absolute inset-x-3 top-3 flex flex-col items-center gap-1'
+  // Clear of the controls panel at the top end (`controls.ts`, 16rem wide) where it opens; above
+  // it in a narrower frame, where it starts folded.
+  card.className =
+    'pointer-events-none absolute inset-x-3 top-3 z-10 flex flex-col items-center gap-1 sm:inset-x-[17.75rem]'
   // The tooltip hangs from the whole banner, centred in the frame: it never leaves the frame.
   tip = document.createElement('div')
-  tip.className = 'tooltip tooltip-bottom pointer-events-auto flex items-center gap-2'
+  tip.className = 'tooltip tooltip-bottom pointer-events-auto flex max-w-full items-center gap-2'
   button = document.createElement('button')
   button.type = 'button'
   button.className = 'btn btn-sm btn-circle btn-info font-serif italic'
@@ -79,7 +82,7 @@ function banner() {
   text.style.maxWidth = TOOLTIP_MAX_WIDTH
   button.setAttribute('aria-describedby', text.id)
   heading = document.createElement('strong')
-  heading.className = 'rounded-box bg-base-300/80 px-2 py-0.5 text-base'
+  heading.className = 'min-w-0 truncate rounded-box bg-base-300/80 px-2 py-0.5 text-base'
   tip.append(button, heading, text)
   card.append(tip)
   if (waiting) {
