@@ -33,8 +33,9 @@ let timer: ReturnType<typeof setTimeout> | undefined
  *  focus leaves the button. */
 const keep = { pinned: false, announcing: false, dismissed: false }
 
-/** Whether the page around the frame shows the banner itself: the site's page of an example. */
-const pageShowsIt = () => new URLSearchParams(location.search).get('banner') === '0'
+/** Whether the page around the frame shows the banner itself: the site's page of an example.
+ *  Read once, at the first announcement. */
+let pageShowsIt = false
 
 /** Shows the tooltip while a pin or an announcement holds it and it has words to show; hides it,
  *  even under the mouse or the focus, once dismissed. */
@@ -124,12 +125,13 @@ export function announce(title: string, line = '') {
   if (key === said) return
   if (said === undefined) {
     waiting = waitingLine(exampleId())?.text ?? ''
+    pageShowsIt = new URLSearchParams(location.search).get('banner') === '0'
     liveRegion()
   }
   said = key
   // Spoken a task later, so a live region just put in the page still reads it as a change.
   setTimeout(() => (spoken.textContent = [shownTitle, shownLine].filter(Boolean).join('. ')))
-  if (pageShowsIt()) {
+  if (pageShowsIt) {
     const message: BannerMessage = {
       type: 'trillion3d:banner',
       title: shownTitle,
