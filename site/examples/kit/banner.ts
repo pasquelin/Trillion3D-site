@@ -8,8 +8,9 @@ import { exampleId, exampleWord } from './words.ts'
  * round "i" button beside the example's title, `<id>.title` in its words. The line of what to do,
  * `<id>.banner` — a Content Examples stand's sign, then what it announces: a checkpoint, a time,
  * the microphone it listens to — shows in a card under the button while the mouse is over
- * them; a click, a tap or a key on the button pins it open or folds it; Escape folds it. A real announcement (a title, or a line) opens the card for a
- * few seconds; emptied out (`announce('')`), the banner falls back to the line of what to do.
+ * them; a click, a tap or a key on the button pins it open or folds it; Escape folds it. A real
+ * announcement (a title, or a line) opens the card for a few seconds; emptied out
+ * (`announce('')`), the banner falls back to the line of what to do.
  * An example parked until the engine draws it keeps, under whatever the banner says, a line
  * naming the engine issue it waits for, linked to it (`waiting.ts`). The page's show/hide of the
  * panels hides it too, and a page opened for a screenshot (`?capture`) never shows it.
@@ -24,14 +25,19 @@ let details: HTMLElement
 let spoken: HTMLElement
 let waits = false
 let timer: ReturnType<typeof setTimeout> | undefined
+let leaving: ReturnType<typeof setTimeout> | undefined
+/** How long the mouse may cross the empty space between the button and the card. */
+const CROSSING_MS = 250
 /** What keeps the card open: the mouse over the button or the card, a press of the button (a
  *  click, a tap, a key) pinning it, an announcement for a few seconds. */
-const keep = { hover: new Set<EventTarget>(), pinned: false, announcing: false }
+const keep = { hover: new Set<HTMLElement>(), pinned: false, announcing: false }
+
+/** Whether the card has words to show: a line, or the line naming the issue it waits for. */
+const hasWords = () => !!text.textContent || waits
 
 /** Opens the card while something keeps it open and it has words to show; tells the button. */
 function show() {
-  const open =
-    (keep.hover.size > 0 || keep.pinned || keep.announcing) && (!!text.textContent || waits)
+  const open = (keep.hover.size > 0 || keep.pinned || keep.announcing) && hasWords()
   details.hidden = !open
   button.ariaExpanded = String(open)
 }
@@ -39,18 +45,22 @@ function show() {
 /** The mouse over `part` keeps the card open; a touch's pointer leaves no hover behind. */
 function hovers(part: HTMLElement) {
   part.addEventListener('pointerenter', (event) => {
-    if (event.pointerType === 'mouse') keep.hover.add(part)
+    if (event.pointerType !== 'mouse') return
+    clearTimeout(leaving)
+    keep.hover.add(part)
     show()
   })
+  // A moment's grace, so the mouse can cross, even on a slant, to the other part.
   part.addEventListener('pointerleave', () => {
     keep.hover.delete(part)
-    show()
+    clearTimeout(leaving)
+    leaving = setTimeout(show, CROSSING_MS)
   })
 }
 
 /** The banner's card, built once into the overlay and kept for every announcement. */
-function banner(): HTMLElement {
-  if (card) return card
+function banner() {
+  if (card) return
   card = document.createElement('div')
   card.className = 'pointer-events-none absolute inset-x-3 top-3 flex flex-col items-center'
   const head = document.createElement('div')
@@ -88,24 +98,30 @@ function banner(): HTMLElement {
   button.setAttribute('aria-controls', details.id)
   hovers(head)
   hovers(details)
+  // A press folds a card open by a pin or an announcement, and pins one closed or only hovered.
+  const fold = () => {
+    keep.pinned = keep.announcing = false
+    keep.hover.clear()
+    show()
+  }
   button.addEventListener('click', () => {
-    keep.pinned = !keep.pinned
-    keep.announcing = false
+    if (!details.hidden && (keep.pinned || keep.hover.size === 0)) return fold()
+    keep.pinned = hasWords()
     show()
   })
   card.addEventListener('keydown', (event) => {
-    if (event.key !== 'Escape') return
-    keep.pinned = keep.announcing = false
-    show()
+    if (event.key === 'Escape') fold()
   })
   card.append(head, details)
   hideable(card)
-  // A screen reader hears every announcement here, in the page from the start and never hidden.
+  overlay().append(card)
+  // A screen reader hears every announcement here: in the page from the start, outside the
+  // overlay that stays hidden until its stylesheet arrives, and drawn nowhere.
   spoken = document.createElement('span')
-  spoken.className = 'sr-only'
   spoken.role = 'status'
-  overlay().append(card, spoken)
-  return card
+  spoken.style.cssText =
+    'position:fixed;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap'
+  document.body.append(spoken)
 }
 
 /** Shows `title` beside the "i" button, and `line` in the card under it; both empty, the
