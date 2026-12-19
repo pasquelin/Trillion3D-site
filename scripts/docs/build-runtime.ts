@@ -15,13 +15,14 @@ import { build, transform, type BuildOptions, type Metafile, type Plugin } from 
 import { existsSync, realpathSync } from 'node:fs'
 import { copyFile, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { basename, dirname, relative, resolve } from 'node:path'
-import { filledChunkNames, RESOURCES } from '#engine/scripts/build/build-bundle.ts'
+import { filledChunkNames, hostedBuild, RESOURCES } from '#engine/scripts/build/build-bundle.ts'
 import {
   CHUNK_PREFIX,
   chunkPlaceholders,
   FAMILY_CHUNKS_DEFINE,
   FAMILY_MODULES,
   foldDynamicImports,
+  hoistedInto,
   linkedToCore,
 } from '#engine/scripts/build/bundle-fold.ts'
 import { BUILT_RESOURCES } from '#engine/scripts/build/built-resources.ts'
@@ -108,15 +109,11 @@ const DYNAMIC_IMPORT = /\bimport\(/
  * types stripped first (a type may name a module by `import('…')`); the core's entry, `entry`
  * under `root`, and each family linked to the core (`linkedToCore`), so that the code they share
  * with the core is the core's. The modules of `hoisted`, which several families share beside the
- * core (`familyShared`), are the core's too: imported by its entry, each namespace kept by one
- * export (`HOISTED`), never a chunk per set of families that reach them.
+ * core (`hostedBuild`), are the core's too: imported by its entry, each namespace kept by one
+ * export (`hoistedInto`), never a chunk per set of families that reach them.
  */
 function engineFold(root: string, entry: string, hoisted: readonly string[] = []): Plugin {
   const core = resolve(root, entry)
-  const hoist = [
-    ...hoisted.map((path, n) => `import * as __hoisted${n} from ${JSON.stringify(path)};`),
-    `export const ${HOISTED} = [${hoisted.map((_, n) => `__hoisted${n}`).join(', ')}];`,
-  ].join('\n')
   const link = /import "([^"]+)"/.exec(linkedToCore(''))![1]
   return {
     name: 'engine-fold',
@@ -143,36 +140,11 @@ function engineFold(root: string, entry: string, hoisted: readonly string[] = []
           return { contents: linked ? linkedToCore(source) : source, loader: 'js' }
         }
         if (!linked) return undefined
-        if (path === core && hoisted.length) source = `${source}\n${hoist}\n`
+        if (path === core && hoisted.length) source = hoistedInto(source, hoisted)
         return { contents: linkedToCore(source), loader: 'ts' }
       })
     },
   }
-}
-
-/** The engine module's export that holds the modules it took from its families (`engineFold`):
- *  read by no page. */
-const HOISTED = '__trillion3dHoisted'
-
-/**
- * The modules several families share beside the core, in a build of the engine at `root` whose
- * entry is `entry` (`metafile`): those of every chunk that is no entry's own and that the core
- * does not import, each by its path, a family's module apart.
- */
-function familyShared(metafile: Metafile, root: string, entry: string) {
-  const { outputs } = metafile
-  const core = Object.keys(outputs).find((file) => outputs[file]!.entryPoint === entry)!
-  const held = new Set<string>()
-  const visit = (file: string) => {
-    if (held.has(file) || !outputs[file]) return
-    held.add(file)
-    for (const { path, kind } of outputs[file].imports) if (kind === 'import-statement') visit(path)
-  }
-  visit(core)
-  const shared = Object.entries(outputs).flatMap(([file, { entryPoint, inputs }]) =>
-    entryPoint || held.has(file) ? [] : Object.keys(inputs).map((input) => resolve(root, input)),
-  )
-  return [...new Set(shared)].filter((path) => existsSync(path) && !FAMILY_SOURCES.has(path))
 }
 
 /** The esbuild plugin of the page entries: each module the engine's module holds (`ENGINE_HELD`)
@@ -223,18 +195,19 @@ async function buildEngine(root: string, outdir: string) {
     chunkNames: `${CHUNK_PREFIX}[name]-[hash]`,
     define: { [FAMILY_CHUNKS_DEFINE]: JSON.stringify(chunkPlaceholders()) },
   } satisfies BuildOptions
-  // A first build, written nowhere, names the modules several families share beside the core; the
-  // second puts them in the core: a page fetches the core and the chunks of its families alone.
-  const first = await build({
-    ...options,
-    write: false,
-    plugins: [inlineModules, engineFold(root, ENGINE_ENTRY)],
-  })
-  const hoisted = familyShared(first.metafile, root, ENGINE_ENTRY)
-  const { metafile } = await build({
-    ...options,
-    plugins: [inlineModules, engineFold(root, ENGINE_ENTRY, hoisted)],
-  })
+  // The modules several families share beside the core go into the core: a page fetches the core
+  // and the chunks of its families alone.
+  const {
+    result: { metafile },
+  } = await hostedBuild(
+    options,
+    (hoisted) => [inlineModules, engineFold(root, ENGINE_ENTRY, hoisted)],
+    {
+      host: resolve(root, ENGINE_ENTRY),
+      member: () => true,
+      may: (path) => !FAMILY_SOURCES.has(path),
+    },
+  )
   // The metafile as the engine's build reads its own: each family's chunk by its module's path
   // under `dist/`, every file by its path under the folder written.
   const outputs: Metafile['outputs'] = Object.fromEntries(
