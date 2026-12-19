@@ -103,7 +103,7 @@ function banner() {
   // A press folds a card open by a pin or an announcement, and pins one closed or only hovered.
   const fold = () => {
     // The focus in the card goes back to the button before the card hides it.
-    if (keep.focus) button.focus()
+    if (details.contains(document.activeElement)) button.focus()
     keep.focus = keep.pinned = keep.announcing = false
     keep.hover.clear()
     show()
@@ -111,10 +111,9 @@ function banner() {
   // Only the keyboard's focus holds the card: a mouse click on its link leaves with the mouse.
   details.addEventListener('focusin', (event) => {
     keep.focus = (event.target as Element).matches(':focus-visible')
+    show()
   })
   details.addEventListener('focusout', (event) => {
-    // The window losing the focus (a new tab, another app) keeps it on the link for its return.
-    if (!event.relatedTarget && !document.hasFocus()) return
     keep.focus = details.contains(event.relatedTarget as Node | null)
     show()
   })
