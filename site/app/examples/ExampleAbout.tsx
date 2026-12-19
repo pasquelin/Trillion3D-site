@@ -9,6 +9,7 @@ import { readOncePerPage } from '../portal/navigation.ts'
 import { entryArea, routeHref } from '../portal/routes.ts'
 import { Inline } from '../ui/Prose.tsx'
 import { Section, TextLink } from '../ui/Text.tsx'
+import { ExampleInfo } from './ExampleInfo.tsx'
 import { API_NAMES, EXAMPLE_APIS } from './apis.inline.ts'
 import { hasPrompt, pageSource, themeTitle } from './list.ts'
 import { loadChartWords, loadPrompt } from './prompt.ts'
@@ -249,11 +250,14 @@ export function ExampleView({
           {themeTitle(entry.theme, locale)}
         </p>
         <div className="flex flex-wrap items-center justify-between gap-x-8 gap-y-3">
-          <h1
-            className={`min-w-0 flex-[1_1_20rem] text-heading font-bold text-balance break-words ${title.length > 44 ? 'text-xl md:text-2xl 2xl:text-3xl' : 'text-2xl md:text-3xl'}`}
-          >
-            {title}
-          </h1>
+          <div className="flex min-w-0 flex-[1_1_20rem] items-center gap-3">
+            <h1
+              className={`min-w-0 text-heading font-bold text-balance break-words ${title.length > 44 ? 'text-xl md:text-2xl 2xl:text-3xl' : 'text-2xl md:text-3xl'}`}
+            >
+              {title}
+            </h1>
+            <ExampleInfo label={t('examplePage.whatToDo')} />
+          </div>
           {tabs.bar}
         </div>
         <div className="leading-relaxed text-pretty text-base-content/80 [&_p]:m-0">
