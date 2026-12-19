@@ -15,7 +15,10 @@ import { exampleId, exampleWord } from './words.ts'
  * naming the engine issue it waits for, linked to it (`waiting.ts`). The page's show/hide of the
  * panels hides it too, and a page opened for a screenshot (`?capture`) never shows it.
  */
+/** How long an announcement keeps the card open. */
 const ANNOUNCEMENT_MS = 5000
+/** How long the mouse may cross the empty space between the button and the card. */
+const CROSSING_MS = 250
 let said: string | undefined
 let card: HTMLElement | undefined
 let button: HTMLButtonElement
@@ -26,8 +29,6 @@ let spoken: HTMLElement
 let waits = false
 let timer: ReturnType<typeof setTimeout> | undefined
 let leaving: ReturnType<typeof setTimeout> | undefined
-/** How long the mouse may cross the empty space between the button and the card. */
-const CROSSING_MS = 250
 /** What keeps the card open: the mouse over the button or the card, a press of the button (a
  *  click, a tap, a key) pinning it, an announcement for a few seconds. */
 const keep = { hover: new Set<HTMLElement>(), pinned: false, announcing: false }
