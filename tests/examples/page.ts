@@ -394,7 +394,8 @@ export async function runExample(
       const heading = everywhere(document, roots, 'strong')[0] as HTMLElement | undefined
       if (!heading) throw new Error('no banner')
       const title = heading.hidden ? '' : (heading.textContent ?? '')
-      return { title, line: heading.parentNode?.querySelector('span')?.textContent ?? '' }
+      const words = heading.parentElement?.parentElement?.lastElementChild
+      return { title, line: words?.querySelector('span')?.textContent ?? '' }
     },
     readout(label) {
       for (const row of everywhere(document, roots, 'p'))
