@@ -29,16 +29,17 @@ let spoken: HTMLElement
 let waits = false
 let timer: ReturnType<typeof setTimeout> | undefined
 let leaving: ReturnType<typeof setTimeout> | undefined
-/** What keeps the card open: the mouse over the button or the card, a press of the button (a
+/** What keeps the card open: the mouse over the button or the card, the keyboard's focus in the
+ *  card, a press of the button (a
  *  click, a tap, a key) pinning it, an announcement for a few seconds. */
-const keep = { hover: new Set<HTMLElement>(), pinned: false, announcing: false }
+const keep = { hover: new Set<HTMLElement>(), focus: false, pinned: false, announcing: false }
 
 /** Whether the card has words to show: a line, or the line naming the issue it waits for. */
 const hasWords = () => !!text.textContent || waits
 
 /** Opens the card while something keeps it open and it has words to show; tells the button. */
 function show() {
-  const open = (keep.hover.size > 0 || keep.pinned || keep.announcing) && hasWords()
+  const open = (keep.hover.size > 0 || keep.focus || keep.pinned || keep.announcing) && hasWords()
   details.hidden = !open
   button.ariaExpanded = String(open)
 }
@@ -101,17 +102,26 @@ function banner() {
   hovers(details)
   // A press folds a card open by a pin or an announcement, and pins one closed or only hovered.
   const fold = () => {
-    keep.pinned = keep.announcing = false
+    // The focus in the card goes back to the button before the card hides it.
+    if (keep.focus) button.focus()
+    keep.focus = keep.pinned = keep.announcing = false
     keep.hover.clear()
     show()
   }
+  details.addEventListener('focusin', () => (keep.focus = true))
+  details.addEventListener('focusout', (event) => {
+    keep.focus = details.contains(event.relatedTarget as Node | null)
+    show()
+  })
   button.addEventListener('click', () => {
-    if (!details.hidden && (keep.pinned || keep.hover.size === 0)) return fold()
+    const held = keep.pinned || keep.announcing || keep.hover.size === 0
+    if (!details.hidden && held) return fold()
     keep.pinned = hasWords()
     show()
   })
-  card.addEventListener('keydown', (event) => {
-    if (event.key === 'Escape') fold()
+  // Escape folds an open card wherever the focus is; the example keeps its own use of the key.
+  document.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape' && !details.hidden) fold()
   })
   card.append(head, details)
   hideable(card)
