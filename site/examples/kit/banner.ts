@@ -34,9 +34,7 @@ function setOpen(open: boolean) {
 function banner(): HTMLElement {
   if (card) return card
   card = document.createElement('div')
-  card.className = 'pointer-events-none absolute'
-  card.style.cssText =
-    'inset-inline:12px;top:12px;display:flex;flex-direction:column;align-items:center'
+  card.className = 'pointer-events-none absolute inset-x-3 top-3 flex flex-col items-center'
   const head = document.createElement('div')
   head.className =
     'pointer-events-auto flex items-center gap-2 rounded-box bg-base-300/80 py-1 ps-1 pe-3'
