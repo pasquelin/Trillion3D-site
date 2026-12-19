@@ -68,13 +68,11 @@ type ChaseEngine = Families<
 >
 type ChaseWorld = Engine.World
 
-/** What the page hands the chase from the kit: its menu, its words, its readouts, and the step of
- *  its loading screen to show, which resolves once shown. */
+/** What the page hands the chase from the kit: its menu, its words and its readouts. */
 export interface ChaseKit {
   play(world: ChaseWorld, options: PlayOptions): Game
   say(key: string): string
   shown: { camera(text: string): void; speed(text: string): void; gear(text: string): void }
-  step(id: 'sea' | 'signals' | 'flight' | 'cameras'): Promise<void>
 }
 
 /** What the game is doing: flying over the city behind the menu, playing its film, driving. */
@@ -91,27 +89,22 @@ export const chaseCar = async (world: ChaseWorld, engine: ChaseEngine, plan: Cit
   playerCar(world, engine, plan, await world.partition())
 
 /** The city's pieces the page makes from the plan, after the city, round the car `car` made
- *  before it (`chaseCar`), each step shown on the page's loading screen: the sea, the signals, the
- *  menu's flight held on its first frame, and the driving cameras. */
+ *  before it (`chaseCar`): the sea, the signals, the menu's flight held on its first frame, and the
+ *  driving cameras. */
 async function cityPieces(
   world: ChaseWorld,
   engine: ChaseEngine,
   plan: CityPlan,
   look: CityLook,
   car: PlayerCar,
-  step: ChaseKit['step'],
 ) {
   // The world's own camera, before the flight lends its place to the film's.
   const own = world.camera
-  await step('sea')
   sea(world, engine, plan)
-  await step('signals')
   const signals = trafficSignals(world, engine, plan)
-  await step('flight')
   const flight = await filmOf(world, engine, look.depthOfField, flightShots(plan), true)
   // Its first frame written, its camera the world's: the view the page readies and holds.
   flight.film.seek(0)
-  await step('cameras')
   const cameras = await driveCameras(world, own, engine, plan, car, look)
   return { signals, car, cameras, flight }
 }
@@ -290,7 +283,7 @@ export async function coastalChase(
   car: PlayerCar,
   kit: ChaseKit,
 ) {
-  const pieces = await cityPieces(world, engine, plan, look, car, kit.step)
+  const pieces = await cityPieces(world, engine, plan, look, car)
   const acts = story(world, engine, plan, look, pieces)
   let game: Game | null = null
   inputs(world, car, acts, () => game)
