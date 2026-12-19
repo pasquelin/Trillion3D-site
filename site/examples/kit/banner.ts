@@ -1,4 +1,4 @@
-import { ANNOUNCEMENT_MS, type BannerMessage } from './bannerMessage.ts'
+import { ANNOUNCEMENT_MS, TOOLTIP_MAX_WIDTH, type BannerMessage } from './bannerMessage.ts'
 import { hideable, overlay } from './overlay.ts'
 import { isCapture } from './play.ts'
 import { waitingLine } from './waiting.ts'
@@ -7,15 +7,16 @@ import { exampleId, exampleWord } from './words.ts'
 /**
  * The banner of the example: the example's title, `<id>.title` in its words, and its line of what
  * to do, `<id>.banner` — a Content Examples stand's sign, then what it announces: a checkpoint, a
- * time, the microphone it listens to. A parked example adds the line naming the engine issue it
- * waits for (`waiting.ts`).
+ * time, the microphone it listens to. A parked example adds its link to the engine issue it waits
+ * for (`waiting.ts`).
  *
  * In the site's page of the example, which already shows its title (`banner=0`), the frame draws
  * nothing: it sends what it says to the page, which shows it in the tooltip of an "i" button
  * beside its title (`site/app/examples/ExampleInfo.tsx`). Alone, or in the sandbox, the frame
- * draws that button and the title in its top corner, the line in the button's tooltip: shown
- * while the mouse is over the button or the keyboard's focus on it; a click pins it, Escape
- * folds it. A real announcement (a title, or a line) shows it for a few seconds; emptied out
+ * draws that button and the title at its top centre — every corner belongs to the kit's cards —
+ * and the line in the button's tooltip: shown while the mouse is over the button or the
+ * keyboard's focus on it; a click pins it; Escape hides it until the mouse or the focus comes
+ * back. A real announcement (a title, or a line) shows it for a few seconds; emptied out
  * (`announce('')`), the banner falls back to the line of what to do. The page's show/hide of the
  * panels hides it too, and a page opened for a screenshot (`?capture`) never shows it.
  */
@@ -24,27 +25,27 @@ let tip: HTMLElement
 let button: HTMLButtonElement
 let heading: HTMLElement
 let text: HTMLElement
-let words: HTMLElement
 let spoken: HTMLElement
-let waiting = ''
+let waiting: BannerMessage['waiting']
 let timer: ReturnType<typeof setTimeout> | undefined
 /** What shows the tooltip beyond the mouse and the focus: a press of the button pinning it, an
  *  announcement for a few seconds; and what hides it under them: Escape, until the mouse or the
- *  focus leaves the button. */
+ *  focus comes back to the button. */
 const keep = { pinned: false, announcing: false, dismissed: false }
 
 /** Whether the page around the frame shows the banner itself: the site's page of an example.
  *  Read once, at the first announcement. */
 let pageShowsIt = false
 
-/** Shows the tooltip while a pin or an announcement holds it and it has words to show; hides it,
- *  even under the mouse or the focus, once dismissed. */
+/** Shows the tooltip while a pin or an announcement holds it; hides it, even under the mouse or
+ *  the focus, once dismissed or with no line to show. */
 function show() {
-  const open = (keep.pinned || keep.announcing) && (!!text.textContent || !!waiting)
-  const hidden = keep.dismissed && !open
+  const empty = !text.textContent
+  const open = (keep.pinned || keep.announcing) && !empty
+  const hidden = empty || (keep.dismissed && !open)
   tip.classList.toggle('tooltip-open', open)
   tip.classList.toggle('after:hidden', hidden)
-  words.classList.toggle('hidden', hidden)
+  text.classList.toggle('hidden', hidden)
   button.ariaPressed = String(keep.pinned)
 }
 
@@ -58,43 +59,44 @@ function liveRegion() {
   document.body.append(spoken)
 }
 
-/** The button and its tooltip, built once into the overlay and kept for every announcement. */
+/** The button, its tooltip and the title, built once into the overlay and kept for every
+ *  announcement. */
 function banner() {
   if (heading) return
   const card = document.createElement('div')
-  card.className = 'pointer-events-none absolute start-3 top-3 flex items-center gap-2'
+  card.className = 'pointer-events-none absolute inset-x-3 top-3 flex flex-col items-center gap-1'
+  // The tooltip hangs from the whole banner, centred in the frame: it never leaves the frame.
   tip = document.createElement('div')
-  tip.className = 'tooltip tooltip-bottom pointer-events-auto'
+  tip.className = 'tooltip tooltip-bottom pointer-events-auto flex items-center gap-2'
   button = document.createElement('button')
   button.type = 'button'
   button.className = 'btn btn-sm btn-circle btn-info font-serif italic'
   button.textContent = 'i'
-  // The tooltip starts at the button's start rather than centred on it: the button sits in the
-  // frame's corner, and a centred tooltip would leave the frame.
-  words = document.createElement('div')
-  words.id = 'example-banner-words'
-  words.role = 'tooltip'
-  words.className = 'tooltip-content max-w-xs text-start'
-  words.style.cssText = 'left:0;--tt-trans:0'
   text = document.createElement('span')
-  words.append(text)
-  if (waiting) {
-    const line = document.createElement('span')
-    line.className = 'block'
-    line.textContent = waiting
-    words.append(line)
-  }
-  tip.append(button, words)
-  button.setAttribute('aria-describedby', words.id)
+  text.id = 'example-banner-words'
+  text.role = 'tooltip'
+  text.className = 'tooltip-content text-start'
+  text.style.maxWidth = TOOLTIP_MAX_WIDTH
+  button.setAttribute('aria-describedby', text.id)
   heading = document.createElement('strong')
   heading.className = 'rounded-box bg-base-300/80 px-2 py-0.5 text-base'
-  card.append(tip, heading)
-  const undismiss = () => {
+  tip.append(button, heading, text)
+  card.append(tip)
+  if (waiting) {
+    const link = document.createElement('a')
+    link.className = 'link pointer-events-auto rounded-box bg-base-300/80 px-2 text-sm'
+    link.href = waiting.href
+    link.target = '_blank'
+    link.rel = 'noopener'
+    link.textContent = waiting.text
+    card.append(link)
+  }
+  const back = () => {
     keep.dismissed = false
     show()
   }
-  tip.addEventListener('pointerleave', undismiss)
-  button.addEventListener('blur', undismiss)
+  tip.addEventListener('pointerenter', back)
+  button.addEventListener('focus', back)
   button.addEventListener('click', () => {
     const shown = keep.pinned || keep.announcing
     keep.pinned = !shown
@@ -124,7 +126,7 @@ export function announce(title: string, line = '') {
   const key = `${shownTitle}\n${shownLine}`
   if (key === said) return
   if (said === undefined) {
-    waiting = waitingLine(exampleId())?.text ?? ''
+    waiting = waitingLine(exampleId())
     pageShowsIt = new URLSearchParams(location.search).get('banner') === '0'
     liveRegion()
   }
