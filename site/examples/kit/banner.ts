@@ -1,137 +1,55 @@
+import { ANNOUNCEMENT_MS, type BannerMessage } from './bannerMessage.ts'
 import { hideable, overlay } from './overlay.ts'
 import { isCapture } from './play.ts'
 import { waitingLine } from './waiting.ts'
 import { exampleId, exampleWord } from './words.ts'
 
 /**
- * The banner over the example, drawn by the example itself at the top of its frame: a small
- * round "i" button beside the example's title, `<id>.title` in its words. The line of what to do,
- * `<id>.banner` — a Content Examples stand's sign, then what it announces: a checkpoint, a time,
- * the microphone it listens to — shows in a card under the button while the mouse is over
- * them; a click, a tap or a key on the button pins it open or folds it; Escape folds it. A real
- * announcement (a title, or a line) opens the card for a few seconds; emptied out
- * (`announce('')`), the banner falls back to the line of what to do.
- * An example parked until the engine draws it keeps, under whatever the banner says, a line
- * naming the engine issue it waits for, linked to it (`waiting.ts`). The page's show/hide of the
+ * The banner of the example: the example's title, `<id>.title` in its words, and its line of what
+ * to do, `<id>.banner` — a Content Examples stand's sign, then what it announces: a checkpoint, a
+ * time, the microphone it listens to. A parked example adds the line naming the engine issue it
+ * waits for (`waiting.ts`).
+ *
+ * In the site's page of the example, which already shows its title (`banner=0`), the frame draws
+ * nothing: it sends what it says to the page, which shows it in the tooltip of an "i" button
+ * beside its title (`site/app/examples/ExampleInfo.tsx`). Alone, or in the sandbox, the frame
+ * draws that button and the title in its top corner, the line in the button's tooltip: shown
+ * while the mouse is over the button or the keyboard's focus on it; a click pins it, Escape
+ * folds it. A real announcement (a title, or a line) shows it for a few seconds; emptied out
+ * (`announce('')`), the banner falls back to the line of what to do. The page's show/hide of the
  * panels hides it too, and a page opened for a screenshot (`?capture`) never shows it.
  */
-/** How long an announcement keeps the card open. */
-const ANNOUNCEMENT_MS = 5000
-/** How long the mouse may cross the empty space between the button and the card. */
-const CROSSING_MS = 250
 let said: string | undefined
-let card: HTMLElement | undefined
+let tip: HTMLElement
 let button: HTMLButtonElement
 let heading: HTMLElement
 let text: HTMLElement
-let details: HTMLElement
+let words: HTMLElement
 let spoken: HTMLElement
-let waits = false
+let waiting = ''
 let timer: ReturnType<typeof setTimeout> | undefined
-let leaving: ReturnType<typeof setTimeout> | undefined
-/** What keeps the card open: the mouse over the button or the card, the keyboard's focus in the
- *  card, a press of the button (a click, a tap, a key) pinning it, an announcement for a few
- *  seconds. */
-const keep = { hover: new Set<HTMLElement>(), focus: false, pinned: false, announcing: false }
+/** What shows the tooltip beyond the mouse and the focus: a press of the button pinning it, an
+ *  announcement for a few seconds; and what hides it under them: Escape, until the mouse or the
+ *  focus leaves the button. */
+const keep = { pinned: false, announcing: false, dismissed: false }
 
-/** Whether the card has words to show: a line, or the line naming the issue it waits for. */
-const hasWords = () => !!text.textContent || waits
+/** Whether the page around the frame shows the banner itself: the site's page of an example. */
+const pageShowsIt = () => new URLSearchParams(location.search).get('banner') === '0'
 
-/** Opens the card while something keeps it open and it has words to show; tells the button. */
+/** Shows the tooltip while a pin or an announcement holds it and it has words to show; hides it,
+ *  even under the mouse or the focus, once dismissed. */
 function show() {
-  const open = (keep.hover.size > 0 || keep.focus || keep.pinned || keep.announcing) && hasWords()
-  details.hidden = !open
-  button.ariaExpanded = String(open)
+  const open = (keep.pinned || keep.announcing) && (!!text.textContent || !!waiting)
+  const hidden = keep.dismissed && !open
+  tip.classList.toggle('tooltip-open', open)
+  tip.classList.toggle('after:hidden', hidden)
+  words.classList.toggle('hidden', hidden)
+  button.ariaPressed = String(keep.pinned)
 }
 
-/** The mouse over `part` keeps the card open; a touch's pointer leaves no hover behind. */
-function hovers(part: HTMLElement) {
-  part.addEventListener('pointerenter', (event) => {
-    if (event.pointerType !== 'mouse') return
-    clearTimeout(leaving)
-    keep.hover.add(part)
-    show()
-  })
-  // A moment's grace, so the mouse can cross, even on a slant, to the other part.
-  part.addEventListener('pointerleave', () => {
-    keep.hover.delete(part)
-    clearTimeout(leaving)
-    leaving = setTimeout(show, CROSSING_MS)
-  })
-}
-
-/** The banner's card, built once into the overlay and kept for every announcement. */
-function banner() {
-  if (card) return
-  card = document.createElement('div')
-  card.className = 'pointer-events-none absolute inset-x-3 top-3 flex flex-col items-center'
-  const head = document.createElement('div')
-  head.className =
-    'pointer-events-auto flex items-center gap-2 rounded-box bg-base-300/80 py-1 ps-1 pe-3'
-  button = document.createElement('button')
-  button.type = 'button'
-  button.className = 'btn btn-sm btn-circle btn-info font-serif italic'
-  button.textContent = 'i'
-  heading = document.createElement('strong')
-  heading.className = 'text-base'
-  head.append(button, heading)
-  // The card's top padding fills the gap under the button: the mouse crosses it still hovering.
-  details = document.createElement('div')
-  details.id = 'example-banner-words'
-  details.className = 'pointer-events-auto max-w-md pt-1'
-  const words = document.createElement('div')
-  words.className = 'alert alert-soft alert-info py-2 text-sm'
-  text = document.createElement('span')
-  const line = document.createElement('p')
-  line.append(text)
-  const waiting = waitingLine(exampleId())
-  if (waiting) {
-    waits = true
-    const link = document.createElement('a')
-    link.className = 'link block'
-    link.href = waiting.href
-    link.target = '_blank'
-    link.rel = 'noopener'
-    link.textContent = waiting.text
-    line.append(link)
-  }
-  words.append(line)
-  details.append(words)
-  button.setAttribute('aria-controls', details.id)
-  hovers(head)
-  hovers(details)
-  // A press folds a card open by a pin or an announcement, and pins one closed or only hovered.
-  const fold = () => {
-    // The focus in the card goes back to the button before the card hides it.
-    if (details.contains(document.activeElement)) button.focus()
-    keep.focus = keep.pinned = keep.announcing = false
-    keep.hover.clear()
-    show()
-  }
-  // Only the keyboard's focus holds the card: a mouse click on its link leaves with the mouse.
-  details.addEventListener('focusin', (event) => {
-    keep.focus = (event.target as Element).matches(':focus-visible')
-    show()
-  })
-  details.addEventListener('focusout', (event) => {
-    keep.focus = details.contains(event.relatedTarget as Node | null)
-    show()
-  })
-  button.addEventListener('click', () => {
-    const held = keep.pinned || keep.announcing || keep.hover.size === 0
-    if (!details.hidden && held) return fold()
-    keep.pinned = hasWords()
-    show()
-  })
-  // Escape folds an open card wherever the focus is; the example keeps its own use of the key.
-  document.addEventListener('keydown', (event) => {
-    if (event.key === 'Escape' && !details.hidden) fold()
-  })
-  card.append(head, details)
-  hideable(card)
-  overlay().append(card)
-  // A screen reader hears every announcement here: in the page from the start, outside the
-  // overlay that stays hidden until its stylesheet arrives, and drawn nowhere.
+/** The live region a screen reader hears every announcement in: in the page from the start,
+ *  outside the overlay that stays hidden until its stylesheet arrives, and drawn nowhere. */
+function liveRegion() {
   spoken = document.createElement('span')
   spoken.role = 'status'
   spoken.style.cssText =
@@ -139,34 +57,101 @@ function banner() {
   document.body.append(spoken)
 }
 
-/** Shows `title` beside the "i" button, and `line` in the card under it; both empty, the
- *  example's own title and line of what to do take their place. A repeat of what it already
- *  shows changes nothing. A title or a line, unlike that fall back, opens the card for a moment. */
+/** The button and its tooltip, built once into the overlay and kept for every announcement. */
+function banner() {
+  if (heading) return
+  const card = document.createElement('div')
+  card.className = 'pointer-events-none absolute start-3 top-3 flex items-center gap-2'
+  tip = document.createElement('div')
+  tip.className = 'tooltip tooltip-bottom pointer-events-auto'
+  button = document.createElement('button')
+  button.type = 'button'
+  button.className = 'btn btn-sm btn-circle btn-info font-serif italic'
+  button.textContent = 'i'
+  // The tooltip starts at the button's start rather than centred on it: the button sits in the
+  // frame's corner, and a centred tooltip would leave the frame.
+  words = document.createElement('div')
+  words.id = 'example-banner-words'
+  words.role = 'tooltip'
+  words.className = 'tooltip-content max-w-xs text-start'
+  words.style.cssText = 'left:0;--tt-trans:0'
+  text = document.createElement('span')
+  words.append(text)
+  if (waiting) {
+    const line = document.createElement('span')
+    line.className = 'block'
+    line.textContent = waiting
+    words.append(line)
+  }
+  tip.append(button, words)
+  button.setAttribute('aria-describedby', words.id)
+  heading = document.createElement('strong')
+  heading.className = 'rounded-box bg-base-300/80 px-2 py-0.5 text-base'
+  card.append(tip, heading)
+  const undismiss = () => {
+    keep.dismissed = false
+    show()
+  }
+  tip.addEventListener('pointerleave', undismiss)
+  button.addEventListener('blur', undismiss)
+  button.addEventListener('click', () => {
+    const shown = keep.pinned || keep.announcing
+    keep.pinned = !shown
+    keep.announcing = false
+    keep.dismissed = shown
+    show()
+  })
+  // Escape hides the tooltip wherever the focus is; the example keeps its own use of the key.
+  document.addEventListener('keydown', (event) => {
+    if (event.key !== 'Escape') return
+    keep.pinned = keep.announcing = false
+    keep.dismissed = true
+    show()
+  })
+  hideable(card)
+  overlay().append(card)
+}
+
+/** Shows `title` beside the "i" button, and `line` in its tooltip; both empty, the example's own
+ *  title and line of what to do take their place. A repeat of what it already shows changes
+ *  nothing. A title or a line, unlike that fall back, shows the tooltip for a moment. */
 export function announce(title: string, line = '') {
-  const backToWhatToDo = !title && !line
-  const shownTitle = backToWhatToDo ? exampleWord('', 'title') : title
-  const shownLine = backToWhatToDo ? exampleWord('', 'banner') : line
+  const announced = !!title || !!line
+  const shownTitle = announced ? title : exampleWord('', 'title')
+  const shownLine = announced ? line : exampleWord('', 'banner')
   if (!globalThis.document || isCapture(document)) return
-  banner()
   const key = `${shownTitle}\n${shownLine}`
   if (key === said) return
+  if (said === undefined) {
+    waiting = waitingLine(exampleId())?.text ?? ''
+    liveRegion()
+  }
   said = key
+  // Spoken a task later, so a live region just put in the page still reads it as a change.
+  setTimeout(() => (spoken.textContent = [shownTitle, shownLine].filter(Boolean).join('. ')))
+  if (pageShowsIt()) {
+    const message: BannerMessage = {
+      type: 'trillion3d:banner',
+      title: shownTitle,
+      line: shownLine,
+      waiting,
+      announced,
+    }
+    return parent.postMessage(message, location.origin)
+  }
+  banner()
   heading.textContent = shownTitle
   heading.hidden = !shownTitle
   button.ariaLabel = shownTitle || 'i'
   text.textContent = shownLine
   clearTimeout(timer)
-  keep.announcing = !backToWhatToDo
+  keep.announcing = announced
   show()
-  // Spoken a task later, so a live region just put in the page still reads it as a change.
-  timer = setTimeout(() => {
-    spoken.textContent = [shownTitle, shownLine].filter(Boolean).join('. ')
-    if (!keep.announcing) return
+  if (announced)
     timer = setTimeout(() => {
       keep.announcing = false
       show()
     }, ANNOUNCEMENT_MS)
-  })
 }
 
 /** Shows the example's title and line of what to do, once its words are read. */
