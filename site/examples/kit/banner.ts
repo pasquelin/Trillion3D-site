@@ -108,8 +108,13 @@ function banner() {
     keep.hover.clear()
     show()
   }
-  details.addEventListener('focusin', () => (keep.focus = true))
+  // Only the keyboard's focus holds the card: a mouse click on its link leaves with the mouse.
+  details.addEventListener('focusin', (event) => {
+    keep.focus = (event.target as Element).matches(':focus-visible')
+  })
   details.addEventListener('focusout', (event) => {
+    // The window losing the focus (a new tab, another app) keeps it on the link for its return.
+    if (!event.relatedTarget && !document.hasFocus()) return
     keep.focus = details.contains(event.relatedTarget as Node | null)
     show()
   })
