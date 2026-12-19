@@ -256,7 +256,7 @@ export function ExampleView({
             >
               {title}
             </h1>
-            <ExampleInfo title={title} label={t('examplePage.whatToDo')} />
+            <ExampleInfo label={t('examplePage.whatToDo')} />
           </div>
           {tabs.bar}
         </div>
