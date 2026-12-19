@@ -16,7 +16,9 @@ export function createDocsServer(
     mounts: [{ prefix: '/', dir: root }],
     compress: isCacheObject,
     headers: {
-      'Cache-Control': 'no-store',
+      // Kept, but asked again each time (`etag`, `static-server.ts`): a rebuilt file is never
+      // read stale, and an example's frame reads the modules its page preloaded from the cache.
+      'Cache-Control': 'no-cache',
       // Cross-origin isolation, as the published site answers (checked by the deploy, site.yml):
       // `SharedArrayBuffer` for the physics. `credentialless` still lets the consent panel and its
       // analytics load.
