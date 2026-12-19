@@ -3,7 +3,7 @@
 // each with the day its content last changed.
 import assert from 'node:assert/strict'
 import { existsSync, statSync } from 'node:fs'
-import { mkdtemp, readdir, readFile, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, relative } from 'node:path'
 import test from 'node:test'
@@ -12,6 +12,7 @@ import type { Metafile } from 'esbuild'
 import {
   contentHash,
   datedOf,
+  frameModules,
   isThin,
   LASTMOD_FILE,
   metaFaults,
@@ -382,6 +383,36 @@ test('the portal preloads every module it imports before it runs, none it import
     'chunk-A.js',
     'chunk-B.js',
   ])
+})
+
+test("an example's page preloads the runtime modules its frame imports statically, none on demand", async () => {
+  const built = await mkdtemp(join(tmpdir(), 'trillion3d-frame-'))
+  try {
+    await mkdir(join(built, 'runtime'))
+    const modules = {
+      'engine.js': 'import{a}from"./core-A.js";export{a};',
+      'core-A.js': 'const f=()=>import("./family-B.js");export const a=1;',
+      'family-B.js': 'export const b=2;',
+      'kit.js': 'import"./chunk-C.js";import{a}from"./engine.js";export const k=a;',
+      'chunk-C.js': 'export const c=3;',
+      'chase.js': 'import"./engine.js";',
+    }
+    for (const [name, code] of Object.entries(modules))
+      await writeFile(join(built, 'runtime', name), code)
+    const source = `<script type="module">
+      import { createWorld } from '../runtime/engine.js';
+      import { controls } from '../runtime/kit.js';
+      import { gone } from '../runtime/missing.js';
+    </script>`
+    assert.deepEqual(await frameModules(built, source), [
+      'engine.js',
+      'core-A.js',
+      'kit.js',
+      'chunk-C.js',
+    ])
+  } finally {
+    await rm(built, { recursive: true, force: true })
+  }
 })
 
 test('a page drawn by the build holds its words and its title for the head alone', async () => {
