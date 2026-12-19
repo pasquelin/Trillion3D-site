@@ -5,6 +5,10 @@
  */
 let layer: HTMLElement | undefined
 
+/** The layer's stacking order: above the page's own layers, but one step under the consent panel
+ *  of www.pasquelin.com (`z-index:2147483000`), which no veil or menu of an example may cover. */
+export const OVERLAY_Z_INDEX = 2147482999
+
 /** The shadow layer's container, created on first use; the controls panel is appended to it. */
 export function overlay(): HTMLElement {
   if (layer) return layer
@@ -12,8 +16,7 @@ export function overlay(): HTMLElement {
   host.dataset.exampleOverlay = ''
   // Hidden until the stylesheet arrives, so no unstyled panel flashes over the render. Above the
   // page's own layers: a view the page adds after it, positioned, would otherwise paint over it.
-  host.style.cssText =
-    'position:fixed;inset:0;z-index:2147483647;pointer-events:none;visibility:hidden'
+  host.style.cssText = `position:fixed;inset:0;z-index:${OVERLAY_Z_INDEX};pointer-events:none;visibility:hidden`
   const root = host.attachShadow({ mode: 'open' })
   const sheet = document.createElement('link')
   sheet.rel = 'stylesheet'
