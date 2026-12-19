@@ -66,14 +66,16 @@ export function ExampleInfo({ label }: { label: string }) {
   }
   const open = pinned || announcing
   useLayoutEffect(place, [said, open, dismissed])
+  // A turned phone or a resized window moves the button: the tooltip follows.
+  useEffect(() => {
+    addEventListener('resize', place)
+    return () => removeEventListener('resize', place)
+  })
   if (!said) return null
   // The example's title is already the page's: only an announcement's own (a character taken
   // over, a checkpoint) heads the tooltip.
   const named = said.announced ? said.title : ''
-  const back = () => {
-    setDismissed(false)
-    place()
-  }
+  const back = () => setDismissed(false)
   const link = said.waiting && (
     <a className="link text-sm" href={said.waiting.href} target="_blank" rel="noopener">
       {said.waiting.text}
