@@ -70,7 +70,7 @@ export function ExampleInfo({ label }: { label: string }) {
   useEffect(() => {
     addEventListener('resize', place)
     return () => removeEventListener('resize', place)
-  })
+  }, [])
   if (!said) return null
   // The example's title is already the page's: only an announcement's own (a character taken
   // over, a checkpoint) heads the tooltip.
