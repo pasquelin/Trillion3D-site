@@ -30,8 +30,8 @@ let waits = false
 let timer: ReturnType<typeof setTimeout> | undefined
 let leaving: ReturnType<typeof setTimeout> | undefined
 /** What keeps the card open: the mouse over the button or the card, the keyboard's focus in the
- *  card, a press of the button (a
- *  click, a tap, a key) pinning it, an announcement for a few seconds. */
+ *  card, a press of the button (a click, a tap, a key) pinning it, an announcement for a few
+ *  seconds. */
 const keep = { hover: new Set<HTMLElement>(), focus: false, pinned: false, announcing: false }
 
 /** Whether the card has words to show: a line, or the line naming the issue it waits for. */
