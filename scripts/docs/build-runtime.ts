@@ -15,7 +15,12 @@ import { build, transform, type BuildOptions, type Metafile, type Plugin } from 
 import { existsSync, realpathSync } from 'node:fs'
 import { copyFile, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { basename, dirname, relative, resolve } from 'node:path'
-import { filledChunkNames, hostedBuild, RESOURCES } from '#engine/scripts/build/build-bundle.ts'
+import {
+  filledChunkNames,
+  hostedBuild,
+  preloadManifest,
+  RESOURCES,
+} from '#engine/scripts/build/build-bundle.ts'
 import {
   CHUNK_PREFIX,
   chunkPlaceholders,
@@ -183,7 +188,8 @@ function importedNames(source: string) {
 }
 
 /** The engine's core and its families' chunks at `outdir`, each family's chunk named in the core's
- *  table (`FAMILY_CHUNKS_DEFINE`) as the engine's build names it (`filledChunkNames`). */
+ *  table (`FAMILY_CHUNKS_DEFINE`) as the engine's build names it (`filledChunkNames`); beside the
+ *  core, the engine's list of the files a page fetches before it runs (`preloadManifest`). */
 async function buildEngine(root: string, outdir: string) {
   const options = {
     ...COMMON,
@@ -198,6 +204,7 @@ async function buildEngine(root: string, outdir: string) {
   // The modules several families share beside the core go into the core: a page fetches the core
   // and the chunks of its families alone.
   const {
+    preload,
     result: { metafile },
   } = await hostedBuild(
     options,
@@ -224,6 +231,10 @@ async function buildEngine(root: string, outdir: string) {
     if (file.endsWith('.js')) await writeFile(file, chunks.text(await readFile(file, 'utf8')))
   const unwritten = chunks.unwritten()
   if (unwritten.length) throw new Error(`no table of the engine names ${unwritten.join(', ')}`)
+  await writeFile(
+    resolve(outdir, preloadManifest(basename(ENGINE_MODULE))),
+    `${JSON.stringify(preload)}\n`,
+  )
   return metafile
 }
 
