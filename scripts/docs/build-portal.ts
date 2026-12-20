@@ -2,6 +2,7 @@ import { build, type Metafile } from 'esbuild'
 import { existsSync } from 'node:fs'
 import { readdir, writeFile } from 'node:fs/promises'
 import { basename, resolve } from 'node:path'
+import { staticClosure } from '#engine/scripts/build/bundle-fold.ts'
 import { externalEngine, PROGRAM_TEXT } from './external-engine.ts'
 import { inlineModules } from './inline-modules.ts'
 
@@ -10,19 +11,9 @@ import { inlineModules } from './inline-modules.ts'
 export const PORTAL_PRELOAD = 'portal.preload.json'
 
 /** `entry` and every output it imports statically, at any depth, by their file names: what the
- *  browser fetches before `entry` runs. A chunk imported on demand (`import()`) is left to the
- *  page that asks for it. */
-export function staticClosure(outputs: Metafile['outputs'], entry: string): string[] {
-  const seen = new Set<string>()
-  const visit = (path: string) => {
-    if (seen.has(path) || !outputs[path]) return
-    seen.add(path)
-    for (const { path: imported, kind } of outputs[path].imports)
-      if (kind === 'import-statement') visit(imported)
-  }
-  visit(entry)
-  return [...seen].map((path) => basename(path))
-}
+ *  browser fetches before `entry` runs (the engine's `staticClosure`). */
+export const portalPreload = (outputs: Metafile['outputs'], entry: string) =>
+  staticClosure(outputs, entry).map((path) => basename(path))
 
 /**
  * Bundles the React portal, `site/app/main.tsx`, as `portal.js` in `outdir`, with the areas the
@@ -59,6 +50,6 @@ export async function buildPortal(root: string, outdir: string) {
   const entry = Object.keys(metafile.outputs).find((path) => basename(path) === 'portal.js')!
   await writeFile(
     resolve(outdir, PORTAL_PRELOAD),
-    `${JSON.stringify(staticClosure(metafile.outputs, entry))}\n`,
+    `${JSON.stringify(portalPreload(metafile.outputs, entry))}\n`,
   )
 }
