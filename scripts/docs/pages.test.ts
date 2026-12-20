@@ -21,7 +21,7 @@ import {
   sitemapOf,
   writePages,
 } from './pages.ts'
-import { staticClosure } from './build-portal.ts'
+import { portalPreload } from './build-portal.ts'
 import { loadReactComponents } from './render-react.ts'
 import { LANGUAGES } from '../../site/content/i18n/dictionary.ts'
 import type { PortalEntry } from '../../site/content/model.ts'
@@ -378,7 +378,7 @@ test('the portal preloads every module it imports before it runs, none it import
     'dist/runtime/chunk-L.js': output([['dist/runtime/chunk-C.js', 'import-statement']]),
     'dist/runtime/chunk-C.js': output([]),
   } as unknown as Metafile['outputs']
-  assert.deepEqual(staticClosure(outputs, 'dist/runtime/portal.js'), [
+  assert.deepEqual(portalPreload(outputs, 'dist/runtime/portal.js'), [
     'portal.js',
     'chunk-A.js',
     'chunk-B.js',
@@ -389,9 +389,13 @@ test("an example's page preloads the runtime modules its frame imports staticall
   const built = await mkdtemp(join(tmpdir(), 'trillion3d-frame-'))
   try {
     await mkdir(join(built, 'runtime'))
+    // The engine's files are the engine's list (`preloadManifest`), never read from its code:
+    // `engine.js` here imports a file its list leaves out, which the page must not preload.
     const modules = {
-      'engine.js': 'import{a}from"./core-A.js";export{a};',
+      'engine.js': 'import{a}from"./core-A.js";import"./unlisted.js";export{a};',
+      'engine.js.preload.json': '["engine.js","core-A.js"]',
       'core-A.js': 'const f=()=>import("./family-B.js");export const a=1;',
+      'unlisted.js': 'export const u=0;',
       'family-B.js': 'export const b=2;',
       'kit.js': 'import"./chunk-C.js";import{a}from"./engine.js";export const k=a;',
       'chunk-C.js': 'export const c=3;',

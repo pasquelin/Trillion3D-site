@@ -12,12 +12,13 @@ import { once } from 'node:events'
 import { existsSync, statSync } from 'node:fs'
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { availableParallelism, totalmem } from 'node:os'
-import { dirname, resolve } from 'node:path'
+import { basename, dirname, resolve } from 'node:path'
 import { isMainThread, parentPort, Worker, workerData } from 'node:worker_threads'
 import { loadReactComponents } from './render-react.ts'
 import { clampLowWins } from '#engine/packages/math/src/scalar/reals.ts'
 import { withMeasurement } from './measurement.ts'
 import { PORTAL_PRELOAD } from './build-portal.ts'
+import { preloadManifest } from '#engine/scripts/build/build-bundle.ts'
 import { LANGUAGES } from '../../site/content/i18n/dictionary.ts'
 import { entryRest } from '../../site/content/model.ts'
 import type { PortalEntry } from '../../site/content/model.ts'
@@ -831,19 +832,31 @@ function staticImportsOf(path: string) {
   return imports
 }
 
+/** The files a module the runtime's build wrote, `path`, has the page fetch before it runs, by its
+ *  own list beside it (`preloadManifest`) when its build wrote one, the engine's: itself first. */
+async function listedPreload(path: string): Promise<string[] | undefined> {
+  const list = resolve(dirname(path), preloadManifest(basename(path)))
+  return existsSync(list) ? JSON.parse(await readFile(list, 'utf8')) : undefined
+}
+
 /** The runtime modules an example's frame fetches before its code runs: those its page imports
- *  (`../runtime/<name>.js`) and theirs statically, at any depth — the engine's module, its core,
- *  the kit and its chunks. Its portal page preloads them with its own, so they download from the
- *  page's first bytes rather than once the portal has made the frame; the frame, a page of the
- *  same site, takes them from the browser's cache. */
+ *  (`../runtime/<name>.js`) and theirs statically, at any depth — the engine's module and its core
+ *  by the engine's own list (`listedPreload`), the kit and its chunks read here. Its portal page
+ *  preloads them with its own, so they download from the page's first bytes rather than once the
+ *  portal has made the frame; the frame, a page of the same site, takes them from the browser's
+ *  cache. */
 export async function frameModules(out: string, source: string): Promise<string[]> {
   const runtime = resolve(out, 'runtime')
   const seen = new Set<string>()
   const visit = async (file: string): Promise<void> => {
     const path = resolve(runtime, file)
     if (seen.has(file) || !existsSync(path)) return
-    seen.add(file)
-    for (const imported of await staticImportsOf(path)) await visit(imported)
+    const listed = await listedPreload(path)
+    if (listed) for (const one of listed) seen.add(one)
+    else {
+      seen.add(file)
+      for (const imported of await staticImportsOf(path)) await visit(imported)
+    }
   }
   for (const [, file] of source.matchAll(RUNTIME_IMPORT)) await visit(file!)
   return [...seen]
