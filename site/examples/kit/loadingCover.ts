@@ -16,8 +16,8 @@ import { exampleWord, fill, loadingWords } from './words.ts'
  * engine's English. It counts no time: it lifts when the world's opening is over, and says a fault
  * for as long as it stands. While it hides the canvas before the page's world is
  * whole, the world draws no image (`hold`). Opened for a capture (`?capture`), it draws
- * nothing but runs all the same, and says the opening is over on the document's element:
- * `data-first-view="shown"`.
+ * nothing but runs all the same, and says on the document's element its line
+ * (`data-cover-line`) and that the opening is over (`data-first-view="shown"`).
  */
 
 /** How long the cover takes to fade out, ms: its style's transition. */
@@ -114,6 +114,9 @@ export function loadingCover({ art }: CoverSpec) {
     share.textContent = percent.format(loading.progress)
     const said = loadingLine(loading, loadingWords())
     if (said) line.textContent = said
+    // A capture's cover is drawn nowhere: its line is said on the document, which the capture
+    // reads when the opening never ends (`coastal-city-key-art.ts`).
+    if (capture) document.documentElement.dataset.coverLine = line.textContent ?? ''
   }
   return {
     /** Follows `world`'s loading on the cover, and has it draw no image until `ready`
