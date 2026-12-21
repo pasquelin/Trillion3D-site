@@ -107,13 +107,19 @@ export function loadingCover({ art }: CoverSpec) {
   })
   let release: (() => void) | null = null,
     unheard: (() => void) | null = null
+  /** Whether the line says a fault: an empty word after it clears it. */
+  let faultSaid = false
   /** Says where `loading` stands: the bar and the share at its progress, the line at its step. */
   const show = (loading: Engine.WorldLoading) => {
     bar.style.width = `${loading.progress * 100}%`
     track.setAttribute('aria-valuenow', String(Math.round(loading.progress * 100)))
     share.textContent = percent.format(loading.progress)
     const said = loadingLine(loading, loadingWords())
-    line.textContent = said
+    // A fault said goes once it is gone; the last step said stays through the fade the end of the
+    // opening starts, when the world says nothing more.
+    if (said) line.textContent = said
+    else if (faultSaid) line.textContent = ''
+    faultSaid = loading.fault !== null
     // A capture's cover is drawn nowhere: its line is said on the document, which the capture
     // reads when the opening never ends (`coastal-city-key-art.ts`).
     if (capture) document.documentElement.dataset.coverLine = said
