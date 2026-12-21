@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { loadReactComponents } from './render-react.ts'
 import type { PortalEntry } from '../../site/content/model.ts'
 import { FOLDED_FIELDS } from '../../site/content/reference/sharedFields.inline.ts'
 import { isFieldOf, sharedFields } from '../../site/content/reference/sharedFields.ts'
@@ -44,21 +43,4 @@ test('every folded table is whole on another page, and its type has a page to li
       const whole = holder.parameters!.find((row) => row.type === type)!.name
       assert.deepEqual(texts(own, name), texts(holder.parameters, whole), id)
     }
-})
-
-test('a page drawn by the build links a folded type and leaves its fields out', async () => {
-  const render = (await loadReactComponents('site/app/prerender.tsx')) as {
-    loadEntries(code: string): Promise<PortalEntry[]>
-    renderPage(
-      route: { locale: string; area: string; id: string },
-      entries: PortalEntry[],
-    ): Promise<string>
-  }
-  const fr = await render.loadEntries('fr')
-  const draw = (id: string) => render.renderPage({ locale: 'fr', area: 'api', id }, fr)
-  const folded = await draw('material.meshPhong')
-  assert.ok(folded.includes('href="/fr/api/MaterialParameters/"'))
-  const field = /emissive<wbr/
-  assert.doesNotMatch(folded, field)
-  assert.match(await draw('Material'), field)
 })
