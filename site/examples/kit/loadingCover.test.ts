@@ -58,11 +58,15 @@ test('the opening is over at its first image shown, at once if it already was', 
   assert.equal(world.hooks.size, 0)
 })
 
-test('a fault ends the wait for the opening, the fault told', async () => {
+test('a fault does not end the wait: the opening is over once a frame or a new opening clears it', async () => {
   const world = toldWorld(loading({}))
-  const waited = opened(world)
+  let over: Engine.WorldLoading | null = null
+  const waited = opened(world).then((state) => (over = state))
   const fault = { code: 'deviceLost', message: 'The device was lost' }
   world.tell(loading({ fault, waiting: false, step: null }))
-  assert.deepEqual((await waited).fault, fault)
-  assert.equal(world.hooks.size, 0)
+  await Promise.resolve()
+  assert.equal(over, null, 'a fault stands: still waiting')
+  world.tell(loading({ progress: 1, opening: false, waiting: false, step: null }))
+  assert.equal((await waited).fault, null)
+  assert.equal(world.hooks.size, 0, 'no listener left behind')
 })
