@@ -111,3 +111,14 @@ test("for a capture, the cover's line is said on the document, where the capture
   assert.equal(document.documentElement.dataset.coverLine, 'Loading the pages of the view')
   void cover.lift()
 })
+
+test('a fault gone, a state with nothing to say empties the line: no fault stays said after it', () => {
+  const fault = { code: 'deviceLost', message: 'The device was lost' }
+  const world = Object.assign(toldWorld(loading({ fault, waiting: false })), { drawing: true })
+  const cover = loadingCover({ art: 'key-art.webp' })
+  cover.hold(world)
+  assert.equal(document.documentElement.dataset.coverLine, 'The device was lost (deviceLost)')
+  world.tell(loading({ step: null, words: '' }))
+  assert.equal(document.documentElement.dataset.coverLine, '')
+  void cover.lift()
+})
