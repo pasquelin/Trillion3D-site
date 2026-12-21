@@ -113,10 +113,10 @@ export function loadingCover({ art }: CoverSpec) {
     track.setAttribute('aria-valuenow', String(Math.round(loading.progress * 100)))
     share.textContent = percent.format(loading.progress)
     const said = loadingLine(loading, loadingWords())
-    if (said) line.textContent = said
+    line.textContent = said
     // A capture's cover is drawn nowhere: its line is said on the document, which the capture
     // reads when the opening never ends (`coastal-city-key-art.ts`).
-    if (capture) document.documentElement.dataset.coverLine = line.textContent ?? ''
+    if (capture) document.documentElement.dataset.coverLine = said
   }
   return {
     /** Follows `world`'s loading on the cover, and has it draw no image until `ready`
