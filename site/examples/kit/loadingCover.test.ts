@@ -6,8 +6,6 @@ import { loadingCover, loadingLine, opened } from './loadingCover.ts'
 
 // A capture's page (`?capture`): the cover runs all the same, drawn nowhere.
 installBrowser({ width: 640, height: 360, ratio: 1 }, 'file:///example.html?capture', [], [])
-// The bench's document has no address of its own: the cover reads the capture from it.
-Object.assign(document, { location })
 
 /** Where a world's opening stands, as `world.loading` says it. */
 const loading = (fields: Partial<Engine.WorldLoading>): Engine.WorldLoading => ({
