@@ -52,10 +52,9 @@ function holdDrawing(world: Pick<Engine.World, 'maxFrameRate'>) {
 export const opened = (world: Pick<Engine.World, 'loading' | 'onLoading'>) =>
   new Promise<Engine.WorldLoading>((done) => {
     const over = (state: Engine.WorldLoading) => {
-      if (state.opening && !state.fault) return false
+      if (state.opening && !state.fault) return
       unheard()
       done(state)
-      return true
     }
     const unheard = world.onLoading(over)
     over(world.loading)
