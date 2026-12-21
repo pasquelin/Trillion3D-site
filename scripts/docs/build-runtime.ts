@@ -11,10 +11,10 @@
  * host imports only the engine's own module. The engine names no rendering library, and the build
  * proves it on its own product: a runtime file that folds in a module of one is refused.
  */
-import { build, transform, type BuildOptions, type Metafile, type Plugin } from 'esbuild'
+import { build, type BuildOptions, type Metafile, type Plugin } from 'esbuild'
 import { existsSync, realpathSync } from 'node:fs'
 import { copyFile, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
-import { basename, dirname, relative, resolve } from 'node:path'
+import { basename, resolve } from 'node:path'
 import {
   filledChunkNames,
   hostedBuild,
@@ -26,9 +26,7 @@ import {
   chunkPlaceholders,
   FAMILY_CHUNKS_DEFINE,
   FAMILY_MODULES,
-  foldDynamicImports,
-  hoistedInto,
-  linkedToCore,
+  sourceFoldPlugin,
 } from '#engine/scripts/build/bundle-fold.ts'
 import { BUILT_RESOURCES } from '#engine/scripts/build/built-resources.ts'
 import { WORKERS } from '#engine/scripts/build/workers.ts'
@@ -105,53 +103,6 @@ const FAMILY_SOURCES = new Map(
     .map((path) => [sourceOf(path), path]),
 )
 
-/** A dynamic import, as `foldDynamicImports` finds them. */
-const DYNAMIC_IMPORT = /\bimport\(/
-
-/**
- * The engine's bundle folding (`foldPlugin`, `bundle-fold.ts`) on its sources rather than its built
- * modules: every dynamic import of an engine module but a family's folded into the module, its
- * types stripped first (a type may name a module by `import('…')`); the core's entry, `entry`
- * under `root`, and each family linked to the core (`linkedToCore`), so that the code they share
- * with the core is the core's. The modules of `hoisted`, which several families share beside the
- * core (`hostedBuild`), are the core's too: imported by its entry, each namespace kept by one
- * export (`hoistedInto`), never a chunk per set of families that reach them.
- */
-function engineFold(root: string, entry: string, hoisted: readonly string[] = []): Plugin {
-  const core = resolve(root, entry)
-  const link = /import "([^"]+)"/.exec(linkedToCore(''))![1]
-  return {
-    name: 'engine-fold',
-    setup(bundler) {
-      bundler.onResolve({ filter: new RegExp(`^${link}$`) }, () => ({
-        path: link,
-        namespace: link,
-      }))
-      bundler.onLoad({ filter: /.*/, namespace: link }, () => ({
-        contents: `export * from ${JSON.stringify(`./${basename(core)}`)};`,
-        resolveDir: dirname(core),
-        loader: 'js',
-      }))
-      bundler.onLoad({ filter: /\.ts$/ }, async ({ path }) => {
-        const linked = path === core || FAMILY_SOURCES.has(path)
-        const engine = !relative(PACKAGES, path).startsWith('..')
-        if (!linked && !engine) return undefined
-        let source = await readFile(path, 'utf8')
-        if (engine && DYNAMIC_IMPORT.test(source)) {
-          source = (await transform(source, { loader: 'ts', sourcefile: path })).code
-          source = foldDynamicImports(source, (specifier) =>
-            FAMILY_SOURCES.has(resolve(dirname(path), specifier)),
-          )
-          return { contents: linked ? linkedToCore(source) : source, loader: 'js' }
-        }
-        if (!linked) return undefined
-        if (path === core && hoisted.length) source = hoistedInto(source, hoisted)
-        return { contents: linkedToCore(source), loader: 'ts' }
-      })
-    },
-  }
-}
-
 /** The esbuild plugin of the page entries: each module the engine's module holds (`ENGINE_HELD`)
  *  imported as that module, by its one URL. */
 function engineExternal(root: string): Plugin {
@@ -208,7 +159,16 @@ async function buildEngine(root: string, outdir: string) {
     result: { metafile },
   } = await hostedBuild(
     options,
-    (hoisted) => [inlineModules, engineFold(root, ENGINE_ENTRY, hoisted)],
+    (hoisted) => [
+      inlineModules,
+      sourceFoldPlugin({
+        root,
+        entry: ENGINE_ENTRY,
+        families: FAMILY_SOURCES,
+        packages: PACKAGES,
+        hoisted,
+      }),
+    ],
     {
       host: resolve(root, ENGINE_ENTRY),
       member: () => true,
