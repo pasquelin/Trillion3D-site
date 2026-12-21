@@ -455,6 +455,48 @@ test('a runtime module rewritten is read again in its place: one entry for each 
   }
 })
 
+test('a runtime module whose read failed is read again, not held failed', async () => {
+  const built = await mkdtemp(join(tmpdir(), 'trillion3d-frame-'))
+  try {
+    await mkdir(join(built, 'runtime'))
+    const kit = join(built, 'runtime', 'kit.js'),
+      list = join(built, 'runtime', 'kit.js.preload.json')
+    const source = `import { controls } from '../runtime/kit.js';`
+    await writeFile(kit, 'export const k=1;')
+    await utimes(kit, 1, 1)
+    // The runtime's build caught writing the list: half of it on the disk.
+    await writeFile(list, '["kit.js",')
+    await utimes(list, 1, 1)
+    await assert.rejects(frameModules(built, source))
+    // The same times: only a read not held failed sees the list whole.
+    await writeFile(list, '["kit.js","chunk-C.js"]')
+    await utimes(list, 1, 1)
+    assert.deepEqual(await frameModules(built, source), ['kit.js', 'chunk-C.js'])
+  } finally {
+    await rm(built, { recursive: true, force: true })
+  }
+})
+
+test("a runtime module's preload list rewritten is read again, its module untouched", async () => {
+  const built = await mkdtemp(join(tmpdir(), 'trillion3d-frame-'))
+  try {
+    await mkdir(join(built, 'runtime'))
+    const kit = join(built, 'runtime', 'kit.js'),
+      list = join(built, 'runtime', 'kit.js.preload.json')
+    const source = `import { controls } from '../runtime/kit.js';`
+    await writeFile(kit, 'export const k=1;')
+    await utimes(kit, 1, 1)
+    await writeFile(list, '["kit.js"]')
+    await utimes(list, 1, 1)
+    assert.deepEqual(await frameModules(built, source), ['kit.js'])
+    await writeFile(list, '["kit.js","chunk-C.js"]')
+    await utimes(list, 2, 2)
+    assert.deepEqual(await frameModules(built, source), ['kit.js', 'chunk-C.js'])
+  } finally {
+    await rm(built, { recursive: true, force: true })
+  }
+})
+
 test('a page drawn by the build holds its words and its title for the head alone', async () => {
   const render = (await loadReactComponents('site/app/prerender.tsx')) as {
     renderPage(route: { locale: string; area: string; id: string }): Promise<string>

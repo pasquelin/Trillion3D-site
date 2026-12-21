@@ -821,24 +821,28 @@ const STATIC_IMPORT = /\b(?:from|import)\s*["']\.\/([\w.-]+\.js)["']/g
  *  files beside it it imports statically. */
 type RuntimeModule = { listed: boolean; files: string[] }
 
-/** Each runtime module read so far, by path: its time of writing when read (`at`), and what it has
- *  the page fetch. One rewritten since is read again in its place, so a development server that
- *  writes the pages at each rebuild holds one entry per module. */
-export const runtimeModules = new Map<string, { at: number; read: Promise<RuntimeModule> }>()
+/** Each runtime module read so far, by path: the times of writing of the module and of its preload
+ *  list when read (`at`), and what it has the page fetch. One rewritten since, or its list, is read
+ *  again in its place, so a development server that writes the pages at each rebuild holds one
+ *  entry per module; a read that failed is not held. */
+export const runtimeModules = new Map<string, { at: string; read: Promise<RuntimeModule> }>()
 
 /** What `path`, a module the runtime's build wrote, has the page fetch (`RuntimeModule`). */
 function runtimeModule(path: string) {
-  const at = statSync(path).mtimeMs
+  const list = resolve(dirname(path), preloadManifest(basename(path)))
+  const listed = existsSync(list)
+  const at = `${statSync(path).mtimeMs} ${listed ? statSync(list).mtimeMs : 'unlisted'}`
   const known = runtimeModules.get(path)
   if (known?.at === at) return known.read
-  const list = resolve(dirname(path), preloadManifest(basename(path)))
-  const read = existsSync(list)
+  const read = listed
     ? readFile(list, 'utf8').then((text) => ({ listed: true, files: JSON.parse(text) }))
     : readFile(path, 'utf8').then((code) => ({
         listed: false,
         files: [...new Set([...code.matchAll(STATIC_IMPORT)].map(([, name]) => name!))],
       }))
   runtimeModules.set(path, { at, read })
+  // A list caught half written, or a file taken away since it was seen, is read again next time.
+  read.catch(() => runtimeModules.get(path)?.read === read && runtimeModules.delete(path))
   return read
 }
 
