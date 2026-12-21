@@ -419,6 +419,20 @@ test("an example's page preloads the runtime modules its frame imports staticall
   }
 })
 
+test('a page in a folder of its own under `examples/` preloads the runtime modules it imports', async () => {
+  const built = await mkdtemp(join(tmpdir(), 'trillion3d-frame-'))
+  try {
+    await mkdir(join(built, 'runtime'))
+    await writeFile(join(built, 'runtime', 'kit.js'), 'import"./chunk-C.js";export const k=1;')
+    await writeFile(join(built, 'runtime', 'chunk-C.js'), 'export const c=3;')
+    // The mires' page, `examples/charts/chart.html`, imports from two folders up.
+    const source = `<script type="module">import { controls } from '../../runtime/kit.js';</script>`
+    assert.deepEqual(await frameModules(built, source), ['kit.js', 'chunk-C.js'])
+  } finally {
+    await rm(built, { recursive: true, force: true })
+  }
+})
+
 test('a page drawn by the build holds its words and its title for the head alone', async () => {
   const render = (await loadReactComponents('site/app/prerender.tsx')) as {
     renderPage(route: { locale: string; area: string; id: string }): Promise<string>
