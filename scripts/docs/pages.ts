@@ -821,23 +821,24 @@ const STATIC_IMPORT = /\b(?:from|import)\s*["']\.\/([\w.-]+\.js)["']/g
  *  files beside it it imports statically. */
 type RuntimeModule = { listed: boolean; files: string[] }
 
-/** Each runtime module read so far, by path and time of writing (a rebuilt one is read again). */
-const runtimeModules = new Map<string, Promise<RuntimeModule>>()
+/** Each runtime module read so far, by path: its time of writing when read (`at`), and what it has
+ *  the page fetch. One rewritten since is read again in its place, so a development server that
+ *  writes the pages at each rebuild holds one entry per module. */
+export const runtimeModules = new Map<string, { at: number; read: Promise<RuntimeModule> }>()
 
 /** What `path`, a module the runtime's build wrote, has the page fetch (`RuntimeModule`). */
 function runtimeModule(path: string) {
-  const key = `${path}@${statSync(path).mtimeMs}`
-  let read = runtimeModules.get(key)
-  if (!read) {
-    const list = resolve(dirname(path), preloadManifest(basename(path)))
-    read = existsSync(list)
-      ? readFile(list, 'utf8').then((text) => ({ listed: true, files: JSON.parse(text) }))
-      : readFile(path, 'utf8').then((code) => ({
-          listed: false,
-          files: [...new Set([...code.matchAll(STATIC_IMPORT)].map(([, name]) => name!))],
-        }))
-    runtimeModules.set(key, read)
-  }
+  const at = statSync(path).mtimeMs
+  const known = runtimeModules.get(path)
+  if (known?.at === at) return known.read
+  const list = resolve(dirname(path), preloadManifest(basename(path)))
+  const read = existsSync(list)
+    ? readFile(list, 'utf8').then((text) => ({ listed: true, files: JSON.parse(text) }))
+    : readFile(path, 'utf8').then((code) => ({
+        listed: false,
+        files: [...new Set([...code.matchAll(STATIC_IMPORT)].map(([, name]) => name!))],
+      }))
+  runtimeModules.set(path, { at, read })
   return read
 }
 

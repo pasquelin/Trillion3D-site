@@ -3,7 +3,7 @@
 // each with the day its content last changed.
 import assert from 'node:assert/strict'
 import { existsSync, statSync } from 'node:fs'
-import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readdir, readFile, rm, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, relative } from 'node:path'
 import test from 'node:test'
@@ -17,6 +17,7 @@ import {
   LASTMOD_FILE,
   metaFaults,
   registerText,
+  runtimeModules,
   SITE_URL,
   sitemapOf,
   writePages,
@@ -428,6 +429,27 @@ test('a page in a folder of its own under `examples/` preloads the runtime modul
     // The mires' page, `examples/charts/chart.html`, imports from two folders up.
     const source = `<script type="module">import { controls } from '../../runtime/kit.js';</script>`
     assert.deepEqual(await frameModules(built, source), ['kit.js', 'chunk-C.js'])
+  } finally {
+    await rm(built, { recursive: true, force: true })
+  }
+})
+
+test('a runtime module rewritten is read again in its place: one entry for each path', async () => {
+  const built = await mkdtemp(join(tmpdir(), 'trillion3d-frame-'))
+  try {
+    await mkdir(join(built, 'runtime'))
+    const kit = join(built, 'runtime', 'kit.js')
+    const source = `import { controls } from '../runtime/kit.js';`
+    await writeFile(join(built, 'runtime', 'chunk-C.js'), 'export const c=3;')
+    await writeFile(kit, 'export const k=1;')
+    await utimes(kit, 1, 1)
+    assert.deepEqual(await frameModules(built, source), ['kit.js'])
+    // The development server writes the pages again at each rebuild of the runtime.
+    await writeFile(kit, 'import"./chunk-C.js";export const k=1;')
+    await utimes(kit, 2, 2)
+    assert.deepEqual(await frameModules(built, source), ['kit.js', 'chunk-C.js'])
+    const held = [...runtimeModules.keys()].filter((key) => key.startsWith(built))
+    assert.equal(held.length, 2, 'kit.js and chunk-C.js, once each')
   } finally {
     await rm(built, { recursive: true, force: true })
   }
