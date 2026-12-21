@@ -2,7 +2,7 @@ import { writeFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
 import { launchChrome } from '../chrome.ts'
 import { ROOT } from '../engine.ts'
-import { drawnShare, RENDER_ONLY } from './examples/capture.ts'
+import { drawnShare, RENDER_ONLY, unopenedMessage } from './examples/capture.ts'
 
 /**
  * Draws the coastal city's key art — the still its loading screen shows (`kit/loadingCover.ts`) —
@@ -41,11 +41,19 @@ try {
     if (message.type() === 'error' && !at.endsWith('key-art.webp')) errors.push(message.text())
   })
   await page.goto(`${BASE}/${PAGE}?capture`)
-  const first = page.locator('html[data-first-view]')
-  await first.waitFor({ state: 'attached', timeout: SETTLE_WAIT_MS })
-  const view = await first.getAttribute('data-first-view')
+  // The page says its opening is over once, and nothing else: a lost GPU or a build that threw
+  // leaves the wait to time out, told with the loading screen's line and the page's errors.
+  try {
+    await page
+      .locator('html[data-first-view]')
+      .waitFor({ state: 'attached', timeout: SETTLE_WAIT_MS })
+  } catch (cause) {
+    const line = await page
+      .evaluate(() => document.documentElement.dataset.coverLine ?? null)
+      .catch(() => null)
+    throw new Error(unopenedMessage(PAGE, errors, line), { cause })
+  }
   if (errors.length) throw new Error(`${PAGE}: ${errors.join('; ')}`)
-  if (view !== 'shown') throw new Error(`${PAGE}: its opening did not end on an image (${view})`)
   // The first image shown is not yet the converged one: under a live sky the bounce light's
   // probes keep the view drawing a while, and only a still mostly black is refused.
   await page.waitForTimeout(CONVERGE_MS)

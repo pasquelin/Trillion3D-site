@@ -6,6 +6,8 @@ import { loadingCover, loadingLine, opened } from './loadingCover.ts'
 
 // A capture's page (`?capture`): the cover runs all the same, drawn nowhere.
 installBrowser({ width: 640, height: 360, ratio: 1 }, 'file:///example.html?capture', [], [])
+// The bench's document has no address of its own: the cover reads the capture from it.
+Object.assign(document, { location })
 
 /** Where a world's opening stands, as `world.loading` says it. */
 const loading = (fields: Partial<Engine.WorldLoading>): Engine.WorldLoading => ({
@@ -97,4 +99,15 @@ test('held, the world draws no image while the page builds it: the cover waits f
   await waited
   assert.equal(document.documentElement.dataset.firstView, 'shown')
   await cover.lift()
+})
+
+test("for a capture, the cover's line is said on the document, where the capture reads a stalled opening", () => {
+  const fault = { code: 'deviceLost', message: 'The device was lost' }
+  const world = Object.assign(toldWorld(loading({ fault, waiting: false })), { drawing: true })
+  const cover = loadingCover({ art: 'key-art.webp' })
+  cover.hold(world)
+  assert.equal(document.documentElement.dataset.coverLine, 'The device was lost (deviceLost)')
+  world.tell(loading({}))
+  assert.equal(document.documentElement.dataset.coverLine, 'Loading the pages of the view')
+  void cover.lift()
 })
