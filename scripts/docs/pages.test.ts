@@ -426,7 +426,7 @@ test('a page in a folder of its own under `examples/` preloads the runtime modul
     await mkdir(join(built, 'runtime'))
     await writeFile(join(built, 'runtime', 'kit.js'), 'import"./chunk-C.js";export const k=1;')
     await writeFile(join(built, 'runtime', 'chunk-C.js'), 'export const c=3;')
-    // The mires' page, `examples/charts/chart.html`, imports from two folders up.
+    // The test charts' page, `examples/charts/chart.html`, imports from two folders up.
     const source = `<script type="module">import { controls } from '../../runtime/kit.js';</script>`
     assert.deepEqual(await frameModules(built, source), ['kit.js', 'chunk-C.js'])
   } finally {
