@@ -1,7 +1,11 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
+import { installBrowser } from '#engine/bench/dawn/page/dom.ts'
 import type { Engine } from './engineTypes.ts'
-import { loadingLine, opened } from './loadingCover.ts'
+import { loadingCover, loadingLine, opened } from './loadingCover.ts'
+
+// A capture's page (`?capture`): the cover runs all the same, drawn nowhere.
+installBrowser({ width: 640, height: 360, ratio: 1 }, 'file:///example.html?capture', [], [])
 
 /** Where a world's opening stands, as `world.loading` says it. */
 const loading = (fields: Partial<Engine.WorldLoading>): Engine.WorldLoading => ({
@@ -69,4 +73,28 @@ test('a fault does not end the wait: the opening is over once a frame or a new o
   world.tell(loading({ progress: 1, opening: false, waiting: false, step: null }))
   assert.equal((await waited).fault, null)
   assert.equal(world.hooks.size, 0, 'no listener left behind')
+})
+
+test('held, the world draws no image while the page builds it: the cover waits for the first after', async () => {
+  // A world whose frames show its first image only while it draws (`world.drawing`), as the
+  // engine's: a frame lived without its image shows none.
+  const world = Object.assign(toldWorld(loading({})), {
+    drawing: true,
+    frame() {
+      if (world.drawing) world.tell(loading({ progress: 1, opening: false, waiting: false }))
+    },
+  })
+  const cover = loadingCover({ art: 'key-art.webp' })
+  cover.hold(world)
+  world.frame()
+  assert.equal(world.loading.opening, true, 'no image shown while the page builds the world')
+  let over = false
+  const waited = cover.ready(world).then(() => (over = true))
+  assert.equal(world.drawing, true, 'its drawing given back once built')
+  await new Promise((done) => setTimeout(done))
+  assert.equal(over, false, 'the cover waits for the image drawn after the build')
+  world.frame()
+  await waited
+  assert.equal(document.documentElement.dataset.firstView, 'shown')
+  await cover.lift()
 })

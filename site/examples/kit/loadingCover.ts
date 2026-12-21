@@ -15,13 +15,11 @@ import { exampleWord, fill, loadingWords } from './words.ts'
  * its line the step under way in the page's language (`kit.loadingIndicator.<step>`), else the
  * engine's English. It counts no time: it lifts when the world's opening is over, and says a fault
  * for as long as it stands. While it hides the canvas before the page's world is
- * whole, the world draws next to nothing (`hold`). Opened for a capture (`?capture`), it draws
+ * whole, the world draws no image (`hold`). Opened for a capture (`?capture`), it draws
  * nothing but runs all the same, and says the opening is over on the document's element:
  * `data-first-view="shown"`.
  */
 
-/** How many frames a second the world draws while the page still builds it behind the cover. */
-const COVERED_FRAME_RATE = 2
 /** How long the cover takes to fade out, ms: its style's transition. */
 const FADE_MS = 900
 
@@ -37,14 +35,15 @@ export function loadingLine(
 }
 
 /**
- * Has `world` draw next to nothing while the page still builds it: `COVERED_FRAME_RATE` frames a
- * second, its loads, streaming and compiles going on; what it returns gives the world its own rate
- * back. The lever is the world's documented frame cap (`maxFrameRate`), one write each way.
+ * Has `world` draw no image while the page still builds it, its loads, streaming and compiles going
+ * on at its own rate; what it returns gives the world its drawing back. The lever is the world's
+ * documented switch (`drawing`): an image withheld keeps the opening under way (`opening`), so no
+ * frame of a world half built ends it. One write each way.
  */
-function holdDrawing(world: Pick<Engine.World, 'maxFrameRate'>) {
-  const own = world.maxFrameRate
-  world.maxFrameRate = COVERED_FRAME_RATE
-  return () => void (world.maxFrameRate = own)
+function holdDrawing(world: Pick<Engine.World, 'drawing'>) {
+  const own = world.drawing
+  world.drawing = false
+  return () => void (world.drawing = own)
 }
 
 /** Resolves with `world.loading` once the world's opening is over: its first image shown, no fault
@@ -117,9 +116,9 @@ export function loadingCover({ art }: CoverSpec) {
     if (said) line.textContent = said
   }
   return {
-    /** Follows `world`'s loading on the cover, and has it draw next to nothing until `ready`
+    /** Follows `world`'s loading on the cover, and has it draw no image until `ready`
      *  (`holdDrawing`). */
-    hold(world: Pick<Engine.World, 'maxFrameRate' | 'loading' | 'onLoading'>) {
+    hold(world: Pick<Engine.World, 'drawing' | 'loading' | 'onLoading'>) {
       release ??= holdDrawing(world)
       unheard ??= world.onLoading(show)
       show(world.loading)
