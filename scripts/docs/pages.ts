@@ -830,8 +830,9 @@ export const runtimeModules = new Map<string, { at: string; read: Promise<Runtim
 /** What `path`, a module the runtime's build wrote, has the page fetch (`RuntimeModule`). */
 function runtimeModule(path: string) {
   const list = resolve(dirname(path), preloadManifest(basename(path)))
-  const listed = existsSync(list)
-  const at = `${statSync(path).mtimeMs} ${listed ? statSync(list).mtimeMs : 'unlisted'}`
+  const stat = statSync(list, { throwIfNoEntry: false })
+  const listed = stat !== undefined
+  const at = `${statSync(path).mtimeMs} ${stat ? `${stat.mtimeMs} ${stat.size}` : 'unlisted'}`
   const known = runtimeModules.get(path)
   if (known?.at === at) return known.read
   const read = listed
