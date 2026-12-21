@@ -283,12 +283,12 @@ export async function buildRuntime(root: string, outdir: string) {
   // loads it: refused here.
   const core = Object.values(engine.outputs).find(({ entryPoint }) => entryPoint === ENGINE_ENTRY)!
   const exported = new Set(core.exports)
-  const missing: string[] = []
+  const missing = new Set<string>()
   for (const file of Object.keys(pages.metafile.outputs))
     for (const name of importedNames(await readFile(resolve(root, file), 'utf8')))
-      if (!exported.has(name)) missing.push(`${basename(file)}: ${name}`)
-  if (missing.length)
-    throw new Error(`the engine's module exports none of:\n${[...new Set(missing)].join('\n')}`)
+      if (!exported.has(name)) missing.add(`${basename(file)}: ${name}`)
+  if (missing.size)
+    throw new Error(`the engine's module exports none of:\n${[...missing].join('\n')}`)
   // The resources the engine reads beside its modules (`RESOURCES`), and those an engine checkout
   // builds rather than commits (`BUILT_RESOURCES`, the compiler a page runs) when it holds them, as
   // the engine's own build copies them: without one, the engine refuses the call that asks it.

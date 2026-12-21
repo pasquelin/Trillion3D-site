@@ -815,33 +815,34 @@ const RUNTIME_IMPORT = /["']\.\.\/runtime\/([\w.-]+\.js)["']/g
  *  `import"./x.js"`); an import on demand (`import("./x.js")`) is not one. */
 const STATIC_IMPORT = /\b(?:from|import)\s*["']\.\/([\w.-]+\.js)["']/g
 
-/** Each runtime module read so far, by path and time of writing (a rebuilt one is read again):
- *  the files beside it it imports statically. */
-const runtimeImports = new Map<string, Promise<string[]>>()
+/** What a runtime module the build wrote has the page fetch before it runs: its own list beside it
+ *  (`preloadManifest`, `listed`) when its build wrote one, the engine's, itself first; else the
+ *  files beside it it imports statically. */
+type RuntimeModule = { listed: boolean; files: string[] }
 
-/** The files beside `path`, a module the runtime's build wrote, that it imports statically. */
-function staticImportsOf(path: string) {
+/** Each runtime module read so far, by path and time of writing (a rebuilt one is read again). */
+const runtimeModules = new Map<string, Promise<RuntimeModule>>()
+
+/** What `path`, a module the runtime's build wrote, has the page fetch (`RuntimeModule`). */
+function runtimeModule(path: string) {
   const key = `${path}@${statSync(path).mtimeMs}`
-  let imports = runtimeImports.get(key)
-  if (!imports) {
-    imports = readFile(path, 'utf8').then((code) => [
-      ...new Set([...code.matchAll(STATIC_IMPORT)].map(([, name]) => name!)),
-    ])
-    runtimeImports.set(key, imports)
+  let read = runtimeModules.get(key)
+  if (!read) {
+    const list = resolve(dirname(path), preloadManifest(basename(path)))
+    read = existsSync(list)
+      ? readFile(list, 'utf8').then((text) => ({ listed: true, files: JSON.parse(text) }))
+      : readFile(path, 'utf8').then((code) => ({
+          listed: false,
+          files: [...new Set([...code.matchAll(STATIC_IMPORT)].map(([, name]) => name!))],
+        }))
+    runtimeModules.set(key, read)
   }
-  return imports
-}
-
-/** The files a module the runtime's build wrote, `path`, has the page fetch before it runs, by its
- *  own list beside it (`preloadManifest`) when its build wrote one, the engine's: itself first. */
-async function listedPreload(path: string): Promise<string[] | undefined> {
-  const list = resolve(dirname(path), preloadManifest(basename(path)))
-  return existsSync(list) ? JSON.parse(await readFile(list, 'utf8')) : undefined
+  return read
 }
 
 /** The runtime modules an example's frame fetches before its code runs: those its page imports
  *  (`../runtime/<name>.js`) and theirs statically, at any depth — the engine's module and its core
- *  by the engine's own list (`listedPreload`), the kit and its chunks read here. Its portal page
+ *  by the engine's own list (`runtimeModule`), the kit and its chunks read here. Its portal page
  *  preloads them with its own, so they download from the page's first bytes rather than once the
  *  portal has made the frame; the frame, a page of the same site, takes them from the browser's
  *  cache. */
@@ -851,11 +852,11 @@ export async function frameModules(out: string, source: string): Promise<string[
   const visit = async (file: string): Promise<void> => {
     const path = resolve(runtime, file)
     if (seen.has(file) || !existsSync(path)) return
-    const listed = await listedPreload(path)
-    if (listed) for (const one of listed) seen.add(one)
+    const { listed, files } = await runtimeModule(path)
+    if (listed) for (const one of files) seen.add(one)
     else {
       seen.add(file)
-      for (const imported of await staticImportsOf(path)) await visit(imported)
+      for (const imported of files) await visit(imported)
     }
   }
   for (const [, file] of source.matchAll(RUNTIME_IMPORT)) await visit(file!)
