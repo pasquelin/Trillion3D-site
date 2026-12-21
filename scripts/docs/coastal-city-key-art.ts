@@ -13,8 +13,8 @@ import { drawnShare, RENDER_ONLY, unopenedMessage } from './examples/capture.ts'
  *
  * It reads the page from a site already built and served — the address given as its argument,
  * `http://127.0.0.1:4251` by default —, as it is: the engine's own quality and resolution, as
- * every reader gets them. The page opens for a capture (`?capture`): no menu, no loading screen,
- * the first view held. A still mostly black is refused.
+ * every reader gets them. The page opens for a capture (`?capture`): no menu, the loading screen
+ * drawn nowhere but saying its line on the document, the first view held. A still mostly black is refused.
  */
 const BASE = process.argv[2] ?? 'http://127.0.0.1:4251',
   PAGE = 'examples/a-coastal-city.html',
@@ -24,6 +24,8 @@ const SIZE = { width: 1920, height: 1080 },
   WEBP_QUALITY = 0.9
 /** How long a cold headless Chrome, the city's load and its first view may take, ms. */
 const SETTLE_WAIT_MS = 300_000
+/** How long, ms, the read of a stalled page's loading line waits before the failure is told without it. */
+const LINE_READ_MS = 5_000
 /** How long the view is drawn past its first image before its still is taken, ms: its temporal
  *  history and its bounce light converge. */
 const CONVERGE_MS = 20_000
@@ -48,9 +50,11 @@ try {
       .locator('html[data-first-view]')
       .waitFor({ state: 'attached', timeout: SETTLE_WAIT_MS })
   } catch (cause) {
-    const line = await page
-      .evaluate(() => document.documentElement.dataset.coverLine ?? null)
-      .catch(() => null)
+    // A page whose main thread is stuck answers no read: the failure is told all the same.
+    const line = await Promise.race([
+      page.evaluate(() => document.documentElement.dataset.coverLine ?? null).catch(() => null),
+      new Promise<null>((settle) => setTimeout(() => settle(null), LINE_READ_MS).unref()),
+    ])
     throw new Error(unopenedMessage(PAGE, errors, line), { cause })
   }
   if (errors.length) throw new Error(`${PAGE}: ${errors.join('; ')}`)
