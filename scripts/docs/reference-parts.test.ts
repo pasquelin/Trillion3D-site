@@ -80,6 +80,8 @@ test('a page of the reference the browser draws is the page the build wrote', as
     { locale: 'en', area: 'api', id: '' },
     { locale: 'fr', area: 'api', id: 'ShadowOptions' },
     { locale: 'ar', area: 'api', id: 'world.shadows' },
+    { locale: 'fr', area: 'api', id: 'Material' },
+    { locale: 'fr', area: 'api', id: 'material.meshPhong' },
   ]
   const browser: string[] = []
   for (const route of routes) browser.push(await render.renderPage(route))
@@ -88,4 +90,11 @@ test('a page of the reference the browser draws is the page the build wrote', as
     assert.equal(browser[at], built, `${route.locale}/api/${route.id}`)
     assert.doesNotMatch(built, /loading-spinner/)
   }
+  // The table both take is written on the first page; the other links to its type and leaves it
+  // out (`sharedFields`). Read here, where the renderer is loaded already: it holds 4 GB.
+  const [whole, folded] = browser.slice(-2)
+  const field = /emissive<wbr/
+  assert.match(whole, field)
+  assert.doesNotMatch(folded, field)
+  assert.ok(folded.includes('href="/fr/api/MaterialParameters/"'))
 })
