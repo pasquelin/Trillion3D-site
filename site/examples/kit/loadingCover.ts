@@ -13,11 +13,11 @@ import { exampleWord, fill, loadingWords } from './words.ts'
  * engine's own (`loadingIndicator: false`), and the cover says what the world says it waits for
  * (`world.loading`, `world.onLoading`) — its bar the share of the whole opening done (`progress`),
  * its line the step under way in the page's language (`kit.loadingIndicator.<step>`), else the
- * engine's English. It counts no time: it lifts when the world's opening is over, and stays up on
- * the fault that stopped it, saying it. While it hides the canvas before the page's world is
+ * engine's English. It counts no time: it lifts when the world's opening is over, and says a fault
+ * for as long as it stands. While it hides the canvas before the page's world is
  * whole, the world draws next to nothing (`hold`). Opened for a capture (`?capture`), it draws
- * nothing but runs all the same, and says how the opening ended on the document's element:
- * `data-first-view`, `shown` or `fault`.
+ * nothing but runs all the same, and says the opening is over on the document's element:
+ * `data-first-view="shown"`.
  */
 
 /** How many frames a second the world draws while the page still builds it behind the cover. */
@@ -47,17 +47,18 @@ function holdDrawing(world: Pick<Engine.World, 'maxFrameRate'>) {
   return () => void (world.maxFrameRate = own)
 }
 
-/** Resolves with `world.loading` once the world's opening is over — its first image shown — or a
- *  fault stopped it. */
+/** Resolves with `world.loading` once the world's opening is over: its first image shown, no fault
+ *  standing — as the engine's own wait (`whenFirstImageShown`). A fault does not end the wait: the
+ *  engine takes it away at the next frame drawn or a new opening, and the cover says it meanwhile. */
 export const opened = (world: Pick<Engine.World, 'loading' | 'onLoading'>) =>
   new Promise<Engine.WorldLoading>((done) => {
-    const over = (state: Engine.WorldLoading) => {
-      if (state.opening && !state.fault) return
+    const isOver = ({ opening, fault }: Engine.WorldLoading) => !opening && !fault
+    if (isOver(world.loading)) return done(world.loading)
+    const unheard = world.onLoading((state) => {
+      if (!isOver(state)) return
       unheard()
       done(state)
-    }
-    const unheard = world.onLoading(over)
-    over(world.loading)
+    })
   })
 
 /** The cover's elements: in the kit's layer over a menu made later, which puts itself first,
@@ -124,14 +125,12 @@ export function loadingCover({ art }: CoverSpec) {
       show(world.loading)
     },
     /** Gives `world` its drawing back, the page's world built, and waits for its opening to be
-     *  over: its first image shown, or a fault that stopped it.
-     *  @returns Whether the opening ended without a fault. */
+     *  over: its first image shown, no fault standing (`opened`). */
     async ready(world: Pick<Engine.World, 'loading' | 'onLoading'>) {
       release?.()
       release = null
-      const { fault } = await opened(world)
-      document.documentElement.dataset.firstView = fault ? 'fault' : 'shown'
-      return !fault
+      await opened(world)
+      document.documentElement.dataset.firstView = 'shown'
     },
     /** Fades the cover out over what it hid, then takes it away. */
     async lift() {
