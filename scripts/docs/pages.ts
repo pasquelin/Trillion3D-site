@@ -809,8 +809,9 @@ function exampleSource(id: string) {
   return source
 }
 
-/** A runtime module an example's page imports by its path from `examples/`. */
-const RUNTIME_IMPORT = /["']\.\.\/runtime\/([\w.-]+\.js)["']/g
+/** A runtime module an example's page imports by its path from its folder under `examples/`, at
+ *  any depth (`../runtime/`, `../../runtime/`). */
+const RUNTIME_IMPORT = /["'](?:\.\.\/)+runtime\/([\w.-]+\.js)["']/g
 /** A static import of a module beside the one read, as esbuild writes it (`from"./x.js"`,
  *  `import"./x.js"`); an import on demand (`import("./x.js")`) is not one. */
 const STATIC_IMPORT = /\b(?:from|import)\s*["']\.\/([\w.-]+\.js)["']/g
@@ -841,7 +842,7 @@ function runtimeModule(path: string) {
 }
 
 /** The runtime modules an example's frame fetches before its code runs: those its page imports
- *  (`../runtime/<name>.js`) and theirs statically, at any depth — the engine's module and its core
+ *  (`RUNTIME_IMPORT`) and theirs statically, at any depth — the engine's module and its core
  *  by the engine's own list (`runtimeModule`), the kit and its chunks read here. Its portal page
  *  preloads them with its own, so they download from the page's first bytes rather than once the
  *  portal has made the frame; the frame, a page of the same site, takes them from the browser's
