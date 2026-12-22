@@ -9,15 +9,16 @@
  */
 import { createHash } from 'node:crypto'
 import { once } from 'node:events'
-import { existsSync } from 'node:fs'
+import { existsSync, statSync } from 'node:fs'
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { availableParallelism, totalmem } from 'node:os'
-import { dirname, resolve } from 'node:path'
+import { basename, dirname, resolve } from 'node:path'
 import { isMainThread, parentPort, Worker, workerData } from 'node:worker_threads'
 import { loadReactComponents } from './render-react.ts'
 import { clampLowWins } from '#engine/packages/math/src/scalar/reals.ts'
 import { withMeasurement } from './measurement.ts'
 import { PORTAL_PRELOAD } from './build-portal.ts'
+import { preloadManifest } from '#engine/scripts/build/build-bundle.ts'
 import { LANGUAGES } from '../../site/content/i18n/dictionary.ts'
 import { entryRest } from '../../site/content/model.ts'
 import type { PortalEntry } from '../../site/content/model.ts'
@@ -457,6 +458,7 @@ function head(
   words: { title: string; description: string; indexed: boolean; dated?: Dated },
   context: Pick<Context, 'indexed' | 'preload'>,
   indexedPages: Page[],
+  framed: readonly string[] = [],
 ) {
   const { route, page, href } = item
   const { title, description, indexed, dated } = words
@@ -524,8 +526,11 @@ function head(
     '<link rel="apple-touch-icon" href="/assets/brand/apple-touch-icon.png" />',
     '<link rel="stylesheet" href="/css/site.css" />',
     // The portal and every module it imports before it runs, fetched at once rather than one
-    // after the other as each is read.
-    ...context.preload.map((file) => `<link rel="modulepreload" href="/runtime/${file}" />`),
+    // after the other as each is read; on an example's page, the modules its frame imports too
+    // (`frameModules`).
+    ...[...new Set([...context.preload, ...framed])].map(
+      (file) => `<link rel="modulepreload" href="/runtime/${file}" />`,
+    ),
     `<script type="application/ld+json">${scriptJson(
       structuredData(
         render,
@@ -771,6 +776,7 @@ async function writeLanguage(
       { title, description, indexed, dated },
       context,
       indexedPages,
+      page.kind === 'example' ? await frameModules(out, await exampleSource(page.id)) : [],
     )
     const written = document([...lines, ...early], language, published ? href : '', body)
     const file = fileOf(out, href)
@@ -801,6 +807,67 @@ function exampleSource(id: string) {
     exampleSources.set(id, source)
   }
   return source
+}
+
+/** A runtime module an example's page imports by its path from its folder under `examples/`, at
+ *  any depth (`../runtime/`, `../../runtime/`). */
+const RUNTIME_IMPORT = /["'](?:\.\.\/)+runtime\/([\w.-]+\.js)["']/g
+/** A static import of a module beside the one read, as esbuild writes it (`from"./x.js"`,
+ *  `import"./x.js"`); an import on demand (`import("./x.js")`) is not one. */
+const STATIC_IMPORT = /\b(?:from|import)\s*["']\.\/([\w.-]+\.js)["']/g
+
+/** What a runtime module the build wrote has the page fetch before it runs: its own list beside it
+ *  (`preloadManifest`, `listed`) when its build wrote one, the engine's, itself first; else the
+ *  files beside it it imports statically. */
+type RuntimeModule = { listed: boolean; files: string[] }
+
+/** Each runtime module read so far, by path: the times of writing of the module and of its preload
+ *  list when read (`at`), and what it has the page fetch. One rewritten since, or its list, is read
+ *  again in its place, so a development server that writes the pages at each rebuild holds one
+ *  entry per module; a read that failed is not held. */
+export const runtimeModules = new Map<string, { at: string; read: Promise<RuntimeModule> }>()
+
+/** What `path`, a module the runtime's build wrote, has the page fetch (`RuntimeModule`). */
+function runtimeModule(path: string) {
+  const list = resolve(dirname(path), preloadManifest(basename(path)))
+  const stat = statSync(list, { throwIfNoEntry: false })
+  const listed = stat !== undefined
+  const at = `${statSync(path).mtimeMs} ${stat ? `${stat.mtimeMs} ${stat.size}` : 'unlisted'}`
+  const known = runtimeModules.get(path)
+  if (known?.at === at) return known.read
+  const read = listed
+    ? readFile(list, 'utf8').then((text) => ({ listed: true, files: JSON.parse(text) }))
+    : readFile(path, 'utf8').then((code) => ({
+        listed: false,
+        files: [...new Set([...code.matchAll(STATIC_IMPORT)].map(([, name]) => name!))],
+      }))
+  runtimeModules.set(path, { at, read })
+  // A list caught half written, or a file taken away since it was seen, is read again next time.
+  read.catch(() => runtimeModules.get(path)?.read === read && runtimeModules.delete(path))
+  return read
+}
+
+/** The runtime modules an example's frame fetches before its code runs: those its page imports
+ *  (`RUNTIME_IMPORT`) and theirs statically, at any depth — the engine's module and its core
+ *  by the engine's own list (`runtimeModule`), the kit and its chunks read here. Its portal page
+ *  preloads them with its own, so they download from the page's first bytes rather than once the
+ *  portal has made the frame; the frame, a page of the same site, takes them from the browser's
+ *  cache. */
+export async function frameModules(out: string, source: string): Promise<string[]> {
+  const runtime = resolve(out, 'runtime')
+  const seen = new Set<string>()
+  const visit = async (file: string): Promise<void> => {
+    const path = resolve(runtime, file)
+    if (seen.has(file) || !existsSync(path)) return
+    const { listed, files } = await runtimeModule(path)
+    if (listed) for (const one of files) seen.add(one)
+    else {
+      seen.add(file)
+      for (const imported of files) await visit(imported)
+    }
+  }
+  for (const [, file] of source.matchAll(RUNTIME_IMPORT)) await visit(file!)
+  return [...seen]
 }
 
 /** The modules every page preloads: `portal.js` and its static imports, as the portal's build

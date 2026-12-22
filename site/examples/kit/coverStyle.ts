@@ -20,6 +20,8 @@ export const COVER_STYLE = `
   border-radius: 3px; overflow: hidden; background: rgb(255 255 255 / 0.22); }
 .trillion3d-cover-bar > i { display: block; width: 0; height: 100%; background: #f6f3ec;
   transition: width 0.35s ease-out; }
+.trillion3d-cover-share { margin-top: -6px; min-height: 1.4em; font-size: 13px;
+  font-variant-numeric: tabular-nums; opacity: 0.85; text-shadow: 0 1px 8px rgb(0 0 0 / 0.6); }
 .trillion3d-cover p { margin: 0; min-height: 1.4em; font-size: 14px; opacity: 0.85;
   text-shadow: 0 1px 8px rgb(0 0 0 / 0.6); }
 @media (prefers-reduced-motion: reduce) {

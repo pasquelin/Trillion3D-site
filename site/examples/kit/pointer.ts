@@ -1,5 +1,4 @@
-import type { World } from '#engine/packages/sdk-browser/src/index.ts'
-import { canvasRay } from '#engine/packages/sdk-browser/src/session/world/raycast.ts'
+import { canvasRay, type World } from '#engine/packages/sdk-browser/src/index.ts'
 
 /** The world as far as pointing goes: its canvas, its camera and the rectangle of the canvas its
  *  main view is drawn over. */
