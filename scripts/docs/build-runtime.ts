@@ -3,45 +3,83 @@
  * pages import from, laid out as the engine lays out its own bundle
  * (`scripts/build/build-bundle.ts`): one flat folder, where the engine finds by its own URL
  * (`besideModule`, `import.meta.url`) the code it fetches on first use, the workers it starts and
- * the resources it reads. What the folder holds beside the pages' modules is read from the
- * engine's own lists, never copied here. A host imports only the engine's own module. The engine
- * names no rendering library, and the build proves it on its own product: a runtime file that
- * folds in a module of one is refused.
+ * the resources it reads. The engine is one core module, `engine.js`, and one chunk per optional
+ * family (`FAMILY_MODULES`), fetched by a page that uses it; its other dynamic imports are folded
+ * into the core, as the engine's build folds them (`bundle-fold.ts`). The examples' own modules
+ * import it as an external module, by its one URL: they hold nothing of its state. What the
+ * folder holds beside the pages' modules is read from the engine's own lists, never copied here. A
+ * host imports only the engine's own module. The engine names no rendering library, and the build
+ * proves it on its own product: a runtime file that folds in a module of one is refused.
  */
-import { build, type BuildOptions } from 'esbuild'
-import { existsSync } from 'node:fs'
-import { copyFile, mkdir } from 'node:fs/promises'
+import { build, type BuildOptions, type Metafile, type Plugin } from 'esbuild'
+import { existsSync, realpathSync } from 'node:fs'
+import { copyFile, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { basename, resolve } from 'node:path'
-import { RESOURCES } from '#engine/scripts/build/build-bundle.ts'
+import {
+  filledChunkNames,
+  hostedBuild,
+  preloadManifest,
+  RESOURCES,
+} from '#engine/scripts/build/build-bundle.ts'
+import {
+  CHUNK_PREFIX,
+  chunkPlaceholders,
+  FAMILY_CHUNKS_DEFINE,
+  FAMILY_MODULES,
+  sourceFoldPlugin,
+} from '#engine/scripts/build/bundle-fold.ts'
 import { BUILT_RESOURCES } from '#engine/scripts/build/built-resources.ts'
 import { WORKERS } from '#engine/scripts/build/workers.ts'
 import { ENGINE } from '../engine.ts'
 import { inlineModules } from './inline-modules.ts'
 
+/** The engine's packages, where its build's paths under `dist/` (`WORKERS`, `RESOURCES`,
+ *  `FAMILY_MODULES`) lie as sources: by their real path, as esbuild names a module (`.engine/` may
+ *  be a link to an engine checkout). */
+const PACKAGES = realpathSync(resolve(ENGINE, 'packages'))
+
 /** The source of a file the engine's build names by its path under `dist/` (`WORKERS`,
  *  `RESOURCES`): the same path under its packages, a built module's `.js` its `.ts`. */
-const sourceOf = (built: string) => resolve(ENGINE, 'packages', built.replace(/\.js$/, '.ts'))
+const sourceOf = (built: string) => resolve(PACKAGES, built.replace(/\.js$/, '.ts'))
 
-/** The modules an example page imports, `../runtime/<name>.js`. */
-const RUNTIME_ENTRIES = {
-  // The SDK whole, its `createWorld` telling the kit of each world (`site/examples/engine.ts`).
-  engine: 'site/examples/engine.ts',
-  // The examples' own panels and pieces, imported beside the engine; they bundle nothing of it,
-  // and a piece builds with the engine families the page hands it. The few `packages/math`
-  // constants and helpers they read are a chunk the engine shares, loaded once.
+/** The engine as an example page imports it, `../runtime/engine.js`: the SDK whole, its
+ *  `createWorld` telling the kit of each world (`site/examples/engine.ts`). */
+const ENGINE_ENTRY = 'site/examples/engine.ts'
+/** Its file in the runtime folder, the one URL every other module imports it by. */
+const ENGINE_MODULE = './engine.js'
+
+/** The modules an example page imports beside the engine, `../runtime/<name>.js`. They bundle
+ *  nothing of the engine's state: each imports it by its one URL (`engineExternal`). */
+const PAGE_ENTRIES = {
+  // The examples' own panels and pieces; a piece builds with the engine families the page hands
+  // it.
   kit: 'site/examples/kit/index.ts',
-  // The car chase's game (`a-coastal-city.html`), a module tree of its own beside the kit: it
-  // bundles nothing of the engine either, and the kit's pieces it builds on are a chunk the two
-  // share, loaded once.
+  // The car chase's game (`a-coastal-city.html`), a module tree of its own beside the kit; the
+  // kit's pieces it builds on are a chunk the two share, loaded once.
   chase: 'site/examples/chase/index.ts',
   // The agent tools and `compareImages`, for the few pages that use them
   // (`site/examples/tools.ts`): too heavy for the engine module every page loads.
   tools: 'site/examples/tools.ts',
   // The engine's charts (`bench/kit/charts/index.ts`), for the charts section's page alone
   // (`site/examples/charts/chart.html`): a chart builds its world with the families the page hands
-  // it, and the few `packages/math` helpers it reads are a chunk it shares with the engine.
+  // it.
   charts: '.engine/bench/kit/charts/index.ts',
 }
+
+/** The modules the page entries import as the engine's module itself: the SDK's entry, the
+ *  site's engine module, the kit's record of the page's worlds, and the engine's modules the kit
+ *  reads beside the SDK's public API, which the engine module holds and re-exports
+ *  (`site/examples/engine.ts`): one record serves both, and the kit bundles nothing of the engine.
+ *  Each name a page entry imports of them is one the engine module exports (`importedNames`). */
+const ENGINE_HELD = [
+  resolve(PACKAGES, 'sdk-browser/src/index.ts'),
+  resolve(PACKAGES, 'sdk-browser/src/modules/stats/index.ts'),
+  resolve(PACKAGES, 'sdk-core/src/modules/stats/descriptor.ts'),
+  resolve(PACKAGES, 'sdk-core/src/diagnostic/frameStatistics.ts'),
+  resolve(PACKAGES, 'sdk-core/src/scene/core/irradianceTerms.ts'),
+  ENGINE_ENTRY,
+  'site/examples/kit/pageWorld.ts',
+]
 
 /** What every file of the runtime is built with. */
 const COMMON: BuildOptions = {
@@ -57,21 +95,125 @@ const COMMON: BuildOptions = {
   logLevel: 'warning',
 }
 
+/** A family's module, a module of the engine's tree under `dist/` (`FAMILY_MODULES`), by its
+ *  source. */
+const FAMILY_SOURCES = new Map(
+  Object.values(FAMILY_MODULES)
+    .flat()
+    .map((path) => [sourceOf(path), path]),
+)
+
+/** The esbuild plugin of the page entries: each module the engine's module holds (`ENGINE_HELD`)
+ *  imported as that module, by its one URL. */
+function engineExternal(root: string): Plugin {
+  const held = new Set(ENGINE_HELD.map((path) => resolve(root, path)))
+  const names = new Set(ENGINE_HELD.map((path) => basename(path)))
+  return {
+    name: 'engine-external',
+    setup(bundler) {
+      bundler.onResolve({ filter: /\.ts$/ }, async (args) => {
+        if (args.pluginData === 'engine-external' || !names.has(basename(args.path)))
+          return undefined
+        const { path } = await bundler.resolve(args.path, {
+          importer: args.importer,
+          resolveDir: args.resolveDir,
+          kind: args.kind,
+          pluginData: 'engine-external',
+        })
+        return held.has(path) ? { path: ENGINE_MODULE, external: true } : undefined
+      })
+    },
+  }
+}
+
+/** The names `source`, a built module, imports of the engine's module (`ENGINE_MODULE`). */
+function importedNames(source: string) {
+  const from = ENGINE_MODULE.replace(/[./]/g, '\\$&')
+  const list = new RegExp(`import\\s*\\{([^}]*)\\}\\s*from\\s*["']${from}["']`, 'g')
+  return [...source.matchAll(list)].flatMap(([, names]) =>
+    names
+      .split(',')
+      .map((name) => name.trim().split(/\s+as\s+/)[0]!)
+      .filter(Boolean),
+  )
+}
+
+/** The engine's core and its families' chunks at `outdir`, each family's chunk named in the core's
+ *  table (`FAMILY_CHUNKS_DEFINE`) as the engine's build names it (`filledChunkNames`); beside the
+ *  core, the engine's list of the files a page fetches before it runs (`preloadManifest`). */
+async function buildEngine(root: string, outdir: string) {
+  const options = {
+    ...COMMON,
+    absWorkingDir: root,
+    outdir,
+    metafile: true,
+    entryPoints: { engine: ENGINE_ENTRY },
+    splitting: true,
+    chunkNames: `${CHUNK_PREFIX}[name]-[hash]`,
+    define: { [FAMILY_CHUNKS_DEFINE]: JSON.stringify(chunkPlaceholders()) },
+  } satisfies BuildOptions
+  // The modules several families share beside the core go into the core: a page fetches the core
+  // and the chunks of its families alone.
+  const {
+    preload,
+    result: { metafile },
+  } = await hostedBuild(
+    options,
+    (hoisted) => [
+      inlineModules,
+      sourceFoldPlugin({
+        root,
+        entry: ENGINE_ENTRY,
+        families: FAMILY_SOURCES,
+        packages: PACKAGES,
+        hoisted,
+      }),
+    ],
+    {
+      host: resolve(root, ENGINE_ENTRY),
+      member: () => true,
+      may: (path) => !FAMILY_SOURCES.has(path),
+    },
+  )
+  // The metafile as the engine's build reads its own: each family's chunk by its module's path
+  // under `dist/`, every file by its path under the folder written.
+  const outputs: Metafile['outputs'] = Object.fromEntries(
+    Object.entries(metafile.outputs).map(([file, output]) => {
+      const family = output.entryPoint && FAMILY_SOURCES.get(resolve(root, output.entryPoint))
+      return [
+        resolve(root, file),
+        { ...output, entryPoint: family ? resolve(outdir, family) : undefined },
+      ]
+    }),
+  )
+  const chunks = filledChunkNames(outdir, { outputs })
+  for (const file of Object.keys(outputs))
+    if (file.endsWith('.js')) await writeFile(file, chunks.text(await readFile(file, 'utf8')))
+  const unwritten = chunks.unwritten()
+  if (unwritten.length) throw new Error(`no table of the engine names ${unwritten.join(', ')}`)
+  await writeFile(
+    resolve(outdir, preloadManifest(basename(ENGINE_MODULE))),
+    `${JSON.stringify(preload)}\n`,
+  )
+  return metafile
+}
+
 export async function buildRuntime(root: string, outdir: string) {
+  // No file of an earlier build stays: a page fetches only what this one wrote.
+  await rm(outdir, { recursive: true, force: true })
   await mkdir(outdir, { recursive: true })
-  const [pages, workers] = await Promise.all([
+  const [engine, pages, workers] = await Promise.all([
+    buildEngine(root, outdir),
     build({
       ...COMMON,
       absWorkingDir: root,
       outdir,
       metafile: true,
-      entryPoints: RUNTIME_ENTRIES,
-      // The code the engine imports on demand (its families, `scripts/build/bundle-fold.ts`) is a
-      // chunk of its own each, fetched only by a page that uses it; code shared by several entries
-      // is one chunk, loaded once.
+      entryPoints: PAGE_ENTRIES,
+      // The code several entries share is one chunk, loaded once.
       splitting: true,
       // The kit bundles what a `.inline.ts` module computes at build time, not what it reads.
-      plugins: [inlineModules],
+      plugins: [engineExternal(root), inlineModules],
     }),
     // Each worker of the engine (`WORKERS`) standalone, as the engine builds its own: it shares
     // nothing with a page's module, and lies beside the chunks that start it under its module's
@@ -85,7 +227,11 @@ export async function buildRuntime(root: string, outdir: string) {
       entryNames: '[name]',
     }),
   ])
-  const outputs = { ...pages.metafile.outputs, ...workers.metafile.outputs }
+  const outputs = {
+    ...engine.outputs,
+    ...pages.metafile.outputs,
+    ...workers.metafile.outputs,
+  }
   const folded = Object.entries(outputs).flatMap(([output, { inputs }]) =>
     Object.keys(inputs)
       .filter((input) => /(?:^|\/)node_modules\/three\//.test(input))
@@ -93,6 +239,16 @@ export async function buildRuntime(root: string, outdir: string) {
   )
   if (folded.length)
     throw new Error(`the runtime folds in a rendering library:\n${folded.join('\n')}`)
+  // A name a page entry imports of the engine's module and that module lacks fails every page that
+  // loads it: refused here.
+  const core = Object.values(engine.outputs).find(({ entryPoint }) => entryPoint === ENGINE_ENTRY)!
+  const exported = new Set(core.exports)
+  const missing = new Set<string>()
+  for (const file of Object.keys(pages.metafile.outputs))
+    for (const name of importedNames(await readFile(resolve(root, file), 'utf8')))
+      if (!exported.has(name)) missing.add(`${basename(file)}: ${name}`)
+  if (missing.size)
+    throw new Error(`the engine's module exports none of:\n${[...missing].join('\n')}`)
   // The resources the engine reads beside its modules (`RESOURCES`), and those an engine checkout
   // builds rather than commits (`BUILT_RESOURCES`, the compiler a page runs) when it holds them, as
   // the engine's own build copies them: without one, the engine refuses the call that asks it.

@@ -48,7 +48,11 @@ async function serveFile(
   dir: string,
   path: string,
   response: ServerResponse,
-  { 'accept-encoding': acceptEncoding, range: rangeHeader }: IncomingMessage['headers'],
+  {
+    'accept-encoding': acceptEncoding,
+    range: rangeHeader,
+    'if-none-match': ifNoneMatch,
+  }: IncomingMessage['headers'],
   { refuse, transform, compress }: StaticOptions,
 ) {
   let file = fileUnder(dir, path)
@@ -58,6 +62,11 @@ async function serveFile(
   if (!found.isFile()) return reply(response, 404)
   const served = transform?.(file)
   if (served) return reply(response, 200, served.type, served.text)
+  // A file's validator, its size and time of writing: a client that holds the same bytes, as the
+  // frame of an example holds what its page preloaded, is answered 304 and reads its own copy.
+  const etag = `W/"${found.size.toString(36)}-${Math.floor(found.mtimeMs).toString(36)}"`
+  if (ifNoneMatch?.split(',').some((tag) => tag.trim() === etag))
+    return response.writeHead(304, { etag }).end()
   const range = byteRange(rangeHeader, found.size)
   if (range === null)
     return response
@@ -73,6 +82,7 @@ async function serveFile(
   response.writeHead(range ? 206 : 200, {
     'content-type': contentType(extname(file)),
     'accept-ranges': 'bytes',
+    etag,
     ...(encoded && { vary: 'accept-encoding' }),
     ...(range && { 'content-range': `bytes ${range.start}-${range.end}/${found.size}` }),
     ...(brotli

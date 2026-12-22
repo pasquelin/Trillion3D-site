@@ -2,18 +2,19 @@ import { writeFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
 import { launchChrome } from '../chrome.ts'
 import { ROOT } from '../engine.ts'
-import { drawnShare, RENDER_ONLY } from './examples/capture.ts'
+import { drawnShare, RENDER_ONLY, unopenedMessage } from './examples/capture.ts'
 
 /**
  * Draws the coastal city's key art — the still its loading screen shows (`kit/loadingCover.ts`) —
  * with this engine, from the cooked city: the page's first view, the frame its menu's flight
- * starts on, once the page says it has settled (`data-first-view`), at 1920×1080, written as WebP
+ * starts on, once the page says the world's first image was shown (`data-first-view`) and the view
+ * was given time to converge, at 1920×1080, written as WebP
  * to `site/assets/examples/coastal-city/key-art.webp`.
  *
  * It reads the page from a site already built and served — the address given as its argument,
  * `http://127.0.0.1:4251` by default —, as it is: the engine's own quality and resolution, as
- * every reader gets them. The page opens for a capture (`?capture`): no menu, no loading screen,
- * the first view held. A still mostly black is refused.
+ * every reader gets them. The page opens for a capture (`?capture`): no menu, the loading screen
+ * drawn nowhere but saying its line on the document, the first view held. A still mostly black is refused.
  */
 const BASE = process.argv[2] ?? 'http://127.0.0.1:4251',
   PAGE = 'examples/a-coastal-city.html',
@@ -23,8 +24,11 @@ const SIZE = { width: 1920, height: 1080 },
   WEBP_QUALITY = 0.9
 /** How long a cold headless Chrome, the city's load and its first view may take, ms. */
 const SETTLE_WAIT_MS = 300_000
-/** How much longer a view that did not settle is drawn before its still is taken, ms. */
-const UNSETTLED_EXTRA_MS = 20_000
+/** How long, ms, the read of a stalled page's loading line waits before the failure is told without it. */
+const LINE_READ_MS = 5_000
+/** How long the view is drawn past its first image before its still is taken, ms: its temporal
+ *  history and its bounce light converge. */
+const CONVERGE_MS = 20_000
 /** The least share of the still's pixels drawn brighter than black (`drawnShare`). */
 const LEAST_DRAWN = 0.5
 
@@ -39,16 +43,24 @@ try {
     if (message.type() === 'error' && !at.endsWith('key-art.webp')) errors.push(message.text())
   })
   await page.goto(`${BASE}/${PAGE}?capture`)
-  const first = page.locator('html[data-first-view]')
-  await first.waitFor({ state: 'attached', timeout: SETTLE_WAIT_MS })
-  const view = await first.getAttribute('data-first-view')
-  if (errors.length) throw new Error(`${PAGE}: ${errors.join('; ')}`)
-  // Under a live sky the bounce light's probes may keep the view drawing past the page's bound:
-  // the view is then given more time, and only a still mostly black is refused.
-  if (view !== 'settled') {
-    console.warn(`${PAGE}: its first view did not settle within the page's bound (${view})`)
-    await page.waitForTimeout(UNSETTLED_EXTRA_MS)
+  // The page says its opening is over once, and nothing else: a lost GPU or a build that threw
+  // leaves the wait to time out, told with the loading screen's line and the page's errors.
+  try {
+    await page
+      .locator('html[data-first-view]')
+      .waitFor({ state: 'attached', timeout: SETTLE_WAIT_MS })
+  } catch (cause) {
+    // A page whose main thread is stuck answers no read: the failure is told all the same.
+    const line = await Promise.race([
+      page.evaluate(() => document.documentElement.dataset.coverLine ?? null).catch(() => null),
+      new Promise<null>((settle) => setTimeout(() => settle(null), LINE_READ_MS).unref()),
+    ])
+    throw new Error(unopenedMessage(PAGE, errors, line), { cause })
   }
+  if (errors.length) throw new Error(`${PAGE}: ${errors.join('; ')}`)
+  // The first image shown is not yet the converged one: under a live sky the bounce light's
+  // probes keep the view drawing a while, and only a still mostly black is refused.
+  await page.waitForTimeout(CONVERGE_MS)
   const drawn = await drawnShare(page, 'canvas#view', 30)
   if (drawn < LEAST_DRAWN)
     throw new Error(`${PAGE}: the still is mostly black (${drawn.toFixed(2)} drawn)`)

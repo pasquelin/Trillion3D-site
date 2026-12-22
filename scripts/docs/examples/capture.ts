@@ -1,6 +1,17 @@
 import type { Browser, Page } from 'playwright'
 import { declaredError } from './declaredErrors.ts'
 
+/**
+ * What a capture says when `page`'s opening never ended (no `data-first-view`): the line its
+ * loading screen last said (`data-cover-line`, `null` when it could not be read) and the
+ * `errors` the page raised or logged, the real cause a timeout alone would hide.
+ */
+export function unopenedMessage(page: string, errors: readonly string[], line: string | null) {
+  const said = line ? `the loading screen says "${line}"` : 'the loading screen says nothing'
+  const raised = errors.length ? `the page raised: ${errors.join('; ')}` : 'the page raised nothing'
+  return `${page}: its opening did not end on an image; ${said}; ${raised}`
+}
+
 /** One example roadmap entry, as read from `site/content/gallery-roadmap.json`. */
 export interface GalleryEntry {
   id: string

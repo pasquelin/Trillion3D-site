@@ -60,3 +60,27 @@ test('the server answers one byte range 206, an unsatisfiable one 416, none the 
     if (status !== 416) assert.equal(answer.length, String(body.byteLength), String(range))
   }
 })
+
+test('the server answers 304 to a client that holds the file, its whole bytes to one that does not', async (t) => {
+  mkdirSync(LOGS, { recursive: true })
+  const root = mkdtempSync(join(LOGS, 'static-etag-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  writeFileSync(join(root, 'engine.js'), 'export const a = 1;')
+  const server = staticServer({ mounts: [{ prefix: '/', dir: root }] })
+  t.after(() => new Promise((done) => (server.close(done), server.closeAllConnections())))
+  const port = await listen(server)
+  const get = (headers: Record<string, string> = {}) =>
+    fetch(`http://127.0.0.1:${port}/engine.js`, { headers })
+  const first = await get()
+  const etag = first.headers.get('etag')!
+  assert.equal(first.status, 200)
+  assert.match(etag, /^W\/".+"$/)
+  const held = await get({ 'if-none-match': etag })
+  assert.equal(held.status, 304)
+  assert.equal((await held.arrayBuffer()).byteLength, 0)
+  // Written again, the file is another: its new bytes are sent.
+  writeFileSync(join(root, 'engine.js'), 'export const a = 22;')
+  const changed = await get({ 'if-none-match': etag })
+  assert.equal(changed.status, 200)
+  assert.equal(await changed.text(), 'export const a = 22;')
+})

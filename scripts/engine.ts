@@ -30,7 +30,7 @@ export const ENGINE = resolve(ROOT, '.engine')
 /** The engine folders the site reads (cone mode also brings the files of their parent folders,
  *  the root's among them: the notices, `.gitmodules`). `packages`: the browser engine, its
  *  workers and WebAssembly, the maths, the public facade the API reference reads, the native
- *  compiler's crate and the Jolt submodule it links. `.cargo`: the compiler's build flags.
+ *  compiler's crate; the physics library is a submodule, fetched after the checkout. `.cargo`: the compiler's build flags.
  *  `bench/kit`: the measurement contract the examples' kit reads, and the charts the site's charts
  *  section shows (`bench/kit/charts`). `scripts/release/installed-package`:
  *  the package fixture the Install page proof packs. `scripts/build`: the engine's lists of what
@@ -64,8 +64,10 @@ const SPARSE = [
   'tests/gpu/math',
 ]
 
-/** The submodule the native compiler links. */
-const JOLT = 'packages/physics-jolt-wasm/JoltPhysics'
+/** The physics library, a submodule of the engine that the engine's own modules import. */
+const PHYSICS = 'packages/physics-jolt-wasm'
+/** The library's own submodule, which the native compiler links. */
+const JOLT = 'JoltPhysics'
 
 /** The repository and commit `package.json` pins. */
 export function pinnedEngine(): { repository: string; commit: string } {
@@ -98,6 +100,12 @@ async function linkEngine(folder: string) {
   symlinkSync(target, ENGINE, 'dir')
 }
 
+/** Removes `folder` where it is no submodule: an engine from before the physics had its own repository
+ *  leaves its built library there, and git clones no submodule over a folder that holds files. */
+export async function dropPlainFolder(folder: string) {
+  if (!existsSync(resolve(folder, '.git'))) await rm(folder, { recursive: true, force: true })
+}
+
 /** Checks out the pinned commit under `.engine/`, unless it is already there. */
 async function checkoutPinned() {
   const { repository, commit } = pinnedEngine()
@@ -116,9 +124,13 @@ async function checkoutPinned() {
   } catch {
     // A fresh folder has no commit yet.
   }
-  if (head === commit) return
-  git('fetch', '--quiet', '--depth', '1', '--filter=blob:none', 'origin', commit)
-  git('checkout', '--quiet', '--detach', '--force', 'FETCH_HEAD')
+  if (head !== commit) {
+    git('fetch', '--quiet', '--depth', '1', '--filter=blob:none', 'origin', commit)
+    git('checkout', '--quiet', '--detach', '--force', 'FETCH_HEAD')
+  }
+  await dropPlainFolder(resolve(ENGINE, PHYSICS))
+  // Not recursive: only the native compiler reads the library's own submodule, Jolt.
+  git('submodule', 'update', '--init', '--force', '--depth', '1', '--quiet', PHYSICS)
 }
 
 /** The engine under `.engine/`: the local checkout `TRILLION3D_ENGINE` names, else the pinned
@@ -147,7 +159,8 @@ export function engineHas(path: string): boolean {
 /** Builds the native compiler in the engine's crate, from the engine's root so that its
  *  `.cargo/config.toml` applies; the pinned checkout first fetches the Jolt submodule it links. */
 export function buildNativeCompiler() {
-  if (!isLink(ENGINE)) git('submodule', 'update', '--init', '--depth', '1', '--quiet', JOLT)
+  if (!isLink(ENGINE))
+    git('-C', PHYSICS, 'submodule', 'update', '--init', '--depth', '1', '--quiet', JOLT)
   const manifest = 'packages/asset-compiler-rust/Cargo.toml'
   execFileSync(
     'cargo',

@@ -3,7 +3,7 @@
 // each with the day its content last changed.
 import assert from 'node:assert/strict'
 import { existsSync, statSync } from 'node:fs'
-import { mkdtemp, readdir, readFile, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, readdir, readFile, rm, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, relative } from 'node:path'
 import test from 'node:test'
@@ -12,15 +12,17 @@ import type { Metafile } from 'esbuild'
 import {
   contentHash,
   datedOf,
+  frameModules,
   isThin,
   LASTMOD_FILE,
   metaFaults,
   registerText,
+  runtimeModules,
   SITE_URL,
   sitemapOf,
   writePages,
 } from './pages.ts'
-import { staticClosure } from './build-portal.ts'
+import { portalPreload } from './build-portal.ts'
 import { loadReactComponents } from './render-react.ts'
 import { LANGUAGES } from '../../site/content/i18n/dictionary.ts'
 import type { PortalEntry } from '../../site/content/model.ts'
@@ -377,11 +379,122 @@ test('the portal preloads every module it imports before it runs, none it import
     'dist/runtime/chunk-L.js': output([['dist/runtime/chunk-C.js', 'import-statement']]),
     'dist/runtime/chunk-C.js': output([]),
   } as unknown as Metafile['outputs']
-  assert.deepEqual(staticClosure(outputs, 'dist/runtime/portal.js'), [
+  assert.deepEqual(portalPreload(outputs, 'dist/runtime/portal.js'), [
     'portal.js',
     'chunk-A.js',
     'chunk-B.js',
   ])
+})
+
+test("an example's page preloads the runtime modules its frame imports statically, none on demand", async () => {
+  const built = await mkdtemp(join(tmpdir(), 'trillion3d-frame-'))
+  try {
+    await mkdir(join(built, 'runtime'))
+    // The engine's files are the engine's list (`preloadManifest`), never read from its code:
+    // `engine.js` here imports a file its list leaves out, which the page must not preload.
+    const modules = {
+      'engine.js': 'import{a}from"./core-A.js";import"./unlisted.js";export{a};',
+      'engine.js.preload.json': '["engine.js","core-A.js"]',
+      'core-A.js': 'const f=()=>import("./family-B.js");export const a=1;',
+      'unlisted.js': 'export const u=0;',
+      'family-B.js': 'export const b=2;',
+      'kit.js': 'import"./chunk-C.js";import{a}from"./engine.js";export const k=a;',
+      'chunk-C.js': 'export const c=3;',
+      'chase.js': 'import"./engine.js";',
+    }
+    for (const [name, code] of Object.entries(modules))
+      await writeFile(join(built, 'runtime', name), code)
+    const source = `<script type="module">
+      import { createWorld } from '../runtime/engine.js';
+      import { controls } from '../runtime/kit.js';
+      import { gone } from '../runtime/missing.js';
+    </script>`
+    assert.deepEqual(await frameModules(built, source), [
+      'engine.js',
+      'core-A.js',
+      'kit.js',
+      'chunk-C.js',
+    ])
+  } finally {
+    await rm(built, { recursive: true, force: true })
+  }
+})
+
+test('a page in a folder of its own under `examples/` preloads the runtime modules it imports', async () => {
+  const built = await mkdtemp(join(tmpdir(), 'trillion3d-frame-'))
+  try {
+    await mkdir(join(built, 'runtime'))
+    await writeFile(join(built, 'runtime', 'kit.js'), 'import"./chunk-C.js";export const k=1;')
+    await writeFile(join(built, 'runtime', 'chunk-C.js'), 'export const c=3;')
+    // The test charts' page, `examples/charts/chart.html`, imports from two folders up.
+    const source = `<script type="module">import { controls } from '../../runtime/kit.js';</script>`
+    assert.deepEqual(await frameModules(built, source), ['kit.js', 'chunk-C.js'])
+  } finally {
+    await rm(built, { recursive: true, force: true })
+  }
+})
+
+test('a runtime module rewritten is read again in its place: one entry for each path', async () => {
+  const built = await mkdtemp(join(tmpdir(), 'trillion3d-frame-'))
+  try {
+    await mkdir(join(built, 'runtime'))
+    const kit = join(built, 'runtime', 'kit.js')
+    const source = `import { controls } from '../runtime/kit.js';`
+    await writeFile(join(built, 'runtime', 'chunk-C.js'), 'export const c=3;')
+    await writeFile(kit, 'export const k=1;')
+    await utimes(kit, 1, 1)
+    assert.deepEqual(await frameModules(built, source), ['kit.js'])
+    // The development server writes the pages again at each rebuild of the runtime.
+    await writeFile(kit, 'import"./chunk-C.js";export const k=1;')
+    await utimes(kit, 2, 2)
+    assert.deepEqual(await frameModules(built, source), ['kit.js', 'chunk-C.js'])
+    const held = [...runtimeModules.keys()].filter((key) => key.startsWith(built))
+    assert.equal(held.length, 2, 'kit.js and chunk-C.js, once each')
+  } finally {
+    await rm(built, { recursive: true, force: true })
+  }
+})
+
+test('a runtime module whose read failed is read again, not held failed', async () => {
+  const built = await mkdtemp(join(tmpdir(), 'trillion3d-frame-'))
+  try {
+    await mkdir(join(built, 'runtime'))
+    const kit = join(built, 'runtime', 'kit.js'),
+      list = join(built, 'runtime', 'kit.js.preload.json')
+    const source = `import { controls } from '../runtime/kit.js';`
+    await writeFile(kit, 'export const k=1;')
+    await utimes(kit, 1, 1)
+    // The runtime's build caught writing the list: half of it on the disk.
+    await writeFile(list, '["kit.js",')
+    await utimes(list, 1, 1)
+    await assert.rejects(frameModules(built, source))
+    // The same times: only a read not held failed sees the list whole.
+    await writeFile(list, '["kit.js","chunk-C.js"]')
+    await utimes(list, 1, 1)
+    assert.deepEqual(await frameModules(built, source), ['kit.js', 'chunk-C.js'])
+  } finally {
+    await rm(built, { recursive: true, force: true })
+  }
+})
+
+test("a runtime module's preload list rewritten is read again, its module untouched", async () => {
+  const built = await mkdtemp(join(tmpdir(), 'trillion3d-frame-'))
+  try {
+    await mkdir(join(built, 'runtime'))
+    const kit = join(built, 'runtime', 'kit.js'),
+      list = join(built, 'runtime', 'kit.js.preload.json')
+    const source = `import { controls } from '../runtime/kit.js';`
+    await writeFile(kit, 'export const k=1;')
+    await utimes(kit, 1, 1)
+    await writeFile(list, '["kit.js"]')
+    await utimes(list, 1, 1)
+    assert.deepEqual(await frameModules(built, source), ['kit.js'])
+    await writeFile(list, '["kit.js","chunk-C.js"]')
+    await utimes(list, 2, 2)
+    assert.deepEqual(await frameModules(built, source), ['kit.js', 'chunk-C.js'])
+  } finally {
+    await rm(built, { recursive: true, force: true })
+  }
 })
 
 test('a page drawn by the build holds its words and its title for the head alone', async () => {
