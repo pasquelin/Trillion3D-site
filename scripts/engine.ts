@@ -64,8 +64,10 @@ const SPARSE = [
   'tests/gpu/math',
 ]
 
-/** The submodule the native compiler links. */
-const JOLT = 'packages/physics-jolt-wasm/JoltPhysics'
+/** The physics library, a submodule of the engine that the engine's own modules import. */
+const PHYSICS = 'packages/physics-jolt-wasm'
+/** The library's own submodule, which the native compiler links. */
+const JOLT = 'JoltPhysics'
 
 /** The repository and commit `package.json` pins. */
 export function pinnedEngine(): { repository: string; commit: string } {
@@ -116,9 +118,12 @@ async function checkoutPinned() {
   } catch {
     // A fresh folder has no commit yet.
   }
-  if (head === commit) return
-  git('fetch', '--quiet', '--depth', '1', '--filter=blob:none', 'origin', commit)
-  git('checkout', '--quiet', '--detach', '--force', 'FETCH_HEAD')
+  if (head !== commit) {
+    git('fetch', '--quiet', '--depth', '1', '--filter=blob:none', 'origin', commit)
+    git('checkout', '--quiet', '--detach', '--force', 'FETCH_HEAD')
+  }
+  // Not recursive: only the native compiler reads the library's own submodule, Jolt.
+  git('submodule', 'update', '--init', '--force', '--depth', '1', '--quiet', PHYSICS)
 }
 
 /** The engine under `.engine/`: the local checkout `TRILLION3D_ENGINE` names, else the pinned
@@ -147,7 +152,8 @@ export function engineHas(path: string): boolean {
 /** Builds the native compiler in the engine's crate, from the engine's root so that its
  *  `.cargo/config.toml` applies; the pinned checkout first fetches the Jolt submodule it links. */
 export function buildNativeCompiler() {
-  if (!isLink(ENGINE)) git('submodule', 'update', '--init', '--depth', '1', '--quiet', JOLT)
+  if (!isLink(ENGINE))
+    git('-C', PHYSICS, 'submodule', 'update', '--init', '--depth', '1', '--quiet', JOLT)
   const manifest = 'packages/asset-compiler-rust/Cargo.toml'
   execFileSync(
     'cargo',
