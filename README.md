@@ -103,7 +103,8 @@ The site reads Trillion3D at the commit `package.json` pins:
 `pnpm run engine` (`scripts/engine.ts`, also run by `pnpm install`) checks that commit out under
 `.engine/`, ignored by git: a shallow, sparse, detached checkout of only what the site reads —
 `packages/` (the browser SDK and its workers and WebAssembly, the maths, the public facade the API
-reference reads, the native compiler's crate and its Jolt submodule), `.cargo/` (the compiler's
+reference reads, the native compiler's crate; the physics library is a submodule every install
+fetches, its own Jolt submodule fetched for the native compiler alone), `.cargo/` (the compiler's
 build flags), `bench/kit/` (the measurement contract of the examples' kit) and
 `scripts/installed-package/` (the package fixture of the Install page proof). The sources import
 the engine as `#engine/<path>` (the `imports` field of `package.json`, which Node, TypeScript and
