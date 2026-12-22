@@ -38,7 +38,8 @@ files and commits nothing: none stages, stashes, resets, switches or rebases.
    reference, in every language. A pin GitHub does not hold yet is fetched before any `pnpm`
    command, which would ask GitHub for it:
    `git -C .engine fetch --depth 1 --filter=blob:none <local engine repository> <commit>`, then
-   `git -C .engine checkout --detach --force FETCH_HEAD`.
+   `git -C .engine checkout --detach --force FETCH_HEAD`. The physics library is a
+   submodule: a pin that moves it needs GitHub, or its commit fetched the same way.
 2. **Nothing outside this repository is read**, but the engine checkout: no neighbouring folder, no
    host path.
 3. **No loss**: the built site is the same site, page for page and word for word, after any change
