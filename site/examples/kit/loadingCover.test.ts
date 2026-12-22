@@ -21,8 +21,8 @@ const loading = (fields: Partial<Engine.WorldLoading>): Engine.WorldLoading => (
 })
 
 test("the line: the step in the page's words, else the engine's, the fault over both", () => {
-  const given = { pages: 'Chargement des pages de la vue', fault: '{message} — {code}' }
-  assert.equal(loadingLine(loading({}), given), 'Chargement des pages de la vue')
+  const given = { pages: 'The pages are on their way', fault: '{message} — {code}' }
+  assert.equal(loadingLine(loading({}), given), 'The pages are on their way')
   assert.equal(loadingLine(loading({ step: 'image', words: 'Drawing' }), given), 'Drawing')
   assert.equal(loadingLine(loading({ step: null, words: '' }), given), '')
   const fault = { code: 'deviceLost', message: 'The device was lost' }
