@@ -17,7 +17,7 @@
  * the hosting page as glTF when it asks, for an editor project (`projectExport.ts`); a frame its
  * host hides draws nothing, as a hidden document (`hostVisibility.ts`).
  */
-import { setLoadingWords } from '#engine/packages/sdk-browser/src/session/world/loading/pageWords.ts'
+import { setLoadingWords } from '#engine/packages/sdk-browser/src/index.ts'
 import { announceWhatToDo } from './banner.ts'
 import { watchFailures } from './failure.ts'
 import { statsOnPageWorlds, workbenchOnPageWorlds } from './stats.ts'

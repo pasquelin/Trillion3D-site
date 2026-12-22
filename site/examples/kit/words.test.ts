@@ -22,7 +22,6 @@ const dictionaries = () => {
 
 test("the engine's loading indicator takes the kit's loadingIndicator words, words only", async (t) => {
   const kit = {
-    loading: { pages: 'Streaming the first view' },
     loadingIndicator: { fields: 'Champs de distance', fault: '{message} ({code})', odd: {} },
   }
   t.mock.method(globalThis, 'fetch', async () => new Response(JSON.stringify({ kit })))

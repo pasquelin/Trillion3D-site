@@ -90,9 +90,9 @@ export function statsWords(): StatsWords {
 }
 
 /** The kit's `loadingIndicator` section as the words of the engine's loading indicator
- *  (`setLoadingWords`): by step id and `fault`, each a word; a key the section lacks stays the
- *  engine's English. Its own group, not `kit.loading`: those are a game's loading screen's steps
- *  (`loadingCover.ts`), and both name a `pages` step that says something else. */
+ *  (`setLoadingWords`) and of a game's loading screen, which draws it its own way
+ *  (`loadingCover.ts`): by step id and `fault`, each a word; a key the section lacks stays the
+ *  engine's English. */
 export const loadingWords = (): LoadingWords =>
   Object.fromEntries(
     Object.entries(kitSection('loadingIndicator')).filter(([, word]) => typeof word === 'string'),
