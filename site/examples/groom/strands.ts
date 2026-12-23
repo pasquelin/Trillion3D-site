@@ -11,8 +11,6 @@ export function growStrands(count: number, next: Random): Triple[][] {
     const lock = lockWave(root),
       phase = lock.phase + (next() - 0.5) * 0.5,
       lift = 0.006 + 0.004 * next()
-    const spine = wave(grown, { phase, lift, period: lock.period })
-    // Every second point draws the same curve.
-    return spine.filter((_, k) => k % 2 === 0 || k === spine.length - 1)
+    return wave(grown, { phase, lift, period: lock.period })
   })
 }
