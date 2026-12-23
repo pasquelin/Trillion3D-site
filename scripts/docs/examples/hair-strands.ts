@@ -28,7 +28,7 @@ export async function writeHairStrands(directory: string) {
   const strands = growStrands(STRANDS, seeded(7))
   const points = strands
     .flat()
-    .map(([x, y, z]) => `(${millimetres(x) + ASIDE}, ${millimetres(y)}, ${millimetres(z)})`)
+    .map(([x, y, z]) => `(${millimetres(x) + ASIDE},${millimetres(y)},${millimetres(z)})`)
   const plinth = moved(fromGeometry(geometry.cylinder(130, 150, 600, 64)), [ASIDE, -230, 0])
   const plinths = merge([plinth, moved(plinth, [-2 * ASIDE, 0, 0])])
   const layer = `#usda 1.0
@@ -63,7 +63,7 @@ ${usdMesh('Plinths', plinths, '/HairInStrands/Lacquer')}    }
         uniform token basis = "catmullRom"
         uniform token wrap = "pinned"
         int[] curveVertexCounts = [${strands.map((strand) => strand.length).join(', ')}]
-        point3f[] points = [${points.join(', ')}]
+        point3f[] points = [${points.join(',')}]
         float[] widths = [${strands.map(() => WIDTH).join(', ')}] (
             interpolation = "uniform"
         )
