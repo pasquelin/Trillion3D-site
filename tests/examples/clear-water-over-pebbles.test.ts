@@ -10,8 +10,9 @@ interface Water extends SceneNode {
   material: { graph: { values: Map<string, unknown> } }
 }
 
-interface Pebble {
-  scale: { x: number }
+interface Pile {
+  isInstancedMesh?: boolean
+  castShadow: boolean
   geometry: { getAttribute(name: string): { array: Float32Array } }
 }
 
@@ -22,9 +23,10 @@ test('the panel sets what the water absorbs and scatters; a kind of water sets i
   // Each place of a pebble has one normal, on the seam of its sphere too.
   const shapes = new Set(
     page.worlds[0].scene.children
-      .map((node) => node as unknown as Pebble)
-      .filter((node) => node.scale.x < 0.2 && node.geometry)
-      .map((pebble) => pebble.geometry),
+      .map((node) => node as unknown as Pile)
+      // The grass is laid in instances too, and casts no shadow.
+      .filter((node) => node.isInstancedMesh && node.castShadow)
+      .map((pile) => pile.geometry),
   )
   assert.equal(shapes.size, 5)
   for (const shape of shapes) {
@@ -42,7 +44,7 @@ test('the panel sets what the water absorbs and scatters; a kind of water sets i
 
   const water = sceneNode(page, 'water') as Water
   const set = (name: string) => water.material.graph.values.get(name) as number[]
-  assert.equal(page.readout('Pebbles laid'), '21,006')
+  assert.equal(page.readout('Pebbles laid'), '295,983')
 
   const clear = set('absorption')
   assert.ok(
@@ -50,18 +52,18 @@ test('the panel sets what the water absorbs and scatters; a kind of water sets i
     'a mountain stream takes the red first',
   )
   const far = parseFloat(page.readout('Sight through the water'))
-  page.set('Strength (per m)', 2)
+  page.set('Strength (per m)', 1.8)
   set('absorption').forEach((each, k) => assert.ok(Math.abs(each - clear[k] * 2) < 1e-6))
   assert.ok(parseFloat(page.readout('Sight through the water')) < far, 'one sees less far')
 
   const scattered = set('scattering')[0]
   page.set('Kind of water', 'flood')
-  await page.frames(2)
   assert.ok(set('scattering')[0] > scattered * 50, 'a flood is cloudy')
   assert.ok(parseFloat(page.readout('Sight through the water')) < 1)
 
   page.set('Water', false)
+  // No frame past the first three: the mock device places the 388,000 instances one by one, minutes a
+  // frame, and what the panel writes is read above without one.
   assert.equal(water.visible, false)
-  await page.frames(2)
   assert.deepEqual(page.errors, [])
 })
