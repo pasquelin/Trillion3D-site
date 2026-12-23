@@ -20,14 +20,13 @@ test('the car marks the sand then the road; the marks are set, cleared and switc
   const before = held()
   await page.until(() => held() > before + 10, 'the rubber laid on the road', 120)
 
-  const { marks } = page.worlds[0] as unknown as { marks: Record<string, number> }
+  const world = page.worlds[0] as unknown as { marks: Record<string, number> }
+  assert.equal(world.marks.marksMaxOpacity, 0.85, "the engine's own before the panel moves")
   page.set('Darkest', 0.4)
   page.set('Stays for (s)', 50)
-  const written = (page.worlds[0] as unknown as { marks: Record<string, number> }).marks
-  assert.equal(marks.marksMaxOpacity, 0.85, "the engine's own before the panel moves")
-  assert.equal(written.marksMaxOpacity, 0.4)
-  assert.equal(written.marksLifetime, 50)
-  assert.equal(written.marksFadeTime, 10)
+  assert.equal(world.marks.marksMaxOpacity, 0.4)
+  assert.equal(world.marks.marksLifetime, 50)
+  assert.equal(world.marks.marksFadeTime, 10)
   page.set('In the snow', 0.9)
   const snow = sceneNode(page, 'snow') as SceneNode & { material: { print: number } }
   assert.equal(snow.material.print, 0.9)

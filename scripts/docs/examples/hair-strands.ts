@@ -14,14 +14,14 @@ import { usdMesh } from './usdz.ts'
  * the curves into the scene's groom, in the place the file gives them.
  */
 
-/** The roots spread over the head, half of them below the hairline and left bare: a real head has ten times as many
- *  hairs, each a third as thick. */
+/** The roots spread over the head, half of them below the hairline and left bare: a real head has
+ *  ten times as many hairs, each a third as thick. */
 const STRANDS = 20_000
 /** A strand's width, and how far the head stands from the middle of the scene: millimetres. */
 const WIDTH = 0.22,
   ASIDE = -290
 
-/** A length in metres, in the layer's tenths of a millimetre. */
+/** A length in metres, in the layer's millimetres, to a tenth. */
 const millimetres = (value: number) => Math.round(snap(value) * 10_000) / 10 + 0
 
 export async function writeHairStrands(directory: string) {
