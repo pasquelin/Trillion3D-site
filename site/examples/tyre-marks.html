@@ -22,7 +22,7 @@
     <canvas id="view"></canvas>
     <script type="module">
       import { createWorld, buffer, geometry, light, material, math, object, vehicle } from '../runtime/engine.js';
-      import { controls, ease, readout, valueNoise, vehicles, words } from '../runtime/kit.js';
+      import { controls, ease, language, readout, valueNoise, vehicles, words } from '../runtime/kit.js';
       const say = words();
 
       // A vehicle's tyres mark the ground by themselves: nothing below asks for it. A tyre that
@@ -87,16 +87,27 @@
         land.receiveShadow = true;
         world.scene.add(land);
       }
-      // The road's painted lines, 4 mm thick: they are drawn, and take the marks as the road does.
       const paint = material.meshStandard({ color: '#d8d6cc', roughness: 0.7 });
-      const line = (x, z, long) => {
-        const stripe = object.mesh(geometry.box(0.16, 0.008, long), paint);
+      // Walls no one sees round the land, so that no drive ends off its edge.
+      const long = geometry.box(2 * EDGE, 120, 4);
+      for (const [x, z, yaw] of [[0, -EDGE, 0], [0, EDGE, 0], [-EDGE, 0, Math.PI / 2], [EDGE, 0, Math.PI / 2]]) {
+        const wall = object.mesh(long, paint);
+        wall.position.set(x, 40, z);
+        wall.rotation.y = yaw;
+        wall.visible = false;
+        wall.physics = 'static';
+        world.scene.add(wall);
+      }
+      // The road's painted lines, 4 mm thick: they are drawn, and take the marks as the road does.
+      const dash = geometry.box(0.16, 0.008, 4), border = geometry.box(0.16, 0.008, 2 * EDGE);
+      const line = (x, z, shape) => {
+        const stripe = object.mesh(shape, paint);
         stripe.position.set(x, 0, z);
         stripe.receiveShadow = true;
         world.scene.add(stripe);
       };
-      for (const x of [-ROAD + 0.6, ROAD - 0.6]) line(x, 0, 2 * EDGE);
-      for (let z = -EDGE + 6; z < EDGE; z += 12) line(0, z, 4);
+      for (const x of [-ROAD + 0.6, ROAD - 0.6]) line(x, 0, border);
+      for (let z = -EDGE + 6; z < EDGE; z += 12) line(0, z, dash);
 
       // The car: the kit's Corvette, on the engine's own vehicle physics.
       const { car, park, right, chase } = vehicles(world, { geometry, material, object, math, vehicle }, { above: 40 });
@@ -120,6 +131,8 @@
         (values, changed) => {
           // The keys drive it once the autopilot lets go.
           world.controls.enabled = !values.autopilot;
+          // The pedals and the wheel hold the last order given: the autopilot lets go of them all.
+          if (changed === 'autopilot') driven.driver.drive({ throttle: 0, brake: 0, steer: 0, handbrake: false });
           if (!changed) return;
           // What every mark of the world looks like, those laid already too.
           world.marks = { marksMaxOpacity: values.maxOpacity, marksLifetime: values.lifetime, marksFadeTime: values.lifetime / 5 };
@@ -155,7 +168,7 @@
 
       // The three eyes: a drone that watches the whole ring and leans toward the car; the chase
       // camera; and one low beside a rear wheel, where the tread's print shows.
-      const eye = math.vector3(), aim = math.vector3();
+      const eye = math.vector3(), aim = math.vector3(), ring = math.vector3();
       const look = (delta, rate) => {
         const share = 1 - Math.exp(-rate * delta);
         world.camera.position.lerp(eye, share);
@@ -164,7 +177,7 @@
       const views = {
         drone(delta) {
           eye.set(body.position.x * 0.3, 24, 40 + body.position.z * 0.2);
-          aim.lerp(math.vector3(body.position.x * 0.45, 0, body.position.z * 0.45), 1 - Math.exp(-2 * delta));
+          aim.lerp(ring.set(body.position.x * 0.45, 0, body.position.z * 0.45), 1 - Math.exp(-2 * delta));
           look(delta, 2);
         },
         chase: (delta) => chase(driven, delta),
@@ -188,9 +201,10 @@
         under(say(x < -ROAD ? 'sand' : x > ROAD ? 'snow' : 'asphalt'));
         speed(`${Math.round(Math.abs(driver.speed) * 3.6)} km/h`);
         // The tyre that slides the most: along itself (0 rolling, 1 locked) or across (its slip angle).
-        const slides = driver.wheelStates.map(({ longitudinalSlip, lateralSlip }) => Math.hypot(longitudinalSlip, Math.sin(lateralSlip)));
-        sliding(`${Math.round(Math.min(1, Math.max(...slides)) * 100)} %`);
-        held(`${metrics.tyreMarks ?? 0}`);
+        let most = 0;
+        for (const wheel of driver.wheelStates) most = Math.max(most, Math.hypot(wheel.longitudinalSlip, Math.sin(wheel.lateralSlip)));
+        sliding(`${Math.round(Math.min(1, most) * 100)} %`);
+        held((metrics.tyreMarks ?? 0).toLocaleString(language()));
       });
       addEventListener('pagehide', () => world.dispose(), { once: true });
     </script>
