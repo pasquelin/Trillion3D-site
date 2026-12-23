@@ -1,0 +1,198 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Tyre marks</title>
+    <meta name="thumbnail" content="18" />
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #a9c4dc;
+      }
+      canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+    <script type="module">
+      import { createWorld, buffer, geometry, light, material, math, object, vehicle } from '../runtime/engine.js';
+      import { controls, ease, readout, valueNoise, vehicles, words } from '../runtime/kit.js';
+      const say = words();
+
+      // A vehicle's tyres mark the ground by themselves: nothing below asks for it. A tyre that
+      // slides lays rubber, a loaded one presses its tread into soft ground, and `world.marks`
+      // holds how the marks look and how long they stay.
+      const world = createWorld('view', { physics: true });
+      world.exposure = 1;
+      world.camera.far = 1200;
+      world.scene.sky = { atmosphere: true, sun: false, skyLight: true, clouds: false, heightFog: { baseDensity: 0.002, falloff: 0.02 } };
+      world.scene.add(light.directional({ color: '#ffe6c4', intensity: 6, position: [-90, 80, 70], castShadow: true, atmosphereSunIndex: 0 }));
+
+      // THREE GROUNDS side by side, their tops level: a road between a desert and a snowfield. What
+      // a tyre leaves on each is its matter's (`material.physics`): asphalt keeps all the rubber of a
+      // sliding tyre and takes no print; sand and packed snow take the print and hardly any rubber.
+      const ROAD = 15, FLAT = 62, EDGE = 420;
+      const noise = valueNoise({ math });
+      // Flat where the car drives, rising into dunes and drifts beyond.
+      const relief = (x, z) => {
+        const out = ease.smooth(math.clamp((Math.hypot(x, z) - FLAT) / 130, 0, 1));
+        return out * (9 + 9 * noise(x / 70, z / 45) + 2.5 * noise(x / 21, z / 16, 0, 1));
+      };
+      function field(from, to) {
+        const COLUMNS = 40, ROWS = 80, position = new Float32Array((COLUMNS + 1) * (ROWS + 1) * 3), uv = new Float32Array((COLUMNS + 1) * (ROWS + 1) * 2), index = [];
+        for (let j = 0, k = 0; j <= ROWS; j++)
+          for (let i = 0; i <= COLUMNS; i++, k++) {
+            // The land beside the road comes down to it: the road stays level to the horizon.
+            const x = from + ((to - from) * i) / COLUMNS, z = ((2 * j) / ROWS - 1) * EDGE, beside = ease.smooth(math.clamp((Math.abs(x) - ROAD) / 40, 0, 1));
+            position.set([x, relief(x, z) * beside, z], k * 3);
+            uv.set([x, z], k * 2);
+            const a = k, b = k + 1, c = k + COLUMNS + 1, d = c + 1;
+            if (i < COLUMNS && j < ROWS) index.push(a, c, b, b, c, d);
+          }
+        const land = geometry.createBuffer({ position: buffer.float32(position, 3), uv: buffer.float32(uv, 2), index: buffer.uint32(index, 1) });
+        land.computeVertexNormals();
+        return land;
+      }
+      // Each ground's look, from noises of the world position that fade before they grow finer than a
+      // pixel (`filterWidth`): two colours in patches, a grain over them, and a bent normal.
+      function ground(physics, low, high, { roughness, grain, bend, stretch }) {
+        const g = material.graph('surface');
+        const filterWidth = g.multiply(g.length(g.worldPosition(true)), 0.0025);
+        const smooth = { turbulence: false, filterWidth };
+        const patches = g.noise({ ...smooth, scale: 0.12, levels: 4, outputMin: 0, outputMax: 1 });
+        g.output('baseColor', g.multiply(g.lerp(g.constant(...low), g.constant(...high), patches), g.noise({ ...smooth, scale: 14, levels: 3, outputMin: 1 - grain, outputMax: 1 + grain })));
+        const wave = (shift) => g.noise({ ...smooth, position: g.add(g.multiply(g.worldPosition(), g.constant(...stretch)), shift), levels: 3, outputMin: -bend, outputMax: bend });
+        g.output('normal', g.normalize(g.appendVector(g.appendVector(wave(0), wave(37.3)), g.constant(1))));
+        g.output('roughness', g.constant(roughness));
+        return material.meshStandard({ graph: g, physics });
+      }
+      const asphalt = ground('asphalt', [0.15, 0.15, 0.155], [0.2, 0.198, 0.195], { roughness: 0.85, grain: 0.35, bend: 0.12, stretch: [9, 9, 9] });
+      const sand = ground('sand', [0.5, 0.36, 0.2], [0.62, 0.47, 0.28], { roughness: 1, grain: 0.12, bend: 0.3, stretch: [2.6, 1, 0.5] });
+      const snow = ground('snow', [0.76, 0.81, 0.88], [0.86, 0.88, 0.91], { roughness: 0.75, grain: 0.05, bend: 0.14, stretch: [0.7, 1, 0.7] });
+      for (const [name, shape, matter] of [
+        ['asphalt', geometry.box(2 * ROAD, 1, 2 * EDGE), asphalt],
+        ['sand', field(-EDGE, -ROAD), sand],
+        ['snow', field(ROAD, EDGE), snow],
+      ]) {
+        const land = object.mesh(shape, matter);
+        land.name = name;
+        if (name === 'asphalt') land.position.y = -0.5;
+        land.physics = 'static';
+        land.receiveShadow = true;
+        world.scene.add(land);
+      }
+      // The road's painted lines, 4 mm thick: they are drawn, and take the marks as the road does.
+      const paint = material.meshStandard({ color: '#d8d6cc', roughness: 0.7 });
+      const line = (x, z, long) => {
+        const stripe = object.mesh(geometry.box(0.16, 0.008, long), paint);
+        stripe.position.set(x, 0, z);
+        stripe.receiveShadow = true;
+        world.scene.add(stripe);
+      };
+      for (const x of [-ROAD + 0.6, ROAD - 0.6]) line(x, 0, 2 * EDGE);
+      for (let z = -EDGE + 6; z < EDGE; z += 12) line(0, z, 4);
+
+      // The car: the kit's Corvette, on the engine's own vehicle physics.
+      const { car, park, right, chase } = vehicles(world, { geometry, material, object, math, vehicle }, { above: 40 });
+      const driven = { ...car(), eye: [0, 3.4, 9.5] };
+      await park(driven, [-26, 19], -2.5, 0);
+      world.scene.add(driven.body);
+      world.physics.add(driven.driver);
+      world.controls.vehicle = driven.driver;
+      world.controls.kind = 'vehicle';
+
+      const ui = controls(
+        {
+          autopilot: true,
+          camera: ['drone', 'chase', 'wheel'],
+          rubber: { maxOpacity: [0, 1, 0.85, 0.01], slideFull: [2, 15, 6, 0.5], lifetime: [10, 300, 300, 10] },
+          print: { sandPrint: [0, 1, sand.print ?? 0.5, 0.01], snowPrint: [0, 1, snow.print ?? 0.6, 0.01], treadPitch: [0.02, 0.4, 0.04, 0.01], contactWidth: [0.2, 1, 0.85, 0.05] },
+          marking: true,
+          clear: () => world.clearMarks(),
+          reset: () => right(driven),
+        },
+        (values, changed) => {
+          // The keys drive it once the autopilot lets go.
+          world.controls.enabled = !values.autopilot;
+          if (!changed) return;
+          // What every mark of the world looks like, those laid already too.
+          world.marks = { marksMaxOpacity: values.maxOpacity, marksLifetime: values.lifetime, marksFadeTime: values.lifetime / 5 };
+          // What this car's tyres lay from now on.
+          driven.driver.set({ marks: { enabled: values.marking, slideFull: values.slideFull, treadPitch: values.treadPitch, contactWidth: values.contactWidth } });
+          // How deep a ground takes the print, read at the next step.
+          sand.print = values.sandPrint;
+          snow.print = values.snowPrint;
+          world.invalidate();
+        },
+      );
+
+      // THE AUTOPILOT laps the three grounds on a ring that swells and shrinks from lap to lap, so
+      // that the marks weave instead of piling up. It steers for a point ahead on the ring, and on
+      // each ground pulls the handbrake halfway across: the rear tyres lock and slide.
+      const { body, driver } = driven, forward = math.vector3(), ahead = math.vector3();
+      let turned = 0, last = 0;
+      const wrap = (angle) => Math.atan2(Math.sin(angle), Math.cos(angle));
+      function autopilot() {
+        const { position } = body, angle = Math.atan2(position.z, position.x);
+        turned += wrap(last - angle);
+        last = angle;
+        const radius = 28 + 6 * Math.sin(turned * 0.7), aim = angle - 9 / radius;
+        forward.set(0, 0, -1).applyQuaternion(body.quaternion);
+        ahead.set(radius * Math.cos(aim) - position.x, 0, radius * Math.sin(aim) - position.z).normalize();
+        const turn = Math.atan2(forward.x * ahead.z - forward.z * ahead.x, forward.x * ahead.x + forward.z * ahead.z);
+        const onRoad = Math.abs(position.x) < ROAD, pace = position.x > ROAD ? 8 : onRoad ? 18 : 12, gap = pace - driver.speed;
+        // How far across the road it has come, whichever way it crosses.
+        const across = position.z > 0 ? position.x : -position.x, skids = onRoad ? across > -10 && across < 3 : Math.abs(position.z) < 3;
+        const handbrake = driver.speed > 6 && skids;
+        driver.drive({ throttle: handbrake ? 0 : math.clamp(gap * 0.5, 0, 1), brake: math.clamp(-gap * 0.15 - 0.2, 0, 1), steer: math.clamp(turn * 2.2, -1, 1), handbrake });
+      }
+
+      // The three eyes: a drone that watches the whole ring and leans toward the car; the chase
+      // camera; and one low beside a rear wheel, where the tread's print shows.
+      const eye = math.vector3(), aim = math.vector3(0, 0, 0);
+      const look = (delta, rate) => {
+        const share = 1 - Math.exp(-rate * delta);
+        world.camera.position.lerp(eye, share);
+        world.camera.lookAt(aim);
+      };
+      const views = {
+        drone(delta) {
+          eye.set(body.position.x * 0.3, 24, 40 + body.position.z * 0.2);
+          aim.lerp(math.vector3(body.position.x * 0.45, 0, body.position.z * 0.45), 1 - Math.exp(-2 * delta));
+          look(delta, 2);
+        },
+        chase: (delta) => chase(driven, delta),
+        wheel(delta) {
+          eye.set(2.3, 0.75, 4.6).applyQuaternion(body.quaternion).add(body.position);
+          eye.y = Math.max(eye.y, 0.7);
+          aim.set(0.6, -0.4, 1.2).applyQuaternion(body.quaternion).add(body.position);
+          look(delta, 14);
+        },
+      };
+      world.camera.position.set(3, 24, 45);
+      world.beforeFrame(({ delta }) => {
+        if (ui.autopilot) autopilot();
+        views[ui.camera](delta);
+        world.invalidate();
+      });
+
+      const under = readout('ground'), speed = readout('speed'), sliding = readout('sliding'), held = readout('marks');
+      world.onFrame(({ metrics }) => {
+        const { x } = body.position;
+        under(say(x < -ROAD ? 'sand' : x > ROAD ? 'snow' : 'asphalt'));
+        speed(`${Math.round(Math.abs(driver.speed) * 3.6)} km/h`);
+        // The tyre that slides the most: along itself (0 rolling, 1 locked) or across (its slip angle).
+        const slides = driver.wheelStates.map(({ longitudinalSlip, lateralSlip }) => Math.hypot(longitudinalSlip, Math.sin(lateralSlip)));
+        sliding(`${Math.round(Math.min(1, Math.max(...slides)) * 100)} %`);
+        held(`${metrics.tyreMarks ?? 0}`);
+      });
+      addEventListener('pagehide', () => world.dispose(), { once: true });
+    </script>
+  </body>
+</html>
