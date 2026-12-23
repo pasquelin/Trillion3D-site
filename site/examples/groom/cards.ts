@@ -2,7 +2,7 @@ import { TAU } from '#engine/packages/math/src/constants.ts'
 import { clampLowWins } from '#engine/packages/math/src/scalar/reals.ts'
 import type { Random } from '../kit/random.ts'
 import { len, smooth } from './bust.ts'
-import { grow, lockOf, roots, wave } from './grow.ts'
+import { grow, lockWave, roots, wave } from './grow.ts'
 
 /** A number of a bell curve about 0, a unit wide, drawn from `next`. */
 const bell = (next: Random) => Math.sqrt(-2 * Math.log(1 - next())) * Math.cos(TAU * next())
@@ -33,20 +33,17 @@ export function growCards(next: Random) {
   let cardCount = 0
   LAYERS.forEach((layer, rank) => {
     for (const { root, normal } of roots(layer.count, rank * 0.7)) {
-      const { spine: grown, out } = grow(
+      const grown = grow(
         root,
         normal,
         layer.length * (0.88 + 0.24 * next()),
         layer.offset + next() * 0.003,
       )
-      // Waves set in the hair: each strand lifted off the head and let back by the height, not
-      // at all on the crown and fully from the jaw down. Each lock waves at a phase and a
-      // period of its own, each card of it a little out of step, so that the hair waves in
-      // locks rather than as one corrugated sheet.
-      const phase = (lockOf(root, 1) - 0.5) * 3 + (next() - 0.5) * 0.4,
+      // Each card waves with its lock, a little out of step.
+      const lock = lockWave(root),
+        phase = lock.phase + (next() - 0.5) * 0.4,
         lift = 0.006 + 0.003 * next()
-      const period = 0.07 * (0.8 + 0.4 * lockOf(root, 2))
-      const spine = wave({ spine: grown, out }, { phase, lift, period })
+      const spine = wave(grown, { phase, lift, period: lock.period })
       const swing = 0.001 + next() * 0.002,
         swayPeriod = 0.11 + next() * 0.04,
         twist = gauss() * 0.2
@@ -69,7 +66,7 @@ export function growCards(next: Random) {
         tx /= l
         ty /= l
         tz /= l
-        const n = out[s]
+        const n = grown.out[s]
         // Across the card: perpendicular to the strand and lying on the hair's surface, turned
         // a little about the strand so that no two cards catch the light alike.
         let cx = ty * n[2] - tz * n[1],

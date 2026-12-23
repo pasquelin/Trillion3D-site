@@ -1,5 +1,7 @@
 import { RAD2DEG } from '#engine/packages/math/src/constants.ts'
 import { clamp } from '#engine/packages/math/src/scalar/reals.ts'
+import { ease } from '../kit/opening.ts'
+
 export type Triple = [number, number, number]
 type Six = [number, number, number, number, number, number]
 /** A signed distance: metres from a point to a surface, below 0 inside. */
@@ -94,6 +96,12 @@ export const bust: Distance = (x, y, z) =>
   smax(smin(head(x, y, z), body(x, y, z), 0.025), 0.07 - y, 0.01)
 // The skull, centre and radii, the roots are spread over.
 export const SKULL: Six = [0, scaled(0.518), -0.016 * HEAD, 0.076 * HEAD, 0.09 * HEAD, 0.098 * HEAD]
+/** A point's direction from the skull's centre, in its radii: a length of 1 on the skull. */
+export const fromSkull = ([x, y, z]: Triple): Triple => [
+  (x - SKULL[0]) / SKULL[3],
+  (y - SKULL[1]) / SKULL[4],
+  (z - SKULL[2]) / SKULL[5],
+]
 export const gradient = (
   sdf: Distance,
   x: number,
@@ -249,10 +257,8 @@ export function hairline(angle: number) {
   return HAIRLINE[HAIRLINE.length - 1][1]
 }
 
-export const smooth = (a: number, b: number, x: number) => {
-  const t = clamp((x - a) / (b - a), 0, 1)
-  return t * t * (3 - 2 * t)
-}
+/** 0 at `a`, 1 at `b`, slow at both ends. */
+export const smooth = (a: number, b: number, x: number) => ease.smooth((x - a) / (b - a))
 
 /** The bust as triangles, and how much of the hair's colour its scalp takes at each vertex, 0 to 1:
  *  the scalp is painted under the hair (as a game's hair sits on a painted scalp), so that no gap
@@ -266,11 +272,8 @@ export function sculptBust() {
   )
   const scalp = new Float32Array(positions.length / 3)
   for (let v = 0; v < scalp.length; v++) {
-    const [x, y, z] = positions.slice(v * 3, v * 3 + 3)
-    const dx = (x - SKULL[0]) / SKULL[3],
-      dy = (y - SKULL[1]) / SKULL[4],
-      dz = (z - SKULL[2]) / SKULL[5],
-      l = len(dx, dy, dz)
+    const [dx, dy, dz] = fromSkull([positions[v * 3], positions[v * 3 + 1], positions[v * 3 + 2]])
+    const l = len(dx, dy, dz)
     const angle = Math.abs(Math.atan2(dx, dz)) * RAD2DEG
     scalp[v] = smooth(hairline(angle) - 0.02, hairline(angle) + 0.06, dy / l) * smooth(1.25, 1.1, l)
   }

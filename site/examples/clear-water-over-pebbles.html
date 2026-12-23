@@ -43,12 +43,12 @@
         return -deep * (1 - Math.min(1, across) ** 2.4) + bank + 0.05 * noise(x * 0.6, z * 0.6, 0, 1) * Math.min(1, across);
       }
       // A grid whose lines are 18 cm apart by the camera and spread out toward the horizon.
-      const axis = (from, to, near) => {
-        const lines = [0];
-        for (let at = 0, step = near; at < to; ) lines.push((at = Math.min(to, at + (step *= at > 8 ? 1.12 : 1))));
-        for (let at = 0, step = near; at > from; ) lines.unshift((at = Math.max(from, at - (step *= at < -8 ? 1.12 : 1))));
+      const reach = (to, step) => {
+        const lines = [];
+        for (let at = 0; at < to; ) lines.push((at = Math.min(to, at + (step *= at > 8 ? 1.12 : 1))));
         return lines;
       };
+      const axis = (from, to, step) => [...reach(-from, step).reverse().map((at) => -at), 0, ...reach(to, step)];
       function sheet(xs, zs, height) {
         const position = [], uv = [], index = [], n = xs.length;
         zs.forEach((z, j) =>
@@ -63,9 +63,10 @@
         shape.computeVertexNormals();
         return shape;
       }
-      const g = material.graph('surface');
-      const footprint = { turbulence: false, filterWidth: g.multiply(g.length(g.worldPosition(true)), 0.0025) };
-      const range = (scale, outputMin, outputMax, levels = 3) => g.noise({ ...footprint, scale, levels, outputMin, outputMax });
+      // The noises of a graph fade before they grow finer than a pixel.
+      const fading = (graph) => ({ turbulence: false, filterWidth: graph.multiply(graph.length(graph.worldPosition(true)), 0.0025) });
+      const g = material.graph('surface'), smooth = fading(g);
+      const range = (scale, outputMin, outputMax, levels = 3) => g.noise({ ...smooth, scale, levels, outputMin, outputMax });
       const gravel = g.lerp(g.constant(0.13, 0.105, 0.075), g.constant(0.3, 0.26, 0.2), range(9, 0, 1, 4));
       const moss = g.lerp(g.constant(0.035, 0.06, 0.014), g.constant(0.09, 0.12, 0.03), range(2.2, 0, 1, 4));
       const height = g.componentMask(g.worldPosition(), 'g');
@@ -90,7 +91,7 @@
         return shape;
       });
       const stones = [[0.4, 0.38, 0.35], [0.24, 0.25, 0.27], [0.46, 0.35, 0.25], [0.32, 0.2, 0.15], [0.6, 0.57, 0.5], [0.15, 0.17, 0.18]].map((colour, kind) => {
-        const s = material.graph('surface'), filter = { turbulence: false, filterWidth: s.multiply(s.length(s.worldPosition(true)), 0.0025) };
+        const s = material.graph('surface'), filter = fading(s);
         const veins = s.noise({ ...filter, position: s.multiply(s.worldPosition(), s.constant(7, 19 + kind * 3, 11)), levels: 3, outputMin: 0.68, outputMax: 1.28 });
         s.output('baseColor', s.multiply(s.multiply(s.constant(...colour), veins), s.noise({ ...filter, scale: 70, levels: 2, outputMin: 0.82, outputMax: 1.18 })));
         s.output('roughness', s.constant(0.62));
@@ -98,7 +99,7 @@
       });
       let laid = 0;
       const lay = (x, z, size, lift = 0.22) => {
-        const stone = object.mesh(shapes[laid % 5], stones[Math.floor(next() * 6)]);
+        const stone = object.mesh(shapes[laid % shapes.length], stones[Math.floor(next() * stones.length)]);
         stone.scale.setScalar(size);
         stone.position.set(x, bed(x, z) + size * lift, z);
         stone.rotation.set((next() - 0.5) * 0.5, next() * Math.PI * 2, (next() - 0.5) * 0.5);
@@ -154,10 +155,7 @@
       world.controls.maxPolarAngle = 1.42;
       world.camera.position.set(1.7, 1.75, 3.1);
       const turn = circling(world, 0.03);
-      const linear = (hex) => {
-        const { r, g: green, b } = math.color(hex);
-        return [r, green, b];
-      };
+      const linear = (hex) => math.color(hex).toArray();
       const ui = controls(
         {
           water: Object.keys(WATERS),

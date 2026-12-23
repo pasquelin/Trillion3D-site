@@ -1,9 +1,10 @@
-import { RAD2DEG } from '#engine/packages/math/src/constants.ts'
+import { GOLDEN_ANGLE, RAD2DEG } from '#engine/packages/math/src/constants.ts'
 import { ceilDiv } from '#engine/packages/math/src/scalar/integers.ts'
 import { sineHash } from '../kit/random.ts'
 import {
   bust,
   ellipsoid,
+  fromSkull,
   gradient,
   HEAD,
   hairline,
@@ -114,12 +115,11 @@ export function grow(root: Triple, normal: Triple, length: number, offset: numbe
 // pulled onto the bust's surface, kept where they lie above the hairline.
 export function roots(count: number, offset: number) {
   const found: { root: Triple; normal: Triple }[] = [],
-    n: Triple = [0, 0, 0],
-    golden = Math.PI * (3 - Math.sqrt(5))
+    n: Triple = [0, 0, 0]
   for (let k = 0; k < count; k++) {
     const y = 1 - (2 * (k + 0.5)) / count,
       r = Math.sqrt(1 - y * y),
-      a = golden * k + offset
+      a = GOLDEN_ANGLE * k + offset
     const d = [Math.cos(a) * r, y, Math.sin(a) * r]
     const angle = Math.abs(Math.atan2(d[0], d[2])) * RAD2DEG
     if (d[1] < hairline(angle)) continue
@@ -140,14 +140,18 @@ export function roots(count: number, offset: number) {
 // The lock a root grows in: the patch of scalp about two centimetres across that holds it, by
 // the root's direction from the skull's centre in steps of 0.2 round the head and 0.2 up it.
 // `k` draws a number in [0, 1) of that lock, the same for every strand of it.
-export function lockOf(root: Triple, k: number) {
-  const dx = (root[0] - SKULL[0]) / SKULL[3],
-    dy = (root[1] - SKULL[1]) / SKULL[4],
-    dz = (root[2] - SKULL[2]) / SKULL[5]
+function lockOf(root: Triple, k: number) {
+  const [dx, dy, dz] = fromSkull(root)
   const round = Math.round(Math.atan2(dx, dz) / 0.2),
     up = Math.round(dy / len(dx, dy, dz) / 0.2)
   return sineHash(round * 16 + up, k)
 }
+/** The phase and the period, in metres, of the waves of the lock `root` grows in: each lock has its
+ *  own, so that the hair waves in locks rather than as one corrugated sheet. */
+export const lockWave = (root: Triple) => ({
+  phase: (lockOf(root, 1) - 0.5) * 3,
+  period: 0.07 * (0.8 + 0.4 * lockOf(root, 2)),
+})
 
 /** Waves set in the hair `grown` from `root`: each strand lifted off the head and let back by the
  *  height, not at all on the crown and fully from the jaw down, by the wave `phase`, `lift` metres
