@@ -57,6 +57,9 @@ const PAGE_ENTRIES = {
   // The car chase's game (`a-coastal-city.html`), a module tree of its own beside the kit; the
   // kit's pieces it builds on are a chunk the two share, loaded once.
   chase: 'site/examples/chase/index.ts',
+  // The groom of the hair examples (`hair-cards.html`, `hair-in-strands.html`): the bust and its
+  // hair as arrays.
+  groom: 'site/examples/groom/index.ts',
   // The agent tools and `compareImages`, for the few pages that use them
   // (`site/examples/tools.ts`): too heavy for the engine module every page loads.
   tools: 'site/examples/tools.ts',

@@ -1,0 +1,153 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Hair in strands</title>
+    <meta name="thumbnail" content="4" />
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #0e0d10;
+      }
+      canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+    <script type="module">
+      import { createWorld, buffer, geometry, light, material, math, object, side, texture } from '../runtime/engine.js';
+      import { controls, language, opening, readout, seeded } from '../runtime/kit.js';
+      import { growCards, paintCards, sculptBust } from '../runtime/groom.js';
+
+      const world = createWorld('view', { controls: 'orbit' });
+      world.exposure = 1;
+      world.scene.background = math.color('#0e0d10');
+
+      // HAIR IN STRANDS: on the left every hair is a curve of its own, drawn as a ribbon thinner than
+      // a pixel, lit as a fibre and shadowed by the hairs round it, which the engine counts in a
+      // volume. The curves come from a scene file (`BasisCurves` in USD, or Alembic curves): the
+      // compiler packs them, and the world draws them where the file placed them once this is on.
+      world.hairStrands = { hairStrands: true };
+      const stage = await world.scene.load('../assets/examples/hair-in-strands/cache/native/full/manifest.json');
+      stage.castShadow = stage.receiveShadow = true;
+
+      // The strands wear the engine's own strand material. The cards and the scalps take its colour
+      // and roughness, so that the two heads differ by how their hair is drawn alone.
+      const HAIR = math.color().setRGB(0.2395, 0.1862, 0.10725), ASIDE = 0.29;
+
+      // THE HEADS: one wig maker's bust, shown twice, its scalp painted under the hair.
+      const { positions, normals, index, scalp } = sculptBust();
+      const skin = math.color('#d9d3ca'), under = [HAIR.r * 0.6, HAIR.g * 0.6, HAIR.b * 0.6];
+      const paint = new Float32Array(positions.length);
+      scalp.forEach((k, v) => paint.set([skin.r, skin.g, skin.b].map((bare, c) => bare + (under[c] - bare) * k), v * 3));
+      const bust = geometry.createBuffer({ position: buffer.float32(positions, 3), normal: buffer.float32(normals, 3), color: buffer.float32(paint, 3), index: buffer.uint32(index, 1) });
+      const plaster = material.meshStandard({ vertexColors: true, roughness: 0.55 });
+      for (const x of [-ASIDE, ASIDE]) {
+        const head = object.mesh(bust, plaster);
+        head.position.x = x;
+        head.castShadow = head.receiveShadow = true;
+        world.scene.add(head);
+      }
+
+      // THE CARDS, on the right: the same cut in strips painted with clumps of hairs and cut out by
+      // their alpha, as games mostly draw it (`hair-cards.html` tells how). A stand-in no view draws
+      // casts their shadow.
+      const next = seeded(7), groom = growCards(next);
+      const shape = geometry.createBuffer({
+        position: buffer.float32(groom.positions, 3),
+        normal: buffer.float32(groom.normals, 3),
+        uv: buffer.float32(groom.uvs, 2),
+        color: buffer.float32(groom.tints, 3),
+        index: buffer.uint32(groom.index, 1),
+      });
+      shape.setAttribute('tangent', buffer.float32(groom.tangents, 4));
+      const cards = object.mesh(
+        shape,
+        material.meshStandard({ map: texture.canvas(paintCards(next)), alphaTest: 0.4, ditherOpacityMask: true, side: side.double, vertexColors: true, shadingModel: 'hair', color: HAIR, roughness: 0.333, metalness: 0.3, specularIntensity: 0.5 }),
+      );
+      const { standIn } = groom;
+      const caster = object.mesh(
+        geometry.createBuffer({ position: buffer.float32(standIn.positions, 3), normal: buffer.float32(standIn.normals, 3), index: buffer.uint32(standIn.index, 1) }),
+        material.meshStandard({ side: side.double }),
+      );
+      cards.position.x = caster.position.x = ASIDE;
+      cards.castShadow = caster.visible = false;
+      cards.receiveShadow = caster.castShadow = caster.castHiddenShadow = true;
+      // In the lamp's light group alone: the back light still comes through the cards.
+      caster.lightGroups = { channel0: false, channel1: true, channel2: false };
+      world.scene.add(cards, caster);
+
+      // The lamp and the back light keep their place about the camera, as in a studio.
+      const lamp = light.directional({ color: '#ffe1c2', intensity: 6, castShadow: true, contactShadowLength: 0.03, contactShadowLengthInWorldSpace: true, lightGroups: { channel0: true, channel1: true, channel2: false } });
+      const back = light.directional({ color: '#e2ebff', intensity: 8, castShadow: true });
+      world.scene.add(lamp, back, light.hemisphere({ color: '#8f9bbb', groundColor: '#2a221c', intensity: 0.4 }));
+
+      // THE TURN: the strands stand where their file put them, so the camera and the lights swing
+      // round the two heads, far enough to see the hair move through the light and never so far
+      // that one head hides the other.
+      const { camera } = world, { target } = world.controls;
+      camera.near = 0.02;
+      camera.far = 20;
+      world.controls.minDistance = 0.25;
+      world.controls.maxDistance = 3;
+      target.set(0, 0.4, 0);
+      camera.position.set(0, 0.5, 1.35);
+      let swung = 0;
+      const turn = opening(world, (time) => {
+        const angle = 0.85 * Math.sin(time * 0.35), step = angle - swung, [x, z] = [camera.position.x - target.x, camera.position.z - target.z];
+        swung = angle;
+        camera.position.set(target.x + x * Math.cos(step) + z * Math.sin(step), camera.position.y, target.z + z * Math.cos(step) - x * Math.sin(step));
+        camera.lookAt(target);
+      });
+
+      const ui = controls(
+        {
+          look: ['both', 'strands', 'cards'],
+          lights: { lampTurn: [-180, 180, 30, 1], lampLight: [0, 12, 6, 0.1], backLight: [0, 16, 8, 0.1] },
+          strands: { drawn: true, density: [0, 8, 2, 0.1], leastWidth: [0.1, 3, 0.5, 0.05], samples: ['8', '4', '2'] },
+          turn: true,
+        },
+        (values, changed) => {
+          if (changed === 'turn') return values.turn ? turn.restart() : turn.stop();
+          if (changed === 'look') {
+            // The same view, closer, on the head asked for.
+            const x = { both: 0, strands: -ASIDE, cards: ASIDE }[values.look], away = camera.position.clone().sub(target).normalize();
+            target.set(x, values.look === 'both' ? 0.4 : 0.45, 0);
+            camera.position.copy(target).addScaledVector(away, values.look === 'both' ? 1.35 : 0.62);
+          }
+          lamp.intensity = values.lampLight;
+          back.intensity = values.backLight;
+          if (changed)
+            world.hairStrands = {
+              hairStrands: values.drawn,
+              // How much each strand hides of the light in the volume the shadows are read from.
+              hairVoxelDensityScale: values.density,
+              // The least width a strand is drawn with, in samples of a pixel.
+              hairRasterizationScale: values.leastWidth,
+              hairVisibilitySamplesPerPixel: Number(values.samples),
+            };
+          world.invalidate();
+        },
+      );
+      const place = (each, bearing, height) => each.position.set(Math.sin(bearing) * 1.6, height, Math.cos(bearing) * 1.6);
+      let placed = NaN;
+      world.beforeFrame(() => {
+        const facing = Math.atan2(camera.position.x - target.x, camera.position.z - target.z), bearing = facing + (ui.lampTurn * Math.PI) / 180;
+        // Moved only when the camera or the lamp has turned: a still view keeps its shadow maps.
+        if (Math.abs(bearing - placed) <= 1e-4) return;
+        placed = bearing;
+        place(lamp, bearing, 0.9);
+        place(back, facing + Math.PI + 0.14, 0.7);
+      });
+      readout('strands')(stage.metadata.hairStrands.curves.toLocaleString(language()));
+      readout('cards')(groom.count.toLocaleString(language()));
+      addEventListener('pagehide', () => world.dispose(), { once: true });
+    </script>
+  </body>
+</html>

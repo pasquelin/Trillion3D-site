@@ -1,7 +1,8 @@
 /**
  * An example page run in Node as a browser runs it, on the engine's mock GPU device: its module
  * script, its runtime modules (`../runtime/engine.js` the site's engine module, `../runtime/kit.js`
- * the site's kit, `../runtime/chase.js` the car chase's game, all from their sources), its own
+ * the site's kit, `../runtime/chase.js` the car chase's game, `../runtime/groom.js` the hair
+ * examples' groom, all from their sources), its own
  * cooked assets read from disk at the addresses it asks, its workers on threads, its frames run by
  * the test. Nothing is drawn and no browser runs: the mock device records every command and runs
  * none of the GPU's work but the kernels it has a CPU double of, so a proof reads the scene, the
@@ -282,6 +283,7 @@ export async function runExample(
     '../runtime/engine.js': engineModule(),
     '../runtime/kit.js': pathToFileURL(resolve(ROOT, 'site/examples/kit/index.ts')).href,
     '../runtime/chase.js': pathToFileURL(resolve(ROOT, 'site/examples/chase/index.ts')).href,
+    '../runtime/groom.js': pathToFileURL(resolve(ROOT, 'site/examples/groom/index.ts')).href,
   }
   let code = page.scripts.join('\n;\n')
   for (const [from, to] of Object.entries(modules))
