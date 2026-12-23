@@ -38,6 +38,11 @@ export interface OpeningWorld {
   controls?: { update(): unknown } | null
 }
 
+/** A panel as far as a glide goes: it writes a toggle and shows it (`controls`). */
+export interface Switched<Key extends string> {
+  set(key: Key, value: false, options: { onChange: boolean }): void
+}
+
 /** A glide under way, or over. */
 export interface Opening {
   /** Whether the camera still flies on its own. */
@@ -46,6 +51,9 @@ export interface Opening {
   restart(): void
   /** Ends the glide where it is. */
   stop(): void
+  /** Ties the glide to `panel`'s toggle `key`, unticked once the viewer's press or wheel ends the
+   *  glide: the panel shows what the camera does. The page's `onChange` does not run. */
+  shownBy<Key extends string>(panel: Switched<Key>, key: Key): void
   /** Ends it for good: the canvas listeners and the frame hook go. */
   dispose(): void
 }
@@ -63,7 +71,8 @@ export function opening(
   step?: number,
 ): Opening {
   let time = 0,
-    gliding = true
+    gliding = true,
+    untick = () => {}
   const place = () => {
     if (pose(time) === false) gliding = false
     world.controls?.update()
@@ -71,7 +80,12 @@ export function opening(
   }
   const stop = () => void (gliding = false)
   const events = ['pointerdown', 'wheel']
-  for (const type of events) world.canvas.addEventListener(type, stop, { passive: true })
+  const taken = () => {
+    if (!gliding) return
+    stop()
+    untick()
+  }
+  for (const type of events) world.canvas.addEventListener(type, taken, { passive: true })
   const unhook = world.onFrame(({ delta }) => {
     if (!gliding) return
     time += step ?? Math.min(delta, 0.05)
@@ -88,9 +102,12 @@ export function opening(
       place()
     },
     stop,
+    shownBy(panel, key) {
+      untick = () => panel.set(key, false, { onChange: false })
+    },
     dispose() {
       stop()
-      for (const type of events) world.canvas.removeEventListener(type, stop)
+      for (const type of events) world.canvas.removeEventListener(type, taken)
       unhook()
     },
   }
