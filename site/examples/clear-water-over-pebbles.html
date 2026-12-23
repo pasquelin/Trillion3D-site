@@ -22,7 +22,7 @@
     <canvas id="view"></canvas>
     <script type="module">
       import { createWorld, buffer, geometry, light, material, math, object } from '../runtime/engine.js';
-      import { circling, controls, ease, readout, seeded, valueNoise } from '../runtime/kit.js';
+      import { circling, controls, ease, language, readout, seeded, valueNoise } from '../runtime/kit.js';
 
       const world = createWorld('view', { controls: 'orbit' });
       world.exposure = 1.1;
@@ -78,7 +78,23 @@
       world.scene.add(land);
 
       // THE PEBBLES: five shapes worn round by the water, six stones, laid flat on the bed and on
-      // the banks. The engine draws every placement of a shape and a stone together.
+      // the banks. Every pebble of one shape and one stone is one batch for the engine.
+      // A sphere's first and last meridians are two rows of vertices in one place: each place takes
+      // the mean of its normals, or the light would break along a line.
+      function closeSeam(shape) {
+        const { array: points } = shape.getAttribute('position'), { array: normals } = shape.getAttribute('normal');
+        const place = (k) => [points[k], points[k + 1], points[k + 2]].map((at) => Math.round(at * 1e4)).join();
+        const sums = new Map();
+        for (let k = 0; k < points.length; k += 3) {
+          const sum = sums.get(place(k)) ?? [0, 0, 0];
+          sums.set(place(k), sum.map((each, c) => each + normals[k + c]));
+        }
+        for (let k = 0; k < points.length; k += 3) {
+          const sum = sums.get(place(k)), long = Math.hypot(...sum);
+          normals.set(sum.map((each) => each / long), k);
+        }
+        shape.getAttribute('normal').needsUpdate = true;
+      }
       const shapes = Array.from({ length: 5 }, (_, kind) => {
         const shape = geometry.sphere(1, 28, 20), points = shape.getAttribute('position').array;
         for (let k = 0; k < points.length; k += 3) {
@@ -88,6 +104,7 @@
         }
         shape.getAttribute('position').needsUpdate = true;
         shape.computeVertexNormals();
+        closeSeam(shape);
         return shape;
       });
       const stones = [[0.4, 0.38, 0.35], [0.24, 0.25, 0.27], [0.46, 0.35, 0.25], [0.32, 0.2, 0.15], [0.6, 0.57, 0.5], [0.15, 0.17, 0.18]].map((colour, kind) => {
@@ -141,8 +158,8 @@
       water.receiveShadow = true;
       world.scene.add(water);
 
-      // Four waters, as a stream may be: what a metre leaves of each colour (`tint`), how fast
-      // (`absorption`), what it scatters (`cloud`, `scattering`) and mostly which way (`phase`).
+      // Four waters, as a stream may be: the colour that comes through (`tint`), how
+      // many times over a metre takes it (`absorption`), what it scatters (`cloud`, `scattering`) and mostly which way (`phase`).
       const WATERS = {
         mountain: { tint: '#8fd6c8', absorption: 1.2, cloud: '#cfe8ea', scattering: 0.05, phase: 0.6 },
         peat: { tint: '#a8590f', absorption: 2.6, cloud: '#c98b4a', scattering: 0.05, phase: 0.6 },
@@ -171,7 +188,7 @@
           if (changed === 'turn') return values.turn ? turn.restart() : turn.stop();
           if (changed === 'water') for (const [key, value] of Object.entries(WATERS[values.water])) ui.set(key, value, { onChange: false });
           water.visible = values.waterShown;
-          // The tint is what is left of white light after a metre: over 100 cm, −ln(tint) in all.
+          // A metre leaves `tint` to the power `absorption` of white light: the tint itself at 1.
           w.set('absorption', linear(values.tint).map((left) => (-Math.log(Math.max(left, 1e-3)) * values.absorption) / 100));
           w.set('scattering', linear(values.cloud).map((share) => (share * values.scattering) / 100));
           w.set('phase', values.phase);
@@ -180,16 +197,15 @@
           world.invalidate();
         },
       );
+      turn.shownBy(ui, 'turn');
       // How far one sees through it: the path that leaves a twentieth of the green light.
       const seen = readout('sight');
       function sight({ tint, absorption, cloud, scattering }) {
         const lost = -Math.log(Math.max(linear(tint)[1], 1e-3)) * absorption + linear(cloud)[1] * scattering;
-        seen(lost > 0.03 ? `${(3 / lost).toFixed(1)} m` : '> 100 m');
+        seen(lost > 0.03 ? `${(3 / lost).toLocaleString(language(), { minimumFractionDigits: 1, maximumFractionDigits: 1 })} m` : '> 100 m');
       }
       sight(ui);
-      readout('pebbles')(String(laid));
-      // The stream runs: its ripples follow the world's clock.
-      world.onFrame(() => world.invalidate());
+      readout('pebbles')(laid.toLocaleString(language()));
       addEventListener('pagehide', () => world.dispose(), { once: true });
     </script>
   </body>

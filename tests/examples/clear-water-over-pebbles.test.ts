@@ -10,13 +10,35 @@ interface Water extends SceneNode {
   material: { graph: { values: Map<string, unknown> } }
 }
 
+interface Pebble {
+  scale: { x: number }
+  geometry: { getAttribute(name: string): { array: Float32Array } }
+}
+
 test('the panel sets what the water absorbs and scatters; a kind of water sets it all', async (t) => {
   const page = await runExample('clear-water-over-pebbles')
   t.after(() => page.close())
   await page.frames(3)
+  // Each place of a pebble has one normal, on the seam of its sphere too.
+  const pebble = page.worlds[0].scene.children.find(
+    (node) => (node as unknown as Pebble).scale.x < 0.2,
+  ) as unknown as Pebble
+  const [points, normals] = ['position', 'normal'].map(
+    (name) => pebble.geometry.getAttribute(name).array,
+  )
+  const met = new Map<string, number[]>()
+  for (let k = 0; k < points.length; k += 3) {
+    const place = [0, 1, 2].map((c) => Math.round(points[k + c] * 1e4)).join()
+    const normal = [0, 1, 2].map((c) => normals[k + c]),
+      first = met.get(place)
+    if (first) normal.forEach((each, c) => assert.ok(Math.abs(each - first[c]) < 1e-5, place))
+    else met.set(place, normal)
+  }
+  assert.ok(met.size < points.length / 3, 'the sphere has a seam')
+
   const water = sceneNode(page, 'water') as Water
   const set = (name: string) => water.material.graph.values.get(name) as number[]
-  assert.equal(page.readout('Pebbles laid'), '12006')
+  assert.equal(page.readout('Pebbles laid'), '12,006')
 
   const clear = set('absorption')
   assert.ok(
@@ -24,7 +46,7 @@ test('the panel sets what the water absorbs and scatters; a kind of water sets i
     'a mountain stream takes the red first',
   )
   const far = parseFloat(page.readout('Sight through the water'))
-  page.set('Strength', 2.4)
+  page.set('Strength (per m)', 2.4)
   set('absorption').forEach((each, k) => assert.ok(Math.abs(each - clear[k] * 2) < 1e-6))
   assert.ok(parseFloat(page.readout('Sight through the water')) < far, 'one sees less far')
 
