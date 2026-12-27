@@ -105,10 +105,12 @@ function FootLink({
 
 /** The foot of the sidebar, held at its bottom: who made the engine and the author's other
  *  places — the author's site, GitHub, AI Desktop Studio —, each in the reader's language where
- *  that site has it. */
+ *  that site has it; then the privacy page and the cookie choice. */
 function SidebarFoot() {
   const { locale } = usePortal().route
   const t = useWords(locale)
+  // The author's site speaks French and English.
+  const siteLanguage = locale === 'fr' ? 'fr' : 'en'
   const studioPath = locale === DEFAULT_LANGUAGE ? '' : `${locale}/`
   return (
     <nav
@@ -118,7 +120,7 @@ function SidebarFoot() {
     >
       <ul className="grid gap-0.5">
         <FootLink
-          href={`${AUTHOR_SITE}${locale === 'fr' ? 'fr' : 'en'}/`}
+          href={`${AUTHOR_SITE}${siteLanguage}/`}
           rel="author"
           icon="person"
           name="Alban Pasquelin"
@@ -132,6 +134,16 @@ function SidebarFoot() {
           note={t('sidebar.studio')}
         />
       </ul>
+      <p className="flex flex-wrap gap-x-4 px-2 pt-1 text-xs text-base-content/70">
+        <a className="link link-hover" href={`${AUTHOR_SITE}${siteLanguage}/privacy/`}>
+          {t('sidebar.privacy')}
+        </a>
+        {/* The shared consent script (`scripts/docs/measurement.ts`) opens its panel on this
+         *  attribute: agreeing to the cookies is taken back as easily as it was given. */}
+        <button type="button" className="link link-hover" data-consent-settings>
+          {t('sidebar.cookies')}
+        </button>
+      </p>
     </nav>
   )
 }
