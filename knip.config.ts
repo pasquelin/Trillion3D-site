@@ -12,6 +12,7 @@ const config: KnipConfig = {
     'site/examples/tools.ts',
     'site/examples/kit/index.ts',
     'site/examples/chase/index.ts',
+    'site/examples/groom/index.ts',
     '**/*.test.ts',
     // Run by hand: the example scenes' sources and thumbnails (`docs/LEARNING_PORTAL.md`), the
     // coastal city's key art, the IES files of a lamp, the first-load measurement of the site and
