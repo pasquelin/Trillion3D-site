@@ -1,7 +1,8 @@
 import { TAU } from '#engine/packages/math/src/constants.ts'
 import { clampLowWins } from '#engine/packages/math/src/scalar/reals.ts'
+import { plainLength3 } from '#engine/packages/math/src/vector/vector.ts'
 import type { Random } from '../kit/random.ts'
-import { len, smooth } from './bust.ts'
+import { smooth } from './bust.ts'
 import { grow, lockWave, roots, wave } from './grow.ts'
 
 /** A number of a bell curve about 0, a unit wide, drawn from `next`. */
@@ -26,7 +27,7 @@ export function growCards(next: Random) {
     uvs: number[] = [],
     tints: number[] = [],
     index: number[] = []
-  // The cards' shadow stand-in (see the lights): the inner layer's cards as plain strips.
+  // The cards' shadow stand-in (`hair-cards.html` tells why): the inner layer's cards as plain strips.
   const shadowPositions: number[] = [],
     shadowNormals: number[] = [],
     shadowIndex: number[] = []
@@ -62,7 +63,7 @@ export function growCards(next: Random) {
         let tx = ax - bx,
           ty = ay - by,
           tz = az - bz
-        let l = len(tx, ty, tz)
+        let l = plainLength3(tx, ty, tz)
         tx /= l
         ty /= l
         tz /= l
@@ -72,7 +73,7 @@ export function growCards(next: Random) {
         let cx = ty * n[2] - tz * n[1],
           cy = tz * n[0] - tx * n[2],
           cz = tx * n[1] - ty * n[0]
-        l = len(cx, cy, cz) || 1
+        l = plainLength3(cx, cy, cz) || 1
         cx /= l
         cy /= l
         cz /= l
