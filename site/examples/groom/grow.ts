@@ -1,5 +1,6 @@
 import { GOLDEN_ANGLE, RAD2DEG } from '#engine/packages/math/src/constants.ts'
 import { ceilDiv } from '#engine/packages/math/src/scalar/integers.ts'
+import { plainLength3 } from '#engine/packages/math/src/vector/vector.ts'
 import { sineHash } from '../kit/random.ts'
 import {
   bust,
@@ -8,25 +9,18 @@ import {
   gradient,
   HEAD,
   hairline,
-  len,
   scaled,
   SKULL,
   smooth,
   type Distance,
+  type Six,
   type Triple,
 } from './bust.ts'
 
 // THE GROOM, grown here: roots spread evenly over the scalp above a hairline, each strand
 // combed away from a side parting, then stepped a centimetre at a time under gravity and kept
-// off the bust (and off the face) by the distance. Each one is the spine of a card.
-const FACE: [number, number, number, number, number, number] = [
-  0,
-  scaled(0.44),
-  0.075 * HEAD,
-  0.07 * HEAD,
-  0.11 * HEAD,
-  0.065 * HEAD,
-]
+// off the bust (and off the face) by the distance. Each one is a strand, or the spine of a card.
+const FACE: Six = [0, scaled(0.44), 0.075 * HEAD, 0.07 * HEAD, 0.11 * HEAD, 0.065 * HEAD]
 const keptOff: Distance = (x, y, z) => Math.min(bust(x, y, z), ellipsoid(x, y, z, ...FACE))
 const PART = 0.022
 /** The metres a strand grows by at each step. */
@@ -54,7 +48,7 @@ export function grow(root: Triple, normal: Triple, length: number, offset: numbe
   fx -= normal[0] * along
   fy -= normal[1] * along
   fz -= normal[2] * along
-  let l = len(fx, fy, fz)
+  let l = plainLength3(fx, fy, fz)
   let dx = fx / l + normal[0] * 0.04,
     dy = fy / l + normal[1] * 0.04,
     dz = fz / l + normal[2] * 0.04
@@ -74,7 +68,7 @@ export function grow(root: Triple, normal: Triple, length: number, offset: numbe
     dy -= GRAVITY * STEP * (free && py < 0.4 ? 2 : 1)
     if (sweep < 0 ? pz > -0.1 && dz > -0.5 : pz < 0.08 && dz < 0.5)
       dz += sweep * STEP * smooth(0.5, 0.42, py)
-    l = len(dx, dy, dz)
+    l = plainLength3(dx, dy, dz)
     let qx = px + (dx / l) * STEP,
       qy = py + (dy / l) * STEP,
       qz = pz + (dz / l) * STEP
@@ -97,7 +91,7 @@ export function grow(root: Triple, normal: Triple, length: number, offset: numbe
     // On the body below the head a strand does not slide along as a bead on a wire: it loses
     // its run sideways there and drapes over the shoulder, the way it is combed.
     if (d < offset && py < 0.4) dx *= 0.4
-    l = len(dx, dy, dz)
+    l = plainLength3(dx, dy, dz)
     dx /= l
     dy /= l
     dz /= l
@@ -143,7 +137,7 @@ export function roots(count: number, offset: number) {
 function lockOf(root: Triple, k: number) {
   const [dx, dy, dz] = fromSkull(root)
   const round = Math.round(Math.atan2(dx, dz) / 0.2),
-    up = Math.round(dy / len(dx, dy, dz) / 0.2)
+    up = Math.round(dy / plainLength3(dx, dy, dz) / 0.2)
   return sineHash(round * 16 + up, k)
 }
 /** The phase and the period, in metres, of the waves of the lock `root` grows in: each lock has its

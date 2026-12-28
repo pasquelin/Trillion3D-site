@@ -1,9 +1,10 @@
 import { RAD2DEG } from '#engine/packages/math/src/constants.ts'
 import { clamp } from '#engine/packages/math/src/scalar/reals.ts'
+import { plainLength3 } from '#engine/packages/math/src/vector/vector.ts'
 import { ease } from '../kit/opening.ts'
 
 export type Triple = [number, number, number]
-type Six = [number, number, number, number, number, number]
+export type Six = [number, number, number, number, number, number]
 /** A signed distance: metres from a point to a surface, below 0 inside. */
 export type Distance = (x: number, y: number, z: number) => number
 
@@ -11,7 +12,6 @@ export type Distance = (x: number, y: number, z: number) => number
 // shoulders, sculpted as a signed distance (ellipsoids and capsules blended into one another)
 // and meshed here into triangles. The same distance is what the hair grows over and is kept
 // off.
-export const len = (x: number, y: number, z: number) => Math.sqrt(x * x + y * y + z * z)
 export function ellipsoid(
   x: number,
   y: number,
@@ -26,8 +26,8 @@ export function ellipsoid(
   const px = (x - cx) / rx,
     py = (y - cy) / ry,
     pz = (z - cz) / rz
-  const k0 = len(px, py, pz),
-    k1 = len(px / rx, py / ry, pz / rz)
+  const k0 = plainLength3(px, py, pz),
+    k1 = plainLength3(px / rx, py / ry, pz / rz)
   return k1 > 0 ? (k0 * (k0 - 1)) / k1 : -Math.min(rx, ry, rz)
 }
 function capsule(
@@ -49,7 +49,7 @@ function capsule(
     dy = by - ay,
     dz = bz - az
   const h = clamp((px * dx + py * dy + pz * dz) / (dx * dx + dy * dy + dz * dz), 0, 1)
-  return len(px - dx * h, py - dy * h, pz - dz * h) - r
+  return plainLength3(px - dx * h, py - dy * h, pz - dz * h) - r
 }
 const smin = (a: number, b: number, k: number) => {
   const h = Math.max(k - Math.abs(a - b), 0) / k
@@ -65,7 +65,7 @@ function head(x: number, y: number, z: number) {
     hy = NECK + (y - NECK) / HEAD,
     hz = z / HEAD
   // Away from the head a sphere round it is distance enough: its features are not worked out.
-  const far = len(hx, hy - 0.49, hz + 0.003) - 0.14
+  const far = plainLength3(hx, hy - 0.49, hz + 0.003) - 0.14
   if (far > 0.03) return far * HEAD
   let d = smin(
     ellipsoid(hx, hy, hz, 0, 0.518, -0.016, 0.076, 0.09, 0.098),
@@ -114,7 +114,7 @@ export const gradient = (
   const gx = sdf(x + e, y, z) - here,
     gy = sdf(x, y + e, z) - here,
     gz = sdf(x, y, z + e) - here
-  const l = len(gx, gy, gz) || 1
+  const l = plainLength3(gx, gy, gz) || 1
   out[0] = gx / l
   out[1] = gy / l
   out[2] = gz / l
@@ -273,7 +273,7 @@ export function sculptBust() {
   const scalp = new Float32Array(positions.length / 3)
   for (let v = 0; v < scalp.length; v++) {
     const [dx, dy, dz] = fromSkull([positions[v * 3], positions[v * 3 + 1], positions[v * 3 + 2]])
-    const l = len(dx, dy, dz)
+    const l = plainLength3(dx, dy, dz)
     const angle = Math.abs(Math.atan2(dx, dz)) * RAD2DEG
     scalp[v] = smooth(hairline(angle) - 0.02, hairline(angle) + 0.06, dy / l) * smooth(1.25, 1.1, l)
   }
