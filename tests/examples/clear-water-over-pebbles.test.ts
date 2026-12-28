@@ -61,6 +61,12 @@ test('the panel sets what the water absorbs and scatters; a kind of water sets i
   assert.ok(set('scattering')[0] > scattered * 50, 'a flood is cloudy')
   assert.ok(parseFloat(page.readout('Sight through the water')) < 1)
 
+  const thin = () => (page.worlds[0] as unknown as { thinWater: Record<string, unknown> }).thinWater
+  assert.ok(thin().thinWaterRipples && thin().thinWaterCaustics)
+  page.set('Fine ripples', false)
+  page.set('Sunlight on the bed', false)
+  assert.ok(!thin().thinWaterRipples && !thin().thinWaterCaustics)
+
   page.set('Water', false)
   // No frame past the first three: the mock device places the 388,000 instances one by one, minutes a
   // frame, and what the panel writes is read above without one.
