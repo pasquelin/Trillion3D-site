@@ -1,0 +1,163 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>A soft shadow from a body</title>
+    <meta name="thumbnail" content="4" />
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #c6c9c8;
+      }
+      canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+    <script type="module">
+      import { createWorld, geometry, light, material, math, object } from '../runtime/engine.js';
+      import { controls, circling, readout } from '../runtime/kit.js';
+
+      // UNDER A GREY SKY no lamp draws a shadow, and a figure seems to float over its floor. A BODY
+      // SHADOW grounds it: a few spheres and capsules fitted to the body block the light of the sky,
+      // and each pixel near the body is read against them. No shadow map is drawn for it.
+      const world = createWorld('view', { controls: 'orbit' });
+      world.exposure = 1;
+      const haze = math.color('#c6c9c8');
+      world.scene.background = haze;
+      world.scene.sky = { atmosphere: false, sun: false, skyLight: false, clouds: false, heightFog: { color: haze.toArray(), near: 9, far: 26 } };
+      const lamp = light.directional({ color: '#ffe9cf', intensity: 0, position: [-3, 5, 4], castShadow: true });
+      world.scene.add(light.hemisphere({ color: '#f1f4f7', groundColor: '#a39c92', intensity: 3.4 }), lamp);
+      const floor = object.mesh(geometry.cylinder(30, 30, 0.2, 96), material.meshStandard({ color: '#b9b2a6', roughness: 0.92 }));
+      floor.position.y = -0.1;
+      world.scene.add(floor);
+
+      // THE FIGURE: a painter's wooden mannequin, as tall as a person. Every piece is a mesh of its
+      // own and carries the one shape it casts its shadow by (`shadowCapsules`), in its own space: a
+      // sphere for a ball, a capsule for a limb. A capsule's shape lies along z and the mesh along
+      // y: a quarter turn about x lays one on the other. A skinned body names its bones there.
+      const graph = material.graph('surface');
+      // The grain runs along each piece: a noise read round it and stretched along it.
+      const around = graph.componentMask(graph.texCoord(), 'r'), height = graph.componentMask(graph.texCoord(), 'g');
+      const at = graph.appendVector(graph.appendVector(graph.sine(around), graph.cosine(around)), graph.multiply(height, 0.35));
+      const grain = graph.noise({ position: graph.multiply(at, 5), levels: 3, turbulence: false, outputMin: 0, outputMax: 1 });
+      graph.output('baseColor', graph.lerp(graph.constant(0.5, 0.31, 0.155), graph.constant(0.66, 0.45, 0.25), grain));
+      graph.output('roughness', graph.constant(0.55));
+      const wood = material.meshStandard({ graph });
+      const along = [-Math.SQRT1_2, 0, 0, Math.SQRT1_2];
+      function mannequin(x) {
+        const pieces = [];
+        const joint = (parent, [px, py, pz]) => {
+          const node = object.group();
+          node.position.set(px, py, pz);
+          parent.add(node);
+          return node;
+        };
+        // A piece hung at `at` below or above its joint: `length` its straight part, 0 for a ball.
+        const piece = (parent, radius, length, at, [sx, sy, sz] = [1, 1, 1]) => {
+          const mesh = object.mesh(length ? geometry.capsule(radius, length, 12, 32) : geometry.sphere(radius, 40, 28), wood);
+          mesh.position.set(...at);
+          mesh.scale.set(sx, sy, sz);
+          mesh.castShadow = mesh.receiveShadow = true;
+          mesh.shadowCapsules = [length ? { bone: 'piece', kind: 'capsule', center: [0, 0, 0], radius, length, rotation: along } : { bone: 'piece', kind: 'sphere', center: [0, 0, 0], radius }];
+          parent.add(mesh);
+          pieces.push(mesh);
+          return mesh;
+        };
+        const root = object.group();
+        root.position.x = x;
+        const hips = joint(root, [0, 0.93, 0]);
+        piece(hips, 0.13, 0.05, [0, 0, 0], [1.15, 1, 0.85]);
+        const spine = joint(hips, [0, 0.16, 0]);
+        piece(spine, 0.095, 0, [0, 0, 0]);
+        const chest = joint(spine, [0, 0.08, 0]);
+        piece(chest, 0.15, 0.13, [0, 0.16, 0], [1.12, 1, 0.8]);
+        const neck = joint(chest, [0, 0.4, 0]);
+        piece(neck, 0.05, 0.06, [0, 0, 0]);
+        piece(neck, 0.1, 0.07, [0, 0.19, 0.01], [0.92, 1, 1]);
+        const limbs = {};
+        for (const [side, s] of [['left', -1], ['right', 1]]) {
+          const shoulder = joint(chest, [s * 0.215, 0.27, 0]);
+          piece(shoulder, 0.06, 0, [0, 0, 0]);
+          piece(shoulder, 0.046, 0.18, [0, -0.17, 0]);
+          const elbow = joint(shoulder, [0, -0.32, 0]);
+          piece(elbow, 0.043, 0, [0, 0, 0]);
+          piece(elbow, 0.037, 0.17, [0, -0.15, 0]);
+          piece(elbow, 0.036, 0.07, [0, -0.33, 0], [0.7, 1, 1.1]);
+          const hip = joint(hips, [s * 0.105, -0.09, 0]);
+          piece(hip, 0.078, 0, [0, 0, 0]);
+          piece(hip, 0.067, 0.24, [0, -0.21, 0]);
+          const knee = joint(hip, [0, -0.42, 0]);
+          piece(knee, 0.056, 0, [0, 0, 0]);
+          piece(knee, 0.047, 0.25, [0, -0.19, 0]);
+          const ankle = joint(knee, [0, -0.375, 0]);
+          piece(ankle, 0.04, 0, [0, 0, 0]);
+          const foot = piece(ankle, 0.045, 0.14, [0, -0.005, 0.065]);
+          foot.rotation.x = Math.PI / 2;
+          limbs[side] = { shoulder, elbow, hip, knee, ankle };
+        }
+        world.scene.add(root);
+        // A pose at `t` seconds: `stride` of the legs and `swing` of the arms, in radians.
+        const pose = (t, { stride, swing, lift }) => {
+          const beat = Math.sin(t * 2.4);
+          for (const [side, s] of [['left', -1], ['right', 1]]) {
+            const { shoulder, elbow, hip, knee, ankle } = limbs[side], step = beat * s;
+            hip.rotation.x = -stride * step;
+            knee.rotation.x = stride * (0.9 + 0.7 * Math.cos(t * 2.4 + (s > 0 ? 0 : Math.PI)));
+            ankle.rotation.x = -(hip.rotation.x + knee.rotation.x) * 0.8;
+            shoulder.rotation.set(swing * step - lift * 0.4, 0, s * (0.12 + lift * (1.1 + 0.12 * beat)));
+            elbow.rotation.x = -0.25 - 0.5 * swing;
+          }
+          spine.rotation.set(0.03, 0.12 * beat * (stride ? 1 : 0.5), 0.03 * beat);
+          neck.rotation.y = 0.25 * Math.sin(t * 0.7);
+          root.position.y = 0.005 - 0.03 * stride;
+        };
+        return { pieces, pose };
+      }
+
+      // TWO FIGURES in step, the same light on both. The right one casts its body shadow.
+      const plain = mannequin(-0.8), grounded = mannequin(0.8);
+      for (const piece of grounded.pieces) piece.castCapsuleIndirectShadow = piece.castCapsuleDirectShadow = true;
+
+      const POSES = { standing: { stride: 0, swing: 0.05, lift: 0 }, walking: { stride: 0.45, swing: 0.5, lift: 0 }, arms: { stride: 0, swing: 0, lift: 1 } };
+      const ui = controls(
+        {
+          bodyShadow: true,
+          pose: Object.keys(POSES),
+          reach: [0.2, 4, 2, 0.1],
+          leastLight: [0, 1, 0.2, 0.05],
+          sunLight: [0, 5, 0, 0.1],
+          turn: true,
+        },
+        (values, changed) => {
+          if (changed === 'turn') return values.turn ? glide.restart() : glide.stop();
+          lamp.intensity = values.sunLight;
+          for (const piece of grounded.pieces) piece.capsuleIndirectShadowMinVisibility = values.leastLight;
+          // `reach`: how far from a shape its shadow of the sky goes, in metres.
+          world.shadows = { bodyShadows: values.bodyShadow, bodyMaxIndirectOcclusionDistance: values.reach };
+          world.invalidate();
+        },
+      );
+      readout('shapes')(String(grounded.pieces.length));
+      world.beforeFrame(({ time }) => {
+        for (const { pose } of [plain, grounded]) pose(time, POSES[ui.pose]);
+        world.invalidate();
+      });
+
+      world.camera.position.set(-0.8, 1.6, 3.6);
+      world.controls.target.set(0, 0.78, 0);
+      world.controls.minDistance = 1.2;
+      world.controls.maxDistance = 8;
+      world.controls.maxPolarAngle = Math.PI / 2 - 0.04;
+      const glide = circling(world, 0.06);
+      glide.shownBy(ui, 'turn');
+      addEventListener('pagehide', () => world.dispose(), { once: true });
+    </script>
+  </body>
+</html>
