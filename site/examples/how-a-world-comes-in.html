@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>How a world comes in</title>
+    <meta name="thumbnail" content="18" />
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #3c3d41;
+      }
+      canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+    <script type="module">
+      import { createWorld, light } from '../runtime/engine.js';
+      import { circling, controls, language, readout } from '../runtime/kit.js';
+
+      // FOUR CHOICES SAY HOW A WORLD COMES IN: a veil till what the view needs has arrived, a light
+      // mist over the far world still on its way, a short fade for each mesh that comes later, and a
+      // store that keeps the bytes read for the next visit. They are options of the world and
+      // `world.loadingDisplay` changes them at any time; a first image is seen once a visit, so
+      // this page keeps the choices for the tab and loads itself again.
+      const KEPT = 'how-a-world-comes-in';
+      const kept = JSON.parse(sessionStorage.getItem(KEPT) ?? '{}');
+      const choice = { veil: true, mist: true, fade: true, store: true, ...kept.choice };
+      const display = ({ veil, mist, fade, store }) => ({ loadingVeil: veil, loadingMist: mist, loadingDither: fade, loadingRangeStore: store });
+
+      const world = createWorld('view', { controls: 'orbit', ...display(choice) });
+      world.scene.sky = { atmosphere: true, sun: false, heightFog: false, clouds: false };
+      world.camera.near = 0.5;
+      world.camera.far = 9000;
+      world.camera.position.set(20, 62, 430);
+      world.controls.target.set(0, 8, 120);
+      world.controls.minDistance = 60;
+      world.controls.maxDistance = 420;
+      world.controls.maxPolarAngle = 1.45;
+
+      // The world is read first: a camera that turns would ask for images of a sky with no world in it.
+      await world.scene.load('../assets/examples/a-world-from-a-world-file/cache/native/full/manifest.json');
+
+      const glide = circling(world, 0.02);
+
+      const ui = controls({ ...choice, loadAgain: () => location.reload(), turn: true }, (values, changed) => {
+        if (changed === 'turn') return values.turn ? glide.restart() : glide.stop();
+        const { veil, mist, fade, store } = values;
+        kept.choice = { veil, mist, fade, store };
+        world.loadingDisplay = display(kept.choice);
+        sessionStorage.setItem(KEPT, JSON.stringify(kept));
+      });
+      glide.shownBy(ui, 'turn');
+
+      // Seconds since the visit began, beside those of the visit before.
+      const seen = readout('seen'), whole = readout('whole'), network = readout('network');
+      const seconds = (value) => `${value.toLocaleString(language(), { minimumFractionDigits: 1, maximumFractionDigits: 1 })} s`;
+      const before = kept.times ?? {}, times = {};
+      function note(key, show) {
+        if (key in times) return;
+        times[key] = performance.now() / 1000;
+        show(before[key] ? `${seconds(times[key])} (${seconds(before[key])})` : seconds(times[key]));
+        kept.times = { ...before, ...times };
+        sessionStorage.setItem(KEPT, JSON.stringify(kept));
+      }
+      world.onLoading(({ opening }) => {
+        if (!opening) note('seen', seen);
+      });
+
+      world.scene.add(light.directional({ color: '#ffe9cc', intensity: 6, position: [-60, 45, 30], castShadow: true, atmosphereSunIndex: 0 }));
+      await world.awaitPages();
+      note('whole', whole);
+      // What the network really sent: what the store or the browser kept counts for nothing.
+      const sent = performance.getEntriesByType('resource').reduce((sum, { transferSize }) => sum + transferSize, 0);
+      network(`${(sent / 1e6).toLocaleString(language(), { minimumFractionDigits: 1, maximumFractionDigits: 1 })} MB`);
+      addEventListener('pagehide', () => world.dispose(), { once: true });
+    </script>
+  </body>
+</html>
