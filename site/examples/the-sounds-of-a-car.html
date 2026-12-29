@@ -1,0 +1,184 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>The sounds of a car</title>
+    <meta name="thumbnail" content="7" />
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #b7cbdc;
+      }
+      canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+    <script type="module">
+      import { createWorld, geometry, light, material, math, object, texture, vehicle } from '../runtime/engine.js';
+      import { controls, language, readout, vehicles, words } from '../runtime/kit.js';
+      const say = words();
+
+      // A CAR IS HEARD BY ITSELF: no sound file is loaded and nothing below plays a sound. The engine
+      // hangs a vehicle's sounds under its body and draws every sample of them from the physics: the
+      // motor from its revolutions and its load, the squeal from the tyres' slide, the roll from the
+      // speed and the ground, a knock from a blow's strength.
+      const world = createWorld('view', { physics: true });
+      world.exposure = 1;
+      world.camera.far = 900;
+      const haze = math.color('#b7cbdc');
+      world.scene.background = haze;
+      world.scene.sky = { atmosphere: false, sun: false, skyLight: false, clouds: false, heightFog: { color: haze.toArray(), near: 45, far: 170 } };
+      world.scene.add(
+        light.directional({ color: '#ffedd2', intensity: 4, position: [-60, 70, 60], castShadow: true }),
+        light.hemisphere({ color: '#dbe8f6', groundColor: '#7d766c', intensity: 2 }),
+      );
+
+      // THE GROUND: an asphalt pad, and a half disc of sand the ring crosses. Each names its matter,
+      // which says how a tyre sounds on it: a road squeals and hums, sand crunches.
+      const solid = (shape, look, [x, y, z]) => {
+        const mesh = object.mesh(shape, look);
+        mesh.position.set(x, y, z);
+        mesh.receiveShadow = true;
+        world.scene.add(mesh);
+        return mesh;
+      };
+      const RING = 20;
+      solid(geometry.box(600, 1, 600), material.meshStandard({ color: '#84878b', roughness: 0.92, physics: 'asphalt' }), [0, -0.5, 0]).physics = 'static';
+      solid(geometry.box(48, 0.5, 22), material.meshStandard({ color: '#c79f68', roughness: 1, physics: 'sand' }), [0, -0.242, -22]).physics = 'static';
+      const white = material.meshStandard({ color: '#e8e6df', roughness: 0.7 });
+      for (const radius of [RING - 3, RING + 3]) solid(geometry.torus(radius, 0.07, 6, 160), white, [0, -0.05, 0]).rotation.x = Math.PI / 2;
+
+      // THE METERS in the middle: a column for each kind of sound. The ear hears a level a hundred
+      // times weaker as some six times quieter, not a hundred: a column grows as the level's power 0.4.
+      const METERS = [
+        ['motor', '#ff8a3d', ['vehicle-engine', 'vehicle-engine-off-load']],
+        ['squeal', '#ff4d6d', ['vehicle-tyre-squeal']],
+        ['road', '#3fb7ff', ['vehicle-tyre-roll']],
+        ['loose', '#ffd23f', ['vehicle-tyre-roll-loose']],
+      ];
+      const TALL = 8;
+      const meters = METERS.map(([id, colour, sounds], k) => {
+        const x = (k - 1.5) * 5;
+        solid(geometry.cylinder(1.75, 1.85, 0.3, 48), material.meshStandard({ color: '#23262b', roughness: 0.5 }), [x, 0.15, 0]).castShadow = true;
+        const column = solid(geometry.cylinder(1.35, 1.35, 1, 48), material.meshStandard({ color: colour, roughness: 0.35, emissive: colour, emissiveIntensity: 0.25 }), [x, 0.5, 0]);
+        column.castShadow = true;
+        const card = document.createElement('canvas');
+        [card.width, card.height] = [512, 128];
+        const pen = card.getContext('2d');
+        pen.font = '600 64px system-ui';
+        pen.textAlign = 'center';
+        pen.textBaseline = 'middle';
+        pen.fillStyle = '#ffffff';
+        pen.shadowColor = '#000a';
+        pen.shadowBlur = 12;
+        pen.fillText(say(id), 256, 64, 490);
+        const map = texture.canvas(card);
+        map.colorSpace = 'srgb';
+        const label = object.sprite(material.sprite({ map, transparent: true }));
+        label.scale.set(5.6, 1.4, 1);
+        // In front of its column as the ring's camera sees it.
+        label.position.set(x * 0.92, 1, 3.4);
+        world.scene.add(label);
+        return { column, sounds, level: 0 };
+      });
+
+      // THE CAR: the kit's Corvette, its autopilot on the ring, and a steel block that waits to fall.
+      const { car, park, right, chase } = vehicles(world, { geometry, material, object, math, vehicle }, { above: 40 });
+      const driven = { ...car(), eye: [0, 3, 9] };
+      await park(driven, [RING, 0], 0, 0);
+      world.scene.add(driven.body);
+      const { body, driver } = driven;
+      world.physics.add(driver);
+      world.controls.vehicle = driver;
+      world.controls.kind = 'vehicle';
+      const block = solid(geometry.box(0.7, 0.7, 0.7), material.meshStandard({ color: '#8d949c', roughness: 0.45, metalness: 0.8, physics: 'metal' }), [RING + 8, 0.35, 0]);
+      block.castShadow = true;
+      block.physics = { mass: 700 };
+
+      // The motor's firing note is its revolutions times its cylinders: fewer sound lower and rougher.
+      const MOTORS = { v8: 8, six: 6, four: 4, twin: 2, turbine: 0 };
+      const ui = controls(
+        {
+          autopilot: true,
+          camera: ['side', 'chase'],
+          motor: Object.keys(MOTORS),
+          exhaust: [0, 1, 0.5, 0.05],
+          motorVolume: [0, 2, 1, 0.05],
+          tyreVolume: [0, 2, 1, 0.05],
+          distance: [20, 400, 240, 10],
+          doppler: [0, 3, 1, 0.1],
+          drop: () => {
+            block.position.set(body.position.x, body.position.y + 2.6, body.position.z);
+            block.quaternion.set(0.2, 0.1, 0, 0.97).normalize();
+            // Set again, the body starts afresh where the mesh stands, as fast as the car.
+            block.physics = { mass: 700 };
+            block.physics.velocity.copy(body.physics.velocity);
+          },
+          reset: () => right(driven),
+          sounds: true,
+        },
+        (values, changed) => {
+          world.controls.enabled = !values.autopilot;
+          if (changed === 'autopilot') driver.drive({ throttle: 0, brake: 0, steer: 0, handbrake: false });
+          driver.set({ sound: { enabled: values.sounds, cylinders: MOTORS[values.motor], timbre: values.exhaust } });
+          world.vehicleSounds = {
+            vehicleSoundsEngineVolume: values.motorVolume,
+            vehicleSoundsTyreVolume: values.tyreVolume,
+            vehicleSoundsDistance: values.distance,
+            vehicleSoundsDoppler: values.doppler,
+          };
+          world.invalidate();
+        },
+      );
+
+      // THE AUTOPILOT laps the ring: on the road it speeds up, then pulls the handbrake and slides.
+      const forward = math.vector3(), ahead = math.vector3();
+      function autopilot() {
+        const { position } = body, angle = Math.atan2(position.z, position.x), next = angle - 8 / RING;
+        forward.set(0, 0, -1).applyQuaternion(body.quaternion);
+        ahead.set(RING * Math.cos(next) - position.x, 0, RING * Math.sin(next) - position.z).normalize();
+        const turn = Math.atan2(forward.x * ahead.z - forward.z * ahead.x, forward.x * ahead.x + forward.z * ahead.z);
+        const gap = (position.z < -10 ? 10 : 15) - driver.speed;
+        const handbrake = driver.speed > 8 && position.z > 12 && position.x < 5 && position.x > -7;
+        driver.drive({ throttle: handbrake ? 0 : math.clamp(gap * 0.4, 0, 1), brake: math.clamp(-gap * 0.15 - 0.2, 0, 1), steer: math.clamp(turn * 2.2, -1, 1), handbrake });
+      }
+
+      // The ears are the camera's: beside the ring the car goes by, louder, then lower as it leaves.
+      const eye = math.vector3(0, 10, 39), aim = math.vector3(0, 1.6, 0);
+      world.camera.position.copy(eye);
+      world.camera.lookAt(aim);
+      world.beforeFrame(({ delta }) => {
+        if (ui.autopilot) autopilot();
+        if (ui.camera === 'chase') chase(driven, delta);
+        else {
+          world.camera.position.lerp(eye, 1 - Math.exp(-3 * delta));
+          world.camera.lookAt(aim);
+        }
+        // Each column goes to the level the engine gives its sounds now.
+        for (const meter of meters) {
+          let loud = 0;
+          for (const name of meter.sounds) loud = Math.max(loud, body.getObjectByName(name)?.volume ?? 0);
+          meter.level += (Math.min(1, loud) - meter.level) * (1 - Math.exp(-12 * delta));
+          const high = 0.05 + TALL * meter.level ** 0.4;
+          meter.column.scale.y = high;
+          meter.column.position.y = 0.3 + high / 2;
+        }
+        world.invalidate();
+      });
+
+      const rpm = readout('rpm'), speed = readout('speed'), count = new Intl.NumberFormat(language(), { maximumFractionDigits: 0 });
+      world.onFrame(() => {
+        rpm(count.format(driver.rpm));
+        speed(`${count.format(Math.abs(driver.speed) * 3.6)} km/h`);
+      });
+      addEventListener('pagehide', () => world.dispose(), { once: true });
+    </script>
+  </body>
+</html>
