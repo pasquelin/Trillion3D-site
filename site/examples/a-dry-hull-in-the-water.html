@@ -1,0 +1,150 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>A dry hull in the water</title>
+    <meta name="thumbnail" content="20" />
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #a9bccb;
+      }
+      canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+    <script type="module">
+      import { createWorld, geometry, light, material, math, object } from '../runtime/engine.js';
+      import { circling, controls, seeded } from '../runtime/kit.js';
+
+      // THE WATER OF A LAKE IS ONE FLAT SHEET, and a boat is open at the top: its floor lies below the
+      // sheet, which runs straight through the hull and fills it to the lake's level. A WATER EXCLUSION
+      // is a box the water is not drawn in: hung in the hull, it follows the boat and keeps it dry.
+      const world = createWorld('view', { controls: 'orbit' });
+      world.exposure = 1.5;
+      world.camera.near = 0.05;
+      world.camera.far = 400;
+      // The sky and the bed are mirrored from captures: no ray is traced for a calm lake.
+      world.thinWater = { thinWaterReflection: 'captures', thinWaterRefractionDownsample: 2 };
+      world.scene.sky = { atmosphere: true, sun: false, skyLight: true, clouds: false, heightFog: { baseDensity: 0.006, falloff: 0.05 } };
+      world.scene.add(light.directional({ color: '#ffedd2', intensity: 6, position: [-30, 34, 22], castShadow: true, atmosphereSunIndex: 0 }));
+
+      const random = seeded(5);
+      const put = (shape, look, [x, y, z], parent = world.scene) => {
+        const mesh = object.mesh(shape, look);
+        mesh.position.set(x, y, z);
+        mesh.castShadow = mesh.receiveShadow = true;
+        parent.add(mesh);
+        return mesh;
+      };
+      const plain = (color, roughness = 0.85) => material.meshStandard({ color, roughness });
+
+      // THE BED: sand two metres down, with stones on it.
+      const bed = plain('#a8946c', 0.95);
+      put(geometry.box(160, 0.4, 160), bed, [0, -2.2, 0]);
+      const stones = ['#77736a', '#8f8a7c', '#5f6462'].map((color) => plain(color, 0.9));
+      for (let k = 0; k < 70; k++) {
+        const size = 0.12 + 0.5 * random() ** 3, angle = random() * Math.PI * 2, far = 1 + 9 * Math.sqrt(random());
+        const stone = put(geometry.sphere(size, 24, 16), stones[k % 3], [Math.cos(angle) * far, -2 + size * 0.15, Math.sin(angle) * far]);
+        stone.scale.set(1.3, 0.6, 1);
+        stone.rotation.y = random() * 6;
+      }
+
+      // THE WATER: a graph that wires what a centimetre of it absorbs and scatters is a body of water.
+      const w = material.graph('surface');
+      w.output('baseColor', w.constant(0, 0, 0));
+      w.output('opacity', w.constant(0));
+      w.output('roughness', w.constant(0.05));
+      w.output('specular', w.constant(0.255));
+      w.output('refraction', w.constant(1.33));
+      w.output('absorptionCoefficients', w.constant(0.0075, 0.0026, 0.0018));
+      w.output('scatteringCoefficients', w.constant(0.002, 0.0046, 0.0052));
+      w.output('phaseG', w.constant(0.4));
+      const clock = w.time(), fade = w.multiply(w.length(w.worldPosition(true)), 0.002);
+      const slope = (shift) => w.noise({ position: w.add(w.add(w.multiply(w.worldPosition(), w.constant(1.6, 1, 2.4)), w.multiply(clock, w.constant(0.12, 0.3, -0.2))), shift), filterWidth: fade, levels: 3, turbulence: false, outputMin: -1, outputMax: 1 });
+      w.output('normal', w.normalize(w.appendVector(w.multiply(w.appendVector(slope(0), slope(19.3)), w.constant(0.1)), w.constant(1))));
+      const lake = object.mesh(geometry.plane(160, 160, 40, 40), material.meshStandard({ graph: w, transparent: true, opacity: 0 }));
+      lake.rotation.x = -Math.PI / 2;
+      lake.receiveShadow = true;
+      lake.waterBody = { depth: 3 };
+      world.scene.add(lake);
+
+      // THE PUNTS: flat boats of planks, 5 m long, their floor 30 cm under the lake's level.
+      const LONG = 5, WIDE = 1.5, FLOOR = -0.3, RIM = 0.34, TIER = (RIM - FLOOR) / 3;
+      const planks = ['#8d7051', '#7d6347', '#977a59', '#866a4b'].map((color) => plain(color, 0.7)), dark = plain('#4a3220', 0.75);
+      function punt(x, turn) {
+        const boat = object.group();
+        boat.position.set(x, 0, 0);
+        boat.rotation.y = turn;
+        for (let k = 0; k < 6; k++) put(geometry.box(WIDE / 6 - 0.012, 0.05, LONG), planks[k % 4], [(k - 2.5) * (WIDE / 6), FLOOR - 0.025, 0], boat);
+        put(geometry.box(WIDE + 0.02, 0.03, LONG + 0.02), dark, [0, FLOOR - 0.065, 0], boat);
+        for (const side of [-1, 1]) {
+          for (let k = 0; k < 3; k++) put(geometry.box(0.05, TIER - 0.006, LONG + 0.1), planks[(k + 1) % 4], [side * (WIDE / 2 + 0.025), FLOOR + (k + 0.5) * TIER, 0], boat);
+          put(geometry.box(0.12, 0.045, LONG + 0.2), dark, [side * (WIDE / 2 + 0.03), RIM + 0.02, 0], boat);
+          for (let k = 0; k < 3; k++) put(geometry.box(WIDE + 0.1, TIER - 0.006, 0.05), planks[(k + 2) % 4], [0, FLOOR + (k + 0.5) * TIER, side * (LONG / 2 + 0.025)], boat);
+          put(geometry.box(WIDE + 0.18, 0.045, 0.14), dark, [0, RIM + 0.02, side * (LONG / 2 + 0.03)], boat);
+        }
+        for (const z of [-1.5, 1.3]) put(geometry.box(WIDE, 0.045, 0.34), planks[2], [0, 0.17, z], boat);
+        for (const z of [-0.75, 0.55, 2]) put(geometry.box(WIDE, 0.05, 0.07), dark, [0, FLOOR + 0.025, z], boat);
+        // A coil of rope and a crate on the floor, two oars across the benches.
+        const rope = plain('#c7b186', 0.95);
+        for (let k = 0; k < 3; k++) put(geometry.torus(0.17 - k * 0.012, 0.028, 10, 40), rope, [-0.32, FLOOR + 0.03 + k * 0.05, 0.1], boat).rotation.x = Math.PI / 2;
+        put(geometry.box(0.42, 0.26, 0.34), planks[0], [0.4, FLOOR + 0.13, -0.15], boat);
+        for (const side of [-1, 1]) {
+          const oar = object.group();
+          oar.position.set(side * 0.35, 0.22, -0.1);
+          oar.rotation.y = side * 0.07;
+          put(geometry.cylinder(0.022, 0.022, 2.7, 16), planks[2], [0, 0, 0], oar).rotation.x = Math.PI / 2;
+          put(geometry.box(0.15, 0.022, 0.55), planks[2], [0, 0, 1.5], oar);
+          boat.add(oar);
+        }
+        world.scene.add(boat);
+        return boat;
+      }
+      const flooded = punt(-1.55, 0.1), dry = punt(1.55, -0.12);
+
+      // THE EXCLUSION: a unit cube, scaled to the inside of the hull, child of the boat.
+      const hold = object.waterExclusion();
+      hold.scale.set(WIDE + 0.04, RIM - FLOOR, LONG + 0.04);
+      hold.position.y = (RIM + FLOOR) / 2;
+      dry.add(hold);
+
+      const ui = controls(
+        { exclusion: true, load: [0, 0.2, 0, 0.01], rock: true, turn: true },
+        (values, changed) => {
+          if (changed === 'turn') return values.turn ? glide.restart() : glide.stop();
+          if (values.exclusion) dry.add(hold);
+          else dry.remove(hold);
+          world.invalidate();
+        },
+      );
+      let time = 0;
+      world.beforeFrame(({ delta }) => {
+        if (ui.rock) time += delta;
+        [flooded, dry].forEach((boat, k) => {
+          const t = time + k * 1.7;
+          boat.position.y = -ui.load + 0.02 * Math.sin(t * 1.3);
+          boat.rotation.z = 0.025 * Math.sin(t * 0.9);
+          boat.rotation.x = 0.008 * Math.sin(t * 1.1 + 1);
+        });
+        world.invalidate();
+      });
+
+      world.camera.position.set(0.4, 3, 5.4);
+      world.controls.target.set(0, -0.1, 0.2);
+      world.controls.minDistance = 1.5;
+      world.controls.maxDistance = 14;
+      world.controls.maxPolarAngle = 1.45;
+      const glide = circling(world, 0.03);
+      glide.shownBy(ui, 'turn');
+      addEventListener('pagehide', () => world.dispose(), { once: true });
+    </script>
+  </body>
+</html>
