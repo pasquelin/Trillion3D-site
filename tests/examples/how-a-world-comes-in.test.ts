@@ -1,4 +1,5 @@
-// How a world comes in, on the mock device once the island is cooked (`pnpm compile:caches`): each
+// How a world comes in, on the mock device once the island is cooked (`pnpm compile:caches`, on a
+// machine with a GPU: its HLOD bakes an atlas, so the CI skips this test): each
 // switch changes how the world comes in, and the choices are kept for the next load.
 import assert from 'node:assert/strict'
 import { existsSync } from 'node:fs'
@@ -12,7 +13,7 @@ const ISLAND = 'site/assets/examples/a-world-from-a-world-file/cache/native/full
 
 test(
   'the switches change the loading display and are kept for the next load',
-  { skip: !existsSync(resolve(ROOT, ISLAND)) && 'the island is not cooked here' },
+  { skip: !existsSync(resolve(ROOT, ISLAND)) && 'the island is not cooked (pnpm compile:caches)' },
   async (t) => {
     const page = await runExample('how-a-world-comes-in')
     t.after(() => page.close())
