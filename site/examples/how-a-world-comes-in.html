@@ -32,10 +32,21 @@
       const SCENE = '../assets/examples/a-world-from-a-world-file/';
       const KEPT = 'how-a-world-comes-in';
       const kept = JSON.parse(sessionStorage.getItem(KEPT) ?? '{}');
+      const keep = () => sessionStorage.setItem(KEPT, JSON.stringify(kept));
       const choice = { veil: true, mist: true, fade: true, store: true, ...kept.choice };
       const display = ({ veil, mist, fade, store }) => ({ loadingVeil: veil, loadingMist: mist, loadingDither: fade, loadingRangeStore: store });
 
+      // The browser lists 250 requests by default: a world read page by page may ask for more.
+      performance.setResourceTimingBufferSize(20000);
+
       const world = createWorld('view', { controls: 'orbit', ...display(choice) });
+      addEventListener('pagehide', () => world.dispose(), { once: true });
+      // Heard from the start: a first image can come while the world is still read.
+      const firstImage = new Promise((shown) => {
+        world.onLoading(({ opening }) => {
+          if (!opening) shown(performance.now() / 1000);
+        });
+      });
       world.scene.sky = { atmosphere: true, sun: false, heightFog: false, clouds: false };
       world.camera.near = 0.5;
       world.camera.far = 9000;
@@ -55,32 +66,31 @@
         const { veil, mist, fade, store } = values;
         kept.choice = { veil, mist, fade, store };
         world.loadingDisplay = display(kept.choice);
-        sessionStorage.setItem(KEPT, JSON.stringify(kept));
+        keep();
       });
       glide.shownBy(ui, 'turn');
 
       // Seconds since the visit began, beside those of the visit before.
       const seen = readout('seen'), whole = readout('whole'), network = readout('network');
-      const seconds = (value) => `${value.toLocaleString(language(), { minimumFractionDigits: 1, maximumFractionDigits: 1 })} s`;
-      const before = kept.times ?? {}, times = {};
-      function note(key, show) {
-        if (key in times) return;
-        times[key] = performance.now() / 1000;
-        show(before[key] ? `${seconds(times[key])} (${seconds(before[key])})` : seconds(times[key]));
-        kept.times = { ...before, ...times };
-        sessionStorage.setItem(KEPT, JSON.stringify(kept));
+      const tenths = new Intl.NumberFormat(language(), { minimumFractionDigits: 1, maximumFractionDigits: 1 });
+      const seconds = (value) => `${tenths.format(value)} s`;
+      // A visit left early has no time to compare with, never one of a visit older still.
+      const before = kept.times ?? {};
+      kept.times = {};
+      keep();
+      function note(key, show, at) {
+        kept.times[key] = at;
+        show(before[key] ? `${seconds(at)} (${seconds(before[key])})` : seconds(at));
+        keep();
       }
-      world.onLoading(({ opening }) => {
-        if (!opening) note('seen', seen);
-      });
+      firstImage.then((at) => note('seen', seen, at));
 
       world.scene.add(light.directional({ color: '#ffe9cc', intensity: 6, position: [-60, 45, 30], castShadow: true, atmosphereSunIndex: 0 }));
       await world.awaitPages();
-      note('whole', whole);
+      note('whole', whole, performance.now() / 1000);
       // What the network really sent: what the store or the browser kept counts for nothing.
       const sent = performance.getEntriesByType('resource').reduce((sum, { transferSize }) => sum + transferSize, 0);
-      network(`${(sent / 1e6).toLocaleString(language(), { minimumFractionDigits: 1, maximumFractionDigits: 1 })} MB`);
-      addEventListener('pagehide', () => world.dispose(), { once: true });
+      network(`${tenths.format(sent / 1e6)} MB`);
     </script>
   </body>
 </html>
