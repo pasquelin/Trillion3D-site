@@ -53,6 +53,7 @@ scenes above (`full`, 2 threads, 256 MB, `qem-endpoints`, the default `bc7` text
 | --- | --- | --- |
 | `a-model-from-obj/` | `chess-obj.ts` | `chess.obj` and `chess.mtl`: the same board and turned pieces in metres, each piece written where it stands, on a table |
 | `a-model-from-usdz/` | `chess-set.ts` | `chess-set.usdz`: one USD text layer in centimetres, six turned shapes instanced thirty-two times |
+| `hair-in-groups/` | `hair-strands.ts` | `hair.usda`: one USD text layer in millimetres, the same short cut on three heads as `BasisCurves`, each head a hair group of its own |
 | `hair-in-strands/` | `hair-strands.ts` | `hair.usda`: one USD text layer in millimetres, 9,588 strands of hair as a `BasisCurves` prim and the two plinths of the page |
 | `compressed-textures/` | `courtyard.ts` | `courtyard.gltf` and its five drawn images: glazed tiles, brick, marble, the tiles' and brick's relief |
 | `detail-by-pixel-error/` | `avenue.ts` | `avenue.gltf`: an avenue of fluted urns and a bronze knot at a tenth of life size |

@@ -14,3 +14,18 @@ export function growStrands(count: number, next: Random): Triple[][] {
     return wave(grown, { phase, lift, period: lock.period })
   })
 }
+
+/** A short cut, `count` hairs at most, their numbers drawn from `next`: each stands off the scalp,
+ *  leans back and down, and curls over a little, 9 to 16 mm long, four points from root to tip. */
+export function growCrop(count: number, next: Random): Triple[][] {
+  return roots(count, 0.35).map(({ root, normal }) => {
+    const long = 0.009 + 0.007 * next()
+    const lean = [0.7 * (next() - 0.5), -0.45 + 0.6 * (next() - 0.5), -0.55 + 0.6 * (next() - 0.5)]
+    return [0, 1, 2, 3].map((step) => {
+      const along = step / 3
+      return [0, 1, 2].map(
+        (axis) => root[axis] + long * along * (normal[axis] + lean[axis] * along),
+      ) as Triple
+    })
+  })
+}
