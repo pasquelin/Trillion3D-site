@@ -22,6 +22,10 @@ import {
   type ResponsiveOption,
   type TemporalAntialiasingOption,
 } from '#engine/packages/sdk-core/src/contracts/materialOptions.ts'
+import {
+  hairGroupsJob,
+  type HairGroupsOption,
+} from '#engine/packages/sdk-core/src/contracts/hairGroupsOptions.ts'
 import type { LightmapBakeOption } from '#engine/packages/sdk-core/src/contracts/lightmapBakeAbi.ts'
 import { lightmapBakeJob } from '#engine/packages/sdk-core/src/contracts/lightmapBakeOptions.ts'
 import {
@@ -69,6 +73,9 @@ export interface FullCompile {
   /** The baked light volume the compiler bakes (`lightmapBakeJob`): `true` its defaults, or its
    *  settings; none when left out. */
   lightmapBake?: LightmapBakeOption
+  /** The settings of the scene's groups of hairs, by number (`hairGroupsJob`); none when left
+   *  out. */
+  hairGroups?: HairGroupsOption
   /** The partition's scheme and grids (`partitionFlags`): its cells' size and loading range, or
    *  several named grids; the compiler's defaults when left out. */
   partition?: PartitionJobOptions
@@ -91,6 +98,7 @@ export function compileFullCache({
   responsive,
   materials,
   lightmapBake,
+  hairGroups,
   partition = {},
   stdio = 'inherit',
   executable = nativeCompiler(),
@@ -101,6 +109,7 @@ export function compileFullCache({
       ...(hlod === undefined ? [] : [`${HLOD_OPTION}${JSON.stringify(resolveHlod(hlod))}`]),
       ...materialJob.flags({ temporalAntialiasing, responsive, materials }),
       ...lightmapBakeJob.flags({ lightmapBake }),
+      ...hairGroupsJob.flags({ hairGroups }),
       ...partitionFlags(partition),
       source,
       cache,

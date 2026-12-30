@@ -14,7 +14,7 @@ import { writeDistrict } from './district.ts'
 import { writeFlag } from './flag.ts'
 import { writeForest } from './forest.ts'
 import { writeGlazedVase } from './glazed-vase.ts'
-import { writeHairStrands } from './hair-strands.ts'
+import { writeHairGroups, writeHairStrands } from './hair-strands.ts'
 import { writeHamlets } from './hamlets.ts'
 import { writeHandMadeMips } from './hand-made-mips.ts'
 import { interchangeScenes } from './interchange.ts'
@@ -64,8 +64,9 @@ export const codeScenes = {
   // A horse and a crane, each a smooth mesh skinned to a skeleton that is no person's, breathing:
   // the compiler fits each a creature's ragdoll.
   animals: inCode(writeAnimals),
-  // A head of hair, each strand a curve of a USD layer: the only file of strands the site holds.
+  // Hair, each strand a curve of a USD layer: a long head, and a short cut in three groups.
   'hair-in-strands': inCode(writeHairStrands),
+  'hair-in-groups': inCode(writeHairGroups),
   // One rocket in five files, FBX, Maya ASCII, .blend, Alembic, a Unity project: one scene each.
   ...interchangeScenes,
 }
