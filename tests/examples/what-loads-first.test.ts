@@ -12,9 +12,11 @@ interface Vase {
 test('the chosen vases carry the priority, and showing again leaves no vase behind', async (t) => {
   const page = await runExample('what-loads-first')
   t.after(() => page.close())
-  const { scene } = page.worlds[0] as unknown as {
+  const world = page.worlds[0] as unknown as {
     scene: { children: Vase[] }
+    awaitPages(): Promise<unknown>
   }
+  const { scene } = world
   const vases = () =>
     scene.children.filter((node) => (node.geometry?.attributes.position.count ?? 0) > 10_000)
   await page.until(() => vases().length === 28, 'the vases')
@@ -29,5 +31,9 @@ test('the chosen vases carry the priority, and showing again leaves no vase behi
     vases().some((vase) => first.includes(vase)),
     false,
   )
+  // The world has taken them in: a page left while it does refuses the session it opens again.
+  let drawn = false
+  void world.awaitPages().then(() => (drawn = true))
+  await page.until(() => drawn, 'the vases drawn')
   assert.deepEqual(page.errors, [])
 })
