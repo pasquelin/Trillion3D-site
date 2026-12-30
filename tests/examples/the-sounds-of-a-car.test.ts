@@ -13,7 +13,11 @@ test("the car drives by itself; its motor and the world's vehicle sounds follow 
   const world = page.worlds[0] as unknown as {
     vehicleSounds: Record<string, number>
     controls: { vehicle: { input: Record<string, unknown>; options: { sound?: object } } }
+    scene: { getObjectByName(name: string): object | undefined }
   }
+  // The meters read the engine's sounds by these names, and stay flat where one is missing.
+  for (const name of ['engine', 'engine-off-load', 'tyre-squeal', 'tyre-roll', 'tyre-roll-loose'])
+    assert.ok(world.scene.getObjectByName(`vehicle-${name}`), `the sound vehicle-${name}`)
   page.set('Motor volume', 0.5)
   page.set('Heard up to (m)', 100)
   page.set('Doppler', 2)
