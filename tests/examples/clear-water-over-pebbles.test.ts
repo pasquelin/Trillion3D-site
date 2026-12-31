@@ -101,8 +101,9 @@ test('the panel sets what the water absorbs and scatters; a kind of water sets i
 
   const thin = () => (page.worlds[0] as unknown as { thinWater: Record<string, unknown> }).thinWater
   assert.ok(thin().thinWaterRipples && thin().thinWaterCaustics)
-  page.set('Fine ripples', false)
-  page.set('Sunlight on the bed', false)
+  page.set('Fine ripples', 'plain')
+  assert.ok(thin().thinWaterRipples && !thin().thinWaterCaustics)
+  page.set('Fine ripples', 'none')
   assert.ok(!thin().thinWaterRipples && !thin().thinWaterCaustics)
 
   page.set('Water', false)
