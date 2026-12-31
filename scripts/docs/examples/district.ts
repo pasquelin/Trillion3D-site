@@ -929,10 +929,10 @@ const spin = (axis: Vec3, phase: number, turns: number, step: number) =>
  *  normal, roughness, metallic, specular and emissive images beside the base colour — in the expert
  *  form. Each merged level gets a distance field (`allowDistanceField`, on by default, written out
  *  here): the sun's field shadow reaches the merged levels past the last shadow map. No object
- *  carries a mark: every placed object enters the first layer, `hlod0`. What moves — the driving cars, the tram, the wheel, the
- *  rotors, the flags, the lift — is never placed in a cell, so it enters no HLOD. The last level is
- *  always loaded (`spatiallyLoaded: false`, on by choice here, streamed by default): the district is
- *  seen whole to the horizon, never cut at a loading range. */
+ *  carries a mark: every placed object enters the first layer, `hlod0`. What moves — the driving
+ *  cars, the tram, the wheel, the rotors, the flags, the lift — is never placed in a cell, so it
+ *  enters no HLOD. The last level is always loaded (`spatiallyLoaded: false`, on by choice here,
+ *  streamed by default): the district is seen whole to the horizon, never cut at a loading range. */
 type Layer = Record<string, unknown> & { builder?: string }
 const { layers, default: fallback } = resolveHlod({ levels: 4 }) as {
   layers?: Layer[]
