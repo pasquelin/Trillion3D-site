@@ -927,10 +927,9 @@ const spin = (axis: Vec3, phase: number, turns: number, step: number) =>
 /** The district's HLOD, through the compiler's `hlod` option (`resolveHlod`): the four levels of
  *  the simple form — HLOD 0 the objects themselves, three merged levels above it, each baking the
  *  normal, roughness, metallic, specular and emissive images beside the base colour — in the expert
- *  form, so that each merged level also gets a distance field (`allowDistanceField`, off by default
- *  on a merged layer): the sun's field shadow then
- *  reaches the merged levels past the last shadow map. No object carries a mark: every placed
- *  object enters the first layer, `hlod0`. What moves — the driving cars, the tram, the wheel, the
+ *  form. Each merged level gets a distance field (`allowDistanceField`, on by default, written out
+ *  here): the sun's field shadow reaches the merged levels past the last shadow map. No object
+ *  carries a mark: every placed object enters the first layer, `hlod0`. What moves — the driving cars, the tram, the wheel, the
  *  rotors, the flags, the lift — is never placed in a cell, so it enters no HLOD. The last level is
  *  always loaded (`spatiallyLoaded: false`, on by choice here, streamed by default): the district is
  *  seen whole to the horizon, never cut at a loading range. */
@@ -940,8 +939,8 @@ const { layers, default: fallback } = resolveHlod({ levels: 4 }) as {
   default?: string
 }
 // An engine whose compiler writes the simple form out as its chain (`hlod/options/simple.rs`)
-// gives it back as it is, without layers: the district keeps it, its merged levels without their
-// distance field and its last level streamed, until its chain is written in the expert form.
+// gives it back as it is, without layers: the district keeps it, its merged levels at the engine's
+// defaults and its last level streamed, until its chain is written in the expert form.
 export const DISTRICT_HLOD: HlodOptions = !layers
   ? { levels: 4 }
   : ({
