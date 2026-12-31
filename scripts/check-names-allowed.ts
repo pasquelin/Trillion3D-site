@@ -33,9 +33,6 @@ export const ALLOWED: readonly Allowed[] = [
   { under: 'site/app/migration/', terms: [THREE_JS] },
   // The check that the lessons do not use that library's API names it to refuse it, as its test.
   { under: 'scripts/check-docs-three.', terms: [THREE_JS] },
-  // A camera's mouse schemes named after the editors they copy: the owner's decision that such
-  // presets keep their names.
-  { file: 'site/examples/navigate-as-in-your-editor.html', terms: ['Unreal'] },
   // The files of other tools the compiler reads as formats: the example that loads one of each,
   // the scripts that write those files, the folder of that project and the credits naming it.
   { file: 'site/examples/a-rocket-from-five-tools.html', terms: [UNITY] },
@@ -61,9 +58,6 @@ export const ALLOWED_KEYS: readonly AllowedKey[] = [
   },
   // The compiler's page lists the marketplaces whose files it takes and the formats it reads.
   { dictionary: PORTAL, key: /^written\.compiler-input-formats\.html$/, terms: [UNITY] },
-  // The editors' mouse schemes of the navigation example: its words and its prompt.
-  { dictionary: EXAMPLES, key: /^navigate-as-in-your-editor\./, terms: ['Unreal'] },
-  { dictionary: PROMPTS, key: /^navigate-as-in-your-editor$/, terms: ['Unreal'] },
   // The example that loads one file of each tool: its words and its prompt.
   { dictionary: EXAMPLES, key: /^a-rocket-from-five-tools\./, terms: [UNITY] },
   { dictionary: PROMPTS, key: /^a-rocket-from-five-tools$/, terms: [UNITY] },
