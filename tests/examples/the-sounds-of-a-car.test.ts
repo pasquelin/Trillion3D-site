@@ -4,6 +4,12 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { runExample } from './page.ts'
 
+interface Vector3 {
+  x: number
+  z: number
+  set(x: number, y: number, z: number): void
+}
+
 test("the car drives by itself; its motor and the world's vehicle sounds follow the panel", async (t) => {
   const page = await runExample('the-sounds-of-a-car')
   t.after(() => page.close())
@@ -13,7 +19,10 @@ test("the car drives by itself; its motor and the world's vehicle sounds follow 
   const world = page.worlds[0] as unknown as {
     vehicleSounds: Record<string, number>
     controls: { vehicle: { input: Record<string, unknown>; options: { sound?: object } } }
-    scene: { getObjectByName(name: string): object | undefined }
+    scene: {
+      getObjectByName(name: string): object | undefined
+      children: { position: Vector3; physics?: { mass?: number } }[]
+    }
   }
   // The meters read the engine's sounds by these names, and stay flat where one is missing.
   for (const name of ['engine', 'engine-off-load', 'tyre-squeal', 'tyre-roll', 'tyre-roll-loose'])
@@ -32,5 +41,12 @@ test("the car drives by itself; its motor and the world's vehicle sounds follow 
   page.set('Autopilot', false)
   const { throttle, handbrake } = world.controls.vehicle.input
   assert.deepEqual({ throttle, handbrake }, { throttle: 0, handbrake: false })
+
+  // Off the pad there is no ground below the car: it comes back to its start.
+  const car = world.scene.children.find(({ physics }) => (physics?.mass ?? 0) > 700)
+  assert.ok(car, 'the car')
+  car.position.set(400, -30, 0)
+  page.press('Put back on wheels')
+  await page.until(() => Math.hypot(car.position.x, car.position.z) < 25, 'the car back', 200)
   assert.deepEqual(page.errors, [])
 })
