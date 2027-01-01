@@ -632,14 +632,16 @@ type Field = {
   crop: number
 }
 
-/** Whether `(x, z)` lies in `field`, or within `margin` metres of it. */
-function inField({ at, half, angle }: Field, x: number, z: number, margin = 0) {
+/** How far inside `field` `(x, z)` lies, metres to its nearest side: below zero outside it. */
+function insideField({ at, half, angle }: Field, x: number, z: number) {
   const [dx, dz] = [x - at[0], z - at[1]],
     [c, s] = [Math.cos(angle), Math.sin(angle)]
-  return (
-    Math.abs(dx * c - dz * s) < half[0] + margin && Math.abs(dx * s + dz * c) < half[1] + margin
-  )
+  return Math.min(half[0] - Math.abs(dx * c - dz * s), half[1] - Math.abs(dx * s + dz * c))
 }
+
+/** Whether `(x, z)` lies in `field`, or within `margin` metres of it. */
+const inField = (field: Field, x: number, z: number, margin = 0) =>
+  insideField(field, x, z) > -margin
 
 /** A road: its points, `[x, z]` each. */
 type Road = readonly (readonly [number, number])[]
@@ -664,7 +666,7 @@ const [GRASS, SAND, CLIFF, GRAVEL, WHEAT, PLOUGHED, MEADOW, RAPESEED, LUSH] = [
 /** The island's layout: its fields, its roads, and its actors, each `[id, model, [x, z], yaw,
  *  scale, settings]`; worked out once from one random stream, so the island is the same on every
  *  machine. */
-function layout() {
+export function layout() {
   const random = randomStream(2026)
   const actors: {
     id: string
@@ -938,7 +940,11 @@ function layout() {
 /** The ground's tiles and the roads' ribbons, one glTF: a node per 64 m tile, its triangles in
  *  one primitive per material — grass, sand under 2 m, cliff where it is steep, gravel on a road,
  *  a field's crop —, and the roads as ribbons laid 12 cm over the ground, a node per tile too. */
-async function writeGround(directory: string, fields: readonly Field[], roads: readonly Road[]) {
+export async function writeGround(
+  directory: string,
+  fields: readonly Field[],
+  roads: readonly Road[],
+) {
   const gltf = new SceneGltf()
   const materials = [
     gltf.material('grass', [0.07, 0.13, 0.035], { roughness: 0.95 }),
@@ -962,8 +968,8 @@ async function writeGround(directory: string, fields: readonly Field[], roads: r
   // field is above zero — sand under 1.8 m, cliff where the ground is steep, lush grass where the
   // pasture's noise rises —, the first of them that holds it winning, grass where none does.
   const pasture = sineNoise(54, 3)
-  const FIELDED = [SAND, CLIFF, LUSH] as const
-  const fieldsAt = (x: number, z: number) => [
+  const fieldsAt = (x: number, z: number, crops: readonly Field[]) => [
+    ...crops.map((field) => insideField(field, x, z)),
     1.8 - ground(x, z),
     0.8 - flatness(x, z),
     pasture([x / 90, 0, z / 90]) - 0.1,
@@ -1019,11 +1025,21 @@ async function writeGround(directory: string, fields: readonly Field[], roads: r
         for (let i = 0; i <= samples && !dry; i += 2)
           dry = ground(x0 + i * STEP, z0 + j * STEP) > -2
       if (!dry) continue
+      // The crops that reach this tile, then the ground's own materials.
+      const [cx, cz] = [x0 + TILE / 2, z0 + TILE / 2],
+        crops = fields.filter((field) => insideField(field, cx, cz) > -TILE),
+        fielded = [...crops.map(({ crop }) => crop), SAND, CLIFF, LUSH]
       const corners: Corner[] = []
       for (let j = 0; j <= samples; j++)
         for (let i = 0; i <= samples; i++) {
           const [x, z] = [x0 + i * STEP, z0 + j * STEP]
-          corners.push({ x, z, y: heightAt(x, z), normal: normalAt(x, z), fields: fieldsAt(x, z) })
+          corners.push({
+            x,
+            z,
+            y: heightAt(x, z),
+            normal: normalAt(x, z),
+            fields: fieldsAt(x, z, crops),
+          })
         }
       // One mesh per material, each point a vertex once in each mesh that uses it.
       const byMaterial = new Map<number, { mesh: Mesh; vertices: Map<string, number> }>()
@@ -1061,7 +1077,7 @@ async function writeGround(directory: string, fields: readonly Field[], roads: r
       // above it taking that material: a border runs as the field does, a straight line across
       // each triangle, where taking one material a triangle would draw it as steps of the grid.
       const triangle = (polygon: Corner[]) => {
-        for (const [m, material] of FIELDED.entries()) {
+        for (const [m, material] of fielded.entries()) {
           const [inside, outside] = split(polygon, m)
           lay(inside, material)
           polygon = outside
@@ -1145,33 +1161,6 @@ async function writeGround(directory: string, fields: readonly Field[], roads: r
         )
       }
     }
-  // The fields: each a sheet laid 10 cm over the ground, cut along its own edges, a quad every
-  // 4 m along its own axes, in its crop's colour.
-  for (const [k, { at, half, angle, crop }] of fields.entries()) {
-    const [c, s] = [Math.cos(angle), Math.sin(angle)],
-      [nu, nv] = half.map((side) => Math.max(1, Math.round((2 * side) / STEP)))
-    const positions: number[] = [],
-      normals: number[] = [],
-      indices: number[] = []
-    for (let j = 0; j <= nv; j++)
-      for (let i = 0; i <= nu; i++) {
-        const [u, v] = [-half[0] + (2 * half[0] * i) / nu, -half[1] + (2 * half[1] * j) / nv],
-          [x, z] = [at[0] + u * c + v * s, at[1] - u * s + v * c]
-        positions.push(x, heightAt(x, z) + 0.1, z)
-        normals.push(...normalAt(x, z))
-        if (i && j) {
-          const d = j * (nu + 1) + i
-          indices.push(d - nu - 2, d - 1, d - nu - 1, d - nu - 1, d - 1, d)
-        }
-      }
-    const name = `field ${k + 1}`
-    roots.push(
-      gltf.node({
-        name,
-        mesh: gltf.mesh(name, [[{ positions, normals, uvs: [], indices }, materials[crop]]]),
-      }),
-    )
-  }
   gltf.node({ name: 'island', children: roots }, true)
   await gltf.write(resolve(directory, 'models'), 'island')
 }

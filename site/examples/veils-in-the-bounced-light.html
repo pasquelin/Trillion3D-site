@@ -1,0 +1,115 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Veils in the bounced light</title>
+    <meta name="thumbnail" content="8" />
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #07080b;
+      }
+      canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+    <script type="module">
+      import { createWorld, geometry, light, material, math, object, side } from '../runtime/engine.js';
+      import { controls } from '../runtime/kit.js';
+
+      // SEE-THROUGH THINGS IN BOUNCED LIGHT. The probes that carry the bounced light stand on what
+      // the depth buffer holds, the opaque surfaces, and a see-through one is not in it. For those,
+      // the engine keeps a VOLUME: a grid of cells fitted to the view, each lit from all round at
+      // every image. A veil or a milky glass reads its light where it hangs: rosy near the red wall,
+      // cool near the blue one. Without the volume, only the faint night sky is left to it.
+      const world = createWorld('view', { controls: 'orbit' });
+      world.scene.background = math.color('#07080b');
+      await world.scene.load('../assets/examples/light-that-bounces/cache/native/full/manifest.json');
+      // TWO LAMPS under the ceiling, one turned to the red wall and one to the blue: their beams touch
+      // those walls and nothing else. All the light in the middle of the room has bounced.
+      const POWER = 300;
+      const lamps = [-1, 1].map((aside) => {
+        const lamp = light.spot({ position: [aside * 2.9 - 0.4, 3.6, 2.9], target: [aside * 4 - 0.4, 1.9, 0], color: '#fff1dc', intensityUnits: 'candelas', distance: 14, outerConeAngle: 0.58, innerConeAngle: 0.3, castShadow: true });
+        world.scene.add(lamp);
+        return lamp;
+      });
+      world.scene.add(light.hemisphere({ color: '#30405e', groundColor: '#0a0806', intensity: 0.08 }));
+      world.exposure = 2.3;
+
+      // THE SEE-THROUGH THINGS, all white: three veils hung from the ceiling, in folds, and three
+      // globes of milky glass that drift from wall to wall.
+      const veil = material.meshStandard({ color: '#ffffff', roughness: 0.95, transparent: true, opacity: 0.55, side: side.double });
+      const milk = material.meshStandard({ color: '#ffffff', roughness: 0.85, transparent: true, opacity: 0.85 });
+      const cloth = geometry.plane(1.5, 3.1, 120, 24), at = cloth.attributes.position;
+      const flat = Float32Array.from(at.array);
+      const fold = (time) => {
+        for (let i = 0; i < at.count; i++) {
+          const x = flat[i * 3], y = flat[i * 3 + 1], free = (1.55 - y) / 3.1;
+          at.setXYZ(i, x * (1 - 0.06 * free), y, 0.07 * Math.sin(x * 21) * (0.5 + 0.5 * free) + 0.12 * free * free * Math.sin(time * 0.9 + x * 1.3 + y * 0.8));
+        }
+        at.needsUpdate = true;
+        cloth.computeVertexNormals();
+      };
+      fold(0);
+      for (const [x, z, turn] of [[-2, -0.9, 0.6], [-0.3, -1.7, 0], [1.3, -0.9, -0.6]]) {
+        const hung = object.mesh(cloth, veil);
+        hung.position.set(x, 2.55, z);
+        hung.rotation.y = turn;
+        world.scene.add(hung);
+      }
+      const globes = [0, 1, 2].map((k) => {
+        const globe = object.mesh(geometry.sphere(0.42, 64, 40), milk);
+        world.scene.add(globe);
+        return { globe, phase: (k * Math.PI * 2) / 3 };
+      });
+
+      const ui = controls(
+        {
+          volume: true,
+          bounce: true,
+          opacity: [0.1, 1, 0.55, 0.05],
+          cells: ['32', '16', '64'],
+          history: [0, 0.95, 0.9, 0.05],
+          redWall: [0, 2, 1, 0.05],
+          blueWall: [0, 2, 1, 0.05],
+          drift: true,
+        },
+        (values) => {
+          world.bounce = values.bounce;
+          world.translucentBounce = { translucentBounce: values.volume, translucentBounceGridPixelSize: Number(values.cells), translucentBounceTemporalHistoryWeight: values.history };
+          veil.opacity = values.opacity;
+          lamps[0].intensity = POWER * values.redWall;
+          lamps[1].intensity = POWER * values.blueWall;
+          world.invalidate();
+        },
+      );
+      let clock = 0;
+      world.beforeFrame(({ delta }) => {
+        if (!ui.drift && clock) return;
+        clock += delta;
+        fold(clock);
+        for (const { globe, phase } of globes) {
+          const t = clock * 0.12 + phase;
+          globe.position.set(-0.4 + 1.5 * Math.cos(t), 2.5 + 0.35 * Math.sin(t * 2.3), 0.9 + 0.7 * Math.sin(t));
+        }
+        world.invalidate();
+      });
+
+      world.camera.position.set(0.6, 2.6, 11.5);
+      world.controls.target.set(-0.4, 2, 0);
+      world.controls.minDistance = 6;
+      world.controls.maxDistance = 16;
+      world.controls.maxPolarAngle = Math.PI / 2 - 0.02;
+      world.controls.minAzimuthAngle = -1.1;
+      world.controls.maxAzimuthAngle = 1.1;
+      addEventListener('pagehide', () => world.dispose(), { once: true });
+    </script>
+  </body>
+</html>

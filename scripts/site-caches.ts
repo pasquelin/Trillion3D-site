@@ -20,6 +20,7 @@ import { basename, resolve, sep } from 'node:path'
 import { firstNewer } from '#engine/packages/sdk-node/src/compiler/freshness.mts'
 import { resolveHlod } from '#engine/packages/sdk-core/src/contracts/hlodOptions.ts'
 import { materialJob } from '#engine/packages/sdk-core/src/contracts/materialOptions.ts'
+import { hairGroupsJob } from '#engine/packages/sdk-core/src/contracts/hairGroupsOptions.ts'
 import { lightmapBakeJob } from '#engine/packages/sdk-core/src/contracts/lightmapBakeOptions.ts'
 import { partitionJobFields } from '#engine/packages/sdk-core/src/contracts/partitionOptions.ts'
 import { COASTAL_CITY_HLOD, COASTAL_CITY_PARTITION } from './docs/examples/coastal-city.ts'
@@ -27,6 +28,7 @@ import { DISTRICT_HLOD } from './docs/examples/district.ts'
 import { HAMLETS_HLOD } from './docs/examples/hamlets.ts'
 import { ISLAND_HLOD, ISLAND_PARTITION } from './docs/examples/island-world.ts'
 import { ROOM_BAKE, ROOM_BAKE_COARSE } from './docs/examples/room-lit-in-advance.ts'
+import { CROP_GROUPS } from './docs/examples/hair-strands.ts'
 import { SPARKS_MATERIALS, SPARKS_RESPONSIVE } from './docs/examples/sparks.ts'
 import { libraryFilesOf, MODEL_LIBRARY, placeLibraryFiles } from './docs/examples/library.ts'
 import { modelScenes } from './docs/examples/models.ts'
@@ -60,6 +62,7 @@ export interface CookedScene extends Pick<
   | 'responsive'
   | 'materials'
   | 'lightmapBake'
+  | 'hairGroups'
   | 'partition'
   | 'stdio'
   | 'threads'
@@ -118,6 +121,8 @@ export const COOKED_SCENES: Record<string, CookedScene> = {
     responsive: SPARKS_RESPONSIVE,
     materials: SPARKS_MATERIALS,
   },
+  // The settings of the three groups of hairs are written beside their file's code (`CROP_GROUPS`).
+  'hair-in-groups': { ...example('hair-in-groups'), hairGroups: CROP_GROUPS },
   // The room's baked light volume is baked by the compiler as its example's code names it
   // (`ROOM_BAKE`).
   'a-room-lit-in-advance': { ...example('a-room-lit-in-advance'), lightmapBake: ROOM_BAKE },
@@ -216,15 +221,17 @@ const stampPath = (scene: CookedScene, root = ROOT) =>
 /** The fields of the stamp of `scene` but the compiler's hash, `files` naming its sources. */
 const stampFields = (scene: CookedScene, files: readonly string[]) => {
   const { source, simplification = 'none', hlod } = scene
-  const { temporalAntialiasing, responsive, materials, lightmapBake, partition = {} } = scene
+  const { temporalAntialiasing, responsive, materials, lightmapBake, hairGroups } = scene
   // The HLOD as the compiler reads it, absent for a scene naming none: its stamp is unchanged.
   const wire = hlod === undefined ? undefined : resolveHlod(hlod)
   // The temporal anti-aliasing options likewise, each absent for a scene naming none.
   const named = materialJob.fields({ temporalAntialiasing, responsive, materials })
   // The lightmap's bake as the compiler reads it, absent for a scene naming none.
   const baked = lightmapBakeJob.fields({ lightmapBake })
+  // The groups of hairs' settings likewise.
+  const groups = hairGroupsJob.fields({ hairGroups })
   // The partition's grids likewise, absent for a scene naming none.
-  const grids = partitionJobFields(partition)
+  const grids = partitionJobFields(scene.partition ?? {})
   return {
     source,
     simplification,
@@ -233,6 +240,7 @@ const stampFields = (scene: CookedScene, files: readonly string[]) => {
     hlod: wire,
     ...named,
     ...baked,
+    ...groups,
     ...grids,
   }
 }

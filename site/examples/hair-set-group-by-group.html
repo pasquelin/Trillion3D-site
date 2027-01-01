@@ -1,0 +1,94 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Hair set group by group</title>
+    <meta name="thumbnail" content="14" />
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #14161b;
+      }
+      canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+    <script type="module">
+      import { buffer, createWorld, geometry, light, material, math, object } from '../runtime/engine.js';
+      import { controls, language, mix, opening, readout } from '../runtime/kit.js';
+      import { sculptBust } from '../runtime/groom.js';
+
+      const world = createWorld('view', { controls: 'orbit' });
+      world.exposure = 1;
+      world.scene.background = math.color('#14161b');
+
+      // ONE FILE, THREE GROUPS OF HAIRS: a groom gives each hair the number of its group, and the
+      // compiler's `hairGroups` says how a group is drawn: { 1: { stableRasterization: true },
+      // 2: { scatterSceneLighting: true } }. What a group does not name follows the world's own
+      // settings, which the panel changes: group 0, on the left, names nothing and follows both.
+      world.hairStrands = { hairStrands: true };
+      const stage = await world.scene.load('../assets/examples/hair-in-groups/cache/native/full/manifest.json');
+      stage.castShadow = stage.receiveShadow = true;
+
+      // THE HEADS: one wig maker's bust shown three times, its scalp painted under the hair.
+      const ASIDE = 0.46;
+      const { positions, normals, index, scalp } = sculptBust();
+      const skin = math.color('#d9d3ca').toArray(), under = math.color('#8f6a4c').toArray();
+      const paint = new Float32Array(positions.length);
+      scalp.forEach((k, v) => paint.set(mix({ math }, skin, under, k), v * 3));
+      const bust = geometry.createBuffer({ position: buffer.float32(positions, 3), normal: buffer.float32(normals, 3), color: buffer.float32(paint, 3), index: buffer.uint32(index, 1) });
+      const plaster = material.meshStandard({ vertexColors: true, roughness: 0.55 });
+      for (const x of [-ASIDE, 0, ASIDE]) {
+        const head = object.mesh(bust, plaster);
+        head.position.x = x;
+        head.castShadow = head.receiveShadow = true;
+        world.scene.add(head);
+      }
+
+      const lamp = light.directional({ color: '#ffe1c2', intensity: 5, position: [-1.2, 1.5, 1.6], castShadow: true, contactShadowLength: 0.03, contactShadowLengthInWorldSpace: true });
+      const back = light.directional({ color: '#fff0de', intensity: 2, position: [0.8, 1.2, -1.6], castShadow: true });
+      world.scene.add(lamp, back, light.hemisphere({ color: '#a9b8dc', groundColor: '#3a2d22', intensity: 0.9 }));
+
+      const { camera } = world, { target } = world.controls;
+      camera.near = 0.02;
+      camera.far = 20;
+      world.controls.minDistance = 0.25;
+      world.controls.maxDistance = 5;
+      target.set(0, 0.4, 0);
+      camera.position.set(0, 0.58, 1.3);
+      // The camera swings to and fro: a hair thinner than a pixel shimmers when it moves.
+      let swung = 0, clock = 0, last = 0;
+      const turn = opening(world, (time) => {
+        clock += Math.max(0, time - last);
+        last = time;
+        const angle = 0.5 * Math.sin(clock * 0.3), step = angle - swung, x = camera.position.x - target.x, z = camera.position.z - target.z;
+        swung = angle;
+        camera.position.set(target.x + x * Math.cos(step) + z * Math.sin(step), camera.position.y, target.z + z * Math.cos(step) - x * Math.sin(step));
+        camera.lookAt(target);
+      });
+
+      const LOOKS = { all: [0, 1.3], left: [-ASIDE, 0.6], middle: [0, 0.6], right: [ASIDE, 0.6], far: [0, 3.6] };
+      const ui = controls({ look: Object.keys(LOOKS), stable: false, scattered: false, lampLight: [0, 12, 5, 0.1], turn: true }, (values, changed) => {
+        if (changed === 'turn') return values.turn ? turn.restart() : turn.stop();
+        if (changed === 'look') {
+          const [x, distance] = LOOKS[values.look], away = camera.position.clone().sub(target).normalize();
+          target.x = x;
+          camera.position.copy(target).addScaledVector(away, distance);
+        }
+        lamp.intensity = values.lampLight;
+        if (changed) world.hairStrands = { hairStableRasterization: values.stable, hairScatterSceneLighting: values.scattered };
+        world.invalidate();
+      });
+      turn.shownBy(ui, 'turn');
+      readout('strands')(stage.metadata.hairStrands.curves.toLocaleString(language()));
+      addEventListener('pagehide', () => world.dispose(), { once: true });
+    </script>
+  </body>
+</html>

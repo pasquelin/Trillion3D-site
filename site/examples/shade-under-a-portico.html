@@ -1,0 +1,165 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Shade under a portico</title>
+    <meta name="thumbnail" content="4" />
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #c3cbd2;
+      }
+      canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+    <script type="module">
+      import { createWorld, geometry, light, material, math, object } from '../runtime/engine.js';
+      import { circling, controls, seeded } from '../runtime/kit.js';
+
+      // A COLONNADE UNDER AN OVERCAST SKY. The light comes from the whole sky and no lamp casts a
+      // shadow: by itself, the sky light lights the back of the portico as brightly as its steps.
+      // THE SKY'S OCCLUSION puts the shade back: from each pixel the engine sends nine cones over the
+      // sky through the DISTANCE FIELDS, small 3D textures that hold how far each mesh's surface is,
+      // and dims the sky light by the share of the sky that is hidden, metres away and out of view
+      // included. It works where the bounced light is off; no light is baked and all may move.
+      const world = createWorld('view', { controls: 'orbit' });
+      world.bounce = false;
+      world.exposure = 1.25;
+      const haze = math.color('#c3cbd2');
+      world.scene.background = haze;
+      // The overcast sky the sky light reads, a cube of 8 texels a face (`+x, −x, +y, −y, +z, −z`):
+      // three times as bright overhead as at the horizon, the pavement's own light below.
+      const SIDE = 8, texels = new Float32Array(6 * SIDE * SIDE * 3);
+      for (let k = 0; k < texels.length / 3; k++) {
+        const face = Math.floor(k / SIDE / SIDE), u = (((k % SIDE) + 0.5) / SIDE) * 2 - 1, v = (((Math.floor(k / SIDE) % SIDE) + 0.5) / SIDE) * 2 - 1;
+        const height = (face === 2 ? 1 : face === 3 ? -1 : -v) / Math.hypot(1, u, v);
+        const level = height > 0 ? 0.5 + height : 0.16;
+        texels.set(height > 0 ? [level * 0.94, level * 0.98, level * 1.05] : [level * 1.06, level, level * 0.9], k * 3);
+      }
+      const skyOf = (values) => ({
+        atmosphere: false,
+        sun: false,
+        clouds: false,
+        // Lengths in centimetres, as the sky light's own.
+        skyLight: {
+          realTimeCapture: false,
+          sourceType: 'specifiedCubemap',
+          cubemap: { size: SIDE, texels },
+          occlusionMaxDistance: values.reach * 100,
+          occlusionExponent: values.strength,
+          minOcclusion: values.leastLight,
+          occlusionTint: values.warmShade ? [0.05, 0.028, 0.014] : [0, 0, 0],
+        },
+        heightFog: { color: haze.toArray(), near: 28, far: 80 },
+      });
+      const sun = light.directional({ color: '#fff0dc', intensity: 0, position: [-30, 34, 38], castShadow: true });
+      world.scene.add(sun);
+
+      const random = seeded(7);
+      const stone = (color, roughness = 0.88) => material.meshStandard({ color, roughness });
+      const marble = stone('#d9d0c0'), pale = stone('#e6dfd2'), paving = stone('#b5aa98'), ochre = stone('#c98f5e'), roof = stone('#a85a3c'), clay = stone('#b0623c', 0.7), leaf = stone('#4f6b36', 0.8), wood = stone('#7b5636', 0.75);
+      const put = (shape, look, x, y, z, parent = world.scene) => {
+        const mesh = object.mesh(shape, look);
+        mesh.position.set(x, y, z);
+        mesh.castShadow = mesh.receiveShadow = true;
+        parent.add(mesh);
+        return mesh;
+      };
+      const block = (w, h, d, look, x, y, z, parent) => put(geometry.box(w, h, d), look, x, y, z, parent);
+
+      // THE PORTICO: three steps, a wall behind, seven columns, the beam and the roof they carry.
+      const LONG = 20, DEEP = 5.4, TALL = 4.6;
+      // The ground is laid in slabs: one mesh 160 m wide would have a field too coarse to be flat.
+      const SLAB = 10, slab = geometry.box(SLAB, 1, SLAB);
+      for (let i = -8; i < 8; i++) for (let k = -8; k < 8; k++) put(slab, paving, (i + 0.5) * SLAB, -0.5, (k + 0.5) * SLAB);
+      for (const [k, grow] of [[0, 1.2], [1, 0.8], [2, 0.4]]) block(LONG + grow * 2, 0.18, DEEP + grow * 2, pale, 0, 0.09 + k * 0.18, 0);
+      const FLOOR = 0.54;
+      block(LONG, TALL + 0.6, 0.5, ochre, 0, FLOOR + TALL / 2 + 0.3, -DEEP / 2);
+      for (const x of [-LONG / 2 + 0.25, LONG / 2 - 0.25]) block(0.5, TALL + 0.6, DEEP * 0.5, ochre, x, FLOOR + TALL / 2 + 0.3, -DEEP / 4);
+      block(LONG + 0.5, 0.6, 0.9, pale, 0, FLOOR + TALL + 0.3, DEEP / 2 - 0.55);
+      block(LONG + 0.5, 0.22, DEEP + 0.5, wood, 0, FLOOR + TALL + 0.6, 0);
+      block(LONG + 1.3, 0.24, DEEP + 1.3, pale, 0, FLOOR + TALL + 0.83, 0);
+      const tiles = block(LONG + 1.3, 0.16, DEEP + 1.6, roof, 0, FLOOR + TALL + 1.5, 0);
+      tiles.rotation.x = 0.2;
+      const shaft = geometry.lathe([[0, 0], [0.46, 0], [0.46, 0.14], [0.4, 0.24], [0.34, 0.3], [0.33, 1.6], [0.28, TALL - 0.42], [0.31, TALL - 0.36], [0.44, TALL - 0.2], [0.44, TALL], [0, TALL]], 40);
+      for (let k = 0; k < 7; k++) put(shaft, marble, (k - 3) * 3.1, FLOOR, DEEP / 2 - 0.55);
+      // Three doorways in the wall, dark wood in a pale frame.
+      for (const x of [-6.2, 0, 6.2]) {
+        block(1.9, 3.1, 0.16, pale, x, FLOOR + 1.55, -DEEP / 2 + 0.3);
+        block(1.4, 2.8, 0.2, wood, x, FLOOR + 1.4, -DEEP / 2 + 0.32);
+      }
+
+      // What stands in it: benches, and jars turned on the lathe.
+      const jar = geometry.lathe([[0, 0], [0.2, 0], [0.24, 0.06], [0.42, 0.5], [0.4, 0.8], [0.2, 1.06], [0.18, 1.18], [0.26, 1.26], [0.2, 1.26], [0.14, 1.16], [0, 1.1]], 40);
+      for (const x of [-3.1, 3.1, 9]) {
+        block(1.9, 0.12, 0.55, marble, x, FLOOR + 0.5, -DEEP / 2 + 0.85);
+        for (const s of [-0.7, 0.7]) block(0.2, 0.44, 0.45, marble, x + s, FLOOR + 0.22, -DEEP / 2 + 0.85);
+      }
+      for (const [x, z, size] of [[-8.6, -1.7, 1.15], [-7.9, -1.1, 0.8], [1.6, -1.9, 0.9], [4.9, -1.8, 1.05], [-11.9, 4.4, 1.2], [-11, 5, 0.75], [5.2, 4.9, 0.9]]) {
+        const made = put(jar, clay, x, z > 3 ? 0 : FLOOR, z);
+        made.scale.setScalar(size);
+      }
+      // Clipped bushes in stone tubs, in front of the steps.
+      for (const x of [-7.75, -1.55, 7.75]) {
+        block(0.95, 0.7, 0.95, pale, x, 0.35, 4.9);
+        put(geometry.sphere(0.72, 40, 28), leaf, x, 1.3, 4.9).scale.y = 0.95;
+      }
+
+      // A cart that crosses the portico's floor: the shade follows what moves.
+      const cart = object.group();
+      block(1.5, 0.1, 0.85, wood, 0, 0.5, 0, cart);
+      for (const z of [-0.4, 0.4]) block(1.5, 0.34, 0.06, wood, 0, 0.7, z, cart);
+      for (const x of [-0.72, 0.72]) block(0.06, 0.34, 0.85, wood, x, 0.7, 0, cart);
+      for (const x of [-0.5, 0.5])
+        for (const z of [-0.52, 0.52]) put(geometry.cylinder(0.3, 0.3, 0.1, 36), wood, x, 0.3, z, cart).rotation.x = Math.PI / 2;
+      for (let k = 0; k < 9; k++) put(geometry.sphere(0.2, 24, 16), ochre, -0.5 + (k % 5) * 0.25, 0.7 + (k > 4 ? 0.2 : 0), (random() - 0.5) * 0.4, cart);
+      world.scene.add(cart);
+
+      const QUALITY = { full: 2, medium: 1 };
+      const ui = controls(
+        {
+          occlusion: true,
+          quality: Object.keys(QUALITY),
+          reach: [1, 30, 10, 0.5],
+          strength: [0.2, 3, 1, 0.1],
+          leastLight: [0, 1, 0, 0.05],
+          warmShade: false,
+          sunLight: [0, 6, 0, 0.1],
+          cart: true,
+          turn: true,
+        },
+        (values, changed) => {
+          if (changed === 'turn') return values.turn ? glide.restart() : glide.stop();
+          world.scene.sky = skyOf(values);
+          sun.intensity = values.sunLight;
+          world.fieldSkyOcclusion = { fieldSkyOcclusion: values.occlusion, fieldSkyOcclusionQuality: QUALITY[values.quality] };
+          world.invalidate();
+        },
+      );
+      let along = 0;
+      world.beforeFrame(({ delta }) => {
+        if (ui.cart) along += delta * 0.35;
+        const x = 7.6 * Math.sin(along);
+        cart.position.set(x, FLOOR, 0.35);
+        if (ui.cart) world.invalidate();
+      });
+
+      world.camera.position.set(-11, 3.4, 17);
+      world.controls.target.set(-0.5, 2.3, 0);
+      world.controls.minDistance = 3;
+      world.controls.maxDistance = 30;
+      world.controls.maxPolarAngle = Math.PI / 2 - 0.02;
+      const glide = circling(world, 0.03);
+      glide.shownBy(ui, 'turn');
+      addEventListener('pagehide', () => world.dispose(), { once: true });
+    </script>
+  </body>
+</html>
