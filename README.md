@@ -96,7 +96,7 @@ The site reads Trillion3D at the commit `package.json` pins:
 ```json
 "trillion3d": {
   "repository": "https://github.com/pasquelin/Trillion3D.git",
-  "commit": "557647e492af20f38b0125642aa3f819761a5e45"
+  "commit": "19733c93c644a8c5ab8f6e9082591eb7956a5396"
 }
 ```
 
