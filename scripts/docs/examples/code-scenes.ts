@@ -22,6 +22,7 @@ import { writeMirrorRoom } from './mirror-room.ts'
 import { writeOneTree } from './one-tree.ts'
 import { writeRing } from './ring.ts'
 import { writeRoomLitInAdvance } from './room-lit-in-advance.ts'
+import { writeSmoke } from './smoke.ts'
 import { writeSparks } from './sparks.ts'
 import { writeTerrain } from './terrain.ts'
 import { writeTerrainTiles } from './terrain-tiles.ts'
@@ -67,6 +68,8 @@ export const codeScenes = {
   // Hair, each strand a curve of a USD layer: a long head, and a short cut in three groups.
   'hair-in-strands': inCode(writeHairStrands),
   'hair-in-groups': inCode(writeHairGroups),
+  // A bronze censer and its smoke, 24 volume files that play as one.
+  'smoke-from-a-volume-file': inCode(writeSmoke),
   // One rocket in five files, FBX, Maya ASCII, .blend, Alembic, a Unity project: one scene each.
   ...interchangeScenes,
 }
