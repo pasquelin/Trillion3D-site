@@ -1,0 +1,158 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Fireflies that light the stones</title>
+    <meta name="thumbnail" content="5" />
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #05070c;
+      }
+      canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+    <script type="module">
+      import { createWorld, effect, geometry, light, material, math, object } from '../runtime/engine.js';
+      import { circling, controls, readout, seeded, valueNoise } from '../runtime/kit.js';
+
+      // SIMPLE LIGHTS: lights the page hands over as a plain list, once a frame, and that the scene
+      // never holds. Each is a place, a radius and a colour, with no shadow and no object of its own:
+      // cheap enough to give one to every firefly, spark or tracer of a cloud that moves whole.
+      const world = createWorld('view', { controls: 'orbit' });
+      world.exposure = 1;
+      world.camera.far = 200;
+      world.effects.add(effect.bloom({ intensity: 0.08 }));
+      const night = math.color('#070b14');
+      world.scene.background = night;
+      const skyOf = (density) => ({ atmosphere: false, sun: false, skyLight: false, clouds: false, heightFog: { color: night.toArray(), baseDensity: density, falloff: 0.15, volumetric: true } });
+      world.scene.add(light.directional({ color: '#8fb0ff', intensity: 0.16, position: [-12, 18, -9], castShadow: true }), light.hemisphere({ color: '#33456b', groundColor: '#0c0f0c', intensity: 0.22 }));
+
+      // THE CLEARING: mossy ground and a ring of standing stones about a carved basin.
+      const random = seeded(23), noise = valueNoise({ math });
+      const put = (shape, look, [x, y, z]) => {
+        const mesh = object.mesh(shape, look);
+        mesh.position.set(x, y, z);
+        mesh.castShadow = mesh.receiveShadow = true;
+        world.scene.add(mesh);
+        return mesh;
+      };
+      // A look of two colours, read from a noise of the place.
+      const matter = (dark, pale, scale, roughness, side = 'front') => {
+        const graph = material.graph('surface'), at = graph.worldPosition();
+        const patches = graph.noise({ position: graph.multiply(at, scale), levels: 5, turbulence: false, outputMin: 0, outputMax: 1 });
+        graph.output('baseColor', graph.lerp(graph.constant(...dark), graph.constant(...pale), patches));
+        graph.output('roughness', graph.lerp(graph.constant(roughness), graph.constant(Math.min(1, roughness + 0.25)), patches));
+        return material.meshStandard({ graph, side });
+      };
+      // The ground is an open sheet: seen from both sides, it has no inside for the engine to look for,
+      // and its distance field is soon made.
+      const moss = matter([0.03, 0.055, 0.018], [0.11, 0.15, 0.05], 2.2, 0.8, 'double'), rock = matter([0.13, 0.13, 0.125], [0.36, 0.35, 0.32], 1.6, 0.5);
+      const SIDE = 60, CELLS = 160, land = geometry.plane(SIDE, SIDE, CELLS, CELLS), { position } = land.attributes;
+      const height = (x, z) => 0.22 * noise(x * 0.35, z * 0.35, 3) + 0.05 * noise(x * 1.7, z * 1.7, 9) + Math.max(0, Math.hypot(x, z) - 10) * 0.1;
+      for (let i = 0; i < position.count; i++) position.setZ(i, height(position.getX(i), -position.getY(i)));
+      land.computeVertexNormals();
+      put(land, moss, [0, 0, 0]).rotation.x = -Math.PI / 2;
+      // A stone: a box of many cells, worn by noise.
+      const stone = (w, h, d, seed) => {
+        const shape = geometry.box(w, h, d, 14, 28, 10), at = shape.attributes.position;
+        for (let i = 0; i < at.count; i++) {
+          const [x, y, z] = [at.getX(i), at.getY(i), at.getZ(i)], round = 1 - 0.22 * (Math.abs(x / w) ** 3 + Math.abs(z / d) ** 3) * 4, worn = 0.1 * noise(x * 2.4 + seed, y * 2.4, z * 2.4) + 0.03 * noise(x * 8 + seed, y * 8, z * 8);
+          const thin = 1 - 0.18 * (y / h + 0.5);
+          at.setXYZ(i, x * round * thin + worn, y * (1 - 0.05 * Math.abs(x / w)) + worn * 0.6, z * round * thin + worn);
+        }
+        shape.computeVertexNormals();
+        return shape;
+      };
+      for (let k = 0; k < 11; k++) {
+        const angle = (k / 11) * Math.PI * 2 + 0.15, tall = 2 + random() * 1.1, x = Math.cos(angle) * 5.4, z = Math.sin(angle) * 5.4;
+        const mesh = put(stone(1 + random() * 0.4, tall, 0.62, k * 7), rock, [x, tall / 2 - 0.2 + height(x, z), z]);
+        mesh.rotation.set((random() - 0.5) * 0.14, Math.PI / 2 - angle, (random() - 0.5) * 0.14);
+      }
+      for (let k = 0; k < 26; k++) {
+        const angle = random() * Math.PI * 2, far = 2.2 + random() * 8, size = 0.12 + random() * 0.3, x = Math.cos(angle) * far, z = Math.sin(angle) * far;
+        put(stone(size * 1.5, size, size * 1.2, k * 3 + 50), rock, [x, size * 0.25 + height(x, z), z]).rotation.y = angle * 5;
+      }
+      put(geometry.lathe([[0, 0], [0.55, 0], [0.5, 0.12], [0.26, 0.24], [0.24, 0.6], [0.4, 0.74], [0.95, 0.86], [1, 0.98], [0.9, 0.98], [0.5, 0.82], [0, 0.78]], 72), rock, [0, height(0, 0) - 0.03, 0]);
+
+      // THE FIREFLIES: a dot each, one instanced mesh, and a light each. Every one wanders about the
+      // ring on sums of sines of its own, and glows and fades in its turn.
+      const MOST = 1200, dots = object.instanced(geometry.sphere(0.014, 8, 6), material.meshStandard({ color: '#000000', emissive: '#e6ff7a', emissiveIntensity: 14 }), MOST);
+      dots.frustumCulled = false;
+      dots.castShadow = false;
+      world.scene.add(dots);
+      const flies = Array.from({ length: MOST }, () => ({ angle: random() * Math.PI * 2, far: 0.8 + 7 * Math.sqrt(random()), high: 0.25 + 2.3 * random() ** 1.6, phase: random() * 40, pace: 0.5 + random() * 0.7 }));
+      const lights = flies.map((_, localId) => ({ position: [0, 0, 0], radius: 1, color: [0, 0, 0], exponent: 0, volumetricScatteringIntensity: 0, affectsTranslucency: false, lightId: { localId, sourcePrimitiveId: 1 } }));
+
+      const COLOURS = { green: [0.72, 1, 0.22], amber: [1, 0.55, 0.14], blue: [0.25, 0.6, 1] };
+      const place = math.vector3(), still = math.quaternion(), size = math.vector3(), at = math.matrix4();
+      let clock = 0, stale = true;
+      const ui = controls(
+        {
+          lit: true,
+          count: [10, MOST, 400, 10],
+          radius: [0.3, 4, 1.8, 0.1],
+          strength: [0, 3, 1, 0.05],
+          softEdge: [0, 8, 0, 0.5],
+          haze: [0, 4, 1, 0.1],
+          colour: Object.keys(COLOURS),
+          fly: true,
+          turn: true,
+        },
+        (values, changed) => {
+          if (changed === 'turn') return values.turn ? glide.restart() : glide.stop();
+          if (!changed || changed === 'haze') world.scene.sky = skyOf(values.haze ? 0.02 : 0);
+          dots.material.emissive.setRGB(...COLOURS[values.colour]);
+          dots.count = values.count;
+          stale = true;
+          world.invalidate();
+        },
+      );
+      const lit = readout('lights');
+      world.beforeFrame(({ delta }) => {
+        // Fireflies that hold still keep the lights already handed over, until a setting changes.
+        if (!ui.fly && !stale) return;
+        stale = false;
+        if (ui.fly) clock += delta;
+        const tint = COLOURS[ui.colour];
+        // Under the inverse square a colour of 1 is a ten-thousandth of a candela: a strength of 1 is
+        // 900 times that, 0.09 candela. With a soft edge the colour is the light's own, half of it
+        // here, and it fades to nothing at the radius.
+        const power = ui.strength * (ui.softEdge ? 0.5 : 900);
+        for (let k = 0; k < ui.count; k++) {
+          const { angle, far, high, phase, pace } = flies[k], t = clock * pace + phase;
+          const a = angle + 0.35 * Math.sin(t * 0.31) + clock * 0.02, r = far + 0.7 * Math.sin(t * 0.47 + 1);
+          const x = Math.cos(a) * r, z = Math.sin(a) * r, y = height(x, z) + high * (0.75 + 0.3 * Math.sin(t * 0.8)) + 0.1;
+          const glow = 0.12 + 0.88 * Math.max(0, Math.sin(t * 1.3)) ** 2;
+          dots.setMatrixAt(k, at.compose(place.set(x, y, z), still, size.setScalar(0.45 + 0.75 * glow)));
+          const each = lights[k];
+          each.position[0] = x, each.position[1] = y, each.position[2] = z;
+          each.radius = ui.radius;
+          each.exponent = ui.softEdge;
+          each.volumetricScatteringIntensity = ui.haze;
+          for (let c = 0; c < 3; c++) each.color[c] = tint[c] * power * glow;
+        }
+        world.setSimpleLights(ui.lit ? lights.slice(0, ui.count) : []);
+        if (ui.fly) world.invalidate();
+        lit(String(ui.lit ? ui.count : 0));
+      });
+
+      world.camera.position.set(-5.5, 3.2, 10.5);
+      world.controls.target.set(0, 0.9, 0);
+      world.controls.minDistance = 2;
+      world.controls.maxDistance = 22;
+      world.controls.maxPolarAngle = Math.PI / 2 - 0.05;
+      const glide = circling(world, 0.03);
+      glide.shownBy(ui, 'turn');
+      addEventListener('pagehide', () => world.dispose(), { once: true });
+    </script>
+  </body>
+</html>
