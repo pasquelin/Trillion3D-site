@@ -1,0 +1,363 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Clear water over pebbles</title>
+    <meta name="thumbnail" content="4" />
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #b9c9d2;
+      }
+      canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+    <script type="module">
+      import { createWorld, buffer, geometry, light, material, math, object } from '../runtime/engine.js';
+      import { circling, controls, ease, language, readout, seeded, valueNoise } from '../runtime/kit.js';
+
+      const world = createWorld('view', { controls: 'orbit' });
+      world.exposure = 1.3;
+      world.camera.near = 0.05;
+      world.camera.far = 400;
+      world.scene.sky = { atmosphere: true, sun: false, skyLight: true, clouds: false, heightFog: { baseDensity: 0.004, falloff: 0.05 } };
+      world.scene.add(light.directional({ color: '#ffedd2', intensity: 7.5, position: [-52, 50, 12], castShadow: true, atmosphereSunIndex: 0 }));
+
+      // THE LAND: a bed that winds between two shingle banks, about half a metre deep and more in its
+      // pools, the banks rising into mossy ground. The water lies at height 0.
+      const noise = valueNoise({ math }), next = seeded(11);
+      // Upstream and downstream the valley turns away, one way then the other, and closes the view.
+      const middle = (z) => 1.5 * Math.sin(z / 5.2) + 0.7 * Math.sin(z / 2.3 + 1) + 0.008 * (Math.max(0, -z - 14) ** 2 - Math.max(0, z - 14) ** 2);
+      const halfWidth = (z) => 2.8 + 0.6 * Math.sin(z / 3.7 + 2);
+      function bed(x, z) {
+        const across = Math.abs(x - middle(z)) / halfWidth(z);
+        const pool = 0.2 * Math.exp(-((x + 0.1) ** 2 + (z - 0.1) ** 2) / 1.6);
+        const deep = 0.52 + 0.14 * Math.sin(z / 2.9) + pool + 0.06 * noise(x * 0.9, z * 0.9);
+        const hills = Math.max(0, across - 3.5) ** 1.15 * (0.085 + 0.055 * noise(x * 0.04, z * 0.04, 0, 2));
+        const bank = 0.12 * Math.max(0, across - 1) ** 0.8 + 0.5 * ease.smooth(math.clamp((across - 1.9) / 3, 0, 1)) + hills;
+        return -deep * (1 - Math.min(1, across) ** 2.4) + bank + 0.05 * noise(x * 0.6, z * 0.6, 0, 1) * Math.min(1, across);
+      }
+      // A grid that follows the stream, its lines 18 cm apart by the camera and spread out toward the
+      // horizon, at most `widest` metres apart.
+      const reach = (to, step, widest) => {
+        const lines = [];
+        for (let at = 0; at < to; ) lines.push((at = Math.min(to, at + (step = Math.min(widest, step * (at > 8 ? 1.05 : 1))))));
+        return lines;
+      };
+      const axis = (from, to, step, widest = Infinity) => [...reach(-from, step, widest).reverse().map((at) => -at), 0, ...reach(to, step, widest)];
+      function sheet(aside, zs, height) {
+        const position = [], uv = [], index = [], n = aside.length;
+        zs.forEach((z, j) =>
+          aside.forEach((away, i) => {
+            const x = middle(z) + away;
+            position.push(x, height(x, z), z);
+            uv.push(x, z);
+            const a = j * n + i;
+            if (i < n - 1 && j < zs.length - 1) index.push(a, a + n, a + 1, a + 1, a + n, a + n + 1);
+          }),
+        );
+        const shape = geometry.createBuffer({ position: buffer.float32(position, 3), uv: buffer.float32(uv, 2), index: buffer.uint32(index, 1) });
+        shape.computeVertexNormals();
+        return shape;
+      }
+      // The noises of a graph fade before they grow finer than a pixel. Their position is wired: left
+      // out, a noise folds it at the world's origin, a line across the stream.
+      const fading = (graph) => ({ position: graph.worldPosition(), turbulence: false, filterWidth: graph.multiply(graph.length(graph.worldPosition(true)), 0.0025) });
+      const g = material.graph('surface'), smooth = fading(g);
+      const range = (scale, outputMin, outputMax, levels = 3) => g.noise({ ...smooth, scale, levels, outputMin, outputMax });
+      const gravel = g.lerp(g.constant(0.1, 0.088, 0.072), g.constant(0.4, 0.365, 0.31), g.multiply(range(24, 0.1, 1, 4), range(3, 0.6, 1.1)));
+      const moss = g.lerp(g.constant(0.04, 0.066, 0.016), g.constant(0.115, 0.15, 0.045), g.multiply(range(17, 0.2, 1, 4), range(0.8, 0.5, 1.1)));
+      const height = g.componentMask(g.worldPosition(), 'g');
+      const grown = g.saturate(g.multiply(g.subtract(g.add(height, range(1.3, -0.12, 0.12)), 0.22), 9));
+      // What the stream wets, all below the water and a hand above, is darker; out of the water it
+      // shines too, under the water it has no film to shine by.
+      const wetted = (graph) => {
+        const up = graph.componentMask(graph.worldPosition(), 'g'), edge = graph.noise({ ...fading(graph), scale: 4, levels: 2, outputMin: 0.02, outputMax: 0.09 });
+        const damp = graph.saturate(graph.multiply(graph.subtract(edge, up), 28));
+        return { damp, shine: graph.multiply(damp, graph.saturate(graph.multiply(up, 60))) };
+      };
+      const { damp, shine } = wetted(g);
+      g.output('baseColor', g.multiply(g.lerp(gravel, moss, grown), g.lerp(g.constant(1), g.constant(0.85), damp)));
+      g.output('roughness', g.lerp(g.constant(0.95), g.constant(0.7), shine));
+      const land = object.mesh(sheet(axis(-60, 60, 0.18), axis(-110, 70, 0.18, 0.9), bed), material.meshStandard({ graph: g }));
+      land.receiveShadow = true;
+      world.scene.add(land);
+
+      // THE PEBBLES: spheres worn round by the water, laid flat on the bed and on the banks.
+      // A sphere's first and last meridians are two rows of vertices in one place: each place takes
+      // the mean of its normals, or the light would break along a line.
+      function closeSeam(shape) {
+        const { array: points } = shape.getAttribute('position'), { array: normals } = shape.getAttribute('normal');
+        const place = (k) => [points[k], points[k + 1], points[k + 2]].map((at) => Math.round(at * 1e4)).join();
+        const sums = new Map();
+        for (let k = 0; k < points.length; k += 3) {
+          const sum = sums.get(place(k)) ?? [0, 0, 0];
+          sums.set(place(k), sum.map((each, c) => each + normals[k + c]));
+        }
+        for (let k = 0; k < points.length; k += 3) {
+          const sum = sums.get(place(k)), long = Math.hypot(...sum);
+          normals.set(sum.map((each) => each / long), k);
+        }
+        shape.getAttribute('normal').needsUpdate = true;
+      }
+      const worn = (kind, around, up) => {
+        const shape = geometry.sphere(1, around, up), points = shape.getAttribute('position').array;
+        for (let k = 0; k < points.length; k += 3) {
+          const [x, y, z] = [points[k], points[k + 1], points[k + 2]];
+          const swell = 1 + 0.17 * noise(x * 1.1 + kind * 9, y * 1.1, z * 1.1, kind) + 0.05 * noise(x * 2.7, y * 2.7, z * 2.7 + kind * 5, kind + 7);
+          points.set([x * swell, y * swell * (0.5 + 0.06 * kind), z * swell * (0.7 + 0.07 * kind)], k);
+        }
+        shape.getAttribute('position').needsUpdate = true;
+        shape.computeVertexNormals();
+        closeSeam(shape);
+        return shape;
+      };
+      // The colour of a stone from two random numbers: dark to pale, and now and then rust.
+      const DARK = [0.13, 0.14, 0.15], PALE = [0.56, 0.52, 0.45], RUST = [0.36, 0.2, 0.13];
+      const tintOf = (shade, hue) => DARK.map((dark, c) => math.lerp(math.lerp(dark, PALE[c], shade), RUST[c], 0.75 * hue ** 3));
+      // The skin of a stone, wet by the stream: veins and a fine grain over the colour `tint` wires.
+      const skin = (tint) => {
+        const s = material.graph('surface'), filter = fading(s), wet = wetted(s);
+        // Its place is stretched, and the width it fades by as much as the most stretched axis.
+        const veins = s.noise({ position: s.multiply(s.worldPosition(), s.constant(7, 26, 11)), turbulence: false, filterWidth: s.multiply(filter.filterWidth, 26), levels: 3, outputMin: 0.68, outputMax: 1.28 });
+        const grain = s.noise({ ...filter, scale: 70, levels: 2, outputMin: 0.82, outputMax: 1.18 });
+        s.output('baseColor', s.multiply(s.multiply(s.multiply(tint(s), veins), grain), s.lerp(s.constant(1), s.constant(0.88), wet.damp)));
+        s.output('roughness', s.lerp(s.constant(0.7), s.constant(0.24), wet.shine));
+        return material.meshStandard({ graph: s });
+      };
+      const spot = math.vector3(), size = math.vector3(), turned = math.quaternion(), yaw = math.quaternion(), up = math.vector3(0, 1, 0), incline = math.vector3();
+      // One more place on the ground, laid along its slope and turned at random.
+      const lay = (places, x, z, scale, lift = 0) => {
+        const e = 0.25;
+        incline.set(bed(x - e, z) - bed(x + e, z), 2 * e, bed(x, z - e) - bed(x, z + e)).normalize();
+        turned.setFromUnitVectors(up, incline).multiply(yaw.setFromAxisAngle(up, next() * Math.PI * 2));
+        places.push(math.matrix4().compose(spot.set(x, bed(x, z) + lift, z), turned, size.setScalar(scale)));
+      };
+      const spread = (shape, look, places, shadow = true) => {
+        const pile = object.instanced(shape, look, places.length);
+        places.forEach((place, k) => pile.setMatrixAt(k, place));
+        pile.instanceMatrix.needsUpdate = true;
+        pile.castShadow = shadow;
+        pile.receiveShadow = true;
+        world.scene.add(pile);
+      };
+      let laid = 0;
+
+      // FAR FROM THE EYE THE STONES ARE ONE SURFACE: a plate is a single sheet that rises over its
+      // stones and dives into the ground between them. Nothing is drawn under a stone,
+      // and the engine thins the sheet as it goes away. `least` to `most` are the radii in metres.
+      const REACH = 0.85;
+      function plate(stones, least, most, step) {
+        const floor = -0.4 * most, n = Math.ceil((2 * REACH) / step) + 1, place = (k) => k * step - REACH;
+        const height = new Float32Array(n * n).fill(floor), top = new Int32Array(n * n).fill(-1), color = Array.from({ length: n * n }, () => [0.12, 0.105, 0.085]);
+        for (let k = 0; k < stones; k++) {
+          const radius = least + (most - least) * next() ** 2.5, away = (REACH - radius) * Math.sqrt(next()), round = next() * Math.PI * 2, [x, z] = [away * Math.cos(round), away * Math.sin(round)];
+          const turn = next() * Math.PI, [c, s] = [Math.cos(turn), Math.sin(turn)], tint = tintOf(next(), next()), from = (at) => Math.max(0, Math.ceil((at - radius + REACH) / step)), to = (at) => Math.min(n - 1, Math.floor((at + radius + REACH) / step));
+          for (let j = from(z); j <= to(z); j++)
+            for (let i = from(x); i <= to(x); i++) {
+              const [dx, dz] = [place(i) - x, place(j) - z], out = Math.hypot(c * dx + s * dz, (c * dz - s * dx) / 0.76) / radius, rise = radius * (0.2 + 0.52 * Math.sqrt(1 - out * out));
+              if (out < 1 && rise > height[j * n + i]) [height[j * n + i], top[j * n + i], color[j * n + i]] = [rise, k, tint];
+            }
+        }
+        const position = [], index = [];
+        for (let k = 0; k < n * n; k++) {
+          const [i, j] = [k % n, Math.floor(k / n)], [x, z] = [place(i), place(j)];
+          position.push(x, height[k], z);
+          // The ground hides the floor between two stones: no triangle is made for it.
+          for (const face of [[k, k + n, k + 1], [k + 1, k + n, k + n + 1]]) if (i < n - 1 && j < n - 1 && face.some((corner) => top[corner] >= 0)) index.push(...face);
+        }
+        const shape = geometry.createBuffer({ position: buffer.float32(position, 3), color: buffer.float32(color.flat(), 3), index: buffer.uint32(index, 1) });
+        shape.computeVertexNormals();
+        return { shape, shown: new Set(top).size - 1 };
+      }
+      // Each bed of plates: how many stones a plate holds, their radii, and its grid's step. Fine
+      // gravel, laid at half its size, lies under the separate stones; toward the grass the stones grow
+      // sparse and stop on no line.
+      const BEDS = { gravel: [650, 0.02, 0.056, 0.028], dense: [620, 0.028, 0.105, 0.028], sparse: [70, 0.02, 0.07, 0.028] };
+      const beds = Object.fromEntries(Object.keys(BEDS).map((name) => [name, Array.from({ length: 4 }, () => [])]));
+      const pick = (list) => list[Math.floor(next() * list.length)];
+      const target = [-0.6, -1.8];
+      // 1 by the camera's target, 0 past twelve metres: the share of the stones that stand alone.
+      const near = (x, z) => 1 - ease.smooth(math.clamp((Math.hypot(x - target[0], z - target[1]) - 7.5) / 4.5, 0, 1));
+      const shingle = (away, z) => 1 - ease.smooth(math.clamp((Math.abs(away) / halfWidth(z) - 1.15) / 0.9, 0, 1));
+      for (let z = -108; z < 68; z += 0.95)
+        for (let away = -9.5; away <= 9.5; away += 0.95) {
+          const [x, deep] = [middle(z) + away + (next() - 0.5) * 0.4, z + (next() - 0.5) * 0.4], full = next() < 1.05 * shingle(away, z);
+          // The ground's own grid is coarser far away: the plates stand a little prouder of it there.
+          const name = full ? (next() < near(x, deep) ? 'gravel' : 'dense') : next() < 1.6 - 0.62 * Math.abs(away) / halfWidth(z) ? 'sparse' : null;
+          if (name === 'gravel') for (const [dx, dz] of [[0, 0], [0.475, 0], [0, 0.475], [0.475, 0.475]]) lay(pick(beds.gravel), x + dx, deep + dz, 0.5, 0.004);
+          else if (name) lay(pick(beds[name]), x, deep, 0.95 + 0.15 * next(), 0.012 + 0.0006 * Math.abs(z));
+        }
+      const joined = skin((s) => s.channel(s.vertexColor(), 'rgb'));
+      for (const [name, kinds] of Object.entries(beds))
+        for (const places of kinds) {
+          if (!places.length) continue;
+          const { shape, shown } = plate(...BEDS[name]);
+          spread(shape, joined, places);
+          if (name !== 'gravel') laid += places.length * shown;
+        }
+
+      // NEAR THE EYE EACH STONE STANDS ALONE: five shapes, many copies, each copy its own colour by
+      // a random number drawn from the place it stands at. They thin out where the plates take over.
+      const alone = skin((s) => {
+        const random = s.vectorNoise({ position: s.multiply(s.objectPosition(), 97) }), [shade, hue] = ['r', 'g'].map((one) => s.componentMask(random, one));
+        return s.lerp(s.lerp(s.constant(...DARK), s.constant(...PALE), shade), s.constant(...RUST), s.multiply(s.power(hue, 3), 0.75));
+      });
+      const single = Array.from({ length: 5 }, () => []);
+      for (let k = 0; k < 36000; k++) {
+        const z = target[1] + (next() - 0.5) * 24, away = (next() - 0.5) * 15, x = middle(z) + away;
+        if (next() > near(x, z) * shingle(away, z)) continue;
+        const radius = 0.03 + 0.09 * next() ** 2.5;
+        lay(pick(single), x, z, radius, radius * 0.24);
+        laid++;
+      }
+      single.forEach((places, kind) => spread(worn(kind, 20, 13), alone, places));
+      // A few boulders the stream runs round, their heads dry, and others on the way.
+      const boulders = Array.from({ length: 5 }, () => []);
+      const boulder = (x, z, radius, lift) => lay(boulders[laid++ % 5], x, z, radius, radius * lift);
+      for (const [x, z, radius] of [[-1.5, -2.6, 0.62], [1.25, -5.2, 0.8], [-0.4, -9.5, 0.7], [2.5, 1.1, 0.5], [-2.4, 2.1, 0.42], [2.9, -11, 1.1]]) boulder(middle(z) + x, z, radius, 0.4);
+      for (let k = 0; k < 60; k++) {
+        const z = k % 3 ? -13 - 90 * next() ** 1.4 : 6 + 55 * next() ** 1.4;
+        boulder(middle(z) + (next() + next() - 1) * 2.2 * halfWidth(z), z, 0.25 + 0.7 * next() ** 2, 0.35);
+      }
+      boulders.forEach((places, kind) => spread(worn(kind, 36, 24), alone, places));
+
+      // THE GRASS: a few wide blades of two triangles by the stream, seen from both sides and lit as
+      // the ground they stand on. It thins out with the distance and leaves the meadow to the ground.
+      const turf = () => {
+        const position = [], normal = [], index = [];
+        for (let tuft = 0; tuft < 14; tuft++) {
+          const away = 0.8 * Math.sqrt(next()), round = next() * Math.PI * 2, [x, z] = [away * Math.cos(round), away * Math.sin(round)];
+          for (let blade = 0; blade < 6; blade++) {
+            const angle = next() * Math.PI * 2, tall = 0.09 + 0.13 * next(), lean = 0.03 + 0.07 * next(), [c, s] = [Math.cos(angle), Math.sin(angle)], base = position.length / 3;
+            for (const [side, out, high] of [[-0.007, 0.02, -0.02], [0.007, 0.02, -0.02], [0.005, 0.02 + lean * 0.4, tall * 0.6], [0, 0.02 + lean, tall]]) {
+              position.push(x + c * out - s * side, high, z + s * out + c * side);
+              normal.push(0, 1, 0);
+            }
+            index.push(...[0, 1, 2, 0, 2, 3].map((corner) => corner + base));
+          }
+        }
+        return geometry.createBuffer({ position: buffer.float32(position, 3), normal: buffer.float32(normal, 3), index: buffer.uint32(index, 1) });
+      };
+      for (const color of ['#546a24', '#6f7a35']) {
+        const places = [];
+        for (let k = 0; k < 1500; k++) {
+          const z = target[1] - 18 * Math.log(1 - 0.98 * next()) * (next() < 0.6 ? -1 : 1), side = next() < 0.5 ? -1 : 1, x = middle(z) + side * halfWidth(z) * (1.9 - 2.4 * Math.log(1 - 0.98 * next()));
+          if (z > -108 && z < 68 && Math.abs(x) < 58 && bed(x, z) > 0.24 + 0.16 * next()) lay(places, x, z, 0.8 + 0.5 * next());
+        }
+        spread(turf(), material.meshStandard({ color, roughness: 0.85, side: 'double' }), places, false);
+      }
+
+      // THE SURVEYOR'S POLE: a square staff painted red and white every twenty centimetres, planted
+      // in the bed and leaning. Straight in the air, it breaks where it enters the water: the eye
+      // meets its lower half where the bent ray does, higher and nearer than it stands.
+      const paint = ([red, green, blue]) => {
+        const p = material.graph('surface'), filter = fading(p);
+        const worn = p.saturate(p.multiply(p.subtract(p.noise({ ...filter, scale: 38, levels: 4, outputMin: 0, outputMax: 1 }), 0.66), 9));
+        p.output('baseColor', p.lerp(p.constant(red, green, blue), p.constant(0.2, 0.14, 0.09), worn));
+        p.output('roughness', p.lerp(p.constant(0.42), p.constant(0.85), worn));
+        return material.meshStandard({ graph: p });
+      };
+      const BAND = 0.2, paints = [paint([0.55, 0.035, 0.025]), paint([0.72, 0.7, 0.64])], band = geometry.box(0.042, BAND, 0.042);
+      const pole = object.group();
+      for (let k = 0; k < 9; k++) {
+        const each = object.mesh(band, paints[k % 2]);
+        each.position.y = (k + 0.5) * BAND - 0.08;
+        each.castShadow = each.receiveShadow = true;
+        pole.add(each);
+      }
+      pole.position.set(0, bed(0, 0.1), 0.1);
+      pole.rotation.set(-0.12, 0.5, 0.3);
+      world.scene.add(pole);
+
+      // THE WATER is one flat sheet. A surface whose material graph wires a water output
+      // (`scatteringCoefficients`, `absorptionCoefficients`, `phaseG`) is a body of water for the
+      // engine: it integrates the light through the water between the sheet and what lies behind it,
+      // bends the view of the bed by the sheet's normal and mirrors the sky. The coefficients are
+      // per centimetre, by colour: what the water takes from the light, and what it sends elsewhere.
+      const w = material.graph('surface');
+      w.output('baseColor', w.constant(0, 0, 0));
+      w.output('opacity', w.constant(0)); // nothing painted over the water: it is clear
+      w.output('roughness', w.scalarParameter('roughness', 0.04));
+      w.output('specular', w.constant(0.255)); // water's 2 % mirror, seen from straight above
+      w.output('refraction', w.scalarParameter('ior', 1.33));
+      w.output('absorptionCoefficients', w.vectorParameter('absorption', [0, 0, 0]));
+      w.output('scatteringCoefficients', w.vectorParameter('scattering', [0, 0, 0]));
+      w.output('phaseG', w.scalarParameter('phase', 0));
+      // The ripples: two noises of the place carried downstream at two paces bend the normal.
+      const clock = w.time(), fade = w.multiply(w.length(w.worldPosition(true)), 0.002);
+      const ripple = (shift, stretch, flow) =>
+        w.noise({ position: w.add(w.add(w.multiply(w.worldPosition(), w.constant(...stretch)), w.multiply(clock, w.constant(...flow))), shift), filterWidth: w.multiply(fade, Math.max(...stretch)), levels: 3, turbulence: false, outputMin: -1, outputMax: 1 });
+      const slope = (shift) => w.add(ripple(shift, [2.6, 1, 1.5], [0.05, 0.25, -0.9]), w.multiply(ripple(shift + 51.7, [7, 1, 5], [-0.2, 0.5, -2.6]), 0.45));
+      w.output('normal', w.normalize(w.appendVector(w.multiply(w.appendVector(slope(0), slope(19.3)), w.scalarParameter('ripples', 0.08)), w.constant(1))));
+      const water = object.mesh(sheet(axis(-9, 9, 0.5), axis(-110, 70, 0.5, 0.9), () => 0), material.meshStandard({ graph: w, transparent: true, opacity: 0 }));
+      water.name = 'water';
+      water.castShadow = false;
+      water.receiveShadow = true;
+      // The coarsest shadows hold no pattern of light: the page asks for the next level at least.
+      world.quality.set('shadows', { min: 'balanced' });
+      world.scene.add(water);
+
+      // Four waters, as a stream may be: the colour that comes through (`tint`), how many times over a
+      // metre takes it (`absorption`), what it scatters (`cloud`, `scattering`) and mostly which way
+      // (`phase`).
+      const WATERS = {
+        mountain: { tint: '#b9dcd8', absorption: 0.9, cloud: '#cfe8ea', scattering: 0.05, phase: 0.6 },
+        peat: { tint: '#c98f45', absorption: 2, cloud: '#c98b4a', scattering: 0.05, phase: 0.6 },
+        glacier: { tint: '#5fc4cf', absorption: 1, cloud: '#c9f1f2', scattering: 3, phase: 0.3 },
+        flood: { tint: '#8c6a3c', absorption: 2, cloud: '#c49a63', scattering: 9, phase: 0.5 },
+      };
+      world.controls.target.set(target[0], 0, target[1]);
+      world.controls.minDistance = 0.6;
+      world.controls.maxDistance = 7;
+      world.controls.maxPolarAngle = 1.42;
+      world.camera.position.set(1.1, 0.82, 3.2);
+      const turn = circling(world, 0.03);
+      const linear = (hex) => math.color(hex).toArray();
+      const ui = controls(
+        {
+          water: Object.keys(WATERS),
+          absorbing: { tint: WATERS.mountain.tint, absorption: [0, 8, WATERS.mountain.absorption, 0.05] },
+          scatteringLight: { cloud: WATERS.mountain.cloud, scattering: [0, 12, WATERS.mountain.scattering, 0.05], phase: [-0.8, 0.8, WATERS.mountain.phase, 0.05] },
+          surface: { ripples: [0, 0.4, 0.08, 0.01], ior: [1, 1.6, 1.33, 0.01], roughness: [0, 0.4, 0.04, 0.01] },
+          // The light on the bed comes from the fine ripples: one choice for both, no box without effect.
+          fineRipples: ['lit', 'plain', 'none'],
+          waterShown: true,
+          turn: true,
+        },
+        (values, changed) => {
+          if (changed === 'turn') return values.turn ? turn.restart() : turn.stop();
+          if (changed === 'water') for (const [key, value] of Object.entries(WATERS[values.water])) ui.set(key, value, { onChange: false });
+          water.visible = values.waterShown;
+          // Ripples finer than the sheet's grid, and the sun's rays they bend, followed to the bed.
+          world.thinWater = { thinWaterRipples: values.fineRipples !== 'none', thinWaterRipplesScale: 1.6, thinWaterRipplesStrength: 0.15, thinWaterCaustics: values.fineRipples === 'lit', thinWaterCausticsDepth: 3 };
+          // A metre leaves `tint` to the power `absorption` of white light: the tint itself at 1.
+          w.set('absorption', linear(values.tint).map((left) => (-Math.log(Math.max(left, 1e-3)) * values.absorption) / 100));
+          w.set('scattering', linear(values.cloud).map((share) => (share * values.scattering) / 100));
+          w.set('phase', values.phase);
+          for (const key of ['ripples', 'ior', 'roughness']) w.set(key, values[key]);
+          if (changed) sight(values);
+          world.invalidate();
+        },
+      );
+      turn.shownBy(ui, 'turn');
+      // How far one sees through it: the path that leaves a twentieth of the green light.
+      const seen = readout('sight');
+      function sight({ tint, absorption, cloud, scattering }) {
+        const lost = -Math.log(Math.max(linear(tint)[1], 1e-3)) * absorption + linear(cloud)[1] * scattering;
+        seen(lost > 0.03 ? `${(3 / lost).toLocaleString(language(), { minimumFractionDigits: 1, maximumFractionDigits: 1 })} m` : '> 100 m');
+      }
+      sight(ui);
+      readout('pebbles')(laid.toLocaleString(language()));
+      addEventListener('pagehide', () => world.dispose(), { once: true });
+    </script>
+  </body>
+</html>
