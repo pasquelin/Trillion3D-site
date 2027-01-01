@@ -9,6 +9,7 @@ interface Smoke {
   type: string
   position: { toArray(): number[] }
   settings: {
+    model: unknown
     source: number
     playing: boolean
     looping: boolean
@@ -32,6 +33,7 @@ test('the smoke plays from its file over the coals, and the panel sets it', asyn
   assert.equal(volumes.length, 1)
   const [{ settings, position }] = volumes
   assert.equal(settings.source, 0)
+  assert.ok(world.scene.children.includes(settings.model as Smoke), 'the model that cites the file')
   assert.deepEqual(position.toArray(), [-0.72, 0.87, -0.72])
   assert.ok(settings.playing && settings.looping && settings.castShadow)
   assert.equal(settings.frameRate, 12)
