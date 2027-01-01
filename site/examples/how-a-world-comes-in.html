@@ -31,20 +31,31 @@
       // this page keeps the choices for the tab and loads itself again.
       const SCENE = '../assets/examples/a-world-from-a-world-file/';
       const KEPT = 'how-a-world-comes-in';
-      const kept = JSON.parse(sessionStorage.getItem(KEPT) ?? '{}');
-      const keep = () => sessionStorage.setItem(KEPT, JSON.stringify(kept));
+      // A browser may refuse the storage (a private window, blocked site data): nothing is kept then.
+      const stored = (use) => {
+        try {
+          return use(sessionStorage);
+        } catch {
+          return null;
+        }
+      };
+      const kept = stored((storage) => JSON.parse(storage.getItem(KEPT))) ?? {};
+      const keep = () => stored((storage) => storage.setItem(KEPT, JSON.stringify(kept)));
       const choice = { veil: true, mist: true, fade: true, store: true, ...kept.choice };
       const display = ({ veil, mist, fade, store }) => ({ loadingVeil: veil, loadingMist: mist, loadingDither: fade, loadingRangeStore: store });
 
       // The browser lists 250 requests by default: a world read page by page may ask for more.
       performance.setResourceTimingBufferSize(20000);
 
+      // Heard before the world hears it: a page left disposes its world, whose loading then ends.
+      let left = false;
+      addEventListener('pagehide', () => (left = true), { once: true });
       const world = createWorld('view', { controls: 'orbit', ...display(choice) });
       addEventListener('pagehide', () => world.dispose(), { once: true });
       // Heard from the start: a first image can come while the world is still read.
       const firstImage = new Promise((shown) => {
-        world.onLoading(({ opening }) => {
-          if (!opening) shown(performance.now() / 1000);
+        world.onLoading(({ opening, fault }) => {
+          if (!opening && !fault && !left) shown(performance.now() / 1000);
         });
       });
       world.scene.sky = { atmosphere: true, sun: false, heightFog: false, clouds: false };
@@ -79,6 +90,7 @@
       kept.times = {};
       keep();
       function note(key, show, at) {
+        if (left) return;
         kept.times[key] = at;
         show(before[key] ? `${seconds(at)} (${seconds(before[key])})` : seconds(at));
         keep();
