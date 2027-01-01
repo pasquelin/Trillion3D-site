@@ -27,10 +27,12 @@ test('each firefly shown hands over one light, where its dot is', async (t) => {
   t.after(() => page.close())
   const world = page.worlds[0] as unknown as Night,
     hand = world.setSimpleLights.bind(world)
-  let handed: Light[] = []
+  let handed: Light[] = [],
+    times = 0
   world.setSimpleLights = (lights) => {
     handed = structuredClone([...lights])
     hand(lights)
+    times++
   }
   await page.frames(3)
   const dots = world.scene.children.find((node) => node.isInstancedMesh)!
@@ -54,8 +56,15 @@ test('each firefly shown hands over one light, where its dot is', async (t) => {
   assert.ok(handed.every(({ color }) => color[2] > color[0]))
   assert.notDeepEqual(handed[0].position, before, 'they fly')
 
+  page.set('Fly', false)
+  await page.frames(2)
+  times = 0
+  await page.frames(3)
+  assert.equal(times, 0, 'held still, they keep the lights handed over')
+
   page.set('Lights', false)
   await page.frames(1)
+  assert.equal(times, 1, 'a setting hands them again')
   assert.deepEqual(handed, [])
   assert.equal(page.readout('Lights handed over'), '0')
   assert.deepEqual(page.errors, [])
