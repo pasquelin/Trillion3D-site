@@ -21,7 +21,7 @@
   <body>
     <canvas id="view"></canvas>
     <script type="module">
-      import { createWorld, light, material, math } from '../runtime/engine.js';
+      import { createWorld, light, material, math, object } from '../runtime/engine.js';
       import { circling, controls, readout } from '../runtime/kit.js';
 
       const world = createWorld('view', { controls: 'orbit' });
@@ -34,11 +34,12 @@
       world.densityVolumeRendering = { densityVolumesShadows: true };
 
       // THE FILE: the compiler took 24 `.vdb` files, one a frame, each a grid of 48 × 80 × 48 voxels
-      // of 3 cm, and wrote them in one file the page streams. A node of the scene cites them: node 0.
+      // of 3 cm, cropped them to the smoke and wrote them in one file. The manifest names the
+      // node that cites them: the volume's source.
       const stage = await world.scene.load('../assets/examples/smoke-from-a-volume-file/cache/native/full/manifest.json');
       stage.castShadow = stage.receiveShadow = true;
       world.scene.add(stage);
-      const SMOKE = 0, FRAMES = 24;
+      const { node: SMOKE, frames: { length: FRAMES }, resolution } = stage.metadata.sparseVolumes.volumes[0];
 
       // THE GRAPH reads the volume at each step of the march. Its first texture holds how thick the
       // smoke is, its second how hot: the first takes light away, the second gives some.
@@ -50,8 +51,11 @@
       g.output('baseColor', g.vectorParameter('tint', [0.8, 0.8, 0.8]));
       g.output('emissive', g.multiply(g.multiply(g.power(heat, 2), g.constant(1, 0.28, 0.05)), g.scalarParameter('glow', 4)));
 
-      // THE PLACE: the volume's lowest corner goes to this point, over the coals. One unit is a metre.
-      const placed = { id: 'smoke', source: SMOKE, matrix: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, -0.72, 0.87, -0.72, 1], graph: g, looping: true };
+      // THE PLACE: an object like another. The corner of the file's grid goes to this point, which
+      // puts the smoke over the coals.
+      const smoke = object.densityVolume({ source: SMOKE, graph: g, looping: true });
+      smoke.position.set(-0.72, 0.87, -0.72);
+      world.scene.add(smoke);
       const turn = circling(world, 0.03);
       const ui = controls(
         {
@@ -65,13 +69,13 @@
           g.set('thickness', values.thickness);
           g.set('glow', values.glow);
           g.set('tint', math.color(values.tint).toArray());
-          world.addDensityVolume({ ...placed, playing: values.play, frameRate: values.speed, frame: values.frame, stepFactor: values.step, castShadow: values.shadow });
+          Object.assign(smoke.settings, { playing: values.play, frameRate: values.speed, frame: values.frame, stepFactor: values.step, castShadow: values.shadow });
           world.invalidate();
         },
       );
       turn.shownBy(ui, 'turn');
       readout('frames')(String(FRAMES));
-      readout('voxels')('48 × 80 × 48');
+      readout('voxels')(resolution.join(' × '));
 
       world.camera.position.set(1.9, 1.55, 3.6);
       world.controls.target.set(0, 1.55, 0);
