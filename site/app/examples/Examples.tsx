@@ -59,14 +59,16 @@ export function Examples({ locale }: { locale: Locale }) {
       inlineActions
       stickyHeader
       actions={
-        <>
-          <div className="w-full sm:w-56">
+        <div className="flex w-full gap-3 sm:w-auto">
+          <div className="min-w-0 flex-1 sm:w-56 sm:flex-none">
             <Select
               aria-label={t('examples.order')}
               value={order}
               onChange={(event) => {
                 lastOrder = event.target.value as Order
                 setOrder(lastOrder)
+                // From the middle of a list, the first tiles of the other order would stay unseen.
+                document.getElementById('main-content')?.scrollTo({ top: 0, behavior: 'instant' })
               }}
             >
               <option value="default">{t('examples.orderDefault')}</option>
@@ -84,7 +86,7 @@ export function Examples({ locale }: { locale: Locale }) {
               }))}
             />
           )}
-        </>
+        </div>
       }
     >
       {order === 'newest' ? (
