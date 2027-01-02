@@ -12,6 +12,8 @@ import { EXAMPLE_THUMBNAILS, WEBP_THUMBNAILS } from './thumbnails.inline.ts'
 interface RoadmapEntry {
   id: string
   theme: string
+  /** The day its page was first committed, `YYYY-MM-DD`: what `newestFirst` sorts by. */
+  added: string
   /** Where the site serves the page. */
   file: string
   /** The page's source under `site/`, when the build serves it at `file` from another one: the
@@ -26,9 +28,12 @@ interface RoadmapEntry {
  *  engine's index lists them (`CHART_IDS`), never typed here. Each is served at its own address
  *  from the section's one page, which shows the chart its address names. */
 const CHARTS_THEME = 'charts'
+/** The day the charts section was added: its charts share it, the engine's index dating none. */
+const CHARTS_ADDED = '2026-11-15'
 const chartEntries: RoadmapEntry[] = CHART_IDS.map((id) => ({
   id,
   theme: CHARTS_THEME,
+  added: CHARTS_ADDED,
   file: `examples/charts/${id}.html`,
   source: 'examples/charts/chart.html',
 }))
@@ -71,6 +76,12 @@ export const themedEntries = [...roadmap.themes, CHARTS_THEME].map((theme) => {
 export const writtenThemes = themedEntries
   .map(({ theme, ready, parked }) => ({ theme, entries: [...ready, ...parked] }))
   .filter(({ entries }) => entries.length > 0)
+
+/** Every written example in one list, the last added first; those of one day keep the gallery's
+ *  order. */
+export const newestFirst = writtenThemes
+  .flatMap(({ entries }) => entries)
+  .sort((a, b) => b.added.localeCompare(a.added))
 
 /** A theme's title in `locale`: `gallery.themes.<id>`. */
 export const themeTitle = (id: string, locale: Locale) =>

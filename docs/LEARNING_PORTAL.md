@@ -51,7 +51,8 @@ asks for before the push to `main` (README, "Deploy").
    to `LIBRARY_FILES` (`scripts/docs/examples/library.ts`; placing them writes the scene's
    `.gitignore`), credit it in `site/assets/examples/CREDITS.md`, then `pnpm build:native` and
    `node scripts/docs/examples-assets.ts <scene>`.
-3. Add its entry to `site/content/gallery-roadmap.json`, in learning order within its theme; the
+3. Add its entry to `site/content/gallery-roadmap.json`, in learning order within its theme, with the day it is
+   `added` (`YYYY-MM-DD`, what the page's "Newest first" order sorts by); the
    entry statuses are stated in `site/app/examples/list.ts`.
 4. Declare its thumbnail moment, `<meta name="thumbnail" content="3">`; it is captured by hand after the merges
    (`scripts/docs/examples-thumbnails.ts`, listed by `pnpm run check:thumbnails`), the PNG and the two
