@@ -23,7 +23,7 @@ interface JumpToProps {
  */
 export function JumpTo({ 'aria-label': ariaLabel, placeholder, items }: JumpToProps) {
   return (
-    <div className="w-full sm:w-64">
+    <div className="min-w-0 flex-1 sm:w-64 sm:flex-none">
       <Select
         aria-label={ariaLabel}
         defaultValue=""
@@ -35,6 +35,9 @@ export function JumpTo({ 'aria-label': ariaLabel, placeholder, items }: JumpToPr
             // browser would scroll back into view.
             heading.tabIndex = -1
             heading.focus({ preventScroll: true })
+            // A page's sticky header covers what scrolls under it, by a height that its width decides.
+            const header = heading.closest('article')?.querySelector<HTMLElement>(':scope > header')
+            if (header) heading.style.scrollMarginTop = `${header.offsetHeight + 16}px`
             heading.scrollIntoView({ behavior: 'instant', block: 'start' })
           })
           // Uncontrolled: reset by hand so the field always shows its placeholder, a jump menu
